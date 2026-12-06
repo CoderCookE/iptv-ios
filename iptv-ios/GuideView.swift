@@ -220,7 +220,8 @@ struct GuideView: View {
                     // Red now-line, in the ruler's coordinate system.
                     Rectangle()
                         .fill(Color.red)
-                        .frame(width: 2, maxHeight: .infinity)
+                        .frame(width: 2)
+                        .frame(maxHeight: .infinity)
                         .offset(x: nowX, y: rulerHeight)
                 }
             }
