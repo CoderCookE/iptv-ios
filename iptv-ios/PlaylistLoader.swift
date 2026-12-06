@@ -258,7 +258,9 @@ enum PlaylistLoader {
             // AuthenticatedFetch, not URLSession.shared: its delegate
             // re-adds Authorization on a same-host redirect, which
             // URLSession.shared strips (see AuthenticatedFetch.swift).
-            (data, response) = try await AuthenticatedFetch.data(for: request)
+            // dataWithCloudflareRetry: a Cloudflare block page gets
+            // one identical retry, logged to the proxy log.
+            (data, response) = try await AuthenticatedFetch.dataWithCloudflareRetry(for: request)
         } catch {
             throw PlaylistValidationError.requestFailed(
                 underlying: error, host: host, step: step,

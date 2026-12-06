@@ -86,6 +86,49 @@ enum AuthenticatedFetch {
         try await session.data(for: request)
     }
 
+    /// Fetch, retrying once when the answer is a Cloudflare block
+    /// page. A Cloudflare 403 can be transient, and it can also be
+    /// specific to this device/network — either way a single
+    /// identical retry is what a normal IPTV app would do, and it
+    /// costs nothing: the same request, same headers, no UA
+    /// rotation (every User-Agent was blocked identically in the
+    /// Dec 2026 VM test of riverman1212.trustissues.life), no
+    /// proxy, no CAPTCHA workaround. Both attempts are logged to
+    /// the proxy log (host + path only, via
+    /// `ProxyLog.appendUpstream`), so the retry is visible in
+    /// Settings → Tools → Proxy log. The final answer is returned,
+    /// retried or not — callers still diagnose a 403 from it
+    /// exactly as before. Only playlist fetches use this; EPG and
+    /// proxy upstream fetches keep `data(for:)`.
+    static func dataWithCloudflareRetry(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let (data, response) = try await data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              http.statusCode == 403,
+              let url = request.url,
+              XtreamURL.isCloudflareBlockPage(data)
+        else { return (data, response) }
+        // First attempt hit the Cloudflare block page: log it and
+        // retry the identical request once, after a short pause.
+        ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: data.count,
+                                       note: "Cloudflare block page (403) — retrying once")
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let retried: (Data, URLResponse)
+        do {
+            retried = try await data(for: request)
+        } catch {
+            ProxyLog.shared.appendUpstream(url: url, status: nil, bytes: 0,
+                                           note: "Cloudflare retry failed before answering")
+            throw error
+        }
+        if let retriedHTTP = retried.1 as? HTTPURLResponse {
+            let note = retriedHTTP.statusCode == 403 && XtreamURL.isCloudflareBlockPage(retried.0)
+                ? "Cloudflare block page (403) again after retry"
+                : "Cloudflare retry answered \(retriedHTTP.statusCode)"
+            ProxyLog.shared.appendUpstream(url: url, status: retriedHTTP.statusCode, bytes: retried.0.count, note: note)
+        }
+        return retried
+    }
+
     /// The host a request was redirected to, when it differs from
     /// the host that was asked for — i.e. the case where the
     /// Authorization header was deliberately *not* forwarded.

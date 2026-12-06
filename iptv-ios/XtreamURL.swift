@@ -35,14 +35,20 @@
 //    instead: `<server>/get.php?username=…&password=…&type=m3u_plus&output=m3u8`
 //    (see `isBareServer` / `playlistURL(fromBareServer:)`).
 //
-// 4. A 403 can come from Cloudflare, not the panel: when the
-//    panel sits behind Cloudflare and Cloudflare has restricted
-//    the zone, every request — bare root and get.php alike —
-//    answers 403 with a "Website Access Blocked" page before the
-//    panel sees it, so the credentials are never evaluated.
-//    Verified Dec 2026 for riverman1212.trustissues.life (see
-//    `cloudflareBlockDetail`). The app detects that page in the
-//    response body and says so, instead of blaming the password.
+// 4. A 403 can come from Cloudflare, not the panel: Cloudflare
+//    can answer 403 with a "Website Access Blocked" page before
+//    the panel sees the request, so the credentials are never
+//    evaluated. Verified Dec 2026 for
+//    riverman1212.trustissues.life (see `cloudflareBlockDetail`):
+//    from one network — a VM whose egress IP is itself a
+//    Cloudflare address — the bare root and get.php alike
+//    answered 403 with that page, whatever the User-Agent, path,
+//    or protocol. But the same panel works in other IPTV apps on
+//    Eric's phone, so the block is specific to the
+//    device/network making the request, not proof the panel is
+//    down for everyone. The app detects that page in the response
+//    body and says so, instead of blaming the password — and
+//    instead of claiming the panel is unreachable for everyone.
 //
 // What this file does, and does not do:
 // - Recognises `get.php` / `player_api.php` URLs, keeps their query
@@ -312,25 +318,39 @@ enum XtreamURL {
         return "The server at \(host) answered with status \(code) instead of 200."
     }
 
+    /// True when `data` is a Cloudflare "Website Access Blocked"
+    /// page: the first 8 KB contain both "website access blocked"
+    /// and "cloudflare". Detection only — it says nothing about
+    /// *who* is blocked. The same page is what a block specific
+    /// to this device/network looks like, and the panel may still
+    /// answer fine from another network or app.
+    static func isCloudflareBlockPage(_ data: Data) -> Bool {
+        guard data.count > 0,
+              let head = String(data: data.prefix(8192), encoding: .utf8)?.lowercased()
+        else { return false }
+        return head.contains("website access blocked") && head.contains("cloudflare")
+    }
+
     /// A Cloudflare block page in the response body, if the server
     /// answered with one — Cloudflare issues the 403 itself, before
     /// the panel ever sees the request, so the credentials are
     /// never evaluated and no password or `type`/`output` change
     /// can fix it. Verified Dec 2026 against
-    /// riverman1212.trustissues.life: the bare root and a get.php
-    /// request both return the identical Cloudflare "Website
-    /// Access Blocked" page ("Cloudflare has restricted access to
-    /// this website due to Terms of Service violations. The
-    /// affected zone is trustissues.life"), even with a stock
-    /// Safari iPhone User-Agent. Returns nil when the body is not
-    /// a Cloudflare block page. Only the host is named; the body
-    /// is never shown or logged.
+    /// riverman1212.trustissues.life: from one network the bare
+    /// root and a get.php request both return the identical
+    /// Cloudflare "Website Access Blocked" page ("Cloudflare has
+    /// restricted access to this website due to Terms of Service
+    /// violations. The affected zone is trustissues.life"), even
+    /// with a stock Safari iPhone User-Agent — and the same panel
+    /// works in other IPTV apps on Eric's phone. So the detail
+    /// says the block hit *this* request from *this*
+    /// device/network, and that the panel may still work from
+    /// another network or app — never that it is unreachable for
+    /// everyone. Returns nil when the body is not a Cloudflare
+    /// block page. Only the host is named; the body is never shown
+    /// or logged.
     static func cloudflareBlockDetail(host: String, data: Data) -> String? {
-        guard data.count > 0,
-              let head = String(data: data.prefix(8192), encoding: .utf8)?.lowercased(),
-              head.contains("website access blocked"),
-              head.contains("cloudflare")
-        else { return nil }
-        return "Cloudflare itself blocked access to \(host) before the panel ever saw the request — the page says Cloudflare restricted the site due to Terms of Service violations. The username and password were never checked, so re-entering them cannot fix this. Check the same address in Safari on this phone: if it shows the same blocked page, the panel is unreachable for everyone until Cloudflare or the panel owner lifts it."
+        guard isCloudflareBlockPage(data) else { return nil }
+        return "Cloudflare blocked this request to \(host) from this device/network before the panel ever saw it — the page says Cloudflare restricted the site due to Terms of Service violations. The username and password were never checked, so re-entering them cannot fix this. This does not mean the panel is down for everyone: it may still work from another network or app. Try the same address in Safari on this phone, and try a different network (Wi-Fi vs cellular) — if Safari loads it, the block is specific to this device/network, not the panel."
     }
 }
