@@ -1,14 +1,27 @@
 // OnDemandView.swift
 //
-// On Demand — Checkpoint 4: the unified catalog.
+// On Demand — Checkpoint 4: the unified catalog, genre rails
+// fixed in the rails checkpoint.
 //
 // Films are parsed from the user's own VOD playlists (see
 // VodParser) and stored locally, so the tab loads without
 // re-downloading. The same title in several sources is one card,
 // MP4 preferred. The view is rails plus a full alphabetical list:
 // Continue Watching from the stored VodResume rows, one rail per
-// genre (the playlist's group label), then All titles. Search
-// collapses the rails into one flat grid of matches.
+// genre, then All titles. Search collapses the rails into one flat
+// grid of matches.
+//
+// Genre rails are the web app's twelve — Action, Adventure,
+// Animation, Comedy, Crime, Documentary, Drama, Family, Horror,
+// Romance, Sci-Fi, Thriller — in that order. A film lands in a
+// rail from its own genre data: TMDB genres when the film has been
+// enriched (see enrichGenres), else its playlist group label when
+// the label literally names a genre. A generic group like "Movies"
+// maps to no genre, so no genre is ever invented; a film with no
+// known genre appears in All titles, just in no rail. Each rail
+// has a View all opening the full alphabetical list for that genre.
+// When no film has a genre yet, the rails section says so plainly
+// instead of silently showing nothing.
 //
 // Toggles, all persisted in Settings and honoured here:
 // - Local only: only titles the native player can decode (MP4 /
@@ -47,6 +60,15 @@ struct OnDemandView: View {
     @State private var selectedFilm: VodFilm?
     @State private var selectedImportedVideo: ImportedVideo?
     @State private var playingImportedVideo: ImportedVideo?
+    /// The genre rail whose View all sheet is open, if any.
+    @State private var selectedGenreRail: GenreRail?
+    /// Whether the Continue Watching View all sheet is open.
+    @State private var showAllContinueWatching = false
+    /// Genre enrichment (TMDB) in progress, and the film keys
+    /// already attempted this session, so a no-match film is not
+    /// re-fetched on every appearance.
+    @State private var isEnrichingGenres = false
+    @State private var genreAttempts: Set<String> = []
 
     private var enabledVodPlaylists: [UserPlaylist] {
         playlists.filter { $0.isEnabled && $0.kind == .vod }
@@ -95,14 +117,33 @@ struct OnDemandView: View {
         let resume: VodResume
     }
 
-    /// Genre rails: the visible films grouped by their playlist
-    /// group label, rails sorted by name, films alphabetical inside.
-    private var genreRails: [GenreRail] {
-        let grouped = Dictionary(grouping: searchedFilms, by: \.group)
-        return grouped
-            .map { GenreRail(group: $0.key, films: $0.value.sorted { $0.title < $1.title }) }
-            .sorted { $0.group < $1.group }
+    /// A film's genres: TMDB genres stored on the film when it has
+    /// been enriched, else its playlist group label when the label
+    /// literally names a genre. Films stored before genres existed
+    /// fall back to the group label the same way, so no re-import
+    /// is needed for old rows.
+    private func filmGenres(_ film: VodFilm) -> [String] {
+        if !film.genres.isEmpty { return film.genres }
+        return VodFilmGenres.genres(forGroup: film.group)
     }
+
+    /// Genre rails: the web app's twelve genres in fixed order,
+    /// each holding the visible films whose own genre data includes
+    /// it. A film with several genres appears in several rails, as
+    /// in the web app. Built from visibleFilms (mode + toggles
+    /// applied, search not applied) so the rails show the full set.
+    private var genreRails: [GenreRail] {
+        VodFilmGenres.canonical.compactMap { genre in
+            let films = visibleFilms
+                .filter { filmGenres($0).contains(genre) }
+                .sorted { $0.title < $1.title }
+            guard !films.isEmpty else { return nil }
+            return GenreRail(group: genre, films: films)
+        }
+    }
+
+    /// Whether a TMDB key is saved — genre enrichment needs one.
+    private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
 
     /// One genre rail. A struct (not a tuple) so the catalog's
     /// ForEach has a stable, simple identity.
@@ -171,12 +212,21 @@ struct OnDemandView: View {
                     .disabled(isLoading)
                 }
             }
-            .task { await loadMissingFilms() }
+            .task {
+                await loadMissingFilms()
+                await enrichGenres()
+            }
             .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
                 Task { await loadMissingFilms() }
             }
             .sheet(item: $selectedFilm) { film in
                 FilmDetailView(film: film)
+            }
+            .sheet(item: $selectedGenreRail) { rail in
+                FilmGridSheet(title: rail.group, films: rail.films)
+            }
+            .sheet(isPresented: $showAllContinueWatching) {
+                FilmGridSheet(title: "Continue Watching", films: continueWatching.map(\.film))
             }
             .sheet(item: $selectedImportedVideo) { video in
                 ImportedVideoDetailView(video: video) { playingImportedVideo = $0 }
@@ -226,8 +276,12 @@ struct OnDemandView: View {
                         importedVideosGrid(searchedImportedVideos)
                     }
                 } else {
-                    ForEach(genreRails) { rail in
-                        genreRail(rail.group, films: rail.films)
+                    if genreRails.isEmpty {
+                        genreRailsEmptyNote
+                    } else {
+                        ForEach(genreRails) { rail in
+                            genreRail(rail)
+                        }
                     }
                     Text("All titles (\(searchedFilms.count))")
                         .font(.headline)
@@ -242,9 +296,14 @@ struct OnDemandView: View {
 
     private var continueWatchingRail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Continue Watching")
-                .font(.headline)
-                .padding(.horizontal)
+            HStack {
+                Text("Continue Watching")
+                    .font(.headline)
+                Spacer()
+                Button("View all") { showAllContinueWatching = true }
+                    .font(.subheadline)
+            }
+            .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(continueWatching) { entry in
@@ -271,20 +330,58 @@ struct OnDemandView: View {
         }
     }
 
-    private func genreRail(_ group: String, films: [VodFilm]) -> some View {
+    /// One genre rail, with a View all opening the full
+    /// alphabetical list for that genre.
+    private func genreRail(_ rail: GenreRail) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(group)
-                .font(.headline)
-                .padding(.horizontal)
+            HStack {
+                Text(rail.group)
+                    .font(.headline)
+                Text("(\(rail.films.count))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("View all") { selectedGenreRail = rail }
+                    .font(.subheadline)
+            }
+            .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
-                    ForEach(films) { film in
+                    ForEach(rail.films) { film in
                         FilmCard(film: film) { selectedFilm = film }
                     }
                 }
                 .padding(.horizontal)
             }
         }
+    }
+
+    /// Shown in place of the genre rails when no visible film has
+    /// a known genre yet. Says plainly why, and what fixes it —
+    /// the rails are never silently missing.
+    private var genreRailsEmptyNote: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("No genre rails yet")
+                .font(.headline)
+            if !hasTmdbKey {
+                Text("Genre rails are built from each title's genres. These titles have no genre stored — their playlists group them only as “Movies” or similar. Add a TMDB API key in Settings → TMDB API key and pull to refresh, and the rails will fill in from TMDB.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if isEnrichingGenres {
+                Text("Loading genres from TMDB…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("TMDB has no genre for these titles yet. Try pulling to refresh to load genres, or add a TMDB API key in Settings → TMDB API key if you haven't.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Load genres") {
+                    Task { await enrichGenres() }
+                }
+                .font(.subheadline)
+            }
+        }
+        .padding(.horizontal)
     }
 
     private func filmGrid(_ films: [VodFilm]) -> some View {
@@ -363,6 +460,42 @@ struct OnDemandView: View {
         if let failed = enabledVodPlaylists.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         }
+        await enrichGenres()
+    }
+
+    /// Fill in genre rails from TMDB. First applies genres already
+    /// in the TMDB cache (free, no network — e.g. from a film the
+    /// user opened), then fetches details for up to 30 films that
+    /// still have no genre, throttled by TmdbService. A film with
+    /// no TMDB match keeps no genre and stays in All titles only.
+    /// Runs in the background; the rails populate as genres arrive.
+    private func enrichGenres() async {
+        guard !isEnrichingGenres else { return }
+        guard hasTmdbKey else { return }
+        var changed = false
+        for film in films where film.genres.isEmpty {
+            let cached = await TmdbService.cachedGenres(for: film, context: modelContext)
+            if !cached.isEmpty {
+                film.setGenres(cached)
+                changed = true
+            }
+        }
+        if changed { try? modelContext.save() }
+        isEnrichingGenres = true
+        defer { isEnrichingGenres = false }
+        var fetched = 0
+        for film in films where film.genres.isEmpty {
+            guard fetched < 30 else { break }
+            if Task.isCancelled { break }
+            guard !genreAttempts.contains(film.key) else { continue }
+            genreAttempts.insert(film.key)
+            guard let details = await TmdbService.details(for: film, context: modelContext) else { continue }
+            let genres = VodFilmGenres.canonicalNames(details.genresList)
+            guard !genres.isEmpty else { continue }
+            film.setGenres(genres)
+            fetched += 1
+            try? modelContext.save()
+        }
     }
 
     // MARK: - Resume helpers
@@ -421,6 +554,37 @@ struct FilmPoster: View {
             Image(systemName: "film")
                 .font(.title)
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// The full alphabetical list for one rail, opened by its
+/// "View all". Tapping a film opens its details from inside the
+/// sheet, so the rail never needs to leave the list to browse.
+struct FilmGridSheet: View {
+    let title: String
+    let films: [VodFilm]
+
+    @State private var selectedFilm: VodFilm?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVGrid(
+                    columns: [GridItem(.flexible()), GridItem(.flexible())],
+                    spacing: 16
+                ) {
+                    ForEach(films) { film in
+                        FilmCard(film: film) { selectedFilm = film }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("\(title) (\(films.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $selectedFilm) { film in
+                FilmDetailView(film: film)
+            }
         }
     }
 }

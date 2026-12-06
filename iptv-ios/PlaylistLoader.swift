@@ -97,7 +97,9 @@ enum PlaylistLoader {
                 predicate: #Predicate { $0.key == key }
             )).first {
                 // Same film from another playlist: add this playlist's
-                // sources to it and re-pick the primary.
+                // sources to it and re-pick the primary. Genres are
+                // unioned, never clobbered — a film enriched with
+                // TMDB genres keeps them.
                 var merged = existing.sources
                 for source in entry.sources
                     where !merged.contains(where: { $0.url == source.url }) {
@@ -106,6 +108,7 @@ enum PlaylistLoader {
                 merged.sort { $0.rank < $1.rank }
                 existing.sourcesJSON = VodFilmCoding.encode(merged)
                 existing.repickPrimary()
+                existing.setGenres(Array(Set(existing.genres).union(entry.genres)))
                 existing.fetchedAt = Date()
             } else {
                 context.insert(VodFilm(
@@ -119,7 +122,8 @@ enum PlaylistLoader {
                     userAgent: entry.userAgent,
                     referer: entry.referer,
                     format: entry.format,
-                    sources: entry.sources
+                    sources: entry.sources,
+                    genres: entry.genres
                 ))
             }
         }

@@ -87,6 +87,19 @@ enum TmdbService {
         }
     }
 
+    /// Genres for a film from the TMDB metadata cache only — no
+    /// network call. Used by the On Demand genre rails to populate
+    /// instantly from details already cached (e.g. from a film the
+    /// user opened). Empty when nothing is cached for this title.
+    @MainActor
+    static func cachedGenres(for film: VodFilm, context: ModelContext) -> [String] {
+        let key = cacheKey(title: film.title, year: film.year)
+        guard let cached: TmdbDetails = readCache(key: key, kind: "metadata", ttlDays: metadataTTL, context: context) else {
+            return []
+        }
+        return VodFilmGenres.canonicalNames((cached.genres ?? []).map(\.name))
+    }
+
     /// Where-to-watch entries for a film, grouped by category, with
     /// providers the user turned off already removed. Empty when
     /// there is no key, no match, or no provider data for the title.

@@ -354,7 +354,25 @@ final class VodFilm {
     var format: String
     /// Every source, JSON-encoded, best first (see VodFilmSource).
     var sourcesJSON: String
+    /// Genres for this film, JSON-encoded array of canonical genre
+    /// names (see VodFilmGenres). TMDB genres when the film has been
+    /// enriched, else the playlist group label mapped at ingest.
+    /// "" means unknown — the film still appears in All titles, just
+    /// in no genre rail. Added after Checkpoint 4: earlier rows have
+    /// "" here and fall back to their group label at read time (see
+    /// OnDemandView.filmGenres), so no stored film is lost.
+    var genresJSON: String = ""
     var fetchedAt: Date
+
+    /// Genres stored on this film, canonical names only.
+    var genres: [String] {
+        VodFilmGenres.decode(genresJSON)
+    }
+
+    /// Replace the stored genres, canonicalised and deduplicated.
+    func setGenres(_ genres: [String]) {
+        genresJSON = VodFilmGenres.encode(genres)
+    }
 
     var sources: [VodFilmSource] {
         guard !sourcesJSON.isEmpty,
@@ -416,6 +434,7 @@ final class VodFilm {
         referer: String = "",
         format: String = "",
         sources: [VodFilmSource] = [],
+        genres: [String] = [],
         fetchedAt: Date = Date()
     ) {
         self.key = key
@@ -432,6 +451,7 @@ final class VodFilm {
             sources.isEmpty && !fileURL.isEmpty
                 ? [VodFilmSource(url: fileURL, format: format, playlistSlug: "", posterURL: posterURL, durationSec: durationSec)]
                 : sources)
+        self.genresJSON = VodFilmGenres.encode(genres)
         self.fetchedAt = fetchedAt
     }
 
@@ -449,6 +469,86 @@ final class VodFilm {
         if durationSec == 0 {
             durationSec = sorted.compactMap { $0.durationSec }.max() ?? 0
         }
+    }
+}
+
+/// Genre rails for On Demand. The canonical genre list is the web
+/// app's: Action, Adventure, Animation, Comedy, Crime, Documentary,
+/// Drama, Family, Horror, Romance, Sci-Fi, Thriller.
+///
+/// A film's genres come from TMDB when it has been enriched, else
+/// from its playlist group label mapped here. Only a group label
+/// that literally names a genre (or a plain synonym of one, e.g.
+/// "Science Fiction" or "Documentaries") maps to a genre — a
+/// generic group like "Movies" or "Feature Films" maps to nothing,
+/// so no genre is ever invented for a title. A film with no known
+/// genre appears in All titles, just in no genre rail.
+enum VodFilmGenres {
+    static let canonical: [String] = [
+        "Action", "Adventure", "Animation", "Comedy", "Crime",
+        "Documentary", "Drama", "Family", "Horror", "Romance",
+        "Sci-Fi", "Thriller",
+    ]
+
+    /// Canonical name for a TMDB genre name, or nil when TMDB's
+    /// genre is not one of the canonical twelve (e.g. Western, War,
+    /// Music) — those titles simply get no rail from that genre.
+    static func canonicalName(_ name: String) -> String? {
+        let lower = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch lower {
+        case "science fiction", "sci fi", "scifi": return "Sci-Fi"
+        case "documentaries": return "Documentary"
+        case "cartoons", "cartoon": return "Animation"
+        default:
+            return canonical.first { $0.lowercased() == lower }
+        }
+    }
+
+    /// Canonical names for a list of TMDB genre names, in canonical
+    /// order, deduplicated.
+    static func canonicalNames(_ names: [String]) -> [String] {
+        let mapped = names.compactMap(canonicalName)
+        return canonical.filter { mapped.contains($0) }
+    }
+
+    /// Genres for a playlist group label, in canonical order. A
+    /// label naming several genres ("Action & Adventure") yields
+    /// several; a generic label yields none.
+    static func genres(forGroup group: String) -> [String] {
+        let lower = group.lowercased()
+        var found: [String] = []
+        func has(_ words: String...) -> Bool {
+            words.contains { lower.contains($0) }
+        }
+        if has("action") { found.append("Action") }
+        if has("adventure") { found.append("Adventure") }
+        if has("animation", "cartoon") { found.append("Animation") }
+        if has("comedy") { found.append("Comedy") }
+        if has("crime") { found.append("Crime") }
+        if has("documentary", "documentaries") { found.append("Documentary") }
+        if has("drama") { found.append("Drama") }
+        if has("family", "kids", "children") { found.append("Family") }
+        if has("horror") { found.append("Horror") }
+        if has("romance") { found.append("Romance") }
+        if has("sci-fi", "sci fi", "scifi", "science fiction") { found.append("Sci-Fi") }
+        if has("thriller") { found.append("Thriller") }
+        return canonical.filter { found.contains($0) }
+    }
+
+    static func encode(_ genres: [String]) -> String {
+        let unique = canonical.filter { genres.contains($0) }
+        guard let data = try? JSONEncoder().encode(unique),
+              let json = String(data: data, encoding: .utf8)
+        else { return "" }
+        return json
+    }
+
+    static func decode(_ json: String) -> [String] {
+        guard !json.isEmpty,
+              let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return canonical.filter { decoded.contains($0) }
     }
 }
 

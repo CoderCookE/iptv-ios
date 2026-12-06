@@ -27,6 +27,10 @@ enum VodParser {
         var title: String
         var year: Int
         var group: String
+        /// Canonical genres from the playlist group label, if the
+        /// label names any (see VodFilmGenres). A generic group like
+        /// "Movies" yields none — no genre is invented.
+        var genres: [String]
         var durationSec: Int
         var posterURL: String
         var fileURL: String
@@ -46,6 +50,7 @@ enum VodParser {
             var title: String
             var year: Int
             var group: String
+            var genres: [String]
             var durationSec: Int
             var posterURL: String
             var userAgent: String
@@ -72,10 +77,12 @@ enum VodParser {
                 let yearAttr = Int(attribute(String(attrs), named: "year") ?? "") ?? 0
                 let yearInName = yearFromTrailingParentheses(rawTitle)
                 let title = stripTrailingYear(rawTitle)
+                let group = attribute(String(attrs), named: "group-title") ?? "Movies"
                 pending = Pending(
                     title: title,
                     year: yearAttr != 0 ? yearAttr : yearInName,
-                    group: attribute(String(attrs), named: "group-title") ?? "Movies",
+                    group: group,
+                    genres: VodFilmGenres.genres(forGroup: group),
                     durationSec: duration > 0 ? duration : 0,
                     posterURL: attribute(String(attrs), named: "tvg-logo") ?? "",
                     userAgent: attribute(String(attrs), named: "http-user-agent") ?? "",
@@ -125,6 +132,7 @@ enum VodParser {
                             title: p.title,
                             year: p.year,
                             group: p.group,
+                            genres: p.genres,
                             durationSec: p.durationSec,
                             posterURL: p.posterURL,
                             fileURL: fileURL,
