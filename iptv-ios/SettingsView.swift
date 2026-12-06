@@ -1024,6 +1024,23 @@ struct SettingsView: View {
                     Toggle("Show adult playlists", isOn: $adultVisible)
                 }
 
+                // Tools — the proxy log lives here. It was written
+                // (ProxyLogView) but unreachable: Settings had no
+                // Tools section and no link to it, while the player
+                // error text already told users to check
+                // "Settings → Tools". One tap from here now.
+                Section {
+                    NavigationLink {
+                        ProxyLogView()
+                    } label: {
+                        Label("Proxy log", systemImage: "list.bullet.rectangle")
+                    }
+                } header: {
+                    Text("Tools")
+                } footer: {
+                    Text("The last 50 requests the local proxy made — hosts and paths only, never full stream URLs or credentials. Copy the log to share it with Atlas.")
+                }
+
                 Section("About") {
                     Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
                         .font(.subheadline)
