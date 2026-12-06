@@ -36,13 +36,6 @@ struct SettingsView: View {
     @State private var importMessage: String?
     /// Live VPN state, for the VPN section below.
     @StateObject private var vpnMonitor = VpnMonitor.shared
-    /// Time-only formatter for the VPN section's "Last checked".
-    private static let vpnLastCheckedFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.timeStyle = .medium
-        formatter.dateStyle = .none
-        return formatter
-    }()
     /// iCloud settings sync state, for the Sync section below.
     @StateObject private var icloudSync = ICloudSettingsSync.shared
     /// Slug of the playlist whose detail sheet is open, if any.
@@ -231,24 +224,44 @@ struct SettingsView: View {
 
     /// Second line under an On Demand source's name: its title
     /// count, or why it has none yet. A load failure is shown
-    /// plainly instead of a bare zero.
+    /// plainly instead of a bare zero. Sign-in and VPN-only state
+    /// are appended, so nothing the old Sources list showed is lost.
     private func vodSubtitle(for playlist: UserPlaylist) -> String {
         let count = vodTitleCount(for: playlist)
         let titles = "\(count) title\(count == 1 ? "" : "s")"
+        let base: String
         if playlist.lastFetchedAt == nil {
-            return "Not loaded yet — open the On Demand tab to load it"
+            base = "Not loaded yet — open the On Demand tab to load it"
+        } else if let error = playlist.lastFetchError {
+            base = "\(titles) · last load failed: \(error)"
+        } else {
+            base = titles
         }
-        if let error = playlist.lastFetchError {
-            return "\(titles) · last load failed: \(error)"
-        }
-        return titles
+        return base + playlistStateSuffix(for: playlist)
     }
 
-    /// One line per playlist for the Sources list: kind, sign-in
-    /// state, VPN-only state, and whether it is switched on. The
-    /// list shows every endpoint in one place — the Live TV and On
-    /// Demand sections below are the working toggles; this is the
-    /// management view.
+    /// " · Sign-in saved: … · VPN only · locked" (or "" when there
+    /// is nothing to add): the auth / VPN-only / off state a
+    /// playlist row shows, so the Live TV and On Demand rows carry
+    /// everything the removed Sources list used to show.
+    private func playlistStateSuffix(for playlist: UserPlaylist) -> String {
+        var parts: [String] = []
+        if playlist.authKind != .none {
+            parts.append("Sign-in saved: \(playlist.authKind.label)")
+        }
+        if playlist.vpnOnly {
+            parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected" : "VPN only · locked")
+        }
+        if !ProfileStore.isPlaylistEnabled(playlist, profile: activeProfile) { parts.append("Off") }
+        return parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
+    }
+
+    /// One line per playlist for the Live TV playlists rows: kind,
+    /// sign-in state, VPN-only state, and whether it is switched
+    /// on. There is no separate Sources list any more — each
+    /// playlist lives in its kind section(s), and the info button
+    /// on its row opens the same detail sheet the Sources list
+    /// used to open.
     private func sourceSubtitle(for playlist: UserPlaylist) -> String {
         var parts: [String] = [playlist.kind.label]
         parts.append(playlist.authKind == .none
@@ -264,57 +277,6 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    if playlists.isEmpty {
-                        Text("No playlists yet. This app ships with none — add your own below, or import a config file.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        ForEach(playlists) { playlist in
-                            Button {
-                                detailPlaylistSlug = playlist.slug
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(playlist.name)
-                                        Text(sourceSubtitle(for: playlist))
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if playlist.vpnOnly, !vpnMonitor.isVpnDetected {
-                                        Image(systemName: "lock.fill")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Image(systemName: "chevron.right")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                // A Button label inherits the accent
-                                // colour without this; the row is a
-                                // list row, not an action link.
-                                .foregroundStyle(.primary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    Button("Add Playlist") {
-                        addPlaylistKind = .live
-                        showingAddPlaylist = true
-                    }
-                    Button("Import config file (playlists.json)…") { showingImporter = true }
-                    if let importMessage {
-                        Text(importMessage)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("Sources")
-                } footer: {
-                    Text("Every endpoint in one place: tap one to manage it — on/off, sign-in, VPN-only, or delete. Sign-in shows only that credentials are saved, never the secret itself.")
-                }
-
                 Section {
                     if vodPlaylists.isEmpty && archiveSources.isEmpty {
                         Text("No On Demand sources yet. Import the config file below, or add one by URL.")
@@ -383,6 +345,16 @@ struct SettingsView: View {
                         addPlaylistKind = .vod
                         showingAddPlaylist = true
                     }
+                    // The config import used to live in the removed
+                    // Sources section — it moves here, since the
+                    // config file is where the On Demand sources
+                    // live (and it also carries the live playlists).
+                    Button("Import config file (playlists.json)…") { showingImporter = true }
+                    if let importMessage {
+                        Text(importMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("On Demand sources")
                 } footer: {
@@ -398,11 +370,16 @@ struct SettingsView: View {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(playlist.name)
-                                Text(playlist.kind.label)
+                                Text(sourceSubtitle(for: playlist))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            if playlist.vpnOnly, !vpnMonitor.isVpnDetected {
+                                Image(systemName: "lock.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                             Button {
                                 detailPlaylistSlug = playlist.slug
                             } label: {
@@ -419,7 +396,7 @@ struct SettingsView: View {
                         showingAddPlaylist = true
                     }
                 } footer: {
-                    Text("A playlist marked Live + On Demand also appears under On Demand sources, with one shared switch — turning it off here hides it from On Demand too.")
+                    Text("A playlist marked Live + On Demand also appears under On Demand sources, with one shared switch — turning it off here hides it from On Demand too. Tap the info button on a row to manage it — on/off, sign-in, VPN-only, or delete. Sign-in shows only that credentials are saved, never the secret itself.")
                 }
 
                 Section("Profile") {
@@ -499,69 +476,17 @@ struct SettingsView: View {
                     HStack {
                         Text(vpnMonitor.isVpnDetected ? "VPN detected" : "No VPN detected")
                         Spacer()
-                        if vpnMonitor.isChecking {
-                            ProgressView()
-                            Text("Checking…")
+                        if vpnMonitor.isVpnDetected {
+                            Text(vpnMonitor.detectedInterfaces.joined(separator: ", "))
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    if !vpnMonitor.interfaceDetails.isEmpty {
-                        ForEach(vpnMonitor.interfaceDetails) { detail in
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack {
-                                    Text(detail.name)
-                                        .font(.subheadline)
-                                    Text(detail.kindLabel)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    Text(detail.seenViaTunnelScan && detail.seenViaProxySettings
-                                         ? "Tunnel + proxy"
-                                         : detail.seenViaProxySettings ? "Proxy settings" : "Tunnel scan")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                if detail.addresses.isEmpty {
-                                    Text("No address assigned")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    ForEach(detail.addresses, id: \.self) { address in
-                                        Text(address)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                            .textSelection(.enabled)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    HStack {
-                        Text("Network path")
-                        Spacer()
-                        Text(vpnMonitor.pathSummary)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !vpnMonitor.pathInterfaceNames.isEmpty {
-                        Text("Interfaces available: \(vpnMonitor.pathInterfaceNames.joined(separator: ", "))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    HStack {
-                        Text("Last checked")
-                        Spacer()
-                        Text(vpnMonitor.lastChecked.map { Self.vpnLastCheckedFormatter.string(from: $0) } ?? "Never")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("Detection is a heuristic, not a guarantee: iOS has no API that reports whether any VPN is connected — the app looks for the tunnel interfaces a VPN brings up (utun / tun / ppp / ipsec) and for tunnel interfaces named in the system proxy settings. Addresses shown are the ones assigned to each tunnel interface. iOS exposes no VPN server or profile name, so none is shown. A VPN-only playlist is shown locked and cannot play while no VPN is detected. No VPN of the app's own is ever created.")
+                    Text("Detection is a heuristic, not a guarantee: iOS has no API that reports whether any VPN is connected — the app looks for the tunnel interfaces a VPN brings up (utun / tun / ppp / ipsec). A VPN-only playlist is shown locked and cannot play while no VPN is detected. No VPN of the app's own is ever created.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("Check again") { vpnMonitor.refresh() }
                         .font(.subheadline)
-                        .disabled(vpnMonitor.isChecking)
                 }
 
                 Section("TMDB API key") {
@@ -1044,7 +969,8 @@ struct SettingsView: View {
 
 /// One playlist's details: on/off, sign-in state, and the VPN-only
 /// toggle. Opened from the info button on a playlist row in
-/// Settings, or from the Sources list. Sign-in can be changed here:
+/// Settings (Live TV playlists or On Demand sources). Sign-in can
+/// be changed here:
 /// pick a kind, type the new secret, Save — leaving the secret
 /// blank keeps the saved one.
 struct PlaylistDetailView: View {
