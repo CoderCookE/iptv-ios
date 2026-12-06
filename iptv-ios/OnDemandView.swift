@@ -310,6 +310,16 @@ struct OnDemandView: View {
     private var isSearching: Bool { !searchText.isEmpty }
 
     var body: some View {
+        // Split into staged sub-expressions so the type checker
+        // sees each piece on its own (Xcode: "unable to type-check
+        // this expression in reasonable time" at line 312). The
+        // modifier order is unchanged — each stage applies the
+        // next modifiers to the previous stage's result.
+        bodyWithSheets
+    }
+
+    /// Stage 1: the NavigationStack, title, search and toolbar.
+    private var bodyBase: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 topControls
@@ -328,91 +338,117 @@ struct OnDemandView: View {
                 .disabled(isLoading)
             }
         }
-        .task {
-            await loadMissingFilms()
-            await enrichGenres()
-            await loadTrending()
-            await loadCurated()
-            await loadFeatured()
-            await loadSuggestions()
-        }
-        .onAppear {
-            // A load that failed (or ran before a source existed)
-            // used to be stuck: .task runs once per view lifetime
-            // and TabView keeps this view alive, so revisiting the
-            // tab never retried it. Retry on every return.
-            Task { await loadMissingFilms() }
-        }
-        .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
-            Task {
+    }
+
+    /// Stage 2: the initial loads and the retry-on-return.
+    private var bodyWithTasks: some View {
+        bodyBase
+            .task {
                 await loadMissingFilms()
-                // A source change rebuilds the TMDB rails against
-                // the new source set (see invalidateForSourceChange).
-                _ = await TmdbService.invalidateForSourceChange(context: modelContext)
-                await loadTrending()
-                await loadSuggestions()
-            }
-        }
-        .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
-            Task {
-                await loadMissingFilms()
-                _ = await TmdbService.invalidateForSourceChange(context: modelContext)
-                await loadTrending()
-                await loadSuggestions()
-            }
-        }
-        .onChange(of: hideUnplayable) { _, _ in
-            // Trending is filtered at display, but For you is
-            // built once in loadSuggestions, so rebuild it when
-            // the toggle changes. Featured's pool follows the
-            // same rule, so re-pick it too.
-            Task {
-                await loadSuggestions()
-                await loadFeatured()
-            }
-        }
-        .onChange(of: moviesOrTV) { _, _ in
-            Task {
+                await enrichGenres()
                 await loadTrending()
                 await loadCurated()
                 await loadFeatured()
                 await loadSuggestions()
             }
-        }
-        .onChange(of: showTrending) { _, _ in
-            Task { await loadTrending() }
-        }
-        .onChange(of: showCuratedRails) { _, _ in
-            Task { await loadCurated() }
-        }
-        .onChange(of: showFeatured) { _, _ in
-            Task { await loadFeatured() }
-        }
-        .onChange(of: showSuggestions) { _, _ in
-            Task { await loadSuggestions() }
-        }
-        .sheet(item: $selectedFilm) { film in
-            FilmDetailView(film: film)
-        }
-        .sheet(item: $selectedGenreRail) { rail in
-            FilmGridSheet(title: rail.group, films: rail.films)
-        }
-        .sheet(item: $selectedTmdbRail) { rail in
-            TmdbRailGridSheet(title: rail.title, items: rail.items)
-        }
-        .sheet(item: $selectedTmdbTitle) { item in
-            TmdbTitleSheet(item: item)
-        }
-        .sheet(isPresented: $showAllContinueWatching) {
-            FilmGridSheet(title: "Continue Watching", films: continueWatching.map(\.film))
-        }
-        .sheet(item: $selectedImportedVideo) { video in
-            ImportedVideoDetailView(video: video) { playingImportedVideo = $0 }
-        }
-        .fullScreenCover(item: $playingImportedVideo) { video in
-            ImportedVideoPlayerView(video: video)
-        }
+            .onAppear {
+                // A load that failed (or ran before a source existed)
+                // used to be stuck: .task runs once per view lifetime
+                // and TabView keeps this view alive, so revisiting the
+                // tab never retried it. Retry on every return.
+                Task { await loadMissingFilms() }
+            }
     }
+
+    /// Stage 3: the source-change handlers.
+    private var bodyWithSourceChanges: some View {
+        bodyWithTasks
+            .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
+                Task {
+                    await loadMissingFilms()
+                    // A source change rebuilds the TMDB rails against
+                    // the new source set (see invalidateForSourceChange).
+                    _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                    await loadTrending()
+                    await loadSuggestions()
+                }
+            }
+            .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
+                Task {
+                    await loadMissingFilms()
+                    _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                    await loadTrending()
+                    await loadSuggestions()
+                }
+            }
+            .onChange(of: hideUnplayable) { _, _ in
+                // Trending is filtered at display, but For you is
+                // built once in loadSuggestions, so rebuild it when
+                // the toggle changes. Featured's pool follows the
+                // same rule, so re-pick it too.
+                Task {
+                    await loadSuggestions()
+                    await loadFeatured()
+                }
+            }
+    }
+
+    /// Stage 4: the mode and rail-visibility handlers.
+    private var bodyWithToggleChanges: some View {
+        bodyWithSourceChanges
+            .onChange(of: moviesOrTV) { _, _ in
+                Task {
+                    await loadTrending()
+                    await loadCurated()
+                    await loadFeatured()
+                    await loadSuggestions()
+                }
+            }
+            .onChange(of: showTrending) { _, _ in
+                Task { await loadTrending() }
+            }
+            .onChange(of: showCuratedRails) { _, _ in
+                Task { await loadCurated() }
+            }
+            .onChange(of: showFeatured) { _, _ in
+                Task { await loadFeatured() }
+            }
+            .onChange(of: showSuggestions) { _, _ in
+                Task { await loadSuggestions() }
+            }
+    }
+
+    /// Stage 5: the film / rail detail sheets.
+    private var bodyWithFilmSheets: some View {
+        bodyWithToggleChanges
+            .sheet(item: $selectedFilm) { film in
+                FilmDetailView(film: film)
+            }
+            .sheet(item: $selectedGenreRail) { rail in
+                FilmGridSheet(title: rail.group, films: rail.films)
+            }
+            .sheet(item: $selectedTmdbRail) { rail in
+                TmdbRailGridSheet(title: rail.title, items: rail.items)
+            }
+            .sheet(item: $selectedTmdbTitle) { item in
+                TmdbTitleSheet(item: item)
+            }
+    }
+
+    /// Stage 6: the remaining sheets and the player cover.
+    private var bodyWithSheets: some View {
+        bodyWithFilmSheets
+            .sheet(isPresented: $showAllContinueWatching) {
+                FilmGridSheet(title: "Continue Watching", films: continueWatching.map(\.film))
+            }
+            .sheet(item: $selectedImportedVideo) { video in
+                ImportedVideoDetailView(video: video) { playingImportedVideo = $0 }
+            }
+            .fullScreenCover(item: $playingImportedVideo) { video in
+                ImportedVideoPlayerView(video: video)
+            }
+    }
+
 
     /// The top controls of the On Demand tab — the Movies/TV picker
     /// and the Local only toggle. Split out of `body` so the type
