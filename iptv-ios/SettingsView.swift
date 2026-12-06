@@ -45,6 +45,8 @@ struct SettingsView: View {
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
     @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails: Bool = true
     @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
+    @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
+    @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
 
     @State private var directoryProviders: [TmdbProvider] = []
     @State private var directoryLoaded = false
@@ -366,6 +368,8 @@ struct SettingsView: View {
                 Section("On Demand") {
                     Toggle("Hide titles with no playable source", isOn: $hideUnplayable)
                     Toggle("Hide WEBM-only titles", isOn: $hideWebmOnly)
+                    Toggle("Show Trending rail", isOn: $showTrending)
+                    Toggle("Show For you (suggestions) rail", isOn: $showSuggestions)
                 }
 
                 Section("Film details") {

@@ -5,7 +5,7 @@
 // Cache-first, always: every read checks SwiftData before any network
 // call, and every response is cached before it is shown. TTLs: 30 days
 // for title metadata, 7 days for watch providers, the provider
-// directory, and recommendations. Requests are throttled (at least
+// directory, and recommendations, 24 hours for trending. Requests are throttled (at least
 // 250 ms apart), in-flight requests for the same key are deduped, and
 // a 429 backs off once and then returns cached data (or a plain
 // rate-limit error) instead of hammering the API.
@@ -55,6 +55,7 @@ enum TmdbService {
     static let providersTTL: Double = 7
     static let recommendationsTTL: Double = 7
     static let directoryTTL: Double = 7
+    static let trendingTTL: Double = 1
 
     private static let baseURL = "https://api.themoviedb.org/3"
     private static let minInterval: TimeInterval = 0.25
@@ -149,6 +150,66 @@ enum TmdbService {
         } catch {
             return []
         }
+    }
+
+    /// TMDB trending for the week, for the Movies/TV mode in force.
+    /// Cache-first, 24-hour TTL, keyed by mode. Empty when there is
+    /// no key or TMDB has nothing — the caller says why plainly.
+    /// A stale cache is still returned when TMDB is unreachable.
+    @MainActor
+    static func trending(mediaKind: String, context: ModelContext) async -> [TmdbTitle] {
+        guard KeychainHelper.tmdbAPIKey != nil else { return [] }
+        let kind = mediaKind == "tv" ? "tv" : "movie"
+        let key = "trending|\(kind)"
+        if let cached: TmdbSearchResponse = readCache(key: key, kind: "trending", ttlDays: trendingTTL, context: context) {
+            return cached.results
+        }
+        do {
+            let data = try await get(path: "/trending/\(kind)/week", query: [:])
+            let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
+            writeCache(key: key, kind: "trending", value: decoded, context: context)
+            return decoded.results
+        } catch {
+            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "trending", context: context) {
+                return stale.results
+            }
+            return []
+        }
+    }
+
+    /// Details + Where to watch for a TMDB title picked from a
+    /// Trending / For you rail, where there is no VodFilm to match
+    /// against. Cache-first like the rest: details 30 days,
+    /// providers 7 days, keyed by TMDB id so a title is fetched
+    /// once. Returns nil details / empty providers when there is
+    /// no key or TMDB has nothing — the caller shows the title
+    /// alone instead of inventing anything.
+    @MainActor
+    static func titleDetails(id: Int, mediaKind: String, context: ModelContext) async -> (TmdbDetails?, [WatchProviderEntry]) {
+        guard KeychainHelper.tmdbAPIKey != nil else { return (nil, []) }
+        let kind = mediaKind == "tv" ? "tv" : "movie"
+        let detailsKey = "tmdb|\(id)|\(kind)|details"
+        let providersKey = "tmdb|\(id)|\(kind)|providers"
+        var details: TmdbDetails? = readCache(key: detailsKey, kind: "metadata", ttlDays: metadataTTL, context: context)
+        var providers: [WatchProviderEntry]?
+        if let cached: TmdbWatchProvidersResponse = readCache(key: providersKey, kind: "providers", ttlDays: providersTTL, context: context) {
+            providers = entries(from: cached, context: context)
+        }
+        if details == nil {
+            do {
+                details = try await fetchDetails(id: id, mediaKind: kind, context: context)
+                if let details { writeCache(key: detailsKey, kind: "metadata", value: details, context: context) }
+            } catch { /* keep nil; the caller shows the title alone */ }
+        }
+        if providers == nil {
+            do {
+                if let response = try await fetchWatchProviders(id: id, mediaKind: kind, context: context) {
+                    writeCache(key: providersKey, kind: "providers", value: response, context: context)
+                    providers = entries(from: response, context: context)
+                }
+            } catch { providers = [] }
+        }
+        return (details, providers ?? [])
     }
 
     /// Check whether the saved key is accepted by TMDB, with one

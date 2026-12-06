@@ -15,7 +15,7 @@ import Foundation
 import SwiftData
 
 /// One cached TMDB response. `kind` is "metadata", "providers",
-/// "recommendations", or "directory"; `key` is title+year for a
+/// "recommendations", "trending", or "directory"; `key` is title+year for a
 /// search-resolved title, "tmdb:\(id)" for an id lookup, or "directory"
 /// for the provider list. `json` is the raw TMDB JSON, decoded by the
 /// service on read — storing the raw response means a cache hit never

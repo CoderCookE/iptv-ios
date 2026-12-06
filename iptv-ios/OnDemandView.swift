@@ -32,6 +32,13 @@
 //   search, Continue Watching, and counts, and the player no
 //   longer tries its files; switching it back on restores them,
 //   because the stored films are kept while it is off.
+// The view is rails plus a full alphabetical list: Continue
+// Watching from the stored VodResume rows, For you (suggestions
+// built from what is in Continue Watching), Trending (TMDB
+// trending for the week), one rail per genre, then All titles.
+// A Trending / For you rail with no data says why plainly
+// instead of silently missing; both need a TMDB key, and a rail
+// turned off in Settings never fetches TMDB data.
 // - Local only: only titles the native player can decode (MP4 /
 //   HLS / MOV) — WEBM/OGV need a transcode this build doesn't do.
 // - Hide WEBM-only: hide titles whose only source is WEBM/OGV.
@@ -78,6 +85,22 @@ struct OnDemandView: View {
     /// re-fetched on every appearance.
     @State private var isEnrichingGenres = false
     @State private var genreAttempts: Set<String> = []
+    @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
+    @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
+    /// TMDB trending for the week, for the Movies/TV mode in force.
+    @State private var trendingTitles: [TmdbTitle] = []
+    @State private var isLoadingTrending = false
+    /// Why Trending is empty when a key is saved, if known.
+    @State private var trendingError: String?
+    /// For you suggestions, built from Continue Watching (see
+    /// loadSuggestions). Empty until the first load runs.
+    @State private var suggestionItems: [TmdbRailItem] = []
+    @State private var isLoadingSuggestions = false
+    /// The Trending / For you rail whose View all sheet is open.
+    @State private var selectedTmdbRail: TmdbRail?
+    /// A TMDB title with no library match, whose details sheet
+    /// is open (a library match opens FilmDetailView instead).
+    @State private var selectedTmdbTitle: TmdbRailItem?
 
     private var enabledVodPlaylists: [UserPlaylist] {
         playlists.filter { $0.isEnabled && $0.kind == .vod }
@@ -264,6 +287,8 @@ struct OnDemandView: View {
             .task {
                 await loadMissingFilms()
                 await enrichGenres()
+                await loadTrending()
+                await loadSuggestions()
             }
             .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
                 Task { await loadMissingFilms() }
@@ -271,11 +296,29 @@ struct OnDemandView: View {
             .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
                 Task { await loadMissingFilms() }
             }
+            .onChange(of: moviesOrTV) { _, _ in
+                Task {
+                    await loadTrending()
+                    await loadSuggestions()
+                }
+            }
+            .onChange(of: showTrending) { _, _ in
+                Task { await loadTrending() }
+            }
+            .onChange(of: showSuggestions) { _, _ in
+                Task { await loadSuggestions() }
+            }
             .sheet(item: $selectedFilm) { film in
                 FilmDetailView(film: film)
             }
             .sheet(item: $selectedGenreRail) { rail in
                 FilmGridSheet(title: rail.group, films: rail.films)
+            }
+            .sheet(item: $selectedTmdbRail) { rail in
+                TmdbRailGridSheet(title: rail.title, items: rail.items)
+            }
+            .sheet(item: $selectedTmdbTitle) { item in
+                TmdbTitleSheet(item: item)
             }
             .sheet(isPresented: $showAllContinueWatching) {
                 FilmGridSheet(title: "Continue Watching", films: continueWatching.map(\.film))
@@ -315,6 +358,20 @@ struct OnDemandView: View {
                 }
                 if !isSearching, !importedVideos.isEmpty {
                     importedVideosRail
+                }
+                if !isSearching, showSuggestions {
+                    if suggestionItems.isEmpty {
+                        suggestionsEmptyNote
+                    } else {
+                        suggestionsRail
+                    }
+                }
+                if !isSearching, showTrending {
+                    if trendingTitles.isEmpty {
+                        trendingEmptyNote
+                    } else {
+                        trendingRail
+                    }
                 }
                 if isSearching {
                     Text("Results (\(searchedFilms.count))")
@@ -406,6 +463,247 @@ struct OnDemandView: View {
                 .padding(.horizontal)
             }
         }
+    }
+
+    // MARK: - Trending & For you (TMDB rails)
+
+    /// Trending titles as rail items: a title already in the
+    /// library is shown once, as the library film, so it can be
+    /// played in-app; the rest open their TMDB details sheet.
+    private var trendingItems: [TmdbRailItem] {
+        trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie") }
+    }
+
+    /// One TMDB title as a rail item, matched against the library
+    /// by the same title+year merge key the parser uses. Only a
+    /// film that survives the mode and the toggles (visibleFilms)
+    /// can match, so a switched-off source never surfaces here.
+    private func railItem(for title: TmdbTitle, mediaKind: String) -> TmdbRailItem {
+        let kind = title.mediaType ?? mediaKind
+        let library = visibleFilms.first {
+            $0.key == VodParser.mergeKey(title: title.displayTitle, year: title.year)
+        }
+        return TmdbRailItem(
+            tmdbId: title.id,
+            mediaKind: kind,
+            title: title.displayTitle,
+            year: title.year,
+            posterURL: title.posterURL,
+            rating: title.voteAverage,
+            libraryFilm: library
+        )
+    }
+
+    /// Tapping a rail card opens the library film when the title
+    /// is in the library, else its TMDB details sheet.
+    private func openRailItem(_ item: TmdbRailItem) {
+        if let film = item.libraryFilm {
+            selectedFilm = film
+        } else {
+            selectedTmdbTitle = item
+        }
+    }
+
+    private var trendingRail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Trending")
+                    .font(.headline)
+                Text("(\(trendingTitles.count))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("View all") {
+                    selectedTmdbRail = TmdbRail(title: "Trending", items: trendingItems)
+                }
+                .font(.subheadline)
+            }
+            .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(trendingItems) { item in
+                        TmdbRailCard(item: item) { openRailItem(item) }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    private var suggestionsRail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("For you")
+                    .font(.headline)
+                Text("(\(suggestionItems.count))")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("View all") {
+                    selectedTmdbRail = TmdbRail(title: "For you", items: suggestionItems)
+                }
+                .font(.subheadline)
+            }
+            .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(suggestionItems) { item in
+                        TmdbRailCard(item: item) { openRailItem(item) }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    /// Shown in place of the Trending rail when it has no titles.
+    /// Says plainly why instead of silently missing.
+    private var trendingEmptyNote: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Trending")
+                .font(.headline)
+            if !hasTmdbKey {
+                Text("Trending is TMDB's most-watched titles this week. Add a TMDB API key in Settings → TMDB API key to see it here.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if isLoadingTrending {
+                Text("Loading trending titles from TMDB…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if let trendingError {
+                Text(trendingError)
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+                Button("Try again") { Task { await loadTrending() } }
+                    .font(.subheadline)
+            } else {
+                Text("TMDB returned no trending titles for this week.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await loadTrending() } }
+                    .font(.subheadline)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    /// Shown in place of the For you rail when it has no titles.
+    private var suggestionsEmptyNote: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("For you")
+                .font(.headline)
+            if !hasTmdbKey {
+                Text("For you suggests titles based on what you have been watching. Add a TMDB API key in Settings → TMDB API key to see it here.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if isLoadingSuggestions {
+                Text("Finding suggestions…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if continueWatching.isEmpty {
+                Text("For you is built from what you have been watching. Watch a film first — it will show up in Continue Watching, and suggestions will follow.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Nothing to suggest yet for what you have been watching.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await loadSuggestions() } }
+                    .font(.subheadline)
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    /// Load Trending for the Movies/TV mode in force. Never runs
+    /// when the rail is turned off or no key is saved, so a hidden
+    /// section fetches nothing. An empty result with a saved key
+    /// is checked (a rejected key is the usual cause) so the empty
+    /// note can say why instead of guessing.
+    private func loadTrending() async {
+        guard showTrending, hasTmdbKey else {
+            trendingTitles = []
+            trendingError = nil
+            return
+        }
+        guard !isLoadingTrending else { return }
+        isLoadingTrending = true
+        defer { isLoadingTrending = false }
+        let titles = await TmdbService.trending(mediaKind: moviesOrTV, context: modelContext)
+        trendingTitles = titles
+        if titles.isEmpty {
+            if let error = await TmdbService.checkKey() {
+                trendingError = error.localizedDescription
+            } else {
+                trendingError = "TMDB returned no trending titles for this week."
+            }
+        } else {
+            trendingError = nil
+        }
+    }
+
+    /// Build For you from Continue Watching: library titles related
+    /// to the seeds first (same group or neighbouring decade, so
+    /// the rail always has something playable in-app), then TMDB
+    /// recommendations for each seed, mixed in after them. A title
+    /// already in the library is shown once, as the library film.
+    /// Never runs when the rail is turned off, no key is saved, or
+    /// nothing has been watched yet — there is no seed to build
+    /// from, so there is nothing to fetch.
+    private func loadSuggestions() async {
+        guard showSuggestions, hasTmdbKey else {
+            suggestionItems = []
+            return
+        }
+        guard !isLoadingSuggestions else { return }
+        let seeds = Array(continueWatching.prefix(3).map(\.film))
+        guard !seeds.isEmpty else {
+            suggestionItems = []
+            return
+        }
+        isLoadingSuggestions = true
+        defer { isLoadingSuggestions = false }
+        var out: [TmdbRailItem] = []
+        var seenLibraryKeys: Set<String> = []
+        var seenItemIds: Set<String> = []
+        for seed in seeds {
+            for other in visibleFilms where other.key != seed.key {
+                guard !seenLibraryKeys.contains(other.key) else { continue }
+                let sameGroup = other.group == seed.group
+                let nearDecade = seed.year > 0 && other.year > 0 && abs(other.year - seed.year) <= 10
+                guard sameGroup || nearDecade else { continue }
+                seenLibraryKeys.insert(other.key)
+                let item = TmdbRailItem(
+                    tmdbId: 0,
+                    mediaKind: seed.mediaKind == "tv" ? "tv" : "movie",
+                    title: other.title,
+                    year: other.year,
+                    posterURL: other.posterURL,
+                    rating: nil,
+                    libraryFilm: other
+                )
+                seenItemIds.insert(item.id)
+                out.append(item)
+                if out.count >= 10 { break }
+            }
+            if out.count >= 10 { break }
+        }
+        for seed in seeds {
+            let recs = await TmdbService.recommendations(for: seed, context: modelContext)
+            for title in recs {
+                let item = railItem(for: title, mediaKind: seed.mediaKind == "tv" ? "tv" : "movie")
+                guard !seenItemIds.contains(item.id) else { continue }
+                if let library = item.libraryFilm {
+                    guard !seenLibraryKeys.contains(library.key) else { continue }
+                    seenLibraryKeys.insert(library.key)
+                }
+                seenItemIds.insert(item.id)
+                out.append(item)
+                if out.count >= 20 { break }
+            }
+            if out.count >= 20 { break }
+        }
+        suggestionItems = out
     }
 
     /// Shown in place of the genre rails when no visible film has
@@ -531,6 +829,8 @@ struct OnDemandView: View {
             loadError = failed.lastFetchError
         }
         await enrichGenres()
+        await loadTrending()
+        await loadSuggestions()
     }
 
     /// Fill in genre rails from TMDB. First applies genres already
@@ -655,6 +955,280 @@ struct FilmGridSheet: View {
             .sheet(item: $selectedFilm) { film in
                 FilmDetailView(film: film)
             }
+        }
+    }
+}
+
+/// One TMDB title in a Trending / For you rail. A title already
+/// in the library is shown once, as the library film, so it can be
+/// played in-app; a title with no library match opens its TMDB
+/// details sheet. The id is the library key when there is a library
+/// film, else the TMDB id — library-first suggestions carry no TMDB
+/// id (0), so the TMDB id alone would not be unique.
+struct TmdbRailItem: Identifiable {
+    var id: String {
+        if let libraryFilm { return "lib|\(libraryFilm.key)" }
+        return "tmdb|\(tmdbId)|\(mediaKind)"
+    }
+    let tmdbId: Int
+    /// "movie" or "tv".
+    let mediaKind: String
+    let title: String
+    let year: Int
+    let posterURL: String
+    let rating: Double?
+    let libraryFilm: VodFilm?
+}
+
+/// One Trending / For you rail, for its View all sheet.
+struct TmdbRail: Identifiable {
+    var id: String { title }
+    let title: String
+    let items: [TmdbRailItem]
+}
+
+/// One card in a Trending / For you rail: poster, title, year and
+/// TMDB rating, badged "In library" when the title can be played
+/// in-app. Tapping is the caller's job (see OnDemandView.openRailItem).
+struct TmdbRailCard: View {
+    let item: TmdbRailItem
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 4) {
+                FilmPosterURL(urlString: item.posterURL, width: 120, height: 180)
+                Text(item.title)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(metaLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if item.libraryFilm != nil {
+                    Text("In library")
+                        .font(.caption2)
+                        .bold()
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Not in library")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 120, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var metaLine: String {
+        var parts: [String] = []
+        if item.year > 0 { parts.append(String(item.year)) }
+        if let rating = item.rating, rating > 0 {
+            parts.append(String(format: "★ %.1f", rating))
+        }
+        return parts.isEmpty ? "TMDB" : parts.joined(separator: " · ")
+    }
+}
+
+/// The full list for a Trending / For you rail, opened by its
+/// "View all". Tapping a card opens the library film's details
+/// from inside the sheet, or the TMDB title's details sheet.
+struct TmdbRailGridSheet: View {
+    let title: String
+    let items: [TmdbRailItem]
+
+    @State private var selectedFilm: VodFilm?
+    @State private var selectedTmdbTitle: TmdbRailItem?
+
+    var body: some View {
+        NavigationStack {
+            ScrollView(.vertical, showsIndicators: true) {
+                LazyVGrid(
+                    columns: [GridItem(.flexible()), GridItem(.flexible())],
+                    spacing: 16
+                ) {
+                    ForEach(items) { item in
+                        TmdbRailCard(item: item) {
+                            if let film = item.libraryFilm {
+                                selectedFilm = film
+                            } else {
+                                selectedTmdbTitle = item
+                            }
+                        }
+                    }
+                }
+                .padding()
+            }
+            .navigationTitle("\(title) (\(items.count))")
+            .navigationBarTitleDisplayMode(.inline)
+            .sheet(item: $selectedFilm) { film in
+                FilmDetailView(film: film)
+            }
+            .sheet(item: $selectedTmdbTitle) { item in
+                TmdbTitleSheet(item: item)
+            }
+        }
+    }
+}
+
+/// Details for a TMDB title with no library match, picked from a
+/// Trending / For you rail: poster, synopsis, genres, director,
+/// cast, rating, and Where to watch, all from TMDB. There is no
+/// in-app Play — the title is not in the library — and the sheet
+/// says so plainly instead of offering a Play button that cannot
+/// work. Nothing is shown until TMDB answers; a title TMDB has
+/// nothing for shows its title alone.
+struct TmdbTitleSheet: View {
+    let item: TmdbRailItem
+
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    @State private var details: TmdbDetails?
+    @State private var providers: [WatchProviderEntry] = []
+    @State private var loaded = false
+    @State private var loadError: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                headerSection
+                detailsSection
+                whereToWatchSection
+            }
+            .navigationTitle(item.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+            .task { await load() }
+        }
+    }
+
+    private var headerSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                FilmPosterURL(urlString: details?.posterURL ?? item.posterURL, width: 90, height: 135)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.title).font(.headline)
+                    if item.year > 0 {
+                        Text(String(item.year))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let rating = details?.voteAverage ?? item.rating, rating > 0 {
+                        Text(String(format: "★ %.1f on TMDB", rating))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Not in your library — no in-app Play for this title.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var detailsSection: some View {
+        if let details {
+            Section {
+                if let overview = details.overview, !overview.isEmpty {
+                    Text(overview).font(.subheadline)
+                }
+                if !details.genresList.isEmpty {
+                    Text(details.genresList.joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if let director = details.director {
+                    Text("Directed by \(director)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                if !details.topCast.isEmpty {
+                    Text("Cast: \(details.topCast.joined(separator: ", "))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else if loaded, let loadError {
+            Section {
+                Text(loadError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        } else if loaded {
+            Section {
+                Text("TMDB has no details for this title.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var whereToWatchSection: some View {
+        Section("Where to watch") {
+            if providers.isEmpty {
+                Text(loaded ? "TMDB has no streaming, rental, or purchase listing for this title." : "Loading where to watch…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Each link opens the service itself (its title search).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(groupedProviders, id: \.category) { group in
+                    Text(group.category)
+                        .font(.subheadline)
+                        .bold()
+                    ForEach(group.entries) { entry in
+                        HStack(spacing: 10) {
+                            if let logo = URL(string: entry.provider.logoURL), !entry.provider.logoURL.isEmpty {
+                                AsyncImage(url: logo) { image in
+                                    image.resizable().scaledToFit()
+                                } placeholder: {
+                                    Color.secondary.opacity(0.2)
+                                }
+                                .frame(width: 32, height: 32)
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
+                            Text(entry.provider.providerName)
+                                .font(.subheadline)
+                            Spacer()
+                            if let url = WatchProviders.serviceURL(for: entry.provider, title: item.title) {
+                                Link("Open", destination: url)
+                            } else if let url = WatchProviders.tmdbWatchURL(tmdbId: item.tmdbId, mediaKind: item.mediaKind) {
+                                Link("Open via TMDB", destination: url)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private var groupedProviders: [(category: String, entries: [WatchProviderEntry])] {
+        let grouped = Dictionary(grouping: providers, by: \.category)
+        return grouped
+            .map { (category: $0.key, entries: $0.value.sorted { ($0.provider.displayPriority ?? 99) < ($1.provider.displayPriority ?? 99) }) }
+            .sorted { $0.entries.first?.categoryRank ?? 99 < $1.entries.first?.categoryRank ?? 99 }
+    }
+
+    private func load() async {
+        guard !loaded else { return }
+        loaded = true
+        guard item.tmdbId > 0 else { return }
+        let (fetchedDetails, fetchedProviders) = await TmdbService.titleDetails(id: item.tmdbId, mediaKind: item.mediaKind, context: modelContext)
+        details = fetchedDetails
+        providers = fetchedProviders
+        if fetchedDetails == nil, fetchedProviders.isEmpty,
+           let error = await TmdbService.checkKey() {
+            loadError = error.localizedDescription
         }
     }
 }
