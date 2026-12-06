@@ -33,7 +33,11 @@ enum PlaylistValidationError: LocalizedError {
 enum M3UValidator {
     /// Fetches the URL and checks it is a real #EXTM3U playlist.
     /// Returns the number of entries (#EXTINF lines) found.
-    static func validate(urlString: String) async throws -> Int {
+    /// `authorization` is the `Authorization` header value to send
+    /// (nil for a public playlist) — an authenticated playlist
+    /// answers 401 without it, so Add Playlist passes the
+    /// credentials the user just typed before the playlist exists.
+    static func validate(urlString: String, authorization: String? = nil) async throws -> Int {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else {
@@ -41,6 +45,9 @@ enum M3UValidator {
         }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        if let authorization, !authorization.isEmpty {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await URLSession.shared.data(for: request)
@@ -67,6 +74,13 @@ enum M3UValidator {
 /// One playlist entry in a config file, matching the web app's
 /// config/playlists.json shape. Imported entries are the *user's own*
 /// playlists — the iOS app ships with no config file of its own.
+///
+/// `auth` is optional: when present, its credentials are moved to
+/// the Keychain on import and never stored in SwiftData. The config
+/// file itself is plain text the user copies onto the phone, so
+/// credentials in it are plain text there — the app says so in
+/// Settings and in the README, and the file should be deleted from
+/// the phone after import.
 struct WebConfigPlaylist: Decodable {
     var id: String
     var name: String
@@ -77,6 +91,18 @@ struct WebConfigPlaylist: Decodable {
     var category: String?
     var epgUrl: String?
     var epgLabel: String?
+    var auth: WebConfigAuth?
+}
+
+/// Optional auth for one config-file playlist entry. `kind` is
+/// "basic" (username + password) or "bearer" (token, or a full
+/// "Scheme value" Authorization header). Unknown kinds are ignored
+/// on import — the playlist is still added, without auth.
+struct WebConfigAuth: Decodable {
+    var kind: String?
+    var username: String?
+    var password: String?
+    var token: String?
 }
 
 /// One entry of a config file's `onDemandSources` array

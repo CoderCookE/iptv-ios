@@ -19,11 +19,20 @@ struct StreamOrigin: Codable, Equatable, Hashable {
     var url: String
     var referer: String
     var userAgent: String
+    /// The `Authorization` header value for this origin, from its
+    /// playlist's Keychain secret (see PlaylistAuthKind). "" means
+    /// no auth. Sent by the local proxy only, and never logged —
+    /// the proxy log records host and path only. Rows stored before
+    /// this field decode with "" (Synthesized Codable uses
+    /// decodeIfPresent for defaulted properties), so no stored
+    /// channel is lost.
+    var authorization: String = ""
 
-    init(url: String, referer: String = "", userAgent: String = "") {
+    init(url: String, referer: String = "", userAgent: String = "", authorization: String = "") {
         self.url = url
         self.referer = referer
         self.userAgent = userAgent
+        self.authorization = authorization
     }
 
     var host: String {

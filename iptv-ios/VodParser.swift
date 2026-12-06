@@ -43,6 +43,10 @@ enum VodParser {
     /// Parse playlist text into films. Returns an empty array (never
     /// throws) when the text has no usable entries.
     static func parse(text: String, playlist: UserPlaylist) -> [ParsedFilm] {
+        // The playlist's Authorization header value, if it has auth
+        // saved — attached to every source, so the local proxy sends
+        // it when fetching that film's file.
+        let authorization = KeychainHelper.authorizationHeader(for: playlist) ?? ""
         var out: [ParsedFilm] = []
         var indexByKey: [String: Int] = [:]
 
@@ -104,7 +108,8 @@ enum VodParser {
                     let source = VodFilmSource(
                         url: fileURL, format: format, playlistSlug: playlist.slug,
                         posterURL: p.posterURL, durationSec: p.durationSec,
-                        userAgent: p.userAgent, referer: p.referer)
+                        userAgent: p.userAgent, referer: p.referer,
+                        authorization: authorization)
                     let key = mergeKey(title: p.title, year: p.year)
                     if let existingIndex = indexByKey[key] {
                         // Same title again: another source, not a new

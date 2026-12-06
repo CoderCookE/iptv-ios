@@ -71,7 +71,7 @@ final class VodPlayerViewModel: ObservableObject {
             film.sources.filter { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }
         } ?? film.sources
         self.origins = sources.map {
-            StreamOrigin(url: $0.url, referer: $0.referer, userAgent: $0.userAgent)
+            StreamOrigin(url: $0.url, referer: $0.referer, userAgent: $0.userAgent, authorization: $0.authorization)
         }
         self.modelContext = context
         originIndex = 0

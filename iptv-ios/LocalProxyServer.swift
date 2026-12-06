@@ -460,6 +460,15 @@ final class LocalProxyServer {
         if !origin.userAgent.isEmpty {
             request.setValue(origin.userAgent, forHTTPHeaderField: "User-Agent")
         }
+        // Authenticated origin: send its Authorization header on
+        // every upstream fetch — playlist, variant, audio rendition,
+        // segment, key, and init file alike, since they all come
+        // through here. The header value is never logged anywhere:
+        // the proxy log records host and path only, and the session
+        // log line records the first origin's host only.
+        if !origin.authorization.isEmpty {
+            request.setValue(origin.authorization, forHTTPHeaderField: "Authorization")
+        }
         // YouTube / googlevideo with no origin headers of its own:
         // send the iOS Safari browser set, so the stream fetch looks
         // like a browser on this device, not a bare client.

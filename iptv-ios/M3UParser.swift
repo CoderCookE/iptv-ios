@@ -53,6 +53,10 @@ enum M3UParser {
     /// Parse playlist text into channels. Returns an empty array (never
     /// throws) when the text has no usable entries.
     static func parse(text: String, playlist: UserPlaylist) -> [ParsedChannel] {
+        // The playlist's Authorization header value, if it has auth
+        // saved — attached to every origin, so the local proxy sends
+        // it when fetching that channel's streams and segments.
+        let authorization = KeychainHelper.authorizationHeader(for: playlist) ?? ""
         var out: [ParsedChannel] = []
         var indexByKey: [String: Int] = [:]
 
@@ -113,7 +117,7 @@ enum M3UParser {
                     group: p.group, tvgId: p.tvgId, playlistCountry: playlist.country)
                 let key = ChannelMerge.key(playlistSlug: playlist.slug, tvgId: p.tvgId, name: p.name)
                 if !p.name.isEmpty {
-                    let origin = StreamOrigin(url: streamURL, referer: p.referer, userAgent: p.userAgent)
+                    let origin = StreamOrigin(url: streamURL, referer: p.referer, userAgent: p.userAgent, authorization: authorization)
                     if let existingIndex = indexByKey[key] {
                         // Same channel again: another origin, not a
                         // new channel. Identical URLs are not added twice.

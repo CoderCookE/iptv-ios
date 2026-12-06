@@ -236,7 +236,7 @@ struct SettingsView: View {
                 } header: {
                     Text("On Demand sources")
                 } footer: {
-                    Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself.")
+                    Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself. A config file can carry an \"auth\" block per playlist (username + password, or a bearer token): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing.")
                 }
 
                 Section("Live TV playlists") {
@@ -557,6 +557,10 @@ struct SettingsView: View {
             // Checkpoint 4: drop the playlist's film sources with it.
             // A film that keeps a source from another playlist survives.
             PlaylistLoader.deleteFilms(for: playlist.slug, context: modelContext)
+            // Authenticated endpoints: the playlist's Keychain secret
+            // goes with it — a deleted playlist leaves no credentials
+            // behind on the device.
+            KeychainHelper.deletePlaylistSecret(forSlug: playlist.slug)
             modelContext.delete(playlist)
         }
         try? modelContext.save()
@@ -598,6 +602,7 @@ struct SettingsView: View {
             let data = try Data(contentsOf: url)
             let config = try JSONDecoder().decode(WebConfigFile.self, from: data)
             var added = 0
+            var authImported = 0
             for entry in config.playlists {
                 let slug = entry.id.isEmpty ? UUID().uuidString : entry.id
                 guard !playlists.contains(where: { $0.slug == slug }) else { continue }
@@ -614,6 +619,21 @@ struct SettingsView: View {
                 )
                 modelContext.insert(playlist)
                 added += 1
+                // Authenticated endpoints: an `auth` block in the
+                // config file is plain text there — move its secret
+                // to the Keychain on import and keep only the kind
+                // and username on the playlist. An unknown kind, or
+                // a kind with no secret, imports without auth.
+                if let auth = entry.auth {
+                    let kind = PlaylistAuthKind(rawValue: auth.kind?.lowercased() ?? "") ?? .none
+                    let secret = kind == .basic ? auth.password : auth.token
+                    if kind != .none, let secret, !secret.isEmpty {
+                        playlist.authKind = kind
+                        playlist.authUsername = auth.username ?? ""
+                        KeychainHelper.setPlaylistSecret(secret, forSlug: slug)
+                        authImported += 1
+                    }
+                }
             }
             // The config's `onDemandSources` (version 2): the
             // `m3u` entries are the VOD playlists imported above,
@@ -663,6 +683,9 @@ struct SettingsView: View {
             if added > 0 {
                 parts.append("\(added) playlist\(added == 1 ? "" : "s")")
             }
+            if authImported > 0 {
+                parts.append("\(authImported) with credentials moved to the Keychain — delete the config file from this phone")
+            }
             if sourcesAdded > 0 {
                 parts.append("\(sourcesAdded) On Demand source\(sourcesAdded == 1 ? "" : "s")")
             }
@@ -689,6 +712,12 @@ struct AddPlaylistView: View {
     @State private var name: String = ""
     @State private var urlString: String = ""
     @State private var kind: PlaylistKind
+    /// Optional sign-in for this endpoint. The secret is saved to
+    /// the Keychain only after the URL validates with it — a wrong
+    /// password never gets stored.
+    @State private var authKind: PlaylistAuthKind = .none
+    @State private var authUsername: String = ""
+    @State private var authSecret: String = ""
     @State private var isValidating: Bool = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
@@ -709,6 +738,28 @@ struct AddPlaylistView: View {
                     ForEach(PlaylistKind.allCases, id: \.self) { kind in
                         Text(kind.label).tag(kind)
                     }
+                }
+                Section("Sign-in (optional)") {
+                    Picker("Sign-in", selection: $authKind) {
+                        ForEach(PlaylistAuthKind.allCases, id: \.self) { kind in
+                            Text(kind.label).tag(kind)
+                        }
+                    }
+                    if authKind == .basic {
+                        TextField("Username", text: $authUsername)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        SecureField("Password", text: $authSecret)
+                            .textContentType(.password)
+                    } else if authKind == .bearer {
+                        SecureField("Bearer token (or a full “Scheme value” header)", text: $authSecret)
+                            .textContentType(.password)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    Text("The password or token is saved in the Keychain on this device — never in the playlist, never shown again. The local proxy sends it when fetching this playlist and its streams.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 if let errorMessage {
                     Text(errorMessage).foregroundStyle(.red)
@@ -738,17 +789,36 @@ struct AddPlaylistView: View {
         successMessage = nil
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedUsername = authUsername.trimmingCharacters(in: .whitespaces)
+        let secret = authSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Auth is all or nothing: a kind with no secret to send
+        // would validate as a public playlist and then fail on
+        // every refresh, so say so now.
+        if authKind != .none, secret.isEmpty {
+            isValidating = false
+            errorMessage = authKind == .basic
+                ? "Add the password for this sign-in, or set Sign-in back to “No sign-in”."
+                : "Add the token for this sign-in, or set Sign-in back to “No sign-in”."
+            return
+        }
+        let authorization = KeychainHelper.authorizationHeader(
+            kind: authKind, username: trimmedUsername, secret: secret.isEmpty ? nil : secret)
         Task {
             do {
-                let entries = try await M3UValidator.validate(urlString: trimmedURL)
+                let entries = try await M3UValidator.validate(urlString: trimmedURL, authorization: authorization)
                 let playlist = UserPlaylist(
                     slug: "user-\(UUID().uuidString)",
                     name: trimmedName,
                     url: trimmedURL,
-                    kind: kind
+                    kind: kind,
+                    authKind: authKind,
+                    authUsername: trimmedUsername
                 )
                 modelContext.insert(playlist)
                 try modelContext.save()
+                if authKind != .none {
+                    KeychainHelper.setPlaylistSecret(secret, forSlug: playlist.slug)
+                }
                 isValidating = false
                 successMessage = "Added “\(trimmedName)” — \(entries) entries."
                 // Close shortly after success so the user sees the confirmation.

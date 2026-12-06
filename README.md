@@ -22,7 +22,15 @@ empty. You add your own playlists in Settings:
 
 - **Add Playlist** — paste a name and a `.m3u` / `.m3u8` URL. The app
   fetches it and only saves it if it answers HTTP 200 with a real
-  `#EXTM3U` playlist.
+  `#EXTM3U` playlist. If the playlist needs sign-in, pick it in the
+  sheet's Sign-in section first — username + password (HTTP Basic
+  auth) or a bearer token (or a full `Authorization` header value).
+  The URL is validated with those credentials, and the password /
+  token is saved in the Keychain on the device — never in the
+  playlist, never shown again. The local proxy then sends it when
+  fetching that playlist and its streams and segments; the proxy
+  log records host and path only, never credentials. Deleting the
+  playlist deletes its Keychain secret with it.
 - **On Demand sources** — Settings → On Demand sources lists every
   On Demand source you have added, one toggle per source with a
   combined All on/off and its title count: the M3U (VOD) playlists
@@ -50,7 +58,13 @@ empty. You add your own playlists in Settings:
   and NASA loads the first 50 results per seed query; pull to
   refresh re-runs the same first page and only resolves titles it
   hasn't stored yet. Imported entries are your own sources;
-  nothing is bundled in the app itself.
+  nothing is bundled in the app itself. A config entry can carry
+  an `auth` block — `{ "kind": "basic", "username": "…",
+  "password": "…" }` or `{ "kind": "bearer", "token": "…" }` —
+  and on import the secret is moved to the Keychain and only the
+  kind and username stay on the playlist. The config file itself
+  is plain text, so credentials in it are plain text there: delete
+  the file from the phone after importing.
 
 ## TMDB key
 

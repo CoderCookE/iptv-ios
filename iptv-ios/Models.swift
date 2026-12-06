@@ -23,6 +23,28 @@ enum PlaylistKind: String, Codable, CaseIterable {
     }
 }
 
+/// How a playlist proves who it is to its host. `none` is the
+/// default: most playlists are public. `basic` is HTTP Basic auth
+/// (username + password); `bearer` is a bearer token or a full
+/// `Authorization` header value. Only the kind and the username are
+/// stored here — the password / token lives in the Keychain
+/// (KeychainHelper), never in SwiftData, never in a file, never
+/// logged. Added for authenticated endpoints: earlier rows have
+/// "none", so no stored playlist changes behaviour.
+enum PlaylistAuthKind: String, Codable, CaseIterable {
+    case none
+    case basic
+    case bearer
+
+    var label: String {
+        switch self {
+        case .none: return "No sign-in"
+        case .basic: return "Username + password"
+        case .bearer: return "Bearer token"
+        }
+    }
+}
+
 /// A playlist the user added. Mirrors the web app's `playlists` table.
 /// There is no seed data: on a fresh install this table is empty.
 @Model
@@ -37,6 +59,23 @@ final class UserPlaylist {
     var epgURL: String
     var epgLabel: String
     var createdAt: Date
+    /// Auth kind for this playlist (see PlaylistAuthKind) and the
+    /// username for Basic auth. No secret is stored here: the
+    /// password / token is in the Keychain under this playlist's
+    /// slug. "" username with kind .basic means no credentials
+    /// saved yet.
+    var authKindRaw: String = "none"
+    var authUsername: String = ""
+    /// True when a secret is saved in the Keychain for this
+    /// playlist. The UI shows only this state, never the secret.
+    var hasAuthSecret: Bool {
+        authKind != .none && KeychainHelper.hasPlaylistSecret(forSlug: slug)
+    }
+
+    var authKind: PlaylistAuthKind {
+        get { PlaylistAuthKind(rawValue: authKindRaw) ?? .none }
+        set { authKindRaw = newValue.rawValue }
+    }
     /// When this playlist's channels were last fetched, and the last
     /// fetch error, if any. Nil until the first fetch (Checkpoint 2).
     var lastFetchedAt: Date?
@@ -62,6 +101,8 @@ final class UserPlaylist {
         category: String = "",
         epgURL: String = "",
         epgLabel: String = "",
+        authKind: PlaylistAuthKind = .none,
+        authUsername: String = "",
         createdAt: Date = Date()
     ) {
         self.slug = slug
@@ -73,6 +114,8 @@ final class UserPlaylist {
         self.category = category
         self.epgURL = epgURL
         self.epgLabel = epgLabel
+        self.authKindRaw = authKind.rawValue
+        self.authUsername = authUsername
         self.createdAt = createdAt
         self.lastFetchedAt = nil
         self.lastFetchError = nil
@@ -426,8 +469,18 @@ struct VodFilmSource: Codable, Equatable, Hashable {
     /// #EXTVLCOPT lines — sent by the local proxy, as for channels.
     var userAgent: String
     var referer: String
+    /// The `Authorization` header value this source's playlist
+    /// authenticates with (see PlaylistAuthKind). Attached at parse
+    /// time from the playlist's Keychain secret, never typed into
+    /// the playlist file. "" means no auth. Stored here so a stored
+    /// film keeps playing without re-reading the Keychain on every
+    /// play — but it is a header value for this device's stored
+    /// copy only: it is never logged, never shown, and never
+    /// synced to iCloud. Rows stored before this field decode with
+    /// "" and keep working unauthenticated.
+    var authorization: String = ""
 
-    init(url: String, format: String, playlistSlug: String, posterURL: String = "", durationSec: Int = 0, userAgent: String = "", referer: String = "") {
+    init(url: String, format: String, playlistSlug: String, posterURL: String = "", durationSec: Int = 0, userAgent: String = "", referer: String = "", authorization: String = "") {
         self.url = url
         self.format = format
         self.playlistSlug = playlistSlug
@@ -435,6 +488,7 @@ struct VodFilmSource: Codable, Equatable, Hashable {
         self.durationSec = durationSec
         self.userAgent = userAgent
         self.referer = referer
+        self.authorization = authorization
     }
 
     /// Rank for picking the primary source: MP4 first, then HLS,

@@ -20,7 +20,9 @@ enum PlaylistLoader {
     /// parse failure, leaving the previously stored channels untouched.
     @MainActor
     static func refresh(_ playlist: UserPlaylist, context: ModelContext) async throws -> Int {
-        let text = try await fetchText(urlString: playlist.url)
+        let text = try await fetchText(
+            urlString: playlist.url,
+            authorization: KeychainHelper.authorizationHeader(for: playlist))
         let parsed = M3UParser.parse(text: text, playlist: playlist)
         guard !parsed.isEmpty else {
             throw PlaylistValidationError.emptyPlaylist
@@ -83,7 +85,9 @@ enum PlaylistLoader {
     /// parse failure, leaving the previously stored films untouched.
     @MainActor
     static func refreshVod(_ playlist: UserPlaylist, context: ModelContext) async throws -> Int {
-        let text = try await fetchText(urlString: playlist.url)
+        let text = try await fetchText(
+            urlString: playlist.url,
+            authorization: KeychainHelper.authorizationHeader(for: playlist))
         let parsed = VodParser.parse(text: text, playlist: playlist)
         guard !parsed.isEmpty else {
             throw PlaylistValidationError.emptyPlaylist
@@ -180,7 +184,11 @@ enum PlaylistLoader {
 
     /// Download a playlist and check it is a real #EXTM3U file, using
     /// the same rule as Add Playlist validation (HTTP 200 + #EXTM3U).
-    static func fetchText(urlString: String) async throws -> String {
+    /// `authorization` is the playlist's `Authorization` header value
+    /// (nil for a public playlist) — without it an authenticated
+    /// playlist answers 401 and the refresh records that as its
+    /// last fetch error, instead of wiping the stored channels.
+    static func fetchText(urlString: String, authorization: String? = nil) async throws -> String {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else {
@@ -188,6 +196,9 @@ enum PlaylistLoader {
         }
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        if let authorization, !authorization.isEmpty {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await URLSession.shared.data(for: request)
