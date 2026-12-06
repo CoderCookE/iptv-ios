@@ -880,7 +880,7 @@ struct ImportedVideoDetailView: View {
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    Text("Plays in the native player, through the local proxy on this device — no embed, no browser. The stream is resolved fresh each time you press Play.")
+                    Text("Plays in the native player, through the local proxy on this device. The stream is resolved fresh each time you press Play. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let url = URL(string: video.watchURL) {

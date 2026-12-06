@@ -145,7 +145,11 @@ visible:
   ("Sign in to confirm you're not a bot"). Where a platform won't
   give this device a stream — the bot wall, a private video, Vimeo
   DRM-only streams — the player says so plainly, with a Retry
-  button; there is no embed iframe and no browser fallback.
+  button. YouTube only: when resolving a direct stream fails, the
+  video falls back to YouTube's privacy-enhanced embed (the Duck
+  Player approach — a youtube-nocookie WKWebView), the UI says
+  plainly that the embed is being used and why, and Retry always
+  re-resolves through the proxy first. Vimeo has no embed fallback.
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.

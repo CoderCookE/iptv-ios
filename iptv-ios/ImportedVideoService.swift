@@ -37,7 +37,9 @@
 // Honest errors throughout: where a platform won't serve this
 // device — YouTube's bot wall ("Sign in to confirm you're not a
 // bot"), a private video, Vimeo DRM-only streams — the error says so
-// plainly, with no embed or browser fallback. No sign-in flow exists.
+// plainly. For YouTube only, a resolve failure falls back to the
+// privacy-enhanced embed (ImportedVideoPlayerView); Vimeo has no
+// embed fallback. No sign-in flow exists.
 
 import Foundation
 import SwiftData

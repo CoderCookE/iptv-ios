@@ -6,14 +6,18 @@
 // playlist, or YouTube channel). Metadata (title, thumbnail, duration)
 // comes from the platforms' public oEmbed endpoints and, for
 // playlists/channels, the public playlist page — no API key anywhere,
-// and no sign-in flow. Playback never uses an embed: at play time the
-// service resolves a DIRECT stream for the video (Vimeo's player
-// config; YouTube's player API) and the native player plays it
-// through the local proxy, exactly like a channel. The proxy runs on
-// the device, so requests come from the user's own IP — that is what
-// should avoid the web app's YouTube datacenter bot-wall ("Sign in
-// to confirm you're not a bot"). Where a platform won't serve this
-// device a stream, the player says so plainly instead of pretending.
+// and no sign-in flow. Playback is native AVPlayer through the local
+// proxy first: at play time the service resolves a DIRECT stream for
+// the video (Vimeo's player config; YouTube's player API) and the
+// native player plays it through the local proxy, exactly like a
+// channel. The proxy runs on the device, so requests come from the
+// user's own IP — that is what should avoid the web app's YouTube
+// datacenter bot-wall ("Sign in to confirm you're not a bot"). Where
+// a platform won't serve this device a stream, the player says so
+// plainly instead of pretending. YouTube only: when resolving a
+// direct stream fails, the video falls back to YouTube's
+// privacy-enhanced embed (the Duck Player approach), and the UI
+// says so plainly.
 //
 // `key` is "yt|<videoId>" or "vimeo|<videoId>"; videos from one
 // playlist share a `playlistKey` ("ytpl|<listId>") and a

@@ -118,7 +118,7 @@ struct SettingsView: View {
                 }
 
                 Section("YouTube & Vimeo") {
-                    Text("Paste a YouTube or Vimeo link — a single video, a YouTube playlist, or a channel — and it joins On Demand in the YouTube & Vimeo rail. It plays in the native player, through the local proxy on this device — no embed, no browser. No sign-in.")
+                    Text("Paste a YouTube or Vimeo link — a single video, a YouTube playlist, or a channel — and it joins On Demand in the YouTube & Vimeo rail. It plays in the native player, through the local proxy on this device. No sign-in. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     TextField("https://www.youtube.com/watch?v=…", text: $videoImportURL)
