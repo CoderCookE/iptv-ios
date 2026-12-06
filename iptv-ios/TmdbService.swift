@@ -4,8 +4,10 @@
 //
 // Cache-first, always: every read checks SwiftData before any network
 // call, and every response is cached before it is shown. TTLs: 30 days
-// for title metadata, 7 days for watch providers, the provider
-// directory, and recommendations, 24 hours for trending. Requests are throttled (at least
+// for title metadata and search responses, 7 days for watch providers, the provider
+// directory, and recommendations, 24 hours for trending. A stale cache
+// row is still returned when TMDB is unreachable, so a film that
+// loaded before keeps showing its details offline. Requests are throttled (at least
 // 250 ms apart), in-flight requests for the same key are deduped, and
 // a 429 backs off once and then returns cached data (or a plain
 // rate-limit error) instead of hammering the API.
@@ -84,6 +86,11 @@ enum TmdbService {
             }
             return details
         } catch {
+            // Offline / rate-limited with an expired cache row: show
+            // the saved details instead of nothing.
+            if let stale: TmdbDetails = readCacheIgnoringTTL(key: key, kind: "metadata", context: context) {
+                return stale
+            }
             return nil
         }
     }
@@ -122,6 +129,11 @@ enum TmdbService {
             guard let response else { return [] }
             return entries(from: response, context: context)
         } catch {
+            // Offline / rate-limited with an expired cache row: show
+            // the saved providers instead of an empty Where to watch.
+            if let stale: TmdbWatchProvidersResponse = readCacheIgnoringTTL(key: key, kind: "providers", context: context) {
+                return entries(from: stale, context: context)
+            }
             return []
         }
     }
@@ -148,6 +160,11 @@ enum TmdbService {
             writeCache(key: key, kind: "recommendations", value: decoded, context: context)
             return decoded.results
         } catch {
+            // Offline / rate-limited with an expired cache row: show
+            // the saved recommendations instead of hiding the rail.
+            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "recommendations", context: context) {
+                return stale.results
+            }
             return []
         }
     }
@@ -305,14 +322,40 @@ enum TmdbService {
                 var query: [String: String] = ["query": cleaned]
                 if yearAttempt > 0 { query["year"] = String(yearAttempt) }
                 let path = kind == "tv" ? "/search/tv" : "/search/movie"
-                let data = try await get(path: path, query: query)
-                let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
+                let decoded = try await cachedSearch(path: path, query: query, context: context)
                 if let best = bestMatch(in: decoded.results, title: cleaned, year: year) {
                     return (best.id, kind)
                 }
             }
         }
         return nil
+    }
+
+    /// One search query's response, cached 30 days like other title
+    /// metadata. Search is the call every film load repeats — details,
+    /// watch providers, and recommendations each searched the same
+    /// title separately, up to 4 network calls per search and up to 12
+    /// per film open — and none of it was cached. A stale response is
+    /// still used when TMDB is unreachable, so a film that matched
+    /// before keeps matching offline.
+    @MainActor
+    private static func cachedSearch(path: String, query: [String: String], context: ModelContext) async throws -> TmdbSearchResponse {
+        let keyParts = query.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value.lowercased())" }.joined(separator: "&")
+        let key = "search|\(path)|\(keyParts)"
+        if let cached: TmdbSearchResponse = readCache(key: key, kind: "search", ttlDays: metadataTTL, context: context) {
+            return cached
+        }
+        do {
+            let data = try await get(path: path, query: query)
+            let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
+            writeCache(key: key, kind: "search", value: decoded, context: context)
+            return decoded
+        } catch {
+            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "search", context: context) {
+                return stale
+            }
+            throw error
+        }
     }
 
     /// Best match: exact title first, then a title that starts with
