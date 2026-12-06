@@ -406,7 +406,7 @@ enum TmdbService {
         }
         let groups: [(String, [TmdbProvider]?)] = [
             ("Free", region.free),
-            ("Free with ads", region.ads),
+            ("Ads", region.ads),
             ("Subscription", region.flatrate),
             ("Rent", region.rent),
             ("Buy", region.buy),
@@ -415,7 +415,7 @@ enum TmdbService {
             for provider in list ?? [] {
                 // Free lists must be strictly free/ads: a provider
                 // that also carries the title as paid is not free.
-                if (category == "Free" || category == "Free with ads"), paidIds.contains(provider.providerId) {
+                if (category == "Free" || category == "Ads"), paidIds.contains(provider.providerId) {
                     continue
                 }
                 guard isProviderEnabled(provider.providerId, context: context) else { continue }

@@ -45,8 +45,9 @@ final class TmdbCacheEntry {
 /// turned off never appears in details or filters. `lastSeenCategory`
 /// is the category the provider was last seen in for one of the
 /// user's titles ("Free", "Subscription", "Rent", "Buy",
-/// "Free with ads", or "" when it has not been seen in a title yet)
-/// — it is what Settings groups providers by.
+/// "Ads", or "" when it has not been seen in a title yet)
+/// — it is what Settings groups providers by (see
+/// WatchProviderCategory, which canonicalises legacy values).
 @Model
 final class WatchProviderPref {
     @Attribute(.unique) var providerId: Int
@@ -221,15 +222,51 @@ struct WatchProviderEntry: Equatable, Hashable, Identifiable {
     var provider: TmdbProvider
     var category: String
 
-    /// Category display order: free first, then subscription, rent, buy.
+    /// Category display order: free first, then ads, subscription, rent, buy.
     var categoryRank: Int {
-        switch category {
-        case "Free": return 0
-        case "Free with ads": return 1
-        case "Subscription": return 2
-        case "Rent": return 3
-        case "Buy": return 4
-        default: return 5
+        WatchProviderCategory.canonical(category).rank
+    }
+}
+
+/// How a title can be had from a provider — TMDB's own provider
+/// categories (free, ads, flatrate, rent, buy) as the source of
+/// truth. This is the one place that names the categories and
+/// their order, so the film detail's Where to watch and Settings'
+/// Watch providers list always section the same way: Free, Ads,
+/// Subscription, Rent, Buy, then Other. "Other" is for a provider
+/// with no type at all — it is shown, never dropped, and never
+/// invented as free or paid. Legacy stored strings ("Free with
+/// ads", "Other providers") canonicalise to Ads / Other.
+enum WatchProviderCategory: String, CaseIterable, Hashable {
+    case free = "Free"
+    case ads = "Ads"
+    case subscription = "Subscription"
+    case rent = "Rent"
+    case buy = "Buy"
+    case other = "Other"
+
+    /// Display order: Free, Ads, Subscription, Rent, Buy, Other.
+    static let ordered: [WatchProviderCategory] = [.free, .ads, .subscription, .rent, .buy, .other]
+
+    var rank: Int {
+        switch self {
+        case .free: return 0
+        case .ads: return 1
+        case .subscription: return 2
+        case .rent: return 3
+        case .buy: return 4
+        case .other: return 5
+        }
+    }
+
+    static func canonical(_ raw: String) -> WatchProviderCategory {
+        switch raw {
+        case "Free": return .free
+        case "Ads", "Free with ads": return .ads
+        case "Subscription": return .subscription
+        case "Rent": return .rent
+        case "Buy": return .buy
+        default: return .other
         }
     }
 }
