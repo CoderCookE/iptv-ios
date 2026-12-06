@@ -213,7 +213,15 @@ final class PlayerViewModel: ObservableObject {
         let codes = chain.map { "\($0.domain) \($0.code)" }.joined(separator: " → ")
         let suffix = codes.isEmpty ? "" : " (\(codes))"
         if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorResourceUnavailable }) {
-            return "The player couldn't reach the local proxy — the play session had already ended. Retry starts a fresh session.\(suffix)"
+            // -1008 means the player couldn't load the resource
+            // through the proxy — it does NOT by itself mean the
+            // play session had ended. An earlier build said that,
+            // but the session was fine: the proxy was answering
+            // AVPlayer's Range probe with a truncated 206, and the
+            // player rejected the resource. Keep this generic so
+            // the message never again blames the session for a
+            // load failure it didn't cause.
+            return "The player couldn't load this stream through the local proxy — the playlist or its first segments couldn't be read. Retry starts a fresh session.\(suffix)"
         }
         if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorCannotConnectToHost }) {
             return "The player couldn't connect to the local proxy on this device. Retry starts a fresh session.\(suffix)"

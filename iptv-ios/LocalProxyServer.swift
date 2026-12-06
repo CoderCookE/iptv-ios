@@ -44,6 +44,23 @@
 // player, a failed start no longer latches the proxy dead for the
 // whole launch, and responses are no longer cut off by cancelling
 // the connection the moment the bytes are queued.
+//
+// Range-probe fix (the same error, still on every channel after
+// the fix above): AVPlayer probes a URL with no media extension
+// with `Range: bytes=0-1` to sniff its content type, and the
+// /play/<id> URL has no extension. The proxy used to forward
+// that Range to the origin, so a Range-honouring origin answered
+// 206 with just the first two bytes ("#E"), which the proxy then
+// returned as if it were the whole playlist — a 206 with no
+// Content-Range and a 2-byte body that is not a playlist.
+// AVPlayer treats that as the resource being unavailable (-1008)
+// and never issues the full request, and Retry repeats the same
+// probe, so it failed deterministically on every channel. The
+// web proxy never forwards Range on playlist fetches. Playlist
+// fetches here now never forward Range either: a playlist is
+// always fetched whole and served whole with 200. Range is only
+// honoured on /seg (segments/keys/init) and on direct media
+// files, where it is relayed with its Content-Range intact.
 
 import Foundation
 import Network
@@ -401,6 +418,11 @@ final class LocalProxyServer {
         }
 
         if kind == "play" {
+            // Playlists are never fetched with the client's Range:
+            // AVPlayer probes an extension-less playlist URL with
+            // `Range: bytes=0-1`, and forwarding that returns a
+            // truncated 206 that the player rejects as unavailable
+            // (see the file header). Range belongs only on /seg.
             await respondPlaylist(upstreamURL, session: session, origin: firstOrigin,
                                   range: headers["range"], on: connection)
         } else {
@@ -435,10 +457,29 @@ final class LocalProxyServer {
 
     // MARK: - Playlist endpoint
 
+    /// The /play endpoint: fetch an origin playlist whole and serve
+    /// it whole. The client's Range is accepted as an argument only
+    /// so a direct media file can still be ranged below; it is
+    /// NEVER forwarded on a playlist fetch (see the file header).
+    /// Direct media files are detected by extension up front and
+    /// go straight to the ranged relay, so a huge file is never
+    /// downloaded whole just to discover it isn't a playlist.
     private func respondPlaylist(_ url: URL, session: ProxySession, origin: StreamOrigin,
                                  range: String?, on connection: NWConnection) async {
+        // A known media-file extension is a direct file, not a
+        // playlist: relay it with Range honoured, as /seg does.
+        let mediaExtensions: Set<String> = [
+            "mp4", "m4v", "mov", "mp3", "m4a", "aac", "ts", "m2ts",
+            "webm", "ogv", "ogg", "mkv", "avi", "flv", "wmv",
+        ]
+        if mediaExtensions.contains(url.pathExtension.lowercased()) {
+            await respondRelay(url, origin: origin, range: range, on: connection)
+            return
+        }
         do {
-            let (status, contentType, _, data) = try await fetchUpstream(url, origin: origin, range: range)
+            // Fetch whole, with no Range: a playlist must be
+            // returned whole with 200, never as a truncated 206.
+            let (status, contentType, _, data) = try await fetchUpstream(url, origin: origin, range: nil)
             guard (200..<300).contains(status) else {
                 throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: status)
             }
@@ -452,10 +493,12 @@ final class LocalProxyServer {
             } else if url.pathExtension.lowercased() == "m3u8" {
                 throw LocalProxyError.notAPlaylist(host: url.host ?? url.absoluteString, contentType: contentType)
             } else {
-                // Direct file (e.g. an MP4 origin): relay the bytes.
-                send(connection, status: status,
-                     contentType: contentType.isEmpty ? "application/octet-stream" : contentType,
-                     body: data)
+                // Not a playlist and not a known media file: relay
+                // it as a direct file, with the client's Range
+                // honoured and Content-Range passed through, so a
+                // range probe never gets a truncated body served
+                // as if it were the whole file.
+                await respondRelay(url, origin: origin, range: range, on: connection)
             }
         } catch let error as LocalProxyError {
             send(connection, status: 502, contentType: "text/plain",
