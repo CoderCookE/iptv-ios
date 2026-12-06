@@ -24,6 +24,12 @@
 // programmes scroll together by construction. Time scrolls
 // horizontally through one shared offset used by the ruler and
 // every row, so they can never drift apart either.
+// Favouriting: each channel row has its own star button (and the
+// channel detail sheet has Add/Remove from Favorites), both using
+// the same Favorite store and toggle — the star is filled for a
+// favourited channel, and Favorites only filters to exactly those.
+// Tapping a programme opens its channel's detail sheet, so
+// favouriting the channel a programme is on is the same control.
 
 import SwiftUI
 import SwiftData
@@ -296,6 +302,8 @@ struct GuideView: View {
                             topRowID: $topRowID,
                             resetRequest: gridResetRequest,
                             nowRequest: nowRequest,
+                            favoriteKeys: favoriteKeys,
+                            onToggleFavorite: { toggleFavorite($0) },
                             onSelect: { selectedChannel = $0 },
                             onRefresh: { await refreshAll() }
                         )
@@ -479,6 +487,12 @@ private struct GuideGridView: View {
     let resetRequest: Int
     /// Bumped by the parent when the user taps Now: scroll to now.
     let nowRequest: Int
+    /// Keys of the favourited channels, and the toggle that adds /
+    /// removes one — passed in from GuideView, which owns the
+    /// Favorite query and the toggle, so the grid never reaches
+    /// into the outer view's instance members.
+    let favoriteKeys: Set<String>
+    let onToggleFavorite: (GuideChannel) -> Void
     let onSelect: (GuideChannel) -> Void
     let onRefresh: () async -> Void
 
@@ -673,37 +687,59 @@ private struct GuideGridView: View {
 
     private func channelCell(_ channel: GuideChannel) -> some View {
         VStack(spacing: 0) {
-            Button { onSelect(channel) } label: {
-                HStack(spacing: 8) {
-                    CachedPosterImage(
-                        urlString: channel.logoURL,
-                        width: 32, height: 32,
-                        cornerRadius: 6,
-                        placeholderSystemImage: "tv"
-                    )
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(channel.name)
-                            .font(.subheadline)
-                            .fontWeight(.semibold)
-                            .lineLimit(2)
-                        Text(channel.categories.first ?? "Uncategorized")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+            HStack(spacing: 0) {
+                // Tapping the name/logo opens the channel details.
+                Button { onSelect(channel) } label: {
+                    HStack(spacing: 8) {
+                        CachedPosterImage(
+                            urlString: channel.logoURL,
+                            width: 32, height: 32,
+                            cornerRadius: 6,
+                            placeholderSystemImage: "tv"
+                        )
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(channel.name)
+                                .font(.subheadline)
+                                .fontWeight(.semibold)
+                                .lineLimit(2)
+                            Text(channel.categories.first ?? "Uncategorized")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        // VPN-only and no VPN detected: a lock, so the
+                        // row itself says why Play will be disabled.
+                        if vpnLockedSlugs.contains(channel.playlistSlug) {
+                            Image(systemName: "lock.fill")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    Spacer(minLength: 0)
-                    // VPN-only and no VPN detected: a lock, so the
-                    // row itself says why Play will be disabled.
-                    if vpnLockedSlugs.contains(channel.playlistSlug) {
-                        Image(systemName: "lock.fill")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    .padding(.leading, 8)
+                    .frame(height: rowHeight, alignment: .leading)
                 }
-                .padding(.horizontal, 8)
-                .frame(height: rowHeight, alignment: .leading)
+                .buttonStyle(.plain)
+                // Favourite star: its own button beside the row tap
+                // area, so tapping it never opens the details.
+                // Filled yellow when favourited, outline when not.
+                // The row is 64pt tall, so a 32pt target fits with
+                // room to spare and is easy to hit.
+                Button {
+                    onToggleFavorite(channel)
+                } label: {
+                    Image(systemName: favoriteKeys.contains(channel.key) ? "star.fill" : "star")
+                        .font(.body)
+                        .foregroundStyle(favoriteKeys.contains(channel.key) ? Color.yellow : Color.secondary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(favoriteKeys.contains(channel.key)
+                    ? "Remove \(channel.name) from Favorites"
+                    : "Add \(channel.name) to Favorites")
+                .padding(.trailing, 4)
             }
-            .buttonStyle(.plain)
             Divider()
         }
     }
@@ -980,8 +1016,13 @@ struct ChannelDetailView: View {
                     }
                 }
                 Section {
-                    Button(isFavorite ? "Remove from Favorites" : "Add to Favorites") {
+                    Button {
                         onToggleFavorite()
+                    } label: {
+                        Label(
+                            isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                            systemImage: isFavorite ? "star.fill" : "star"
+                        )
                     }
                 }
                 if let nowPlaying {
