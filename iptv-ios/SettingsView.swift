@@ -172,9 +172,77 @@ struct SettingsView: View {
         return titles
     }
 
+    /// One line per playlist for the Sources list: kind, sign-in
+    /// state, VPN-only state, and whether it is switched on. The
+    /// list shows every endpoint in one place — the Live TV and On
+    /// Demand sections below are the working toggles; this is the
+    /// management view.
+    private func sourceSubtitle(for playlist: UserPlaylist) -> String {
+        var parts: [String] = [playlist.kind.label]
+        parts.append(playlist.authKind == .none
+                     ? "No sign-in"
+                     : "Sign-in saved: \(playlist.authKind.label)")
+        if playlist.vpnOnly {
+            parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected" : "VPN only · locked")
+        }
+        if !playlist.isEnabled { parts.append("Off") }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    if playlists.isEmpty {
+                        Text("No playlists yet. This app ships with none — add your own below, or import a config file.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(playlists) { playlist in
+                            Button {
+                                detailPlaylistSlug = playlist.slug
+                            } label: {
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(playlist.name)
+                                        Text(sourceSubtitle(for: playlist))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if playlist.vpnOnly, !vpnMonitor.isVpnDetected {
+                                        Image(systemName: "lock.fill")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                // A Button label inherits the accent
+                                // colour without this; the row is a
+                                // list row, not an action link.
+                                .foregroundStyle(.primary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    Button("Add Playlist") {
+                        addPlaylistKind = .live
+                        showingAddPlaylist = true
+                    }
+                    Button("Import config file (playlists.json)…") { showingImporter = true }
+                    if let importMessage {
+                        Text(importMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("Sources")
+                } footer: {
+                    Text("Every endpoint in one place: tap one to manage it — on/off, sign-in, VPN-only, or delete. Sign-in shows only that credentials are saved, never the secret itself.")
+                }
+
                 Section {
                     if vodPlaylists.isEmpty && archiveSources.isEmpty {
                         Text("No On Demand sources yet. Import the config file below, or add one by URL.")
@@ -238,12 +306,6 @@ struct SettingsView: View {
                     Button("Add VOD playlist") {
                         addPlaylistKind = .vod
                         showingAddPlaylist = true
-                    }
-                    Button("Import config file (playlists.json)…") { showingImporter = true }
-                    if let importMessage {
-                        Text(importMessage)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
                     }
                 } header: {
                     Text("On Demand sources")
@@ -749,9 +811,9 @@ struct SettingsView: View {
 
 /// One playlist's details: on/off, sign-in state, and the VPN-only
 /// toggle. Opened from the info button on a playlist row in
-/// Settings. Auth editing lives here in the next milestone (the
-/// endpoints list); this sheet shows the saved state and lets the
-/// user remove it.
+/// Settings, or from the Sources list. Sign-in can be changed here:
+/// pick a kind, type the new secret, Save — leaving the secret
+/// blank keeps the saved one.
 struct PlaylistDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -760,6 +822,18 @@ struct PlaylistDetailView: View {
     let onDeleted: () -> Void
 
     @StateObject private var vpnMonitor = VpnMonitor.shared
+    @State private var editAuthKind: PlaylistAuthKind
+    @State private var editAuthUsername: String
+    @State private var editAuthSecret: String = ""
+    @State private var authMessage: String?
+    @State private var authIsError: Bool = false
+
+    init(playlist: UserPlaylist, onDeleted: @escaping () -> Void) {
+        self.playlist = playlist
+        self.onDeleted = onDeleted
+        _editAuthKind = State(initialValue: playlist.authKind)
+        _editAuthUsername = State(initialValue: playlist.authUsername)
+    }
 
     var body: some View {
         NavigationStack {
@@ -781,27 +855,45 @@ struct PlaylistDetailView: View {
                     }
                 }
                 Section("Sign-in") {
-                    if playlist.authKind == .none {
-                        Text("No sign-in — this playlist is public.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    } else {
+                    if playlist.authKind != .none {
                         Text("Sign-in saved: \(playlist.authKind.label)\(playlist.authUsername.isEmpty ? "" : " as \(playlist.authUsername)")")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                         if !playlist.hasAuthSecret {
-                            Text("The secret for this sign-in is missing — remove it below and add it again.")
+                            Text("The secret for this sign-in is missing — save it again below.")
                                 .font(.subheadline)
                                 .foregroundStyle(.red)
                         }
-                        Button("Remove sign-in", role: .destructive) {
-                            KeychainHelper.deletePlaylistSecret(forSlug: playlist.slug)
-                            playlist.authKind = .none
-                            playlist.authUsername = ""
-                            try? modelContext.save()
+                    }
+                    Picker("Sign-in", selection: $editAuthKind) {
+                        ForEach(PlaylistAuthKind.allCases, id: \.self) { kind in
+                            Text(kind.label).tag(kind)
                         }
                     }
-                    Text("The password or token is in the Keychain on this device — it is never shown, never stored with the playlist, and never synced.")
+                    if editAuthKind == .basic {
+                        TextField("Username", text: $editAuthUsername)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                        SecureField(playlist.hasAuthSecret && editAuthKind == playlist.authKind
+                                    ? "New password (leave blank to keep the saved one)"
+                                    : "Password", text: $editAuthSecret)
+                            .textContentType(.password)
+                    } else if editAuthKind == .bearer {
+                        SecureField(playlist.hasAuthSecret && editAuthKind == playlist.authKind
+                                    ? "New token (leave blank to keep the saved one)"
+                                    : "Bearer token", text: $editAuthSecret)
+                            .textContentType(.password)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    }
+                    Button("Save sign-in") { saveAuth() }
+                        .disabled(!authDirty)
+                    if let authMessage {
+                        Text(authMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(authIsError ? Color.red : Color.secondary)
+                    }
+                    Text("The password or token is in the Keychain on this device — it is never shown, never stored with the playlist, and never synced. Saving “No sign-in” removes the saved secret.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -836,6 +928,51 @@ struct PlaylistDetailView: View {
                 }
             }
         }
+    }
+
+    /// True when the sign-in form differs from the saved state.
+    private var authDirty: Bool {
+        editAuthKind != playlist.authKind
+            || editAuthUsername.trimmingCharacters(in: .whitespaces) != playlist.authUsername
+            || !editAuthSecret.isEmpty
+    }
+
+    /// Save the sign-in form. Saving “No sign-in” removes the saved
+    /// secret. A new kind, or a kind with no secret saved yet, needs
+    /// a secret typed in; leaving the field blank keeps the saved
+    /// one. Changing sign-in does not re-fetch the playlist — the
+    /// next refresh (Guide pull-to-refresh, or reopening the tab)
+    /// picks the new credentials up, and a 401 then is recorded as
+    /// the playlist's last fetch error.
+    private func saveAuth() {
+        let username = editAuthUsername.trimmingCharacters(in: .whitespaces)
+        let secret = editAuthSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        if editAuthKind == .none {
+            KeychainHelper.deletePlaylistSecret(forSlug: playlist.slug)
+            playlist.authKind = .none
+            playlist.authUsername = ""
+            try? modelContext.save()
+            authIsError = false
+            authMessage = "Sign-in removed."
+            return
+        }
+        let keepingSecret = secret.isEmpty && playlist.hasAuthSecret && editAuthKind == playlist.authKind
+        guard keepingSecret || !secret.isEmpty else {
+            authIsError = true
+            authMessage = editAuthKind == .basic
+                ? "Add the password, or set Sign-in back to “No sign-in”."
+                : "Add the token, or set Sign-in back to “No sign-in”."
+            return
+        }
+        playlist.authKind = editAuthKind
+        playlist.authUsername = username
+        if !secret.isEmpty {
+            KeychainHelper.setPlaylistSecret(secret, forSlug: playlist.slug)
+        }
+        editAuthSecret = ""
+        try? modelContext.save()
+        authIsError = false
+        authMessage = "Sign-in saved."
     }
 }
 

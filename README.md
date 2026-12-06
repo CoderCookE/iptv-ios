@@ -236,6 +236,13 @@ visible:
   secondary signal. NEVPNManager only reports the app's own VPN
   profiles, and this app has none — no Network Extension
   entitlement, no VPN of its own.
+- **Sources list** — Settings opens with a Sources section listing
+  every endpoint in one place: name, kind, sign-in state, VPN-only
+  state, and whether it is switched on, with a lock while a VPN-only
+  source has no VPN detected. Tap one for its detail sheet — on/off,
+  change or remove its sign-in (a blank secret field keeps the saved
+  one), the VPN-only toggle, and delete. The Live TV and On Demand
+  sections below stay the working toggles.
 - **UI polish + performance** — one shared `DesignSystem.swift`:
   posters/logos load through a memory-cached `CachedPosterImage`
   instead of bare `AsyncImage`, so scrolling never re-downloads or
