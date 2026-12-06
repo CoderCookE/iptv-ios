@@ -313,7 +313,9 @@ struct SettingsView: View {
             parts.append("Sign-in saved: \(playlist.authKind.label)")
         }
         if playlist.vpnOnly {
-            parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected" : "VPN only · locked")
+            parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected"
+                         : vpnMonitor.isPrivateRelayOnly ? "VPN only · locked (Private Relay only)"
+                         : "VPN only · locked")
         }
         if !ProfileStore.isPlaylistEnabled(playlist, profile: activeProfile) { parts.append("Off") }
         return parts.isEmpty ? "" : " · " + parts.joined(separator: " · ")
@@ -331,10 +333,31 @@ struct SettingsView: View {
                      ? "No sign-in"
                      : "Sign-in saved: \(playlist.authKind.label)")
         if playlist.vpnOnly {
-            parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected" : "VPN only · locked")
+            parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected"
+                         : vpnMonitor.isPrivateRelayOnly ? "VPN only · locked (Private Relay only)"
+                         : "VPN only · locked")
         }
         if !ProfileStore.isPlaylistEnabled(playlist, profile: activeProfile) { parts.append("Off") }
         return parts.joined(separator: " · ")
+    }
+
+    /// Dot colour and status text for the Settings → VPN section,
+    /// from the distinguished `vpnState`: green only for a real
+    /// managed VPN, amber for Private Relay only, red for nothing.
+    private var vpnDotColor: Color {
+        switch vpnMonitor.vpnState {
+        case .managedVpn: return .green
+        case .relayOnly: return .orange
+        case .none: return .red
+        }
+    }
+
+    private var vpnStatusText: String {
+        switch vpnMonitor.vpnState {
+        case .managedVpn: return "Managed VPN detected"
+        case .relayOnly: return "Private Relay only — no managed VPN"
+        case .none: return "No VPN detected"
+        }
     }
 
     var body: some View {
@@ -573,24 +596,27 @@ struct SettingsView: View {
                 Section("VPN") {
                     HStack(spacing: 10) {
                         // Status dot — deliberately large and obvious, not a
-                        // footnote. It reads the same `isVpnDetected` that
-                        // gates VPN-only playback (the lock icon and the
-                        // "VPN only · locked" subtitles), so the dot and the
-                        // lock behaviour can never disagree.
+                        // footnote. It reads the distinguished `vpnState`,
+                        // not the raw tunnel scan: green means a real
+                        // managed VPN, amber means tunnel interfaces are
+                        // up but none looks like a managed VPN (usually
+                        // Apple Private Relay), red means no tunnel at
+                        // all. The dot and the lock behaviour can never
+                        // disagree, because gating reads the same state.
                         Circle()
-                            .fill(vpnMonitor.isVpnDetected ? Color.green : Color.red)
+                            .fill(vpnDotColor)
                             .frame(width: 14, height: 14)
                             .overlay(
                                 Circle()
-                                    .stroke((vpnMonitor.isVpnDetected ? Color.green : Color.red).opacity(0.35), lineWidth: 2)
+                                    .stroke(vpnDotColor.opacity(0.35), lineWidth: 2)
                                     .frame(width: 20, height: 20)
                             )
-                            .shadow(color: (vpnMonitor.isVpnDetected ? Color.green : Color.red).opacity(0.5), radius: 4)
+                            .shadow(color: vpnDotColor.opacity(0.5), radius: 4)
                             .accessibilityHidden(true)
-                        Text(vpnMonitor.isVpnDetected ? "VPN detected" : "No VPN detected")
+                        Text(vpnStatusText)
                             .font(.headline)
                             .fontWeight(.semibold)
-                            .foregroundStyle(vpnMonitor.isVpnDetected ? Color.green : Color.red)
+                            .foregroundStyle(vpnDotColor)
                         Spacer()
                         if vpnMonitor.isChecking {
                             ProgressView()
@@ -598,6 +624,16 @@ struct SettingsView: View {
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+                    if vpnMonitor.isPrivateRelayOnly {
+                        Text("Tunnel interfaces are up, but none looks like a managed VPN — this is usually Apple Private Relay. Private Relay alone does not unlock VPN-only sources.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !vpnMonitor.managedConfigNames.isEmpty {
+                        Text("Managed VPN configuration connected: \(vpnMonitor.managedConfigNames.joined(separator: ", ")).")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
                     if !vpnMonitor.interfaceDetails.isEmpty {
                         ForEach(vpnMonitor.interfaceDetails) { detail in
@@ -615,6 +651,15 @@ struct SettingsView: View {
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
                                 }
+                                HStack {
+                                    Text(detail.classification.label)
+                                        .font(.caption)
+                                        .fontWeight(.semibold)
+                                        .foregroundStyle(detail.classification == .managedVpn ? Color.green : Color.orange)
+                                }
+                                Text(detail.classificationReason)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 if detail.addresses.isEmpty {
                                     Text("No address assigned")
                                         .font(.caption)
@@ -649,7 +694,7 @@ struct SettingsView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    Text("Detection is a heuristic, not a guarantee: iOS has no API that reports whether any VPN is connected — the app looks for the tunnel interfaces a VPN brings up (utun / tun / ppp / ipsec) and for tunnel interfaces named in the system proxy settings. Addresses shown are the ones assigned to each tunnel interface. iOS exposes no VPN server or profile name, so none is shown. A VPN-only playlist is shown locked and cannot play while no VPN is detected. No VPN of the app's own is ever created.")
+                    Text("How the app tells a managed VPN from Apple Private Relay: a tunnel interface counts as a managed VPN only when the system has scoped proxy settings for it, or it carries a tunnel-assigned IPv4 address. An interface with neither is a system tunnel, most often Private Relay — Private Relay is an application-layer proxy, not a packet tunnel, but it still leaves utun interfaces up. iOS has no API that reports whether any VPN is connected, no API that says Private Relay is on, and no VPN server or profile name, so this is a best-effort distinction: a real VPN that sets neither signal reads as Private Relay only, and its sources stay locked. A VPN-only playlist is shown locked and cannot play unless a managed VPN is detected. No VPN of the app's own is ever created.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Button("Check again") { vpnMonitor.refresh() }
@@ -1275,9 +1320,11 @@ struct PlaylistDetailView: View {
                         get: { playlist.vpnOnly },
                         set: { playlist.vpnOnly = $0; try? modelContext.save(); ICloudSettingsSync.shared.pushSoon() }
                     ))
-                    Text(vpnMonitor.isVpnDetected
-                         ? "A VPN is detected (\(vpnMonitor.detectedInterfaces.joined(separator: ", "))), so this source can play while the toggle is on."
-                         : "No VPN is detected right now, so while this is on the source is shown locked and cannot play. Detection is a heuristic — iOS has no API that reports whether any VPN is connected.")
+                    Text(vpnMonitor.vpnState == .managedVpn
+                         ? "A managed VPN is detected (\(vpnMonitor.detectedInterfaces.isEmpty ? vpnMonitor.managedConfigNames.joined(separator: ", ") : vpnMonitor.detectedInterfaces.joined(separator: ", "))), so this source can play while the toggle is on."
+                         : vpnMonitor.isPrivateRelayOnly
+                         ? "Only Apple Private Relay is detected — that is not a managed VPN, so while this is on the source is shown locked and cannot play. Private Relay brings up tunnel interfaces but does not tunnel the device's traffic."
+                         : "No managed VPN is detected right now, so while this is on the source is shown locked and cannot play. Detection is a best-effort distinction — iOS has no API that reports whether any VPN is connected, and a VPN that sets neither scoped proxy settings nor a tunnel IPv4 address reads as Private Relay only.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -106,8 +106,9 @@ final class UserPlaylist {
     }
     /// "Only when VPN is connected": when true, this playlist's
     /// channels / films are shown locked and cannot play unless a
-    /// VPN is detected (see VpnMonitor — detection is a heuristic,
-    /// not a guarantee). Default off.
+    /// managed VPN is detected (see VpnMonitor — Apple Private
+    /// Relay alone does not count, and detection is a best-effort
+    /// distinction, not a guarantee). Default off.
     var vpnOnly: Bool = false
 
     var authKind: PlaylistAuthKind {

@@ -1,39 +1,124 @@
 // VpnMonitor.swift
 //
-// VPN detection — a heuristic, not a guarantee.
+// VPN detection — a heuristic, not a guarantee, and now a
+// *distinguishing* one: a real managed VPN vs Apple Private Relay.
 //
-// iOS has no public API that answers "is any VPN connected on this
-// device": NEVPNManager only reports VPN profiles this app itself
-// manages, and this app manages none (and must not: there is no
-// Network Extension entitlement here and no VPN of its own). So
-// detection is the documented heuristic: enumerate the network
-// interfaces and look for the tunnel interfaces a VPN brings up
-// (utun / tun / ppp / ipsec), with the system proxy settings'
-// per-interface scope as a secondary signal. A VPN that routes
-// without a utun-style interface, or one iOS hides, reads as "not
-// detected" — the UI says so plainly, and a locked source then
-// stays locked with a plain message rather than failing silently
-// in the player.
+// The problem with the old check: it counted any up tunnel
+// interface (utun / tun / ppp / ipsec) as "VPN detected". Apple
+// Private Relay — and other system services — also leave utun
+// interfaces up (Eric's phone showed ipsec0 + utun0–utun4 with
+// Private Relay on and no VPN connected), so the old check said
+// "VPN detected" when there was no VPN at all. Private Relay is
+// not even a packet tunnel: it is an application-layer MASQUE
+// proxy built into WebKit / URLSession / mDNSResponder. It brings
+// up no tunnel that carries the device's traffic, but its utun
+// interfaces are still enumerable with getifaddrs.
 //
-// Everything shown is what the heuristic itself observes: tunnel
-// interface names, their type, and the addresses getifaddrs
-// reports for them, plus what the current NWPath reports. iOS
-// exposes no VPN server name, profile name, or credential here,
-// so none is shown — there is nothing to show.
+// What iOS actually allows, and what this file uses:
+//
+// 1. System proxy settings (`__SCOPED__`). A real, active VPN's
+//    tunnel interface is scoped by the system (proxy / DNS
+//    settings are applied per interface when the tunnel comes
+//    up). Dormant system utun interfaces — Private Relay's
+//    included — are not scoped. This is the discriminator other
+//    VPN detectors use for exactly this false positive: evaluate
+//    the scoped settings, not the raw getifaddrs list.
+// 2. A tunnel-assigned IPv4 address. A packet-tunnel VPN
+//    (WireGuard, OpenVPN, IKEv2) assigns its tunnel interface an
+//    IPv4 address to route through. Private Relay's utun
+//    interfaces carry only link-local IPv6 (fe80::/10) — and at
+//    most a ULA (fd00::/8) — never a tunnel IPv4 address.
+//    169.254/16 link-local IPv4 does not count.
+// 3. NEVPNManager / NETunnelProviderManager
+//    `loadAllFromPreferences`. Apple documents that an app's view
+//    of the Network Extension preferences is limited to the
+//    configurations *that app itself* created — and this app
+//    creates none, and must not (no Network Extension
+//    entitlement, no VPN of its own). So this check can only ever
+//    *confirm* a managed VPN (a connected manager, e.g. one a
+//    managed profile associated with this app via VPNSubType);
+//    an empty result proves nothing about the device's other
+//    VPNs. It is run anyway, and an NEVPNStatusDidChange
+//    notification re-runs the whole evaluation when any VPN's
+//    status changes.
+//
+// Classification, per tunnel interface:
+// - "Managed VPN": named in the system proxy settings' scope,
+//   or carrying a tunnel-assigned IPv4 address.
+// - "System tunnel": anything else — up, but with neither
+//   signal. Shown as most often Apple Private Relay.
+//
+// Overall state is one of three:
+// - `.managedVpn` — at least one interface classified as a
+//   managed VPN, or a connected NEVPN/NETunnelProvider manager.
+//   Green dot. VPN-only sources unlock.
+// - `.relayOnly` — tunnel interfaces are up, but none looks
+//   like a managed VPN. Amber dot. VPN-only sources stay locked:
+//   Private Relay alone must NOT unlock them.
+// - `.none` — no tunnel interfaces at all. Red dot.
+//
+// Limits, stated plainly in the UI too: a real VPN that sets
+// neither scoped proxy settings nor a tunnel IPv4 address reads
+// as `.relayOnly`, and its sources stay locked with a plain
+// message rather than failing silently in the player. iOS
+// exposes no VPN server name, profile name, or "Private Relay
+// is on" API to a normal app, so the "most often Apple Private
+// Relay" label is an inference from the missing signals, not a
+// fact iOS reports. There is no way to do better from inside
+// the sandbox — the alternative would be asking the user to
+// confirm, which the UI does not do either.
+//
+// Everything shown is what the heuristic itself observes:
+// tunnel interface names, their type, the addresses getifaddrs
+// reports for them, and what the current NWPath reports.
 //
 // The monitor watches for path changes (NWPathMonitor) and
-// re-checks on a slow timer, so connecting a VPN while the app is
-// open unlocks a locked source without reopening anything.
+// re-checks on a slow timer, so connecting a VPN while the app
+// is open unlocks a locked source without reopening anything.
 // "Check again" in Settings re-runs the same detection on demand.
 
 import Combine
 import Foundation
 import Network
+import NetworkExtension
 import SystemConfiguration
+
+/// How one tunnel interface was classified. See the file header
+/// for what each signal means and why neither is conclusive
+/// on its own.
+enum VpnInterfaceClassification: Equatable {
+    /// Named in the system proxy settings' scope, or carrying a
+    /// tunnel-assigned IPv4 address — evidence of a real,
+    /// managed VPN tunnel.
+    case managedVpn
+    /// Up, but with neither managed-VPN signal — a system tunnel,
+    /// most often Apple Private Relay.
+    case systemTunnel
+
+    var label: String {
+        switch self {
+        case .managedVpn: return "Managed VPN"
+        case .systemTunnel: return "System tunnel"
+        }
+    }
+}
+
+/// The three states the VPN section can be in. The green dot
+/// means `.managedVpn` only — never Private Relay alone.
+enum VpnState: Equatable {
+    /// No tunnel interfaces at all.
+    case none
+    /// Tunnel interfaces are up, but none looks like a managed
+    /// VPN — usually Apple Private Relay.
+    case relayOnly
+    /// A real managed VPN is running.
+    case managedVpn
+}
 
 /// One tunnel interface the heuristic found, with what was
 /// actually observed about it: its type, the addresses assigned
-/// to it right now, and which signal(s) spotted it.
+/// to it right now, which signal(s) spotted it, and how it was
+/// classified (managed VPN vs system tunnel) and why.
 struct VpnInterfaceDetail: Identifiable, Equatable {
     var id: String { name }
     let name: String
@@ -47,6 +132,11 @@ struct VpnInterfaceDetail: Identifiable, Equatable {
     let seenViaTunnelScan: Bool
     /// Named in the system proxy settings' per-interface scope.
     let seenViaProxySettings: Bool
+    /// Managed VPN vs system tunnel (most often Private Relay).
+    let classification: VpnInterfaceClassification
+    /// Plain words for why this interface got its
+    /// classification, shown in the VPN section.
+    let classificationReason: String
 }
 
 @MainActor
@@ -58,10 +148,31 @@ final class VpnMonitor: ObservableObject {
     /// player view models all say the same thing.
     static let vpnRestrictedMessage = "This source is restricted to VPN — connect to a VPN to play it"
 
-    @Published private(set) var isVpnDetected = false
+    /// The distinguished state: managed VPN, Private Relay only,
+    /// or nothing. This is the source of truth; `isVpnDetected`
+    /// below is derived from it.
+    @Published private(set) var vpnState: VpnState = .none
+
+    /// True only for a real managed VPN — never for Private
+    /// Relay alone. Every existing gating call site (Guide,
+    /// On Demand, both player view models, playlist subtitles)
+    /// reads this, so Private Relay no longer unlocks a
+    /// VPN-only source.
+    var isVpnDetected: Bool { vpnState == .managedVpn }
+
+    /// True when tunnel interfaces are up but none looks like a
+    /// managed VPN — the "Apple Private Relay only" state.
+    var isPrivateRelayOnly: Bool { vpnState == .relayOnly }
+
     @Published private(set) var detectedInterfaces: [String] = []
     /// Per-interface detail for every detected tunnel interface.
     @Published private(set) var interfaceDetails: [VpnInterfaceDetail] = []
+    /// Localised descriptions of connected VPN configurations
+    /// this app can see via NEVPNManager /
+    /// NETunnelProviderManager. This app creates none, so this is
+    /// normally empty — it can only ever confirm a managed VPN,
+    /// never enumerate the device's VPNs. Shown when non-empty.
+    @Published private(set) var managedConfigNames: [String] = []
     /// True while a manual "Check again" is showing its brief
     /// checking state, so the tap always has visible feedback
     /// even when the result is unchanged.
@@ -83,6 +194,14 @@ final class VpnMonitor: ObservableObject {
     /// Guards the delayed end of the checking state so a stale
     /// task cannot clear a newer check's spinner.
     private var checkGeneration = 0
+    /// NEVPNStatusDidChange observer, re-running the evaluation
+    /// when any VPN's status changes.
+    private var statusObserver: NSObjectProtocol?
+    /// Connected managers seen via NEVPNManager, kept apart
+    /// from the NETunnelProviderManager half so the two async
+    /// loads can merge without clobbering each other.
+    private var nevpnConnectedNames: [String] = []
+    private var tunnelProviderConnectedNames: [String] = []
 
     private init() {
         evaluate()
@@ -95,6 +214,16 @@ final class VpnMonitor: ObservableObject {
         }
         monitor.start(queue: DispatchQueue(label: "iptv.vpnmonitor"))
         self.pathMonitor = monitor
+        // Any VPN's status change re-runs the evaluation, so a
+        // managed VPN coming up unlocks a locked source without
+        // reopening anything. The notification fires for VPN
+        // connections generally, not just this app's (this app
+        // has none of its own).
+        statusObserver = NotificationCenter.default.addObserver(
+            forName: .NEVPNStatusDidChange, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.evaluate() }
+        }
         // Interfaces can appear without a path change worth
         // noticing (a VPN app toggling its tunnel), so re-check on
         // a slow timer too. 30 seconds is slow enough to be free
@@ -128,7 +257,11 @@ final class VpnMonitor: ObservableObject {
 
     /// Interface name prefixes a VPN tunnel brings up on iOS.
     /// utun is the one Network Extension VPNs use; tun / ppp /
-    /// ipsec cover the older / IKEv2-style tunnels.
+    /// ipsec cover the older / IKEv2-style tunnels. Private
+    /// Relay and other system services also leave utun (and
+    /// sometimes ipsec) interfaces up — which is why the prefix
+    /// alone is not evidence of a VPN, and classification below
+    /// needs the scoped-settings / tunnel-IPv4 signals.
     private static let vpnInterfacePrefixes = ["utun", "tun", "ppp", "ipsec"]
 
     private static func kindLabel(for kind: String) -> String {
@@ -145,8 +278,62 @@ final class VpnMonitor: ObservableObject {
         let details = vpnInterfaceDetails()
         interfaceDetails = details
         detectedInterfaces = details.map(\.name)
-        isVpnDetected = !details.isEmpty
+        recomputeState()
         lastChecked = Date()
+        refreshManagedConfigs()
+    }
+
+    /// The one place `vpnState` is set from: a connected manager
+    /// this app can see, or any interface classified as a
+    /// managed VPN, wins; tunnel interfaces with no managed
+    /// signal are Private Relay only; no interfaces at all is
+    /// no VPN.
+    private func recomputeState() {
+        if !managedConfigNames.isEmpty {
+            vpnState = .managedVpn
+            return
+        }
+        if interfaceDetails.contains(where: { $0.classification == .managedVpn }) {
+            vpnState = .managedVpn
+            return
+        }
+        vpnState = interfaceDetails.isEmpty ? .none : .relayOnly
+    }
+
+    /// Ask NetworkExtension for the VPN configurations this app
+    /// can see. Per Apple's documentation the app's view is
+    /// limited to the configurations it created itself — this
+    /// app creates none — so an empty result is expected and
+    /// proves nothing. A connected manager here is definitive
+    /// managed-VPN evidence, and it upgrades the state; it can
+    /// never downgrade it, so a failed or empty load leaves the
+    /// interface classification standing.
+    private func refreshManagedConfigs() {
+        NEVPNManager.loadAllFromPreferences { [weak self] managers, _ in
+            let connected = (managers ?? [])
+                .filter { $0.connection.status == .connected }
+                .compactMap(\.localizedDescription)
+            Task { @MainActor in
+                guard let self else { return }
+                self.nevpnConnectedNames = connected
+                self.mergeManagedConfigNames()
+            }
+        }
+        NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, _ in
+            let connected = (managers ?? [])
+                .filter { $0.connection.status == .connected }
+                .compactMap(\.localizedDescription)
+            Task { @MainActor in
+                guard let self else { return }
+                self.tunnelProviderConnectedNames = connected
+                self.mergeManagedConfigNames()
+            }
+        }
+    }
+
+    private func mergeManagedConfigNames() {
+        managedConfigNames = Array(Set(nevpnConnectedNames + tunnelProviderConnectedNames)).sorted()
+        recomputeState()
     }
 
     /// What the current network path reports, in plain words.
@@ -171,15 +358,23 @@ final class VpnMonitor: ObservableObject {
         pathInterfaceNames = path.availableInterfaces.map(\.name).sorted()
     }
 
-    /// Detail for every tunnel interface up right now: the
+    /// Detail for every tunnel interface up right now, with its
+    /// managed-VPN vs system-tunnel classification. The
     /// getifaddrs scan finds the up tunnel interfaces and their
     /// addresses, and the system proxy settings' per-interface
-    /// scope adds any tunnel interface named there. Neither is
-    /// authoritative — see the file header — but together they
-    /// catch the VPNs iOS runs.
+    /// scope adds any tunnel interface named there. An interface
+    /// counts as a managed VPN only when it is scoped, or when
+    /// it carries a tunnel-assigned IPv4 address (a real packet
+    /// tunnel assigns one; Private Relay's utun interfaces carry
+    /// only link-local IPv6, and at most a ULA). The interface
+    /// kind alone — utun, or even ipsec — is not evidence: Eric's
+    /// phone showed ipsec0 + utun0–utun4 with Private Relay on
+    /// and no VPN connected, and none of them was scoped or
+    /// carried a tunnel IPv4 address.
     private func vpnInterfaceDetails() -> [VpnInterfaceDetail] {
         var tunnelNames: [String] = []
         var addressesByInterface: [String: [String]] = [:]
+        var ipv4ByInterface: [String: [String]] = [:]
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         if getifaddrs(&ifaddr) == 0, let first = ifaddr {
             defer { freeifaddrs(ifaddr) }
@@ -204,6 +399,17 @@ final class VpnMonitor: ObservableObject {
                             if !addressesByInterface[name, default: []].contains(address) {
                                 addressesByInterface[name, default: []].append(address)
                             }
+                            // A tunnel-assigned IPv4 address is
+                            // managed-VPN evidence. Link-local
+                            // 169.254/16 is not an assignment —
+                            // it is what an interface gets when
+                            // nothing assigned it one.
+                            if family == sa_family_t(AF_INET),
+                               !address.hasPrefix("169.254."),
+                               address != "0.0.0.0",
+                               !ipv4ByInterface[name, default: []].contains(address) {
+                                ipv4ByInterface[name, default: []].append(address)
+                            }
                         }
                     }
                 }
@@ -212,8 +418,9 @@ final class VpnMonitor: ObservableObject {
         }
         // Secondary signal: the system proxy settings scope proxies
         // per interface ("__SCOPED__" maps interface name -> proxy
-        // dict). A tunnel interface named there is the same
-        // evidence, from the other side.
+        // dict). A tunnel interface named there is scoped by the
+        // system when its tunnel comes up; dormant system utun
+        // interfaces — Private Relay's included — are not.
         var proxyScopedNames: [String] = []
         if let settings = CFNetworkCopySystemProxySettings() as? [String: Any],
            let scoped = settings["__SCOPED__"] as? [String: Any] {
@@ -226,13 +433,29 @@ final class VpnMonitor: ObservableObject {
         let allNames = (tunnelNames + proxyScopedNames.filter { !tunnelNames.contains($0) }).sorted()
         return allNames.map { name in
             let kind = Self.vpnInterfacePrefixes.first(where: { name.hasPrefix($0) }) ?? "tun"
+            let isScoped = proxyScopedNames.contains(name)
+            let tunnelIPv4 = ipv4ByInterface[name] ?? []
+            let classification: VpnInterfaceClassification
+            let reason: String
+            if isScoped {
+                classification = .managedVpn
+                reason = "Named in the system proxy settings for this interface"
+            } else if let firstIPv4 = tunnelIPv4.first {
+                classification = .managedVpn
+                reason = "Carries a tunnel-assigned IPv4 address (\(firstIPv4))"
+            } else {
+                classification = .systemTunnel
+                reason = "No scoped proxy settings and no tunnel IPv4 address — a system tunnel, most often Apple Private Relay"
+            }
             return VpnInterfaceDetail(
                 name: name,
                 kind: kind,
                 kindLabel: Self.kindLabel(for: kind),
                 addresses: addressesByInterface[name] ?? [],
                 seenViaTunnelScan: tunnelNames.contains(name),
-                seenViaProxySettings: proxyScopedNames.contains(name)
+                seenViaProxySettings: isScoped,
+                classification: classification,
+                classificationReason: reason
             )
         }
     }
