@@ -71,6 +71,17 @@ struct SettingsView: View {
     @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
     @AppStorage(AppSettingsKey.showCuratedRails) private var showCuratedRails: Bool = true
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
+    /// One toggle per On Demand section / rail, all default on
+    /// (see OnDemandView). The three hidden-rail sets hold the ids
+    /// switched off in each family (see HiddenRailSet).
+    @AppStorage(AppSettingsKey.showContinueWatching) private var showContinueWatching: Bool = true
+    @AppStorage(AppSettingsKey.showImportedVideos) private var showImportedVideos: Bool = true
+    @AppStorage(AppSettingsKey.showNewlyAdded) private var showNewlyAdded: Bool = true
+    @AppStorage(AppSettingsKey.showHighestRated) private var showHighestRated: Bool = true
+    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails: Bool = true
+    @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw: String = ""
+    @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw: String = ""
+    @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw: String = ""
 
     @State private var directoryProviders: [TmdbProvider] = []
     @State private var directoryLoaded = false
@@ -147,6 +158,38 @@ struct SettingsView: View {
                 Task { _ = await TmdbService.invalidateForSourceChange(context: self.modelContext) }
             }
         )
+    }
+
+    /// Binding for one rail's on/off switch in a hidden-rail set
+    /// (see HiddenRailSet): on means the rail shows. The set is
+    /// read and written through the @AppStorage string's projected
+    /// Binding, so the toggle persists like the other settings.
+    private func railShownBinding(raw: Binding<String>, id: String) -> Binding<Bool> {
+        Binding(
+            get: { !HiddenRailSet.decode(raw.wrappedValue).contains(id) },
+            set: { shown in
+                var ids = HiddenRailSet.decode(raw.wrappedValue)
+                if shown { ids.remove(id) } else { ids.insert(id) }
+                raw.wrappedValue = HiddenRailSet.encode(ids)
+            }
+        )
+    }
+
+    /// Decades with at least 4 stored titles — the same threshold
+    /// the On Demand tab uses for a decade rail — newest first, as
+    /// "1990s" labels. A decade with fewer titles has no rail to
+    /// hide yet, and its toggle appears here once the library
+    /// grows. Computed from every stored film, either mode, so the
+    /// list is stable while browsing; a decade that only appears
+    /// in the other mode simply hides nothing until it does.
+    private var decadesPresent: [String] {
+        var counts: [Int: Int] = [:]
+        for film in films where film.year > 0 {
+            counts[(film.year / 10) * 10, default: 0] += 1
+        }
+        return counts.keys.sorted(by: >)
+            .filter { counts[$0, default: 0] >= 4 }
+            .map { "\($0)s" }
     }
 
     /// The 10 Archive / API On Demand sources from the web app's
@@ -958,10 +1001,54 @@ struct SettingsView: View {
                     Toggle("Hide titles with no playable source", isOn: $hideUnplayable)
                     Toggle("Hide WEBM-only titles", isOn: $hideWebmOnly)
                     Toggle("Show Featured today", isOn: $showFeatured)
+                    Toggle("Show Continue Watching", isOn: $showContinueWatching)
+                    Toggle("Show YouTube & Vimeo rail", isOn: $showImportedVideos)
                     Toggle("Show Trending rail", isOn: $showTrending)
                     Toggle("Show For you (suggestions) rail", isOn: $showSuggestions)
+                    Toggle("Show Newly added to the library", isOn: $showNewlyAdded)
+                    Toggle("Show Highest rated in the library", isOn: $showHighestRated)
+                }
+
+                Section {
+                    Toggle("Show genre rails", isOn: $showGenreRails)
+                    ForEach(VodFilmGenres.canonical, id: \.self) { genre in
+                        Toggle("Show \(genre)", isOn: railShownBinding(raw: $hiddenGenreRailsRaw, id: genre))
+                            .disabled(!showGenreRails)
+                    }
+                } header: {
+                    Text("Genre rails")
+                } footer: {
+                    Text("One toggle per genre rail. The master hides every genre rail; one genre off hides just that rail. A genre with no titles yet shows nothing either way — its toggle still works once titles with that genre arrive.")
+                }
+
+                Section {
                     Toggle("Show TMDB curated rails (Popular, Top rated…)", isOn: $showCuratedRails)
+                    ForEach(TmdbService.TmdbCuratedList.allCases, id: \.rawValue) { list in
+                        Toggle("Show \(list.label)", isOn: railShownBinding(raw: $hiddenCuratedRailsRaw, id: list.rawValue))
+                            .disabled(!showCuratedRails)
+                    }
+                } header: {
+                    Text("TMDB curated rails")
+                } footer: {
+                    Text("One toggle per list. A list switched off is not fetched from TMDB at all. The movie lists show in Movies mode and the TV lists in TV mode — switch modes on the On Demand tab to see the other set.")
+                }
+
+                Section {
                     Toggle("Show decade rails", isOn: $showDecadeRails)
+                    if decadesPresent.isEmpty {
+                        Text("No decade has 4 titles yet — a decade earns a rail (and a toggle here) once 4 titles from it are in the library.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(decadesPresent, id: \.self) { decade in
+                            Toggle("Show \(decade)", isOn: railShownBinding(raw: $hiddenDecadeRailsRaw, id: decade))
+                                .disabled(!showDecadeRails)
+                        }
+                    }
+                } header: {
+                    Text("Decade rails")
+                } footer: {
+                    Text("One toggle per decade rail. The master hides every decade rail; one decade off hides just that rail. A decade with fewer than 4 titles has no rail to hide, so its toggle appears here once the library grows.")
                 }
 
                 Section("Film details") {

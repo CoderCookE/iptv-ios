@@ -39,6 +39,16 @@
 // A Trending / For you rail with no data says why plainly
 // instead of silently missing; both need a TMDB key, and a rail
 // turned off in Settings never fetches TMDB data.
+// - One toggle per section / rail (Settings → On Demand):
+//   Continue Watching, YouTube & Vimeo, Newly added, Highest
+//   rated, each genre rail (under a Show genre rails master),
+//   each TMDB curated list (under the Show TMDB curated rails
+//   master), and each decade rail (under the Show decade rails
+//   master). A hidden rail is not rendered, and a hidden TMDB
+//   rail is not fetched — loadCurated only fetches the lists
+//   still switched on, and genre enrichment skips entirely when
+//   every genre rail is hidden (it still primes provider
+//   categories, which Settings → Watch providers needs).
 // - Local only: only titles the native player can decode (MP4 /
 //   HLS / MOV) — WEBM/OGV need a transcode this build doesn't do.
 // - Hide WEBM-only: hide titles whose only source is WEBM/OGV.
@@ -102,6 +112,18 @@ struct OnDemandView: View {
     @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
     @AppStorage(AppSettingsKey.showCuratedRails) private var showCuratedRails: Bool = true
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
+    /// One toggle per section / rail (Settings → On Demand), all
+    /// default on. The three hidden-rail sets hold the ids
+    /// switched off in each family (see HiddenRailSet): genre
+    /// names, curated-list rawValues, decade labels.
+    @AppStorage(AppSettingsKey.showContinueWatching) private var showContinueWatching: Bool = true
+    @AppStorage(AppSettingsKey.showImportedVideos) private var showImportedVideos: Bool = true
+    @AppStorage(AppSettingsKey.showNewlyAdded) private var showNewlyAdded: Bool = true
+    @AppStorage(AppSettingsKey.showHighestRated) private var showHighestRated: Bool = true
+    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails: Bool = true
+    @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw: String = ""
+    @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw: String = ""
+    @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw: String = ""
     /// Featured today, JSON-encoded snapshot (see
     /// FeaturedSnapshot): the pick is chosen once per day and
     /// survives reloads, so the hero never churns while its pool
@@ -288,6 +310,46 @@ struct OnDemandView: View {
         }
     }
 
+    /// The rails switched off in each family (see HiddenRailSet).
+    private var hiddenGenreRails: Set<String> { HiddenRailSet.decode(hiddenGenreRailsRaw) }
+    private var hiddenCuratedRails: Set<String> { HiddenRailSet.decode(hiddenCuratedRailsRaw) }
+    private var hiddenDecadeRails: Set<String> { HiddenRailSet.decode(hiddenDecadeRailsRaw) }
+
+    /// Whether no genre rail can show: the master is off, or
+    /// every one of the twelve genres is switched off. The
+    /// catalog uses this to tell "hidden on purpose" apart from
+    /// "no film has a genre yet" — only the second earns the
+    /// empty note, and only the second earns a TMDB fetch (see
+    /// enrichGenres).
+    private var genreRailsHiddenByToggle: Bool {
+        !showGenreRails || VodFilmGenres.canonical.allSatisfy { hiddenGenreRails.contains($0) }
+    }
+
+    /// Genre rails still switched on: the master, then one rail
+    /// per genre not switched off.
+    private var visibleGenreRails: [GenreRail] {
+        guard showGenreRails else { return [] }
+        let hidden = hiddenGenreRails
+        return genreRails.filter { !hidden.contains($0.group) }
+    }
+
+    /// TMDB curated lists still switched on: the master, then one
+    /// list per rawValue not switched off. loadCurated fetches
+    /// only these, so a hidden list costs no network.
+    private var visibleCuratedLists: [TmdbService.TmdbCuratedList] {
+        guard showCuratedRails else { return [] }
+        let hidden = hiddenCuratedRails
+        return curatedLists.filter { !hidden.contains($0.rawValue) }
+    }
+
+    /// Decade rails still switched on: the master, then one rail
+    /// per decade label ("1990s") not switched off.
+    private var visibleDecadeRails: [GenreRail] {
+        guard showDecadeRails else { return [] }
+        let hidden = hiddenDecadeRails
+        return decadeRails.filter { !hidden.contains($0.group) }
+    }
+
     /// Whether a TMDB key is saved — genre enrichment needs one.
     private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
 
@@ -408,6 +470,12 @@ struct OnDemandView: View {
                 Task { await loadTrending() }
             }
             .onChange(of: showCuratedRails) { _, _ in
+                Task { await loadCurated() }
+            }
+            .onChange(of: hiddenCuratedRailsRaw) { _, _ in
+                // A list switched off stops being fetched; one
+                // switched back on is fetched now, not on the
+                // next return to the tab.
                 Task { await loadCurated() }
             }
             .onChange(of: showFeatured) { _, _ in
@@ -548,10 +616,10 @@ struct OnDemandView: View {
                 if !isSearching, showFeatured, let featured {
                     featuredHero(featured)
                 }
-                if !isSearching, !continueWatching.isEmpty {
+                if !isSearching, showContinueWatching, !continueWatching.isEmpty {
                     continueWatchingRail
                 }
-                if !isSearching, !importedVideos.isEmpty {
+                if !isSearching, showImportedVideos, !importedVideos.isEmpty {
                     importedVideosRail
                 }
                 if !isSearching, showSuggestions {
@@ -568,7 +636,7 @@ struct OnDemandView: View {
                         trendingRail
                     }
                 }
-                if !isSearching, showCuratedRails {
+                if !isSearching, showCuratedRails, !visibleCuratedLists.isEmpty {
                     curatedRails
                 }
                 if isSearching {
@@ -576,7 +644,7 @@ struct OnDemandView: View {
                         .font(.headline)
                         .padding(.horizontal)
                     filmGrid(searchedFilms)
-                    if !searchedImportedVideos.isEmpty {
+                    if showImportedVideos, !searchedImportedVideos.isEmpty {
                         Text("YouTube & Vimeo (\(searchedImportedVideos.count))")
                             .font(.headline)
                             .padding(.horizontal)
@@ -589,22 +657,26 @@ struct OnDemandView: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
                     }
-                    if genreRails.isEmpty {
-                        genreRailsEmptyNote
+                    if visibleGenreRails.isEmpty {
+                        // The empty note only when the rails are
+                        // switched on but no film has a genre yet
+                        // — a rail hidden on purpose earns no note
+                        // and no "add a key" nudge.
+                        if !genreRailsHiddenByToggle {
+                            genreRailsEmptyNote
+                        }
                     } else {
-                        ForEach(genreRails) { rail in
+                        ForEach(visibleGenreRails) { rail in
                             genreRail(rail)
                         }
                     }
-                    if showDecadeRails {
-                        ForEach(decadeRails) { rail in
-                            genreRail(rail)
-                        }
+                    ForEach(visibleDecadeRails) { rail in
+                        genreRail(rail)
                     }
-                    if let newlyAddedRail {
+                    if showNewlyAdded, let newlyAddedRail {
                         orderedRail(newlyAddedRail)
                     }
-                    if let highestRatedRail {
+                    if showHighestRated, let highestRatedRail {
                         orderedRail(highestRatedRail)
                     }
                     Text("All titles (\(searchedFilms.count))")
@@ -1153,9 +1225,9 @@ struct OnDemandView: View {
         return items.filter { $0.libraryFilm != nil }
     }
 
-    /// Whether any curated rail has titles to show.
+    /// Whether any switched-on curated rail has titles to show.
     private var hasCuratedItems: Bool {
-        curatedLists.contains { !curatedItems(for: $0).isEmpty }
+        visibleCuratedLists.contains { !curatedItems(for: $0).isEmpty }
     }
 
     /// The curated rails for the mode in force, in the web app's
@@ -1211,7 +1283,7 @@ struct OnDemandView: View {
                 }
                 .padding(.horizontal)
             } else {
-                ForEach(curatedLists, id: \.rawValue) { list in
+                ForEach(visibleCuratedLists, id: \.rawValue) { list in
                     let items = curatedItems(for: list)
                     if !items.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
@@ -1234,12 +1306,13 @@ struct OnDemandView: View {
     }
 
     /// Load the curated lists for the Movies/TV mode in force.
-    /// Never runs when the rails are turned off or no key is
-    /// saved, so a hidden section fetches nothing. Each list is
-    /// cached 24 hours by TmdbService, so a repeat visit costs
-    /// no network.
+    /// Never runs when the rails are turned off, no list is
+    /// switched on, or no key is saved, so a hidden section
+    /// fetches nothing — only the lists still switched on are
+    /// requested. Each list is cached 24 hours by TmdbService,
+    /// so a repeat visit costs no network.
     private func loadCurated() async {
-        guard showCuratedRails, hasTmdbKey else {
+        guard showCuratedRails, hasTmdbKey, !visibleCuratedLists.isEmpty else {
             curatedTitles = [:]
             curatedError = nil
             return
@@ -1248,7 +1321,7 @@ struct OnDemandView: View {
         isLoadingCurated = true
         defer { isLoadingCurated = false }
         var loaded: [String: [TmdbTitle]] = [:]
-        for list in TmdbService.TmdbCuratedList.forMode(moviesOrTV) {
+        for list in visibleCuratedLists {
             loaded[list.rawValue] = await TmdbService.curatedList(list, context: modelContext)
         }
         curatedTitles = loaded
@@ -1484,40 +1557,46 @@ struct OnDemandView: View {
     /// still have no genre, throttled by TmdbService. A film with
     /// no TMDB match keeps no genre and stays in All titles only.
     /// Runs in the background; the rails populate as genres arrive.
-    /// Ends by priming provider categories (see
-    /// primeProviderCategories), so the same pass also teaches
-    /// Settings which providers are free.
+    /// Skipped entirely when every genre rail is switched off (see
+    /// genreRailsHiddenByToggle) — a hidden section fetches
+    /// nothing, and re-enabling a rail re-runs the pass. Ends by
+    /// priming provider categories (see primeProviderCategories),
+    /// so the same pass also teaches Settings which providers are
+    /// free — that still runs with the rails hidden, because
+    /// Settings → Watch providers needs it either way.
     private func enrichGenres() async {
         guard !isEnrichingGenres else { return }
         guard hasTmdbKey else { return }
-        var changed = false
-        for film in films where film.genres.isEmpty {
-            let cached = await TmdbService.cachedGenres(for: film, context: modelContext)
-            if !cached.isEmpty {
-                film.setGenres(cached)
-                changed = true
-            }
-        }
-        if changed { try? modelContext.save() }
         isEnrichingGenres = true
         defer { isEnrichingGenres = false }
-        var fetched = 0
-        for film in films where film.genres.isEmpty {
-            guard fetched < 30 else { break }
-            if Task.isCancelled { break }
-            guard !genreAttempts.contains(film.key) else { continue }
-            genreAttempts.insert(film.key)
-            guard let details = await TmdbService.details(for: film, context: modelContext) else { continue }
-            let genres = VodFilmGenres.canonicalNames(details.genresList)
-            guard !genres.isEmpty else { continue }
-            film.setGenres(genres)
-            fetched += 1
+        if !genreRailsHiddenByToggle {
+            var changed = false
+            for film in films where film.genres.isEmpty {
+                let cached = await TmdbService.cachedGenres(for: film, context: modelContext)
+                if !cached.isEmpty {
+                    film.setGenres(cached)
+                    changed = true
+                }
+            }
+            if changed { try? modelContext.save() }
+            var fetched = 0
+            for film in films where film.genres.isEmpty {
+                guard fetched < 30 else { break }
+                if Task.isCancelled { break }
+                guard !genreAttempts.contains(film.key) else { continue }
+                genreAttempts.insert(film.key)
+                guard let details = await TmdbService.details(for: film, context: modelContext) else { continue }
+                let genres = VodFilmGenres.canonicalNames(details.genresList)
+                guard !genres.isEmpty else { continue }
+                film.setGenres(genres)
+                fetched += 1
+            }
+            // Save ONCE at the end. The old code saved after every film,
+            // and every save invalidated the @Query films list, which
+            // re-rendered the whole tab and rebuilt every genre rail —
+            // up to 30 full re-renders per enrichment pass.
+            if fetched > 0 { try? modelContext.save() }
         }
-        // Save ONCE at the end. The old code saved after every film,
-        // and every save invalidated the @Query films list, which
-        // re-rendered the whole tab and rebuilt every genre rail —
-        // up to 30 full re-renders per enrichment pass.
-        if fetched > 0 { try? modelContext.save() }
         await primeProviderCategories()
     }
 

@@ -822,6 +822,20 @@ enum AppSettingsKey {
     static let showFeatured = "showFeatured"
     static let showCuratedRails = "showCuratedRails"
     static let showDecadeRails = "showDecadeRails"
+    /// One toggle per On Demand section / rail (see OnDemandView):
+    /// every section defaults to on, so a fresh install looks
+    /// exactly as before — a toggle only ever hides.
+    static let showContinueWatching = "showContinueWatching"
+    static let showImportedVideos = "showImportedVideos"
+    static let showNewlyAdded = "showNewlyAdded"
+    static let showHighestRated = "showHighestRated"
+    static let showGenreRails = "showGenreRails"
+    /// Hidden rails, one JSON-encoded string set per family (see
+    /// HiddenRailSet): the per-genre, per-curated-list and
+    /// per-decade switches. "" means nothing hidden.
+    static let hiddenGenreRails = "hiddenGenreRails"
+    static let hiddenCuratedRails = "hiddenCuratedRails"
+    static let hiddenDecadeRails = "hiddenDecadeRails"
     /// Featured today snapshot (see OnDemandView.FeaturedSnapshot),
     /// JSON-encoded: "<date>|<pick>" — the pick is chosen once per
     /// day and survives reloads, so the hero never churns while
@@ -836,4 +850,32 @@ enum AppSettingsKey {
     /// Id of the active viewing profile (see Profiles.swift).
     /// Stored in UserDefaults so it can sync via iCloud.
     static let activeProfileId = "activeProfileId"
+}
+
+/// A hidden-rail set: the ids of the On Demand rails the user
+/// switched off in one family, JSON-encoded in one UserDefaults
+/// string (see AppSettingsKey.hiddenGenreRails /
+/// hiddenCuratedRails / hiddenDecadeRails). One key per family
+/// keeps the 12 genre rails, the 8 curated lists and the
+/// open-ended decades from needing a UserDefaults key each; a
+/// missing or corrupt value means "nothing hidden", so every rail
+/// defaults to on. A rail id is the genre name ("Action"), a
+/// curated list's rawValue ("popular-movie"), or a decade label
+/// ("1990s") — in each case the same string the rail is built
+/// from, so a hidden id can never name a rail that does not exist.
+enum HiddenRailSet {
+    static func decode(_ raw: String) -> Set<String> {
+        guard !raw.isEmpty,
+              let data = raw.data(using: .utf8),
+              let ids = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return Set(ids)
+    }
+
+    static func encode(_ ids: Set<String>) -> String {
+        guard let data = try? JSONEncoder().encode(Array(ids).sorted()),
+              let json = String(data: data, encoding: .utf8)
+        else { return "" }
+        return json
+    }
 }
