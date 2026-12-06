@@ -232,102 +232,137 @@ struct OnDemandView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("Movies or TV", selection: $moviesOrTV) {
-                    Text("Movies").tag("movies")
-                    Text("TV").tag("tv")
-                }
-                .pickerStyle(.segmented)
-                .padding()
-
-                Toggle("Local only", isOn: $localOnly)
-                    .padding(.horizontal)
-                    .padding(.bottom, 8)
-
-                if !hasAnySource {
-                    ContentUnavailableView {
-                        Label("No films yet", systemImage: "film")
-                    } description: {
-                        Text("This app ships with no films. Add an On Demand source in Settings → On Demand sources to see its titles here.")
-                    }
-                } else if !hasEnabledSource {
-                    ContentUnavailableView {
-                        Label("On Demand sources are off", systemImage: "film.slash")
-                    } description: {
-                        Text("Every On Demand source is switched off. Turn one back on in Settings → On Demand sources to see its titles again.")
-                    }
-                } else if isLoading, films.isEmpty, loadError == nil {
-                    ProgressView("Loading films…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if searchedFilms.isEmpty, searchedImportedVideos.isEmpty {
-                    ContentUnavailableView {
-                        Label("No titles to show", systemImage: "film.slash")
-                    } description: {
-                        Text(emptyReason)
-                    } actions: {
-                        if loadError != nil {
-                            Button("Try again") { Task { await refreshAll() } }
-                        }
-                    }
-                } else {
-                    catalogScroll
-                }
+                topControls
+                catalogContent
             }
-            .navigationTitle("On Demand")
-            .searchable(text: $searchText, prompt: "Search films and shows")
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button {
-                        Task { await refreshAll() }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(isLoading)
+        }
+        .navigationTitle("On Demand")
+        .searchable(text: $searchText, prompt: "Search films and shows")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    Task { await refreshAll() }
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
                 }
+                .disabled(isLoading)
             }
-            .task {
-                await loadMissingFilms()
-                await enrichGenres()
+        }
+        .task {
+            await loadMissingFilms()
+            await enrichGenres()
+            await loadTrending()
+            await loadSuggestions()
+        }
+        .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
+            Task { await loadMissingFilms() }
+        }
+        .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
+            Task { await loadMissingFilms() }
+        }
+        .onChange(of: moviesOrTV) { _, _ in
+            Task {
                 await loadTrending()
                 await loadSuggestions()
             }
-            .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
-                Task { await loadMissingFilms() }
+        }
+        .onChange(of: showTrending) { _, _ in
+            Task { await loadTrending() }
+        }
+        .onChange(of: showSuggestions) { _, _ in
+            Task { await loadSuggestions() }
+        }
+        .sheet(item: $selectedFilm) { film in
+            FilmDetailView(film: film)
+        }
+        .sheet(item: $selectedGenreRail) { rail in
+            FilmGridSheet(title: rail.group, films: rail.films)
+        }
+        .sheet(item: $selectedTmdbRail) { rail in
+            TmdbRailGridSheet(title: rail.title, items: rail.items)
+        }
+        .sheet(item: $selectedTmdbTitle) { item in
+            TmdbTitleSheet(item: item)
+        }
+        .sheet(isPresented: $showAllContinueWatching) {
+            FilmGridSheet(title: "Continue Watching", films: continueWatching.map(\.film))
+        }
+        .sheet(item: $selectedImportedVideo) { video in
+            ImportedVideoDetailView(video: video) { playingImportedVideo = $0 }
+        }
+        .fullScreenCover(item: $playingImportedVideo) { video in
+            ImportedVideoPlayerView(video: video)
+        }
+    }
+
+    /// The top controls of the On Demand tab — the Movies/TV picker
+    /// and the Local only toggle. Split out of `body` so the type
+    /// checker sees each piece on its own (Xcode: "unable to
+    /// type-check this expression in reasonable time" at line 232).
+    /// No layout or behaviour change.
+    private var topControls: some View {
+        Group {
+            Picker("Movies or TV", selection: $moviesOrTV) {
+                Text("Movies").tag("movies")
+                Text("TV").tag("tv")
             }
-            .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
-                Task { await loadMissingFilms() }
+            .pickerStyle(.segmented)
+            .padding()
+
+            Toggle("Local only", isOn: $localOnly)
+                .padding(.horizontal)
+                .padding(.bottom, 8)
+        }
+    }
+
+    /// The main content under the top controls: one of the empty /
+    /// loading states, or the catalog. Split out of `body` for the
+    /// same type-check reason. No layout or behaviour change.
+    private var catalogContent: some View {
+        Group {
+            if !hasAnySource {
+                noFilmsView
+            } else if !hasEnabledSource {
+                sourcesOffView
+            } else if isLoading, films.isEmpty, loadError == nil {
+                loadingView
+            } else if searchedFilms.isEmpty, searchedImportedVideos.isEmpty {
+                noTitlesView
+            } else {
+                catalogScroll
             }
-            .onChange(of: moviesOrTV) { _, _ in
-                Task {
-                    await loadTrending()
-                    await loadSuggestions()
-                }
-            }
-            .onChange(of: showTrending) { _, _ in
-                Task { await loadTrending() }
-            }
-            .onChange(of: showSuggestions) { _, _ in
-                Task { await loadSuggestions() }
-            }
-            .sheet(item: $selectedFilm) { film in
-                FilmDetailView(film: film)
-            }
-            .sheet(item: $selectedGenreRail) { rail in
-                FilmGridSheet(title: rail.group, films: rail.films)
-            }
-            .sheet(item: $selectedTmdbRail) { rail in
-                TmdbRailGridSheet(title: rail.title, items: rail.items)
-            }
-            .sheet(item: $selectedTmdbTitle) { item in
-                TmdbTitleSheet(item: item)
-            }
-            .sheet(isPresented: $showAllContinueWatching) {
-                FilmGridSheet(title: "Continue Watching", films: continueWatching.map(\.film))
-            }
-            .sheet(item: $selectedImportedVideo) { video in
-                ImportedVideoDetailView(video: video) { playingImportedVideo = $0 }
-            }
-            .fullScreenCover(item: $playingImportedVideo) { video in
-                ImportedVideoPlayerView(video: video)
+        }
+    }
+
+    private var noFilmsView: some View {
+        ContentUnavailableView {
+            Label("No films yet", systemImage: "film")
+        } description: {
+            Text("This app ships with no films. Add an On Demand source in Settings → On Demand sources to see its titles here.")
+        }
+    }
+
+    private var sourcesOffView: some View {
+        ContentUnavailableView {
+            Label("On Demand sources are off", systemImage: "film.slash")
+        } description: {
+            Text("Every On Demand source is switched off. Turn one back on in Settings → On Demand sources to see its titles again.")
+        }
+    }
+
+    private var loadingView: some View {
+        ProgressView("Loading films…")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var noTitlesView: some View {
+        ContentUnavailableView {
+            Label("No titles to show", systemImage: "film.slash")
+        } description: {
+            Text(emptyReason)
+        } actions: {
+            if loadError != nil {
+                Button("Try again") { Task { await refreshAll() } }
             }
         }
     }
@@ -1753,51 +1788,8 @@ struct ImportedVideoDetailView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack(spacing: 12) {
-                        FilmPosterURL(urlString: video.posterURL, width: 90, height: 68)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(video.title).font(.headline)
-                            Text(video.platform.label)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            if video.durationSec > 0 {
-                                Text(formatDuration(video.durationSec))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if !video.playlistTitle.isEmpty {
-                                Text("From \(video.playlistTitle)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    Button {
-                        dismiss()
-                        onPlay(video)
-                    } label: {
-                        Label("Play", systemImage: "play.fill")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    Text("Plays in the native player, through the local proxy on this device. The stream is resolved fresh each time you press Play. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let url = URL(string: video.watchURL) {
-                        Link("Open on \(video.platform.label)", destination: url)
-                            .font(.subheadline)
-                    }
-                }
-                Section {
-                    Button(role: .destructive) {
-                        modelContext.delete(video)
-                        try? modelContext.save()
-                        dismiss()
-                    } label: {
-                        Label("Remove this video", systemImage: "trash")
-                    }
-                }
+                headerSection
+                removeSection
             }
             .navigationTitle(video.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -1805,6 +1797,62 @@ struct ImportedVideoDetailView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+            }
+        }
+    }
+
+    /// Poster, title, platform, duration, Play button, and the
+    /// open-on-platform link. Split out of `body` so the type
+    /// checker sees each piece on its own — the same class of
+    /// large-expression problem as OnDemandView.body above.
+    /// No layout or behaviour change.
+    private var headerSection: some View {
+        Section {
+            HStack(spacing: 12) {
+                FilmPosterURL(urlString: video.posterURL, width: 90, height: 68)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(video.title).font(.headline)
+                    Text(video.platform.label)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if video.durationSec > 0 {
+                        Text(formatDuration(video.durationSec))
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !video.playlistTitle.isEmpty {
+                        Text("From \(video.playlistTitle)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button {
+                dismiss()
+                onPlay(video)
+            } label: {
+                Label("Play", systemImage: "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            Text("Plays in the native player, through the local proxy on this device. The stream is resolved fresh each time you press Play. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let url = URL(string: video.watchURL) {
+                Link("Open on \(video.platform.label)", destination: url)
+                    .font(.subheadline)
+            }
+        }
+    }
+
+    private var removeSection: some View {
+        Section {
+            Button(role: .destructive) {
+                modelContext.delete(video)
+                try? modelContext.save()
+                dismiss()
+            } label: {
+                Label("Remove this video", systemImage: "trash")
             }
         }
     }
