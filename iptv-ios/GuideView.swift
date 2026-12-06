@@ -413,5 +413,5 @@ struct ChannelDetailView: View {
 
 #Preview {
     GuideView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self], inMemory: true)
 }

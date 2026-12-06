@@ -439,4 +439,6 @@ enum AppSettingsKey {
     static let hideWebmOnly = "hideWebmOnly"
     static let adultVisible = "adultVisible"
     static let moviesOrTV = "vodMode" // "movies" or "tv"
+    static let showTmdbDetails = "showTmdbDetails"
+    static let showWhereToWatch = "showWhereToWatch"
 }

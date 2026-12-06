@@ -93,7 +93,23 @@ visible:
   hides WEBM-only titles, and WEBM-only titles are badged
   "WEBM · MAY NOT PLAY ON iPHONE" before anyone taps Play.
 - **Checkpoint 5** — TMDB metadata, watch providers, and settings
-  polish.
+  polish. Film details (synopsis, cast, director, genres, rating,
+  poster) come from TMDB with the user's own key from the Keychain;
+  every response is cached in SwiftData before it is shown (30 days
+  metadata, 7 days watch providers / directory / recommendations),
+  cache-first, throttled, with a 429 back-off to cached data.
+  Titles are cleaned before searching and tried with the title year,
+  then the playlist year, then no year, so paid providers don't go
+  missing. Where to watch lists every enabled provider by category
+  (Free, Free with ads, Subscription, Rent, Buy), linking to the
+  service itself, TMDB only as a labelled last resort; a provider
+  carried as paid is never also listed as free. Providers are
+  individually toggleable in Settings, grouped by category with All
+  on/off headers. "You might also like" mixes TMDB recommendations
+  with library titles sharing genre/decade and hides when empty.
+  In-app Play is always first. Settings also gains Show TMDB details
+  and Show Where to watch toggles; Hide titles with no playable
+  source stays on by default. No bundled playlists, no key in the code.
 
 ## What NOT to do
 

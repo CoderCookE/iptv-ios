@@ -143,5 +143,5 @@ struct AirPlayButton: UIViewRepresentable {
         name: "Preview Channel",
         streamURL: "https://example.com/stream.m3u8"
     ))
-    .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self], inMemory: true)
+    .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, TmdbCacheEntry.self, WatchProviderPref.self], inMemory: true)
 }

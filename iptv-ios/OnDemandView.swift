@@ -408,29 +408,65 @@ struct FilmCard: View {
     }
 }
 
-/// A film's details, with Play in-app. When a resume row exists the
-/// viewer picks Resume (from the saved position) or From start.
+/// A film's details, with Play in-app first. When a resume row exists
+/// the viewer picks Resume (from the saved position) or From start.
+///
+/// Checkpoint 5: TMDB details (synopsis, cast, director, genres,
+/// rating, poster) load cache-first when a key is saved in Settings;
+/// Where to watch lists every enabled provider, grouped by category,
+/// linking to the service itself; "You might also like" mixes TMDB
+/// recommendations with library titles sharing genres/decade and is
+/// hidden entirely when there is nothing related. Nothing is faked:
+/// with no key, the view says so and shows the playlist data alone.
 struct FilmDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query private var resumes: [VodResume]
+    @Query private var libraryFilms: [VodFilm]
 
     let film: VodFilm
 
+    @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails: Bool = true
+    @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
+
     @State private var showPlayer = false
     @State private var playFrom: Double? = nil
+    @State private var tmdbDetails: TmdbDetails?
+    @State private var watchProviders: [WatchProviderEntry] = []
+    @State private var relatedTitles: [TmdbTitle] = []
+    @State private var tmdbLoaded = false
+    @State private var selectedRelatedFilm: VodFilm?
 
     private var resume: VodResume? {
         let key = film.key
         return resumes.first { $0.key == key }
     }
 
+    /// TMDB poster wins when one is cached; otherwise the playlist poster.
+    private var posterURL: String {
+        if let tmdb = tmdbDetails?.posterURL, !tmdb.isEmpty { return tmdb }
+        return film.posterURL
+    }
+
+    /// Library titles related to this one: same genre group, or a
+    /// neighbouring decade, excluding this film itself.
+    private var relatedLibraryFilms: [VodFilm] {
+        libraryFilms.filter { other in
+            guard other.key != film.key, other.mediaKind == film.mediaKind else { return false }
+            if other.group == film.group { return true }
+            if film.year > 0, other.year > 0, abs(other.year - film.year) <= 10 { return true }
+            return false
+        }
+    }
+
+    private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
+
     var body: some View {
         NavigationStack {
             List {
                 Section {
                     HStack(spacing: 12) {
-                        FilmPoster(film: film, width: 90, height: 135)
+                        FilmPosterURL(urlString: posterURL, width: 90, height: 135)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(film.title).font(.headline)
                             if film.year > 0 {
@@ -446,7 +482,36 @@ struct FilmDetailView: View {
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
+                            if let rating = tmdbDetails?.voteAverage, rating > 0 {
+                                Text(String(format: "★ %.1f on TMDB", rating))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
+                    }
+                    if showTmdbDetails, let details = tmdbDetails {
+                        if let overview = details.overview, !overview.isEmpty {
+                            Text(overview).font(.subheadline)
+                        }
+                        if !details.genresList.isEmpty {
+                            Text(details.genresList.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let director = details.director {
+                            Text("Directed by \(director)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        if !details.topCast.isEmpty {
+                            Text("Cast: \(details.topCast.joined(separator: ", "))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else if showTmdbDetails, tmdbLoaded, !hasTmdbKey {
+                        Text("Add a TMDB API key in Settings → Film metadata for a synopsis, cast, and where to watch.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     if film.isWebmOnly {
                         Label("WEBM · MAY NOT PLAY ON iPHONE — this title is only available as WEBM, which the iPhone can't play natively, and this app doesn't convert it on-device.", systemImage: "exclamationmark.triangle")
@@ -458,37 +523,76 @@ struct FilmDetailView: View {
                             .font(.subheadline)
                             .foregroundStyle(.red)
                     }
-                    if let resume {
-                        Button {
-                            playFrom = resume.positionSeconds
-                            showPlayer = true
-                        } label: {
-                            Label("Resume — \(formatDuration(Int(resume.durationSeconds - resume.positionSeconds))) left", systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
+                    if film.isPlayableInApp {
+                        if let resume {
+                            Button {
+                                playFrom = resume.positionSeconds
+                                showPlayer = true
+                            } label: {
+                                Label("Resume — \(formatDuration(Int(resume.durationSeconds - resume.positionSeconds))) left", systemImage: "play.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button {
+                                playFrom = nil
+                                showPlayer = true
+                            } label: {
+                                Label("From start", systemImage: "arrow.counterclockwise")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            Button {
+                                playFrom = nil
+                                showPlayer = true
+                            } label: {
+                                Label("Play", systemImage: "play.fill")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
                         }
-                        .buttonStyle(.borderedProminent)
-                        Button {
-                            playFrom = nil
-                            showPlayer = true
-                        } label: {
-                            Label("From start", systemImage: "arrow.counterclockwise")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.bordered)
-                    } else {
-                        Button {
-                            playFrom = nil
-                            showPlayer = true
-                        } label: {
-                            Label("Play", systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
+                    } else if film.isPlayable {
+                        Text("This title isn't playable in the app (WEBM only) — see Where to watch below for other services.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                     if film.sources.count > 1 {
                         Text("\(film.sources.count) sources — the player tries them in order if one fails.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                }
+                if showWhereToWatch {
+                    whereToWatchSection
+                }
+                if !relatedItems.isEmpty {
+                    Section("You might also like") {
+                        ForEach(relatedItems) { item in
+                            Button {
+                                if let film = item.libraryFilm {
+                                    selectedRelatedFilm = film
+                                }
+                            } label: {
+                                HStack(spacing: 12) {
+                                    FilmPosterURL(urlString: item.posterURL, width: 45, height: 68)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(item.title).font(.subheadline)
+                                        Text(item.subtitle)
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    if item.libraryFilm != nil {
+                                        Text("In library")
+                                            .font(.caption2)
+                                            .bold()
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(item.libraryFilm == nil)
+                        }
                     }
                 }
                 Section("Sources") {
@@ -512,14 +616,163 @@ struct FilmDetailView: View {
                     Button("Close") { dismiss() }
                 }
             }
+            .task { await loadTmdb() }
+            .sheet(item: $selectedRelatedFilm) { related in
+                FilmDetailView(film: related)
+            }
             .fullScreenCover(isPresented: $showPlayer) {
                 VodPlayerView(film: film, resumeFrom: playFrom)
             }
         }
     }
+
+    // MARK: - Where to watch
+
+    /// Always expanded: every provider group and enabled provider
+    /// visible on open, no expander, no "+N more". No provider data
+    /// means an honest line in the open section. In-app Play is
+    /// first (above); this is secondary, labelled "Also available on…".
+    @ViewBuilder
+    private var whereToWatchSection: some View {
+        Section("Where to watch") {
+            if !hasTmdbKey {
+                Text("Add a TMDB API key in Settings → Film metadata to see where this title streams, rents, or is free.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if tmdbLoaded, watchProviders.isEmpty {
+                Text("TMDB has no streaming, rental, or purchase listing for this title.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Also available on… — each link opens the service itself (its title search).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(groupedProviders, id: \.category) { group in
+                    Text(group.category)
+                        .font(.subheadline)
+                        .bold()
+                    ForEach(group.entries) { entry in
+                        providerRow(entry)
+                    }
+                }
+            }
+        }
+    }
+
+    private var groupedProviders: [(category: String, entries: [WatchProviderEntry])] {
+        let grouped = Dictionary(grouping: watchProviders, by: \.category)
+        return grouped
+            .map { (category: $0.key, entries: $0.value.sorted { ($0.provider.displayPriority ?? 99) < ($1.provider.displayPriority ?? 99) }) }
+            .sorted { $0.entries.first?.categoryRank ?? 99 < $1.entries.first?.categoryRank ?? 99 }
+    }
+
+    @ViewBuilder
+    private func providerRow(_ entry: WatchProviderEntry) -> some View {
+        let serviceURL = WatchProviders.serviceURL(for: entry.provider, title: film.title)
+        let fallbackURL = tmdbDetails.map { WatchProviders.tmdbWatchURL(tmdbId: $0.id, mediaKind: film.mediaKind) } ?? nil
+        HStack(spacing: 10) {
+            if let logo = URL(string: entry.provider.logoURL), !entry.provider.logoURL.isEmpty {
+                AsyncImage(url: logo) { image in
+                    image.resizable().scaledToFit()
+                } placeholder: {
+                    Color.secondary.opacity(0.2)
+                }
+                .frame(width: 32, height: 32)
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            Text(entry.provider.providerName)
+                .font(.subheadline)
+            Spacer()
+            if let url = serviceURL {
+                Link("Open", destination: url)
+            } else if let url = fallbackURL {
+                Link("Open via TMDB", destination: url)
+            }
+        }
+    }
+
+    // MARK: - You might also like
+
+    private struct RelatedItem: Identifiable {
+        var id: String { title + String(year) }
+        let title: String
+        let year: Int
+        let posterURL: String
+        let subtitle: String
+        let libraryFilm: VodFilm?
+    }
+
+    /// TMDB recommendations first, then library titles sharing the
+    /// genre group or decade. A TMDB title already in the library is
+    /// shown once, as the library film (so it can be played in-app).
+    private var relatedItems: [RelatedItem] {
+        var out: [RelatedItem] = []
+        var seenKeys: Set<String> = [film.key]
+        for title in relatedTitles.prefix(8) {
+            let key = VodParser.mergeKey(title: title.displayTitle, year: title.year)
+            if let library = libraryFilms.first(where: { $0.key == key }) {
+                guard !seenKeys.contains(library.key) else { continue }
+                seenKeys.insert(library.key)
+                out.append(RelatedItem(title: library.title, year: library.year, posterURL: library.posterURL, subtitle: library.group, libraryFilm: library))
+            } else {
+                let subtitle = title.year > 0 ? String(title.year) : "TMDB"
+                out.append(RelatedItem(title: title.displayTitle, year: title.year, posterURL: title.posterURL, subtitle: subtitle, libraryFilm: nil))
+            }
+        }
+        for library in relatedLibraryFilms.prefix(8) where !seenKeys.contains(library.key) {
+            seenKeys.insert(library.key)
+            let subtitle = library.year > 0 ? "\(library.year) · \(library.group)" : library.group
+            out.append(RelatedItem(title: library.title, year: library.year, posterURL: library.posterURL, subtitle: subtitle, libraryFilm: library))
+            if out.count >= 10 { break }
+        }
+        return out
+    }
+
+    // MARK: - Loading
+
+    private func loadTmdb() async {
+        guard !tmdbLoaded else { return }
+        tmdbLoaded = true
+        async let details = TmdbService.details(for: film, context: modelContext)
+        async let providers = TmdbService.watchProviders(for: film, context: modelContext)
+        async let recommendations = TmdbService.recommendations(for: film, context: modelContext)
+        tmdbDetails = await details
+        watchProviders = await providers
+        relatedTitles = await recommendations
+    }
+}
+
+private extension TmdbDetails {
+    var genresList: [String] { (genres ?? []).map(\.name) }
+}
+
+/// A poster from an arbitrary URL (TMDB or playlist), for detail rows
+/// that need a poster without a VodFilm.
+struct FilmPosterURL: View {
+    let urlString: String
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        Group {
+            if let url = URL(string: urlString), !urlString.isEmpty {
+                AsyncImage(url: url) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.secondary.opacity(0.2)
+                        .overlay(Image(systemName: "film").foregroundStyle(.secondary))
+                }
+            } else {
+                Color.secondary.opacity(0.2)
+                    .overlay(Image(systemName: "film").foregroundStyle(.secondary))
+            }
+        }
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
 }
 
 #Preview {
     OnDemandView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self], inMemory: true)
 }

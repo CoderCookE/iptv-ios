@@ -18,6 +18,8 @@ struct iptv_iosApp: App {
             VodResume.self,
             GuideChannel.self,
             VodFilm.self,
+            TmdbCacheEntry.self,
+            WatchProviderPref.self,
         ])
 
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)

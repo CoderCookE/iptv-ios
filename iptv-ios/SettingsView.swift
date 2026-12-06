@@ -13,9 +13,34 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
+    @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
     @State private var showingAddPlaylist = false
     @State private var showingImporter = false
     @State private var importMessage: String?
+
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
+    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
+    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
+    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails: Bool = true
+    @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
+
+    @State private var directoryProviders: [TmdbProvider] = []
+    @State private var directoryLoaded = false
+    @State private var directoryError: String?
+
+    /// Providers grouped by the category each was last seen in
+    /// ("Free", "Subscription", "Rent", "Buy", "Free with ads", or
+    /// "Other providers" when it has not been seen in a title yet).
+    /// A provider turned off never appears in details or filters.
+    private var groupedProviders: [(category: String, prefs: [WatchProviderPref])] {
+        let grouped = Dictionary(grouping: providerPrefs, by: { $0.lastSeenCategory.isEmpty ? "Other providers" : $0.lastSeenCategory })
+        let order = ["Free", "Free with ads", "Subscription", "Rent", "Buy", "Other providers"]
+        return grouped
+            .map { (category: $0.key, prefs: $0.value.sorted { $0.name < $1.name }) }
+            .sorted { (order.firstIndex(of: $0.category) ?? 99) < (order.firstIndex(of: $1.category) ?? 99) }
+    }
 
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
@@ -65,6 +90,48 @@ struct SettingsView: View {
                     Toggle("Hide WEBM-only titles", isOn: $hideWebmOnly)
                 }
 
+                Section("Film details") {
+                    Toggle("Show TMDB details (synopsis, cast, rating)", isOn: $showTmdbDetails)
+                    Toggle("Show Where to watch", isOn: $showWhereToWatch)
+                }
+
+                Section("Watch providers") {
+                    if !hasTmdbKey {
+                        Text("Add a TMDB API key above to load the provider list. Providers you turn off never appear in film details.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if !directoryLoaded {
+                        ProgressView("Loading providers…")
+                    } else if providerPrefs.isEmpty {
+                        Text(directoryError ?? "TMDB returned no providers.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(groupedProviders, id: \.category) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(group.category)
+                                        .font(.subheadline)
+                                        .bold()
+                                    Spacer()
+                                    Button(group.prefs.allSatisfy(\.isEnabled) ? "All off" : "All on") {
+                                        let turnOn = !group.prefs.allSatisfy(\.isEnabled)
+                                        for pref in group.prefs { pref.isEnabled = turnOn }
+                                        try? modelContext.save()
+                                    }
+                                    .font(.subheadline)
+                                }
+                                ForEach(group.prefs) { pref in
+                                    Toggle(pref.name, isOn: Binding(
+                                        get: { pref.isEnabled },
+                                        set: { pref.isEnabled = $0; try? modelContext.save() }
+                                    ))
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Section("Guide") {
                     Toggle("Favorites only", isOn: $favoritesOnly)
                     Toggle("Only guide data", isOn: $onlyGuideData)
@@ -107,6 +174,7 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
+            .task { await loadProviders() }
             .sheet(isPresented: $showingAddPlaylist) {
                 AddPlaylistView()
             }
@@ -118,6 +186,25 @@ struct SettingsView: View {
                 importConfig(result: result)
             }
         }
+    }
+
+    private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
+
+    /// Load the TMDB provider directory (cached 7 days) and make sure
+    /// every provider has a preference row, defaulting to on.
+    private func loadProviders() async {
+        guard hasTmdbKey, !directoryLoaded else { return }
+        directoryLoaded = true
+        let providers = await TmdbService.providerDirectory(context: modelContext)
+        directoryProviders = providers
+        if providers.isEmpty {
+            directoryError = "Couldn't load providers from TMDB — check the key and try again later."
+            return
+        }
+        for provider in providers where !providerPrefs.contains(where: { $0.providerId == provider.providerId }) {
+            modelContext.insert(WatchProviderPref(providerId: provider.providerId, name: provider.providerName))
+        }
+        try? modelContext.save()
     }
 
     private func deletePlaylists(at offsets: IndexSet) {
@@ -251,5 +338,5 @@ struct AddPlaylistView: View {
 
 #Preview {
     SettingsView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self], inMemory: true)
 }
