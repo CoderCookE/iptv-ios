@@ -94,7 +94,8 @@ enum ImportedVideoService {
                     return .youtubePlaylist(listId: listId)
                 }
             }
-            if let id = extractYouTubeId(from: url), !id.isEmpty {
+            let id = extractYouTubeId(from: url)
+            if !id.isEmpty {
                 return .youtubeVideo(id: id)
             }
             if let first = pathSegments.first,
