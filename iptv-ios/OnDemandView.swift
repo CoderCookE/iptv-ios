@@ -560,6 +560,17 @@ struct OnDemandView: View {
                             genreRail(rail)
                         }
                     }
+                    if showDecadeRails {
+                        ForEach(decadeRails) { rail in
+                            genreRail(rail)
+                        }
+                    }
+                    if let newlyAddedRail {
+                        orderedRail(newlyAddedRail)
+                    }
+                    if let highestRatedRail {
+                        orderedRail(highestRatedRail)
+                    }
                     Text("All titles (\(searchedFilms.count))")
                         .font(.headline)
                         .padding(.horizontal)
@@ -602,8 +613,29 @@ struct OnDemandView: View {
     }
 
     /// One genre rail, with a View all opening the full
-    /// alphabetical list for that genre.
+    /// alphabetical list for that genre. The rail cards are
+    /// shuffled with the visit's seed (see shuffledSeeded), so
+    /// the same titles change places on the next visit; View all
+    /// keeps the full alphabetical list.
     private func genreRail(_ rail: GenreRail) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            RailHeader(title: rail.group, count: rail.films.count) { selectedGenreRail = rail }
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(shuffledSeeded(rail.films, salt: "genre:\(rail.group)", keyOf: \.key)) { film in
+                        FilmCard(film: film) { selectedFilm = film }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    /// One ordered library rail (Newly added / Highest rated),
+    /// with a View all opening the same list. Unlike a genre
+    /// rail, the order here is the point (newest first / best
+    /// rated first), so the cards are NOT shuffled.
+    private func orderedRail(_ rail: GenreRail) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             RailHeader(title: rail.group, count: rail.films.count) { selectedGenreRail = rail }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -615,6 +647,73 @@ struct OnDemandView: View {
                 .padding(.horizontal)
             }
         }
+    }
+
+    // MARK: - Decade rails, Newly added, Highest rated
+
+    /// Decade rails: the web app's other library axis beside
+    /// genre — a rail per decade present in the visible library
+    /// ("1990s", "1980s", …), newest decade first, each holding
+    /// that decade's visible films. A decade needs at least 4
+    /// visible titles to earn a rail (the web app's threshold),
+    /// and a film's decade comes from its own year — no decade
+    /// is ever invented for a title with no year. Rendered with
+    /// genreRail, so the cards shuffle per visit and View all
+    /// keeps the alphabetical list.
+    private var decadeRails: [GenreRail] {
+        var buckets: [Int: [VodFilm]] = [:]
+        for film in visibleFilms where film.year > 0 {
+            buckets[(film.year / 10) * 10, default: []].append(film)
+        }
+        return buckets.keys.sorted(by: >).compactMap { decade in
+            guard let films = buckets[decade], films.count >= 4 else { return nil }
+            return GenreRail(group: "\(decade)s", films: films.sorted { $0.title < $1.title })
+        }
+    }
+
+    /// Newly added to the library: the visible library's newest
+    /// releases first. The catalog carries no add-date, so
+    /// release year is the order (the web app's rule) — the rail
+    /// is a recency browse, not a claim about when a title was
+    /// ingested. Ordered, never shuffled.
+    private var newlyAddedRail: GenreRail? {
+        let films = visibleFilms.sorted {
+            $0.year != $1.year ? $0.year > $1.year : $0.title < $1.title
+        }
+        guard !films.isEmpty else { return nil }
+        return GenreRail(group: "Newly added to the library", films: Array(films.prefix(20)))
+    }
+
+    /// TMDB ratings for library titles, from the Trending and
+    /// curated lists already loaded — no extra network. Keyed by
+    /// the same title+year merge key the parser uses.
+    private var tmdbRatingsByKey: [String: Double] {
+        var out: [String: Double] = [:]
+        let lists = trendingTitles + curatedTitles.values.flatMap { $0 }
+        for title in lists {
+            guard let rating = title.voteAverage, rating > 0 else { continue }
+            let key = VodParser.mergeKey(title: title.displayTitle, year: title.year)
+            if out[key] == nil || rating > out[key]! { out[key] = rating }
+        }
+        return out
+    }
+
+    /// Highest rated in the library: visible films TMDB rates,
+    /// best rated first, via the Trending / curated-list matches
+    /// (the web app's rule — the library stores no rating of its
+    /// own). A film with no TMDB rating yet is not in the rail;
+    /// when no visible film has a rating the rail is hidden.
+    /// Ordered, never shuffled.
+    private var highestRatedRail: GenreRail? {
+        let ratings = tmdbRatingsByKey
+        let rated = visibleFilms.compactMap { film -> (VodFilm, Double)? in
+            guard let rating = ratings[film.key] else { return nil }
+            return (film, rating)
+        }.sorted {
+            $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.title < $1.0.title
+        }
+        guard !rated.isEmpty else { return nil }
+        return GenreRail(group: "Highest rated in the library", films: Array(rated.prefix(20).map(\.0)))
     }
 
     // MARK: - Trending & For you (TMDB rails)
