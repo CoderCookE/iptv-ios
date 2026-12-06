@@ -77,7 +77,21 @@ visible:
   into one channel with several origins; a failed origin falls
   through to the next and the player says so. AirPlay is on, with an
   in-player Stop. No bundled playlists, no YouTube extraction.
-- **Checkpoint 4** — On Demand rails, search, and resume.
+- **Checkpoint 4** — On Demand rails, search, and resume. The user's
+  VOD playlists are parsed into films (title, year from a `year="…"`
+  attribute or a trailing "(YYYY)", runtime from the #EXTINF
+  duration, poster, group) and stored locally; the same title in
+  several sources is one card, MP4 preferred, with the other sources
+  kept for fall-through. The tab is Continue Watching (from the
+  stored resume rows), one rail per genre group, then an
+  alphabetical All titles grid; search collapses the rails into one
+  flat grid of matches. Films play in the native player through the
+  same local proxy, with Resume / From start and the position saved
+  about once a second (a film watched to within 10 seconds of the
+  end leaves Continue Watching). No on-device transcode: Local only
+  filters to titles the native player can decode, Hide WEBM-only
+  hides WEBM-only titles, and WEBM-only titles are badged
+  "WEBM · MAY NOT PLAY ON iPHONE" before anyone taps Play.
 - **Checkpoint 5** — TMDB metadata, watch providers, and settings
   polish.
 

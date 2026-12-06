@@ -125,8 +125,12 @@ struct SettingsView: View {
             let playlist = playlists[index]
             // Checkpoint 2: drop the playlist's stored channels with it.
             PlaylistLoader.deleteChannels(for: playlist.slug, context: modelContext)
+            // Checkpoint 4: drop the playlist's film sources with it.
+            // A film that keeps a source from another playlist survives.
+            PlaylistLoader.deleteFilms(for: playlist.slug, context: modelContext)
             modelContext.delete(playlist)
         }
+        try? modelContext.save()
     }
 
     private func importConfig(result: Result<[URL], Error>) {
@@ -247,5 +251,5 @@ struct AddPlaylistView: View {
 
 #Preview {
     SettingsView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self], inMemory: true)
 }

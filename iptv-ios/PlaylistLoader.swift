@@ -75,6 +75,92 @@ enum PlaylistLoader {
         }
     }
 
+    // MARK: - On Demand (Checkpoint 4)
+
+    /// Fetch one VOD playlist's films and store them, merging with
+    /// films already stored from other playlists. Returns the number
+    /// of films parsed from this playlist. Throws on a network or
+    /// parse failure, leaving the previously stored films untouched.
+    @MainActor
+    static func refreshVod(_ playlist: UserPlaylist, context: ModelContext) async throws -> Int {
+        let text = try await fetchText(urlString: playlist.url)
+        let parsed = VodParser.parse(text: text, playlist: playlist)
+        guard !parsed.isEmpty else {
+            throw PlaylistValidationError.emptyPlaylist
+        }
+        // Drop this playlist's sources first, so a re-fetch never
+        // duplicates them; films that keep another source survive.
+        deleteFilms(for: playlist.slug, context: context)
+        for entry in parsed {
+            let key = entry.key
+            if let existing = try? context.fetch(FetchDescriptor<VodFilm>(
+                predicate: #Predicate { $0.key == key }
+            )).first {
+                // Same film from another playlist: add this playlist's
+                // sources to it and re-pick the primary.
+                var merged = existing.sources
+                for source in entry.sources
+                    where !merged.contains(where: { $0.url == source.url }) {
+                    merged.append(source)
+                }
+                merged.sort { $0.rank < $1.rank }
+                existing.sourcesJSON = VodFilmCoding.encode(merged)
+                existing.repickPrimary()
+                existing.fetchedAt = Date()
+            } else {
+                context.insert(VodFilm(
+                    key: entry.key,
+                    title: entry.title,
+                    year: entry.year,
+                    group: entry.group,
+                    durationSec: entry.durationSec,
+                    posterURL: entry.posterURL,
+                    fileURL: entry.fileURL,
+                    userAgent: entry.userAgent,
+                    referer: entry.referer,
+                    format: entry.format,
+                    sources: entry.sources
+                ))
+            }
+        }
+        playlist.lastFetchedAt = Date()
+        playlist.lastFetchError = nil
+        try context.save()
+        return parsed.count
+    }
+
+    /// Re-fetch every enabled VOD playlist. One playlist failing does
+    /// not stop the others; failures are recorded on each playlist.
+    @MainActor
+    static func refreshAllVod(_ playlists: [UserPlaylist], context: ModelContext) async {
+        for playlist in playlists where playlist.isEnabled && playlist.kind == .vod {
+            do {
+                _ = try await refreshVod(playlist, context: context)
+            } catch {
+                playlist.lastFetchError = error.localizedDescription
+                try? context.save()
+            }
+        }
+    }
+
+    /// Drop one playlist's sources from every stored film. A film
+    /// that keeps a source from another playlist survives, with its
+    /// primary re-picked; a film with no sources left is deleted.
+    /// Call `save()` after this when it is not followed by a refresh.
+    @MainActor
+    static func deleteFilms(for slug: String, context: ModelContext) {
+        guard let stored = try? context.fetch(FetchDescriptor<VodFilm>()) else { return }
+        for film in stored {
+            let remaining = film.sources.filter { $0.playlistSlug != slug }
+            if remaining.isEmpty {
+                context.delete(film)
+            } else if remaining.count != film.sources.count {
+                film.sourcesJSON = VodFilmCoding.encode(remaining)
+                film.repickPrimary()
+            }
+        }
+    }
+
     /// Download a playlist and check it is a real #EXTM3U file, using
     /// the same rule as Add Playlist validation (HTTP 200 + #EXTM3U).
     static func fetchText(urlString: String) async throws -> String {

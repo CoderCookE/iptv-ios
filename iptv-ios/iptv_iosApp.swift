@@ -17,6 +17,7 @@ struct iptv_iosApp: App {
             RecentlyWatched.self,
             VodResume.self,
             GuideChannel.self,
+            VodFilm.self,
         ])
 
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)

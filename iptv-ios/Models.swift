@@ -210,6 +210,224 @@ final class VodResume {
     }
 }
 
+/// The display record stored in a VodResume row's `itemJSON`, so
+/// Continue Watching can render even if the film's playlist has since
+/// been removed. Decoded by the On Demand view; never faked — a row
+/// whose JSON won't decode is skipped.
+struct VodResumeItem: Codable {
+    var title: String
+    var year: Int
+    var posterURL: String
+    var durationSec: Int
+    var group: String
+
+    init(title: String, year: Int = 0, posterURL: String = "", durationSec: Int = 0, group: String = "") {
+        self.title = title
+        self.year = year
+        self.posterURL = posterURL
+        self.durationSec = durationSec
+        self.group = group
+    }
+}
+
+/// One playable source for a film: a direct file URL from one of the
+/// user's VOD playlists. A film merged from several playlists keeps
+/// every source, best first (see VodParser's ranking), so the player
+/// can fall through to the next one if the first won't play.
+struct VodFilmSource: Codable, Equatable, Hashable {
+    var url: String
+    /// Lowercased file extension: "mp4", "webm", "ogv", "m3u8", "mov", "mkv", "other".
+    var format: String
+    var playlistSlug: String
+    var posterURL: String
+    var durationSec: Int
+    /// Headers this source's host needs, from the playlist's
+    /// #EXTVLCOPT lines — sent by the local proxy, as for channels.
+    var userAgent: String
+    var referer: String
+
+    init(url: String, format: String, playlistSlug: String, posterURL: String = "", durationSec: Int = 0, userAgent: String = "", referer: String = "") {
+        self.url = url
+        self.format = format
+        self.playlistSlug = playlistSlug
+        self.posterURL = posterURL
+        self.durationSec = durationSec
+        self.userAgent = userAgent
+        self.referer = referer
+    }
+
+    /// Rank for picking the primary source: MP4 first, then HLS,
+    /// then other native files, then WEBM/OGV, then anything else.
+    var rank: Int {
+        switch format {
+        case "mp4": return 0
+        case "m3u8": return 1
+        case "mov", "m4v": return 2
+        case "webm": return 3
+        case "ogv": return 4
+        case "mkv": return 5
+        default: return 6
+        }
+    }
+
+    /// Whether the iPhone's native player can decode this format
+    /// without any transcoding. WEBM/OGV/MKV are not natively
+    /// playable — there is no on-device transcode in this build.
+    var isNativelyPlayable: Bool {
+        ["mp4", "m3u8", "mov", "m4v"].contains(format)
+    }
+}
+
+/// One on-demand film, merged across the user's VOD playlists.
+/// Mirrors the web app's parsed VOD entries (its `parseVodPlaylist`
+/// output): the same title in several sources is one card, preferring
+/// MP4. Stored locally so On Demand loads without re-downloading;
+/// re-fetched when the user pulls to refresh or re-enables a playlist.
+/// `key` is title + year (+ episode marker), not the playlist, so a
+/// film survives one of its playlists being removed as long as
+/// another source remains.
+@Model
+final class VodFilm {
+    @Attribute(.unique) var key: String
+    var title: String
+    var year: Int
+    var group: String
+    var durationSec: Int
+    var posterURL: String
+    /// The primary (best-ranked) source's file URL.
+    var fileURL: String
+    var userAgent: String
+    var referer: String
+    /// Format of the primary source.
+    var format: String
+    /// Every source, JSON-encoded, best first (see VodFilmSource).
+    var sourcesJSON: String
+    var fetchedAt: Date
+
+    var sources: [VodFilmSource] {
+        guard !sourcesJSON.isEmpty,
+              let data = sourcesJSON.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([VodFilmSource].self, from: data)
+        else {
+            guard !fileURL.isEmpty else { return [] }
+            return [VodFilmSource(url: fileURL, format: format, playlistSlug: "", posterURL: posterURL, durationSec: durationSec)]
+        }
+        return decoded
+    }
+
+    /// True when every source is WEBM/OGV — nothing the native
+    /// player can decode. Honoured by the Hide WEBM-only toggle.
+    var isWebmOnly: Bool {
+        let list = sources
+        return !list.isEmpty && list.allSatisfy { ["webm", "ogv"].contains($0.format) }
+    }
+
+    /// True when at least one source is a file the native player can
+    /// decode. This is what "Local only" filters on.
+    var isPlayableInApp: Bool {
+        sources.contains { $0.isNativelyPlayable }
+    }
+
+    /// True when at least one source is a known video file at all.
+    /// Honoured by the Hide-no-playable-source toggle.
+    var isPlayable: Bool {
+        !sources.isEmpty
+    }
+
+    /// Movies vs TV, for the segmented control: a TV group label, or
+    /// a season/episode marker in the title, means TV. Everything
+    /// else is a movie. The group comes from the playlist, so a
+    /// series playlist whose groups are episode names still lands
+    /// on TV via the S01E01 marker.
+    var mediaKind: String {
+        let group = group.lowercased()
+        if group.contains("tv") || group.contains("series") || group.contains("show")
+            || group.contains("episode") || group.contains("season") {
+            return "tv"
+        }
+        let title = title.lowercased()
+        if title.range(of: "s\\d{1,2}e\\d{1,2}", options: .regularExpression) != nil {
+            return "tv"
+        }
+        return "movies"
+    }
+
+    init(
+        key: String,
+        title: String,
+        year: Int = 0,
+        group: String = "Movies",
+        durationSec: Int = 0,
+        posterURL: String = "",
+        fileURL: String,
+        userAgent: String = "",
+        referer: String = "",
+        format: String = "",
+        sources: [VodFilmSource] = [],
+        fetchedAt: Date = Date()
+    ) {
+        self.key = key
+        self.title = title
+        self.year = year
+        self.group = group
+        self.durationSec = durationSec
+        self.posterURL = posterURL
+        self.fileURL = fileURL
+        self.userAgent = userAgent
+        self.referer = referer
+        self.format = format
+        self.sourcesJSON = VodFilmCoding.encode(
+            sources.isEmpty && !fileURL.isEmpty
+                ? [VodFilmSource(url: fileURL, format: format, playlistSlug: "", posterURL: posterURL, durationSec: durationSec)]
+                : sources)
+        self.fetchedAt = fetchedAt
+    }
+
+    /// Re-pick the primary source from `sources` (best rank first)
+    /// and rewrite the denormalised fields. Call after sources change.
+    func repickPrimary() {
+        let sorted = sources.sorted { $0.rank < $1.rank }
+        guard let best = sorted.first else { return }
+        sourcesJSON = VodFilmCoding.encode(sorted)
+        fileURL = best.url
+        format = best.format
+        posterURL = best.posterURL.isEmpty ? posterURL : best.posterURL
+        userAgent = best.userAgent
+        referer = best.referer
+        if durationSec == 0 {
+            durationSec = sorted.compactMap { $0.durationSec }.max() ?? 0
+        }
+    }
+}
+
+enum VodFilmCoding {
+    static func encode(_ sources: [VodFilmSource]) -> String {
+        guard let data = try? JSONEncoder().encode(sources) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    static func decode(_ json: String) -> [VodFilmSource] {
+        guard !json.isEmpty,
+              let data = json.data(using: .utf8),
+              let sources = try? JSONDecoder().decode([VodFilmSource].self, from: data)
+        else { return [] }
+        return sources.filter { !$0.url.isEmpty }
+    }
+
+    /// Format of a file URL, from its extension (query string stripped).
+    static func format(of urlString: String) -> String {
+        let path = urlString.split(separator: "?").first.map(String.init) ?? urlString
+        let ext = URL(string: path)?.pathExtension.lowercased() ?? ""
+        return ext.isEmpty ? "other" : ext
+    }
+
+    /// Whether a URL looks like a playable video file at all.
+    static func isVideoFile(_ urlString: String) -> Bool {
+        ["mp4", "m4v", "mov", "webm", "ogv", "mkv", "m3u8", "mpg", "mpeg", "avi"]
+            .contains(format(of: urlString))
+    }
+}
+
 /// Keys for the app's persisted settings, stored in UserDefaults.
 /// These mirror the web app's `settings` table keys of the same names.
 enum AppSettingsKey {
