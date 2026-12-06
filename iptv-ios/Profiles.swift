@@ -99,6 +99,15 @@ final class ViewingProfile {
     }
 }
 
+extension Notification.Name {
+    /// Posted when a profile's stored settings change (switch,
+    /// add, rename, delete, or a per-source on/off flip) so
+    /// ICloudSettingsSync can push the new profile state.
+    /// The UserDefaults toggle observer covers toggle flips; this
+    /// covers the profile rows themselves, which live in SwiftData.
+    static let iptvProfilesChanged = Notification.Name("iptv.profilesChanged")
+}
+
 enum ProfileStore {
 
     // MARK: - Active profile
@@ -163,6 +172,7 @@ enum ProfileStore {
         activeProfileId = newProfile.id
         apply(newProfile.settings)
         try? context.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }
 
     /// Delete a profile. The last profile cannot be deleted. When
@@ -180,6 +190,7 @@ enum ProfileStore {
             activeProfileId = next.id
             apply(next.settings)
         }
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
         return true
     }
 
@@ -257,6 +268,7 @@ enum ProfileStore {
         settings.sourceEnabled[id] = enabled
         profile.settings = settings
         try? context.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }
 
     /// Set one playlist's switch for a profile.
@@ -272,5 +284,6 @@ enum ProfileStore {
         }
         profile.settings = settings
         try? context.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }
 }

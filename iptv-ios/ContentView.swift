@@ -53,6 +53,10 @@ struct ContentView: View {
             // exist before the Guide or On Demand read which sources
             // are switched on for it.
             ProfileStore.ensureDefaultProfile(context: modelContext)
+            // iCloud settings sync (Key-Value Storage, Apple only,
+            // no server). Start after the default profile exists
+            // so the first push has a profile to send.
+            ICloudSettingsSync.shared.start(context: modelContext)
         }
     }
 }

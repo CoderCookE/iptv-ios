@@ -79,6 +79,42 @@ stored in the Keychain on your device. The app only ever shows that a
 key is present and its last 4 characters — **never put the key in the
 code or commit it**.
 
+## What syncs, and what never does
+
+Settings sync through Apple's iCloud Key-Value Storage
+(`NSUbiquitousKeyValueStore`, in `ICloudSettingsSync.swift`) — no
+server, local-only by design.
+
+**Syncs:** the Guide and On Demand toggles and defaults
+(Favorites only, Only guide data, Adult visibility, Local only,
+Hide WEBM-only, Hide no-playable-source, the film-detail toggles,
+Trending / Suggestions, Movies-or-TV, the default country /
+category), the active profile and every profile's settings
+(including each profile's per-source on/off map), and each
+playlist's VPN-only flag.
+
+**Never syncs:** passwords and tokens (they stay in the Keychain
+on the device that entered them), the TMDB key, playlist contents,
+favourites, and resume positions.
+
+**Merge policy:** while the app is running, a change from another
+device wins for toggles and VPN-only flags. On launch, local state
+is kept and then pushed — toggles are adopted from the cloud only
+when never set locally, profiles are only created when missing,
+VPN-only flags are not adopted. A change made offline can be
+overwritten by the cloud value on the next launch or external
+change; CloudKit record-level merging is the follow-up if that
+ever matters.
+
+**Setup:** the iCloud capability is wired in the project
+(`iptv-ios/iptv-ios.entitlements` via `CODE_SIGN_ENTITLEMENTS` in
+the app target's Debug and Release configs). In Xcode, check
+Signing & Capabilities → iCloud → Key-Value Storage is on, and
+sign in to iCloud on the device. Without the capability or an
+iCloud account, the store silently does nothing and the app stays
+local-only — Settings → Sync says "Not available" instead of
+pretending to sync.
+
 ## Building it
 
 Open `iptv-ios.xcodeproj` in Xcode on a Mac and run it on your iPhone
@@ -252,6 +288,16 @@ visible:
   stay the same for every profile. Add, rename, and delete profiles
   there — the last profile can't be deleted, and deleting the active
   one falls back to the oldest remaining profile.
+- **iCloud settings sync** — Settings → Sync. Toggles and defaults,
+  the active profile and every profile's settings, and each
+  playlist's VPN-only flag sync through Apple's iCloud Key-Value
+  Storage (see "What syncs, and what never does" below). No server
+  of ours, and no server of anyone's: the app is local-only, and
+  iCloud is Apple's own storage. It needs the iCloud capability
+  (`iptv-ios.entitlements`, wired in the project) and an iCloud
+  account signed in; without either, settings stay on the device
+  and Settings says so. CloudKit / SwiftData CloudKit sync is the
+  follow-up if key-value storage outgrows its job.
 - **UI polish + performance** — one shared `DesignSystem.swift`:
   posters/logos load through a memory-cached `CachedPosterImage`
   instead of bare `AsyncImage`, so scrolling never re-downloads or

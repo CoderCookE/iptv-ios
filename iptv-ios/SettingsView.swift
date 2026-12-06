@@ -36,6 +36,8 @@ struct SettingsView: View {
     @State private var importMessage: String?
     /// Live VPN state, for the VPN section below.
     @StateObject private var vpnMonitor = VpnMonitor.shared
+    /// iCloud settings sync state, for the Sync section below.
+    @StateObject private var icloudSync = ICloudSettingsSync.shared
     /// Slug of the playlist whose detail sheet is open, if any.
     /// A slug, not the row, because the sheet must survive the
     /// list re-rendering under it.
@@ -442,6 +444,38 @@ struct SettingsView: View {
                     Text("The profile's saved settings go with it. Your playlists, films, and favourites are shared and stay.")
                 }
 
+                Section("Sync") {
+                    HStack {
+                        Text("iCloud sync")
+                        Spacer()
+                        Text(icloudSync.isICloudAvailable ? "Available" : "Not available")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Syncs: the Guide and On Demand toggles and defaults, the active profile and every profile's settings, and each playlist's VPN-only flag.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("Never syncs: passwords and tokens (they stay in the Keychain on the device that entered them), the TMDB key, playlist contents, favourites, and resume positions.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("This is Apple's iCloud Key-Value Storage — no server of ours, and no server of anyone's. It needs the iCloud capability on in Xcode and an iCloud account signed in; without either, settings stay on this device.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Sync now") { Task { await icloudSync.syncNow() } }
+                        .font(.subheadline)
+                        .disabled(!icloudSync.isICloudAvailable)
+                    if let last = icloudSync.lastSyncAt {
+                        Text("Last synced \(last.formatted(date: .abbreviated, time: .shortened)).")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let note = icloudSync.lastSyncNote {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
                 Section("VPN") {
                     HStack {
                         Text(vpnMonitor.isVpnDetected ? "VPN detected" : "No VPN detected")
@@ -772,6 +806,7 @@ struct SettingsView: View {
         profile.name = name
         try? modelContext.save()
         renameName = ""
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }
 
     /// Delete the active profile (never the last one — the button
@@ -1038,7 +1073,7 @@ struct PlaylistDetailView: View {
                 Section("VPN") {
                     Toggle("Only when VPN is connected", isOn: Binding(
                         get: { playlist.vpnOnly },
-                        set: { playlist.vpnOnly = $0; try? modelContext.save() }
+                        set: { playlist.vpnOnly = $0; try? modelContext.save(); ICloudSettingsSync.shared.pushSoon() }
                     ))
                     Text(vpnMonitor.isVpnDetected
                          ? "A VPN is detected (\(vpnMonitor.detectedInterfaces.joined(separator: ", "))), so this source can play while the toggle is on."
@@ -1238,6 +1273,8 @@ struct AddPlaylistView: View {
                 )
                 modelContext.insert(playlist)
                 try modelContext.save()
+                // The new playlist's VPN-only flag is part of what syncs.
+                ICloudSettingsSync.shared.pushSoon()
                 if authKind != .none {
                     KeychainHelper.setPlaylistSecret(secret, forSlug: playlist.slug)
                 }
