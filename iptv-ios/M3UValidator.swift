@@ -9,8 +9,19 @@ import Foundation
 
 enum PlaylistValidationError: LocalizedError {
     case invalidURL
-    case requestFailed(underlying: Error)
-    case badStatus(Int)
+    /// A transport failure fetching the playlist. `host` is
+    /// `host[:port]` only — never the full URL, so no password can
+    /// leak into the message. `step` is what was being done
+    /// ("Checking this playlist" / "Refreshing this playlist").
+    /// `advice` is the plain-language cause and next step (see
+    /// XtreamURL.transportAdvice) — a bare
+    /// "A TLS error caused the secure connection to fail" names
+    /// nothing, so the advice replaces it.
+    case requestFailed(underlying: Error, host: String, step: String, advice: String)
+    /// A non-200 answer. `advice` is the plain-language cause and
+    /// next step (see XtreamURL.statusDetail) — a bare "status 403
+    /// instead of 200" names no host and no cause.
+    case badStatus(code: Int, host: String, step: String, advice: String)
     case notAPlaylist
     case emptyPlaylist
     /// A VOD playlist that loaded but parsed to no playable films.
@@ -19,21 +30,27 @@ enum PlaylistValidationError: LocalizedError {
     /// playlist "has no channels in it" — that sent Eric looking
     /// for a channel problem when the film list was simply empty.
     case emptyVodPlaylist
+    /// An Xtream API URL (`player_api.php`) returns JSON, not a
+    /// playlist — it can never validate as #EXTM3U. Point at the
+    /// `get.php` playlist URL instead of a bare "not a playlist".
+    case notXtreamAPI
 
     var errorDescription: String? {
         switch self {
         case .invalidURL:
             return "That doesn't look like a playlist URL. It should start with http:// or https:// and end in .m3u or .m3u8."
-        case .requestFailed(let underlying):
-            return "Couldn't fetch that URL: \(underlying.localizedDescription)"
-        case .badStatus(let code):
-            return "The server answered with status \(code) instead of 200."
+        case .requestFailed(_, let host, let step, let advice):
+            return "\(step) — \(host): \(advice)"
+        case .badStatus(let code, let host, let step, let advice):
+            return "\(step) — \(host): the server answered with status \(code) instead of 200. \(advice)"
         case .notAPlaylist:
             return "That URL didn't return a playlist — the file must start with #EXTM3U."
         case .emptyPlaylist:
             return "That playlist is valid but has no channels in it."
         case .emptyVodPlaylist:
             return "That playlist loaded but has no playable films in it."
+        case .notXtreamAPI:
+            return "That is an Xtream API URL (player_api.php), not a playlist — it returns JSON, not #EXTM3U. Use the get.php playlist URL instead: …/get.php?username=…&password=…&type=m3u_plus&output=m3u8, with the username and password in the address."
         }
     }
 }
@@ -46,16 +63,21 @@ enum M3UValidator {
     /// answers 401 without it, so Add Playlist passes the
     /// credentials the user just typed before the playlist exists.
     static func validate(urlString: String, authorization: String? = nil) async throws -> Int {
-        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        // XtreamURL builds the request: an Xtream get.php URL keeps
+        // its query intact (re-encoded, so a password containing
+        // `&` / `=` / `+` does not split it) and gets no Basic
+        // header when its credentials are already in the query.
+        // A plain URL keeps the app's User-Agent and the header.
+        guard let request = XtreamURL.request(urlString: urlString, authorization: authorization, timeout: 20),
+              let url = request.url
         else {
             throw PlaylistValidationError.invalidURL
         }
-        var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
-        if let authorization, !authorization.isEmpty {
-            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        if XtreamURL.isPlayerAPI(url) {
+            throw PlaylistValidationError.notXtreamAPI
         }
+        let step = "Checking this playlist"
+        let host = XtreamURL.hostDescription(url)
         let (data, response): (Data, URLResponse)
         do {
             // AuthenticatedFetch, not URLSession.shared: its delegate
@@ -63,13 +85,21 @@ enum M3UValidator {
             // URLSession.shared strips (see AuthenticatedFetch.swift).
             (data, response) = try await AuthenticatedFetch.data(for: request)
         } catch {
-            throw PlaylistValidationError.requestFailed(underlying: error)
+            throw PlaylistValidationError.requestFailed(
+                underlying: error, host: host, step: step,
+                advice: XtreamURL.transportAdvice(for: error, url: url))
         }
         guard let http = response as? HTTPURLResponse else {
-            throw PlaylistValidationError.requestFailed(underlying: URLError(.badServerResponse))
+            throw PlaylistValidationError.requestFailed(
+                underlying: URLError(.badServerResponse), host: host, step: step,
+                advice: "The server at \(host) did not answer with a playlist.")
         }
         guard http.statusCode == 200 else {
-            throw PlaylistValidationError.badStatus(http.statusCode)
+            let redirectedTo = AuthenticatedFetch.redirectedCrossHost(request: request, response: response)
+            let authSent = request.value(forHTTPHeaderField: "Authorization") != nil
+            throw PlaylistValidationError.badStatus(
+                code: http.statusCode, host: host, step: step,
+                advice: XtreamURL.statusDetail(code: http.statusCode, url: url, authSent: authSent, redirectedTo: redirectedTo))
         }
         guard let text = String(data: data, encoding: .utf8),
               text.contains("#EXTM3U")

@@ -18,7 +18,11 @@
 //
 // The delegate below re-adds the original request's Authorization
 // header on a redirect only when the redirect stays on the same
-// host (scheme or port may change). A redirect to a *different*
+// host (scheme or port may change). It also re-attaches an Xtream
+// get.php query on a same-host redirect that drops it (see
+// XtreamURL.redirectPreservingQuery) — a bare Location would
+// otherwise strip the username/password from the query and the
+// panel would answer 403. A redirect to a *different*
 // host deliberately does not get the credentials forwarded —
 // sending a password to a host the user never configured would be
 // a credential leak — and the caller can see that happened from
@@ -41,6 +45,17 @@ final class AuthRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked S
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
         var redirected = request
+        // Xtream: a panel redirecting get.php (http → https, www, a
+        // load balancer) often answers with a bare Location, and
+        // URLSession follows it verbatim — the redirected request
+        // has no query at all, so the panel gets a get.php with no
+        // username/password and answers 403. Re-attach the original
+        // query on a same-host redirect only (see XtreamURL).
+        if let originalURL = task.originalRequest?.url,
+           let redirectURL = request.url,
+           let preserved = XtreamURL.redirectPreservingQuery(original: originalURL, redirect: redirectURL) {
+            redirected.url = preserved
+        }
         if let original = task.originalRequest,
            let originalHost = original.url?.host?.lowercased(),
            request.url?.host?.lowercased() == originalHost,

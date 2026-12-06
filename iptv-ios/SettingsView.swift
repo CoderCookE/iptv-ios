@@ -1655,6 +1655,12 @@ struct AddPlaylistView: View {
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
+                if let xtreamURL = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   XtreamURL.isXtream(xtreamURL), XtreamURL.hasQueryCredentials(xtreamURL) {
+                    Text("This Xtream URL already carries its username and password — a separate sign-in below is not needed and will be ignored.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Picker("Type", selection: $kind) {
                     ForEach(PlaylistKind.allCases, id: \.self) { kind in
                         Text(kind.label).tag(kind)
@@ -1723,18 +1729,27 @@ struct AddPlaylistView: View {
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedUsername = authUsername.trimmingCharacters(in: .whitespaces)
         let secret = authSecret.trimmingCharacters(in: .whitespacesAndNewlines)
+        // An Xtream URL that already carries its username and
+        // password in the address needs no separate sign-in: the
+        // fetch authenticates from the query and ignores a Basic
+        // header, so a typed sign-in here would be stored and never
+        // used. Treat it as no sign-in.
+        let xtreamHasCredentials = URL(string: trimmedURL).map {
+            XtreamURL.isXtream($0) && XtreamURL.hasQueryCredentials($0)
+        } ?? false
+        let effectiveAuthKind = xtreamHasCredentials ? PlaylistAuthKind.none : authKind
         // Auth is all or nothing: a kind with no secret to send
         // would validate as a public playlist and then fail on
         // every refresh, so say so now.
-        if authKind != .none, secret.isEmpty {
+        if effectiveAuthKind != .none, secret.isEmpty {
             isValidating = false
-            errorMessage = authKind == .basic
+            errorMessage = effectiveAuthKind == .basic
                 ? "Add the password for this sign-in, or set Sign-in back to “No sign-in”."
                 : "Add the token for this sign-in, or set Sign-in back to “No sign-in”."
             return
         }
         let authorization = KeychainHelper.authorizationHeader(
-            kind: authKind, username: trimmedUsername, secret: secret.isEmpty ? nil : secret)
+            kind: effectiveAuthKind, username: trimmedUsername, secret: secret.isEmpty ? nil : secret)
         Task {
             do {
                 let entries = try await M3UValidator.validate(urlString: trimmedURL, authorization: authorization)
@@ -1743,15 +1758,15 @@ struct AddPlaylistView: View {
                     name: trimmedName,
                     url: trimmedURL,
                     kind: kind,
-                    authKind: authKind,
-                    authUsername: trimmedUsername,
+                    authKind: effectiveAuthKind,
+                    authUsername: xtreamHasCredentials ? "" : trimmedUsername,
                     vpnOnly: vpnOnly
                 )
                 modelContext.insert(playlist)
                 try modelContext.save()
                 // The new playlist's VPN-only flag is part of what syncs.
                 ICloudSettingsSync.shared.pushSoon()
-                if authKind != .none {
+                if effectiveAuthKind != .none {
                     KeychainHelper.setPlaylistSecret(secret, forSlug: playlist.slug)
                 }
                 isValidating = false

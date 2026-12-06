@@ -232,16 +232,22 @@ enum PlaylistLoader {
     /// playlist answers 401 and the refresh records that as its
     /// last fetch error, instead of wiping the stored channels.
     static func fetchText(urlString: String, authorization: String? = nil) async throws -> String {
-        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        // XtreamURL builds the request (see M3UValidator.validate):
+        // an Xtream get.php URL keeps its query intact and gets no
+        // Basic header when its credentials are already in the
+        // query; a plain URL keeps the app's User-Agent and the
+        // header. The errors below name the host and the cause —
+        // a bare "status 403" / TLS one-liner names nothing.
+        guard let request = XtreamURL.request(urlString: urlString, authorization: authorization, timeout: 30),
+              let url = request.url
         else {
             throw PlaylistValidationError.invalidURL
         }
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
-        if let authorization, !authorization.isEmpty {
-            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        if XtreamURL.isPlayerAPI(url) {
+            throw PlaylistValidationError.notXtreamAPI
         }
+        let step = "Refreshing this playlist"
+        let host = XtreamURL.hostDescription(url)
         let (data, response): (Data, URLResponse)
         do {
             // AuthenticatedFetch, not URLSession.shared: its delegate
@@ -249,13 +255,21 @@ enum PlaylistLoader {
             // URLSession.shared strips (see AuthenticatedFetch.swift).
             (data, response) = try await AuthenticatedFetch.data(for: request)
         } catch {
-            throw PlaylistValidationError.requestFailed(underlying: error)
+            throw PlaylistValidationError.requestFailed(
+                underlying: error, host: host, step: step,
+                advice: XtreamURL.transportAdvice(for: error, url: url))
         }
         guard let http = response as? HTTPURLResponse else {
-            throw PlaylistValidationError.requestFailed(underlying: URLError(.badServerResponse))
+            throw PlaylistValidationError.requestFailed(
+                underlying: URLError(.badServerResponse), host: host, step: step,
+                advice: "The server at \(host) did not answer with a playlist.")
         }
         guard http.statusCode == 200 else {
-            throw PlaylistValidationError.badStatus(http.statusCode)
+            let redirectedTo = AuthenticatedFetch.redirectedCrossHost(request: request, response: response)
+            let authSent = request.value(forHTTPHeaderField: "Authorization") != nil
+            throw PlaylistValidationError.badStatus(
+                code: http.statusCode, host: host, step: step,
+                advice: XtreamURL.statusDetail(code: http.statusCode, url: url, authSent: authSent, redirectedTo: redirectedTo))
         }
         guard let text = String(data: data, encoding: .utf8),
               text.contains("#EXTM3U")

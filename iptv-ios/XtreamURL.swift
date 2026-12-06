@@ -1,0 +1,210 @@
+// XtreamURL.swift
+//
+// Xtream Codes / XStream panel URLs — `get.php` / `player_api.php`.
+//
+// An Xtream playlist URL is typically
+// `http://host:port/get.php?username=…&password=…&type=m3u_plus&output=m3u8`
+// (or `/player_api.php`), with the credentials in the *query string*,
+// not in an Authorization header. The app used to treat such a URL as
+// a plain M3U URL, which caused both errors Eric hit in Dec 2026:
+//
+// 1. 403 — the panel was asked for a playlist it could not serve:
+//    - the user also filled in the separate Basic sign-in with the
+//      same username/password, so the fetch sent *both* the query
+//      credentials and an `Authorization: Basic …` header the panel
+//      does not expect;
+//    - a password containing `&`, `=`, `+` or `%` was sent verbatim
+//      in the query, so the panel read a truncated password;
+//    - the panel redirects `get.php` (http → https, www, a load
+//      balancer) with a bare `Location`, and URLSession follows it
+//      verbatim — the redirected request has no query at all, so the
+//      panel gets a `get.php` with no username/password and answers
+//      403.
+// 2. TLS error — the panel's https address serves a self-signed,
+//    expired, or wrong-host certificate, or an old TLS version iOS
+//    no longer accepts; the fetch failed with a bare
+//    "A TLS error caused the secure connection to fail" naming
+//    nothing. (A cleartext http:// panel is a separate case: iOS
+//    blocks it under App Transport Security, and this app has no
+//    cleartext exception — see `transportAdvice`.)
+//
+// What this file does, and does not do:
+// - Recognises `get.php` / `player_api.php` URLs, keeps their query
+//   intact (re-encoded through URLQueryItem, so special characters
+//   in the password survive), and does *not* add a Basic header
+//   when the credentials are already in the query.
+// - `player_api.php` is an API endpoint returning JSON, not a
+//   playlist — validation rejects it plainly and points at the
+//   `get.php` URL instead. Full Xtream API support (parsing the
+//   JSON channel lists) is not built here.
+// - Error advice names the host (never the full URL, never a
+//   password — query values are never logged or shown) and says
+//   what to do next. An invalid certificate is never silently
+//   accepted: it is named as the cause.
+
+import Foundation
+
+enum XtreamURL {
+
+    /// User-Agent for Xtream panel fetches. Panels commonly reject
+    /// unknown or custom User-Agents; a stock Safari UA is the most
+    /// compatible. Plain (non-Xtream) playlists keep "IPTV-iOS/1.0"
+    /// — header-gated channels rely on their own per-channel UA.
+    static let userAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+
+    /// True for an Xtream panel URL: the last path component is
+    /// `get.php` or `player_api.php`.
+    static func isXtream(_ url: URL) -> Bool {
+        let last = url.lastPathComponent.lowercased()
+        return last == "get.php" || last == "player_api.php"
+    }
+
+    /// True for the Xtream API endpoint, which returns JSON, not a
+    /// playlist — it can never validate as #EXTM3U.
+    static func isPlayerAPI(_ url: URL) -> Bool {
+        url.lastPathComponent.lowercased() == "player_api.php"
+    }
+
+    /// The URL's query items, or [] when it has none.
+    static func queryItems(_ url: URL) -> [URLQueryItem] {
+        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    }
+
+    /// True when the URL itself carries an Xtream username *and*
+    /// password in its query string.
+    static func hasQueryCredentials(_ url: URL) -> Bool {
+        let items = queryItems(url)
+        let hasUser = items.contains {
+            $0.name.lowercased() == "username" && !($0.value?.isEmpty ?? true)
+        }
+        let hasPass = items.contains {
+            $0.name.lowercased() == "password" && !($0.value?.isEmpty ?? true)
+        }
+        return hasUser && hasPass
+    }
+
+    /// `host` or `host:port` — the only part of a URL that ever goes
+    /// into a log or an error message.
+    static func hostDescription(_ url: URL) -> String {
+        guard let host = url.host, !host.isEmpty else { return "?" }
+        if let port = url.port { return "\(host):\(port)" }
+        return host
+    }
+
+    /// `scheme://host[:port]/path` — never the query, so no password
+    /// can leak into a log or an error message.
+    static func safeDescription(_ url: URL) -> String {
+        "\(url.scheme ?? "https")://\(hostDescription(url))\(url.path)"
+    }
+
+    /// Build the playlist request for a URL string.
+    ///
+    /// - The query is re-encoded through URLQueryItem, so a password
+    ///   containing `&`, `=`, `+` or `%` does not split the query —
+    ///   a raw `URL(string:)` keeps those characters verbatim and
+    ///   the panel reads a truncated password and answers 403.
+    /// - For an Xtream URL that already carries its credentials in
+    ///   the query, no `Authorization` header is added: the panel
+    ///   authenticates from the query, and a second, Basic header
+    ///   for the same credentials is not expected by it.
+    /// - Returns nil when the string is not an http(s) URL.
+    static func request(urlString: String, authorization: String?, timeout: TimeInterval) -> URLRequest? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              let scheme = components.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let url = components.url
+        else { return nil }
+        // Round-trip the query through URLQueryItem: values are
+        // percent-encoded on the way out, so `&` / `=` / `+` inside
+        // a password stay inside that one value.
+        if let items = components.queryItems, !items.isEmpty {
+            components.queryItems = items
+        }
+        guard let encodedURL = components.url else { return nil }
+        var request = URLRequest(url: encodedURL, timeoutInterval: timeout)
+        if isXtream(url) {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            if hasQueryCredentials(url) { return request }
+        } else {
+            request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        }
+        if let authorization, !authorization.isEmpty {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        return request
+    }
+
+    /// A same-host redirect that drops the query: panels redirect
+    /// `get.php` (http → https, www, a load balancer) with a bare
+    /// `Location`, and URLSession follows it verbatim, so the panel
+    /// gets a `get.php` with no username/password and answers 403.
+    /// Re-attach the original query on a same-host redirect only —
+    /// never to a different host (that would forward the password
+    /// to a host the user never configured).
+    static func redirectPreservingQuery(original: URL, redirect: URL) -> URL? {
+        guard isXtream(original), hasQueryCredentials(original),
+              original.host?.lowercased() == redirect.host?.lowercased(),
+              queryItems(redirect).isEmpty,
+              var components = URLComponents(url: redirect, resolvingAgainstBaseURL: false)
+        else { return nil }
+        components.queryItems = queryItems(original)
+        return components.url
+    }
+
+    /// Plain-language advice for a transport failure, naming the
+    /// host (never credentials) and what to do next.
+    static func transportAdvice(for error: Error, url: URL) -> String {
+        let host = hostDescription(url)
+        guard let code = (error as? URLError)?.code else {
+            return error.localizedDescription
+        }
+        switch code {
+        case .appTransportSecurity:
+            return "iOS blocked the cleartext http:// connection to \(host): the app has no cleartext exception, so this panel needs its https:// address. Try the same URL with https:// — if the panel only serves http, it cannot be fetched on iOS as the app stands."
+        case .secureConnectionFailed:
+            return "The secure connection to \(host) failed (TLS error). The panel may serve a self-signed or expired certificate, or an old TLS version iOS no longer accepts. Check the panel's certificate in a browser — the app will not accept an invalid certificate."
+        case .serverCertificateUntrusted:
+            return "The certificate for \(host) could not be verified (self-signed, expired, or issued for a different host). Check the panel's certificate in a browser — the app will not accept an invalid certificate."
+        case .serverCertificateHasBadDate, .serverCertificateNotYetValid:
+            return "The certificate for \(host) is expired or not yet valid. Check the panel's certificate in a browser — the app will not accept an invalid certificate."
+        case .clientCertificateRejected:
+            return "The panel at \(host) rejected the connection's client certificate. Check the panel's setup in a browser."
+        case .timedOut:
+            return "The connection to \(host) timed out. Check the panel is up and the port in the URL is right."
+        case .cannotFindHost:
+            return "The host \(host) could not be found (DNS). Check the host name in the URL."
+        case .cannotConnectToHost:
+            return "Could not connect to \(host). Check the host and port in the URL and that the panel is up."
+        case .notConnectedToInternet:
+            return "No internet connection. Check the connection and try again."
+        default:
+            return error.localizedDescription
+        }
+    }
+
+    /// Plain-language detail for a non-200 answer, naming the host
+    /// (never credentials) and what to do next. `authSent` is
+    /// whether an Authorization header was actually sent on the
+    /// request; `redirectedTo` is the host the request ended up on
+    /// when it differs from the host that was asked for.
+    static func statusDetail(code: Int, url: URL, authSent: Bool, redirectedTo: String?) -> String {
+        let host = hostDescription(url)
+        if code == 403 {
+            if let other = redirectedTo {
+                return "The request was redirected to \(other), a different host from \(host), so the sign-in was not sent there — the app never forwards credentials to a host you did not configure. That host answered 403. Use the direct URL for \(other), or check its sign-in."
+            }
+            if hasQueryCredentials(url) {
+                return "The Xtream URL for \(host) carries its username and password in the address, and the panel still answered 403. Check the username and password in the playlist URL itself, that the panel account is active, and that the `type` and `output` parameters are still in the URL."
+            }
+            if authSent {
+                return "The sign-in was sent to \(host) but the panel still answered 403 — the username or password may be wrong for this panel, or the panel may have blocked this device or IP. Check the sign-in in the playlist's detail sheet."
+            }
+            return "No sign-in was sent to \(host) and the panel answered 403. Add the username and password in the playlist's detail sheet."
+        }
+        if code == 401 {
+            return "The panel at \(host) answered 401 — it needs a sign-in. Add the username and password in the playlist's detail sheet."
+        }
+        return "The server at \(host) answered with status \(code) instead of 200."
+    }
+}
