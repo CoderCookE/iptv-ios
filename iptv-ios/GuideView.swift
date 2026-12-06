@@ -19,6 +19,11 @@
 // persisted and all applied together. The Guide opens with the
 // default country/category from Settings; an empty result names
 // every active filter and offers a one-tap "Show everything".
+// Guide scroll fix: the grid is one vertical scroll view — each row
+// is its channel cell plus its programme row — so the column and the
+// programmes scroll together by construction. Time scrolls
+// horizontally through one shared offset used by the ruler and
+// every row, so they can never drift apart either.
 
 import SwiftUI
 import SwiftData
@@ -51,15 +56,25 @@ struct GuideView: View {
     @State private var isEpgLoading: Bool = false
     @State private var loadError: String?
     @State private var selectedChannel: GuideChannel?
-    /// Row id shared by the pinned channel column and the programme
-    /// grid, so the two vertical scroll views stay in step.
-    @State private var rowScrollID: String?
-    /// Hour id in the time ruler; "hour-1" is the hour containing now.
-    @State private var hourScrollID: String? = "hour-1"
+    /// Horizontal offset of the programme grid in points, shared by
+    /// the time ruler and every programme row. Starts one hour in
+    /// (one hourWidth), so now sits near the left edge, as the old
+    /// hour-1 scroll target did.
+    @State private var horizontalOffset: CGFloat = 120
+    /// Live horizontal drag, added to horizontalOffset while a drag
+    /// is in flight and folded in when it ends.
+    @GestureState private var dragTranslation: CGFloat = 0
+    /// Size of the Guide area, for the visible programme width.
+    @State private var guideSize: CGSize = .zero
+    /// Top row of the one vertical scroll view. The only scrollPosition
+    /// left: a single scroller needs no sync, and setting it is how a
+    /// filter change restarts the Guide at its first row (Checkpoint 8).
+    @State private var topRowID: String?
 
     private let rowHeight: CGFloat = 56
     private let rulerHeight: CGFloat = 30
     private let channelColumnWidth: CGFloat = 132
+    private let dividerWidth: CGFloat = 1
     private let hourWidth: CGFloat = 120
     private let hoursShown = 12
 
@@ -242,6 +257,9 @@ struct GuideView: View {
                         guideGrid(now: now)
                     }
                 }
+                .onGeometryChange(for: CGSize.self, of: \.size) { newSize in
+                    guideSize = newSize
+                }
                 .navigationTitle("Guide")
                 .searchable(text: $searchText, prompt: "Search channels and programmes")
                 .toolbar {
@@ -256,7 +274,7 @@ struct GuideView: View {
                         }
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("Now") { hourScrollID = "hour-1" }
+                        Button("Now") { scrollToNow() }
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button {
@@ -276,8 +294,8 @@ struct GuideView: View {
                     if !didSeedDefaultFilters { seedDefaultFilters() }
                 }
                 .onChange(of: filterSignature) { _, _ in
-                    rowScrollID = visibleChannels.first?.key
-                    hourScrollID = "hour-1"
+                    topRowID = visibleChannels.first?.key
+                    horizontalOffset = hourWidth
                 }
                 .onChange(of: livePlaylists.map(\.slug)) { _, _ in
                     Task {
@@ -382,69 +400,143 @@ struct GuideView: View {
         return formatter.string(from: date)
     }
 
+    /// Total width of the programme area (12 hours).
+    private var totalGridWidth: CGFloat { CGFloat(hoursShown) * hourWidth }
+
+    /// Width of the programme area actually visible on screen.
+    private var programmeVisibleWidth: CGFloat {
+        let width = guideSize.width > 0 ? guideSize.width : UIScreen.main.bounds.width
+        return max(0, width - channelColumnWidth - dividerWidth)
+    }
+
+    private var maxHorizontalOffset: CGFloat {
+        max(0, totalGridWidth - programmeVisibleWidth)
+    }
+
+    /// The grid's horizontal position: the settled offset plus any
+    /// in-flight drag, clamped to the programme area.
+    private var effectiveHorizontalOffset: CGFloat {
+        min(max(horizontalOffset + dragTranslation, 0), maxHorizontalOffset)
+    }
+
+    private func clampHorizontalOffset(_ value: CGFloat) -> CGFloat {
+        min(max(value, 0), maxHorizontalOffset)
+    }
+
+    /// The whole grid is ONE vertical scroll view: each row is a
+    /// channel cell plus its programme row, so the column and the
+    /// programmes scroll together by construction — there is nothing
+    /// to keep in step. (The old layout had two vertical scroll
+    /// views sharing one scrollPosition id; an id can only say which
+    /// row is on top, never a fractional offset, and scrollPosition
+    /// only moves a view the minimum to make the id visible — so the
+    /// column stayed put while the grid scrolled.)
+    ///
+    /// Time scrolls horizontally through one shared offset: the
+    /// pinned ruler and every programme row are shifted by the same
+    /// value, so they can never drift apart either.
     private func guideGrid(now: Date) -> some View {
         let start = windowStart(now: now)
-        let totalWidth = CGFloat(hoursShown) * hourWidth
         let nowX = CGFloat(now.timeIntervalSince(start)) / 3600 * hourWidth
-        return HStack(spacing: 0) {
-            // Pinned channel column — outside the horizontal scroll view,
-            // so it never scrolls away sideways.
-            VStack(spacing: 0) {
-                Color.clear.frame(height: rulerHeight)
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(visibleChannels) { channel in
-                            channelCell(channel)
-                                .id(channel.key)
-                        }
-                    }
-                }
-                .scrollPosition(id: $rowScrollID)
-            }
-            .frame(width: channelColumnWidth)
-
-            Divider()
-
-            // Time ruler + programme grid, scrolling horizontally together.
-            ScrollView(.horizontal, showsIndicators: false) {
-                ZStack(alignment: .topLeading) {
-                    VStack(alignment: .leading, spacing: 0) {
+        let offset = effectiveHorizontalOffset
+        let rowWidth = channelColumnWidth + dividerWidth + programmeVisibleWidth
+        let nowLineVisible = nowX - offset >= 0 && nowX - offset <= programmeVisibleWidth
+        return ScrollView(.vertical, showsIndicators: false) {
+            LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                    ForEach(visibleChannels) { channel in
                         HStack(spacing: 0) {
-                            ForEach(0..<hoursShown, id: \.self) { hour in
-                                let hourDate = Calendar.current.date(
-                                    byAdding: .hour, value: hour, to: start) ?? start
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(hourLabel(for: hourDate))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Rectangle()
-                                        .fill(Color.secondary.opacity(0.4))
-                                        .frame(height: 1)
-                                }
-                                .frame(width: hourWidth, height: rulerHeight, alignment: .bottomLeading)
-                                .id("hour-\(hour)")
-                            }
+                            channelCell(channel)
+                                .frame(width: channelColumnWidth)
+                            programmeRow(channel, width: totalGridWidth, now: now)
+                                .offset(x: -offset)
                         }
-                        ScrollView(.vertical, showsIndicators: false) {
-                            LazyVStack(spacing: 0) {
-                                ForEach(visibleChannels) { channel in
-                                    programmeRow(channel, width: totalWidth, now: now)
-                                        .id(channel.key)
-                                }
-                            }
-                        }
-                        .scrollPosition(id: $rowScrollID)
-                        .refreshable { await refreshAll() }
+                        .frame(width: rowWidth, alignment: .leading)
+                        .clipped()
                     }
-                    // Red now-line, in the ruler's coordinate system.
+                } header: {
+                    rulerHeader(start: start, offset: offset, width: rowWidth)
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                // Now-line and column divider, drawn over the rows so
+                // they travel with the one vertical scroll.
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(Color.secondary.opacity(0.4))
+                        .frame(width: dividerWidth)
+                        .frame(maxHeight: .infinity)
+                        .offset(x: channelColumnWidth)
                     Rectangle()
                         .fill(Color.red)
                         .frame(width: 2)
                         .frame(maxHeight: .infinity)
-                        .offset(x: nowX, y: rulerHeight)
+                        .offset(x: channelColumnWidth + dividerWidth + nowX - offset, y: rulerHeight)
+                        .opacity(nowLineVisible ? 1 : 0)
+                }
+                .frame(width: rowWidth, maxHeight: .infinity, alignment: .topLeading)
+                .clipped()
+            }
+        }
+        .scrollPosition(id: $topRowID)
+        .refreshable { await refreshAll() }
+        .simultaneousGesture(horizontalDragGesture())
+    }
+
+    /// The time ruler, pinned to the top while the grid scrolls
+    /// vertically, and shifted by the same horizontal offset as the
+    /// programme rows.
+    private func rulerHeader(start: Date, offset: CGFloat, width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            Color.clear.frame(width: channelColumnWidth + dividerWidth)
+            HStack(spacing: 0) {
+                ForEach(0..<hoursShown, id: \.self) { hour in
+                    let hourDate = Calendar.current.date(
+                        byAdding: .hour, value: hour, to: start) ?? start
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(hourLabel(for: hourDate))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Rectangle()
+                            .fill(Color.secondary.opacity(0.4))
+                            .frame(height: 1)
+                    }
+                    .frame(width: hourWidth, height: rulerHeight, alignment: .bottomLeading)
                 }
             }
-            .scrollPosition(id: $hourScrollID)
+            .frame(width: totalGridWidth, alignment: .leading)
+            .offset(x: -offset)
+        }
+        .frame(width: width, height: rulerHeight, alignment: .leading)
+        .clipped()
+        .background(.background)
+    }
+
+    /// Horizontal time scroll: a drag on the grid moves the ruler and
+    /// every programme row together. Only the horizontal component
+    /// is taken here — the vertical component belongs to the
+    /// ScrollView, which scrolls at the same time.
+    private func horizontalDragGesture() -> some Gesture {
+        DragGesture(minimumDistance: 8)
+            .updating($dragTranslation) { value, state, _ in
+                state = value.translation.width
+            }
+            .onEnded { value in
+                // Inertia: project from the release velocity, then settle.
+                let projected = horizontalOffset + value.translation.width + value.velocity.width * 0.15
+                withAnimation(.easeOut(duration: 0.3)) {
+                    horizontalOffset = clampHorizontalOffset(projected)
+                }
+            }
+    }
+
+    /// Jump so now sits one hour in from the left edge, as the old
+    /// hour-1 scroll target did.
+    private func scrollToNow() {
+        let now = Date()
+        let nowX = CGFloat(now.timeIntervalSince(windowStart(now: now))) / 3600 * hourWidth
+        withAnimation(.easeOut(duration: 0.3)) {
+            horizontalOffset = clampHorizontalOffset(nowX - hourWidth)
         }
     }
 
