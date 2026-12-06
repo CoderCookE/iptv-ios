@@ -9,8 +9,9 @@
 // row is still returned when TMDB is unreachable, so a film that
 // loaded before keeps showing its details offline. Requests are throttled (at least
 // 250 ms apart), in-flight requests for the same key are deduped, and
-// a 429 backs off once and then returns cached data (or a plain
-// rate-limit error) instead of hammering the API.
+// a 429 backs off once, retries through the throttle, and then
+// returns cached data (or a plain rate-limit error) instead of
+// hammering the API.
 //
 // The key comes from the Keychain — the user enters it in Settings.
 // It is sent to api.themoviedb.org only, as TMDB's documented v3
@@ -514,12 +515,7 @@ enum TmdbService {
             return try await existing.value
         }
         let task = Task<Data, Error> {
-            if let last = lastRequestAt, Date().timeIntervalSince(last) < minInterval {
-                try await Task.sleep(nanoseconds: UInt64((minInterval - Date().timeIntervalSince(last)) * 1_000_000_000))
-            }
-            lastRequestAt = Date()
-            let data = try await perform(url: url)
-            return data
+            try await throttledPerform(url: url)
         }
         inFlight[cacheKey] = task
         defer { inFlight[cacheKey] = nil }
@@ -527,10 +523,23 @@ enum TmdbService {
             return try await task.value
         } catch TmdbError.rateLimited {
             // One back-off, then one retry; still limited means the
-            // caller falls back to cached data.
+            // caller falls back to cached data. The retry goes
+            // through the throttle too — the old code called
+            // perform() directly, bypassing the 250 ms throttle
+            // (and the in-flight dedup table) entirely.
             try await Task.sleep(nanoseconds: 2_000_000_000)
-            return try await perform(url: url)
+            return try await throttledPerform(url: url)
         }
+    }
+
+    /// One request honouring the 250 ms throttle, shared by the
+    /// first attempt and the 429 retry alike.
+    private static func throttledPerform(url: URL) async throws -> Data {
+        if let last = lastRequestAt, Date().timeIntervalSince(last) < minInterval {
+            try await Task.sleep(nanoseconds: UInt64((minInterval - Date().timeIntervalSince(last)) * 1_000_000_000))
+        }
+        lastRequestAt = Date()
+        return try await perform(url: url)
     }
 
     private static func perform(url: URL) async throws -> Data {
