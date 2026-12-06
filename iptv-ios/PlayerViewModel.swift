@@ -10,6 +10,17 @@
 //
 // AirPlay: allowsExternalPlayback is on, so the player's own controls
 // offer AirPlay, and PlayerView adds an explicit route picker.
+//
+// Reliability fix (every channel failing with "resource
+// unavailable"): a failure is only acted on if it belongs to the
+// current play attempt and the current item. Before this, a late
+// failure from a superseded item — delivered through the status
+// publisher's MainActor hop, or a second FailedToPlayToEndTime
+// notification for the same failure — re-entered tryOrigin and
+// ended the new attempt's proxy session out from under the new
+// player, so the next request 410'd and read as "resource
+// unavailable". Each attempt now has an id, and abandoning an
+// attempt invalidates it.
 
 import AVFoundation
 import Combine
@@ -34,6 +45,10 @@ final class PlayerViewModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
     private var failureObserver: NSObjectProtocol?
     private var modelContext: ModelContext?
+    /// Monotonic id of the current play attempt. Bumped whenever an
+    /// attempt is abandoned (stop, retry, fall-through), so a late
+    /// failure from a superseded item is ignored, not acted on.
+    private var attemptId = 0
 
     var originCount: Int { origins.count }
     var currentOriginNumber: Int { originIndex + 1 }
@@ -63,10 +78,21 @@ final class PlayerViewModel: ObservableObject {
             errorMessage = "The local proxy couldn't start, so the stream can't be relayed."
             return
         }
-        await tryOrigin(at: 0)
+        await tryOrigin(at: 0, attempt: attemptId)
     }
 
-    private func tryOrigin(at index: Int) async {
+    /// Retry from the first origin with a fresh proxy session.
+    /// This is what the Retry button in PlayerView calls.
+    func retry() async {
+        guard !channelName.isEmpty, !origins.isEmpty, let context = modelContext else { return }
+        await play(channelName: channelName, channelKey: channelKey,
+                   origins: origins, context: context)
+    }
+
+    private func tryOrigin(at index: Int, attempt: Int) async {
+        // A fall-through scheduled before a retry/stop must not run:
+        // only the current attempt may start a player.
+        guard attempt == attemptId else { return }
         originIndex = index
         triedOrigins = index + 1
         errorMessage = nil
@@ -100,6 +126,7 @@ final class PlayerViewModel: ObservableObject {
     }
 
     private func observe(item: AVPlayerItem, player: AVPlayer, origin: StreamOrigin) {
+        let attempt = attemptId
         cancellables.removeAll()
         if let failureObserver {
             NotificationCenter.default.removeObserver(failureObserver)
@@ -120,7 +147,7 @@ final class PlayerViewModel: ObservableObject {
                         }
                         self.recordRecentlyWatched()
                     case .failed:
-                        self.handleFailure(item.error)
+                        self.handleFailure(item.error, attempt: attempt, item: item)
                     case .unknown:
                         break
                     @unknown default:
@@ -134,7 +161,8 @@ final class PlayerViewModel: ObservableObject {
         ) { [weak self] note in
             guard let self else { return }
             Task { @MainActor in
-                self.handleFailure(note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? item.error)
+                self.handleFailure(note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? item.error,
+                                   attempt: attempt, item: item)
             }
         }
     }
@@ -142,17 +170,27 @@ final class PlayerViewModel: ObservableObject {
     /// A stream failed: try the next origin, or say so plainly when
     /// there isn't one. A failure that arrives after playback started
     /// (mid-stream) is treated the same way.
-    private func handleFailure(_ error: Error?) {
-        guard player != nil else { return }
+    ///
+    /// Guard: only the current attempt's current item may fail the
+    /// play. A late failure from a superseded item is ignored —
+    /// acting on it used to end the new attempt's proxy session.
+    private func handleFailure(_ error: Error?, attempt: Int, item: AVPlayerItem?) {
+        guard attempt == attemptId, player?.currentItem === item, player != nil else { return }
+        // Invalidate this attempt first, so a second notification
+        // for the same failure can't re-enter tryOrigin.
+        attemptId += 1
         if originIndex + 1 < origins.count {
             let failed = origins[originIndex]
             statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failed.host)) didn't play — trying the next one…"
-            Task { await tryOrigin(at: originIndex + 1) }
+            let nextIndex = originIndex + 1
+            let nextAttempt = attemptId
+            Task { await tryOrigin(at: nextIndex, attempt: nextAttempt) }
             return
         }
         isLoading = false
         isPlaying = false
-        let detail = error?.localizedDescription ?? "The player rejected the stream."
+        statusMessage = nil
+        let detail = describeFailure(error)
         if origins.count > 1 {
             errorMessage = "None of this channel's \(origins.count) sources played. Last error: \(detail)"
         } else {
@@ -160,9 +198,39 @@ final class PlayerViewModel: ObservableObject {
         }
     }
 
+    /// Plain-language failure, with the cause distinguished:
+    /// the local proxy couldn't be reached, the proxy's session had
+    /// ended, the origin timed out, or the stream couldn't be
+    /// decoded. The underlying error codes are appended so a repeat
+    /// can be diagnosed instead of guessed at.
+    private func describeFailure(_ error: Error?) -> String {
+        var chain: [(domain: String, code: Int)] = []
+        var current: Error? = error
+        while let nsError = current as NSError?, chain.count < 5 {
+            chain.append((nsError.domain, nsError.code))
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        let codes = chain.map { "\($0.domain) \($0.code)" }.joined(separator: " → ")
+        let suffix = codes.isEmpty ? "" : " (\(codes))"
+        if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorResourceUnavailable }) {
+            return "The player couldn't reach the local proxy — the play session had already ended. Retry starts a fresh session.\(suffix)"
+        }
+        if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorCannotConnectToHost }) {
+            return "The player couldn't connect to the local proxy on this device. Retry starts a fresh session.\(suffix)"
+        }
+        if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorTimedOut }) {
+            return "The stream host took too long to answer.\(suffix)"
+        }
+        let detail = error?.localizedDescription ?? "The player rejected the stream."
+        return "\(detail)\(suffix)"
+    }
+
     /// Stop playback and end the proxy session. Called when the
     /// player closes and from the in-player Stop button.
     func stop() {
+        // Abandon the attempt: any failure still in flight for it
+        // must be ignored, not acted on.
+        attemptId += 1
         if let failureObserver {
             NotificationCenter.default.removeObserver(failureObserver)
             self.failureObserver = nil

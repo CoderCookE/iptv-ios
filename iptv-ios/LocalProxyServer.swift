@@ -33,6 +33,17 @@
 //
 // Sessions are short-lived: one per play attempt, ended when the
 // player stops. Nothing is bundled and no key is involved here.
+//
+// Reachability fix (every channel failing with "resource
+// unavailable" on the phone): AVPlayer surfaces the proxy's
+// HTTP 410 Gone as NSURLError -1008, "resource unavailable".
+// Sessions used to vanish the instant an attempt was superseded,
+// so any request still in flight for that session 410'd. Ended
+// sessions now stay resolvable for a short grace period, the
+// listener is health-checked before its URL is handed to the
+// player, a failed start no longer latches the proxy dead for the
+// whole launch, and responses are no longer cut off by cancelling
+// the connection the moment the bytes are queued.
 
 import Foundation
 import Network
@@ -82,14 +93,23 @@ final class LocalProxyServer {
     private var listener: NWListener?
     private var port: UInt16?
     private var sessions: [String: ProxySession] = [:]
+    /// Sessions ended recently, kept resolvable so requests already
+    /// in flight for them don't 410. Without this grace period the
+    /// player reads HTTP 410 Gone as "resource unavailable" (-1008).
+    private var retiredSessions: [String: (session: ProxySession, retiredAt: Date)] = [:]
+    /// How long an ended session still answers requests.
+    static let sessionGraceSeconds: TimeInterval = 15
     private var startContinuations: [CheckedContinuation<URL?, Never>] = []
-    private var startFailed = false
 
     private init() {}
 
     // MARK: - Lifecycle
 
     /// Start the listener (idempotent) and return its base URL.
+    /// The URL is only returned after a real request to /health
+    /// succeeds through the listener — a listener that reports
+    /// ready but accepts nothing must never be handed to AVPlayer.
+    /// A failed start does not latch: the next call tries again.
     func start() async -> URL? {
         if let base = baseURL { return base }
         return await withCheckedContinuation { continuation in
@@ -97,10 +117,6 @@ final class LocalProxyServer {
                 guard let self else { continuation.resume(returning: nil); return }
                 if let base = self.baseURL {
                     continuation.resume(returning: base)
-                    return
-                }
-                if self.startFailed {
-                    continuation.resume(returning: nil)
                     return
                 }
                 self.startContinuations.append(continuation)
@@ -118,17 +134,21 @@ final class LocalProxyServer {
                                 if let port = listener.port {
                                     self.port = port.rawValue
                                 }
-                                let base = self.baseURL
-                                let waiting = self.startContinuations
-                                self.startContinuations = []
-                                for cont in waiting { cont.resume(returning: base) }
+                                // Prove it accepts connections before
+                                // anyone is told the URL.
+                                Task { [weak self] in
+                                    await self?.finishStartAfterHealthCheck()
+                                }
                             case .failed:
-                                self.startFailed = true
                                 self.listener = nil
+                                self.port = nil
                                 let waiting = self.startContinuations
                                 self.startContinuations = []
                                 for cont in waiting { cont.resume(returning: nil) }
                             default:
+                                // .cancelled and the rest: finishStart
+                                // owns the continuations, so nothing
+                                // is resumed twice from here.
                                 break
                             }
                         }
@@ -138,12 +158,50 @@ final class LocalProxyServer {
                     }
                     listener.start(queue: self.queue)
                 } catch {
-                    self.startFailed = true
+                    self.listener = nil
+                    self.port = nil
                     let waiting = self.startContinuations
                     self.startContinuations = []
                     for cont in waiting { cont.resume(returning: nil) }
                 }
             }
+        }
+    }
+
+    /// After the listener reports ready: fetch /health through it.
+    /// On success, hand out the base URL; on failure, tear the
+    /// listener down and report failure so the next start() retries.
+    private func finishStartAfterHealthCheck() async {
+        let ok = await checkHealth()
+        queue.async { [weak self] in
+            guard let self else { return }
+            let waiting = self.startContinuations
+            self.startContinuations = []
+            if ok {
+                let base = self.baseURL
+                for cont in waiting { cont.resume(returning: base) }
+            } else {
+                let listener = self.listener
+                self.listener = nil
+                self.port = nil
+                listener?.cancel()
+                for cont in waiting { cont.resume(returning: nil) }
+            }
+        }
+    }
+
+    /// One real request through the listener. Runs off the proxy
+    /// queue (the /health handler never touches it), so no deadlock.
+    private func checkHealth() async -> Bool {
+        guard let base = baseURL else { return false }
+        var request = URLRequest(url: base.appendingPathComponent("health"), timeoutInterval: 2)
+        request.httpMethod = "GET"
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return (response as? HTTPURLResponse)?.statusCode == 200
+                && data == Data("ok".utf8)
+        } catch {
+            return false
         }
     }
 
@@ -153,6 +211,7 @@ final class LocalProxyServer {
             self?.listener = nil
             self?.port = nil
             self?.sessions = [:]
+            self?.retiredSessions = [:]
         }
     }
 
@@ -176,12 +235,32 @@ final class LocalProxyServer {
 
     func endSession(_ id: String) {
         queue.async { [weak self] in
-            self?.sessions.removeValue(forKey: id)
+            guard let self else { return }
+            if let session = self.sessions.removeValue(forKey: id) {
+                // Retire, don't vanish: requests already in flight
+                // for this session (segments, keys, the audio
+                // rendition) still get answered instead of 410.
+                self.retiredSessions[id] = (session, Date())
+            }
+            self.pruneRetiredSessionsLocked()
         }
     }
 
     private func session(for id: String) -> ProxySession? {
-        queue.sync { sessions[id] }
+        queue.sync {
+            if let session = sessions[id] { return session }
+            if let retired = retiredSessions[id],
+               Date().timeIntervalSince(retired.retiredAt) < Self.sessionGraceSeconds {
+                return retired.session
+            }
+            return nil
+        }
+    }
+
+    /// Drop tombstones older than the grace period. Queue-only.
+    private func pruneRetiredSessionsLocked() {
+        let cutoff = Date().addingTimeInterval(-Self.sessionGraceSeconds)
+        retiredSessions = retiredSessions.filter { $0.value.retiredAt > cutoff }
     }
 
     /// URL the player loads for a session: the session's first origin.
@@ -272,7 +351,21 @@ final class LocalProxyServer {
                 headers[name] = value
             }
         }
-        let rawPath = String(parts[1])
+        let rawTarget = String(parts[1])
+        // Origin-form is the norm ("GET /play/<id> HTTP/1.1"), but
+        // some clients send absolute-form ("GET
+        // http://127.0.0.1:PORT/play/<id> HTTP/1.1"). The old code
+        // glued the absolute URI onto a host and 400'd every
+        // request, which reads as "resource unavailable" upstream.
+        var rawPath = rawTarget
+        if rawTarget.hasPrefix("http://") || rawTarget.hasPrefix("https://") {
+            if let absolute = URL(string: rawTarget) {
+                rawPath = absolute.path
+                if let query = absolute.query, !query.isEmpty {
+                    rawPath += "?" + query
+                }
+            }
+        }
         guard let url = URL(string: "http://127.0.0.1\(rawPath)"),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else {
@@ -566,6 +659,11 @@ final class LocalProxyServer {
 
     // MARK: - Sending
 
+    /// Send one response, then close the connection only once the
+    /// peer has closed it (or a watchdog fires). The old code
+    /// cancelled in the `.contentProcessed` completion, which can
+    /// reset the connection before the reader has finished the
+    /// response — the reader then reports the resource unavailable.
     private func send(_ connection: NWConnection, status: Int, contentType: String,
                       body: Data, extraHeaders: [String: String] = [:]) {
         let reason: String
@@ -586,8 +684,23 @@ final class LocalProxyServer {
         head += "\r\n"
         var payload = Data(head.utf8)
         payload.append(body)
-        connection.send(content: payload, completion: .contentProcessed { _ in
-            connection.cancel()
+        // Every completion below runs on the connection's queue, so
+        // this flag is only ever touched from one serial queue.
+        var closed = false
+        let close: () -> Void = {
+            if !closed {
+                closed = true
+                connection.cancel()
+            }
+        }
+        // Backstop: never leave a connection open if the peer
+        // doesn't close it.
+        queue.asyncAfter(deadline: .now() + 10) { close() }
+        connection.send(content: payload, completion: .idempotent { _ in
+            // Fully sent: wait for the peer to close, then cancel.
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
+                close()
+            }
         })
     }
 }

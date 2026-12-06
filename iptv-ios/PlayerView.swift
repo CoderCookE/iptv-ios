@@ -6,7 +6,10 @@
 // AirPlay is offered two ways: the player's own controls (external
 // playback is on) and an explicit route picker in the toolbar.
 // Stop ends playback and the proxy session; the sheet stays open
-// with a Play again button so a stop is never a dead end.
+// with a Play again button so a stop is never a dead end. A failed
+// play shows a Retry button that starts a fresh proxy session from
+// the first origin (the old view had no way to retry without
+// closing and reopening the channel).
 
 import SwiftUI
 import SwiftData
@@ -102,6 +105,14 @@ struct PlayerView: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.subheadline)
                     .foregroundStyle(.red)
+                Button {
+                    stopped = false
+                    Task { await viewModel.retry() }
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
             }
             if viewModel.originCount > 1 {
                 Text("Source \(viewModel.currentOriginNumber) of \(viewModel.originCount) — tried \(viewModel.triedOrigins)")
