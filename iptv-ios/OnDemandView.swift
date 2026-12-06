@@ -73,6 +73,11 @@ struct OnDemandView: View {
 
     @State private var searchText: String = ""
     @State private var isLoading: Bool = false
+    /// A missing-titles load already running: `.task` and
+    /// `.onAppear` below both fire on the tab's first appearance,
+    /// and a second call while one is in flight must be a no-op,
+    /// not a second download of every missing source.
+    @State private var isLoadingMissingFilms = false
     @State private var loadError: String?
     @State private var selectedFilm: VodFilm?
     @State private var selectedImportedVideo: ImportedVideo?
@@ -268,6 +273,17 @@ struct OnDemandView: View {
             await enrichGenres()
             await loadTrending()
             await loadSuggestions()
+        }
+        // Re-try on every return to the tab, not just the first
+        // appearance: `.task` runs once per view lifetime and the
+        // TabView keeps this view alive, so a load that failed —
+        // or that ran before a source existed — was never retried
+        // by coming back to the tab. That left sources at
+        // "0 titles" with no way forward short of pull to refresh.
+        // The guard in loadMissingFilms makes the double call on
+        // first appearance a no-op.
+        .onAppear {
+            Task { await loadMissingFilms() }
         }
         .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
             Task { await loadMissingFilms() }
@@ -802,8 +818,16 @@ struct OnDemandView: View {
     // MARK: - Loading
 
     /// Fetch any enabled VOD playlist or Archive / API source
-    /// that has no stored films yet.
+    /// that has no stored films yet. A source whose last load
+    /// failed still qualifies — its lastFetchedAt is nil until a
+    /// load succeeds — so a failed load is retried on the next
+    /// tab visit instead of sitting at "0 titles" forever.
+    /// No-op while a load is already running (see
+    /// isLoadingMissingFilms).
     private func loadMissingFilms() async {
+        guard !isLoadingMissingFilms else { return }
+        isLoadingMissingFilms = true
+        defer { isLoadingMissingFilms = false }
         let missing = enabledVodPlaylists.filter { playlist in
             !films.contains { film in
                 film.sources.contains { $0.playlistSlug == playlist.slug }

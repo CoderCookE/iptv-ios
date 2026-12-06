@@ -13,6 +13,12 @@ enum PlaylistValidationError: LocalizedError {
     case badStatus(Int)
     case notAPlaylist
     case emptyPlaylist
+    /// A VOD playlist that loaded but parsed to no playable films.
+    /// Separate from `emptyPlaylist` (a live playlist with no
+    /// channels) so a VOD load failure never tells the user the
+    /// playlist "has no channels in it" — that sent Eric looking
+    /// for a channel problem when the film list was simply empty.
+    case emptyVodPlaylist
 
     var errorDescription: String? {
         switch self {
@@ -26,6 +32,8 @@ enum PlaylistValidationError: LocalizedError {
             return "That URL didn't return a playlist — the file must start with #EXTM3U."
         case .emptyPlaylist:
             return "That playlist is valid but has no channels in it."
+        case .emptyVodPlaylist:
+            return "That playlist loaded but has no playable films in it."
         }
     }
 }

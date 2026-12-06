@@ -34,6 +34,11 @@ struct SettingsView: View {
     @State private var addPlaylistKind: PlaylistKind = .live
     @State private var showingImporter = false
     @State private var importMessage: String?
+    /// A "Load missing titles" run in progress, and what it
+    /// loaded (or why it failed) — shown in the On Demand
+    /// sources section, where the "0 titles" rows are.
+    @State private var isLoadingSources = false
+    @State private var sourceLoadMessage: String?
     /// Live VPN state, for the VPN section below.
     @StateObject private var vpnMonitor = VpnMonitor.shared
     /// Time-only formatter for the VPN section's "Last checked".
@@ -194,12 +199,27 @@ struct SettingsView: View {
         let count = archiveTitleCount(for: source)
         let titles = "\(count) title\(count == 1 ? "" : "s")"
         if source.lastFetchedAt == nil {
-            return "\(source.kindLabel) · Not loaded yet — open the On Demand tab to load it"
+            return "\(source.kindLabel) · \(titles) · Not loaded yet — open the On Demand tab to load it"
         }
         if let error = source.lastFetchError {
             return "\(source.kindLabel) · \(titles) · last load failed: \(error)"
         }
         return "\(source.kindLabel) · \(titles)"
+    }
+
+    /// Known Archive / API sources from the web app's frozen
+    /// config v2 (see KnownOnDemandSources) that were never
+    /// imported — no OnDemandSource row exists for them yet, so
+    /// they cannot appear in `archiveSources` at all. Listing
+    /// them here, instead of only the imported rows, is what
+    /// makes a missing source visible instead of silently
+    /// absent: Eric imported a config file with no
+    /// `onDemandSources` array and Settings showed only the 3
+    /// M3U sources, with nothing saying the other 10 existed.
+    private var missingKnownSources: [KnownOnDemandSources.Entry] {
+        KnownOnDemandSources.all.filter { entry in
+            !archiveSources.contains { $0.id == entry.id }
+        }
     }
 
     /// Every On Demand source switched on, M3U playlists and
@@ -230,15 +250,18 @@ struct SettingsView: View {
     }
 
     /// Second line under an On Demand source's name: its title
-    /// count, or why it has none yet. A load failure is shown
-    /// plainly instead of a bare zero. Sign-in and VPN-only state
-    /// are appended, so nothing the old Sources list showed is lost.
+    /// count, or why it has none yet. The count is always shown,
+    /// even before the first load — a bare "Not loaded yet" with
+    /// no count read as "0 titles" with no explanation. A load
+    /// failure is shown plainly instead of a bare zero. Sign-in
+    /// and VPN-only state are appended, so nothing the old
+    /// Sources list showed is lost.
     private func vodSubtitle(for playlist: UserPlaylist) -> String {
         let count = vodTitleCount(for: playlist)
         let titles = "\(count) title\(count == 1 ? "" : "s")"
         let base: String
         if playlist.lastFetchedAt == nil {
-            base = "Not loaded yet — open the On Demand tab to load it"
+            base = "\(titles) · Not loaded yet — open the On Demand tab to load it"
         } else if let error = playlist.lastFetchError {
             base = "\(titles) · last load failed: \(error)"
         } else {
@@ -285,7 +308,7 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section {
-                    if vodPlaylists.isEmpty && archiveSources.isEmpty {
+                    if vodPlaylists.isEmpty && archiveSources.isEmpty && missingKnownSources.isEmpty {
                         Text("No On Demand sources yet. Import the config file below, or add one by URL.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
@@ -347,6 +370,26 @@ struct SettingsView: View {
                             }
                         }
                         .onDelete(perform: deleteArchiveSources)
+                        // Known sources that were never imported:
+                        // listed, not hidden, with an Add button
+                        // that creates the row from the frozen
+                        // config v2 definition (see
+                        // KnownOnDemandSources) — no config file
+                        // needed for these. A source deleted above
+                        // reappears here until it is added again.
+                        ForEach(missingKnownSources) { entry in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name)
+                                    Text("\(entry.kindLabel) · Not imported yet — tap Add to add it")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Add") { addKnownSource(entry) }
+                                    .font(.subheadline)
+                            }
+                        }
                     }
                     Button("Add VOD playlist") {
                         addPlaylistKind = .vod
@@ -362,10 +405,26 @@ struct SettingsView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                    // Load here, in Settings, where the empty
+                    // counts are seen: the same missing set the On
+                    // Demand tab loads on open (enabled sources
+                    // with no stored titles). Before this, the
+                    // only way to load from a "0 titles" row was
+                    // to know to open the On Demand tab — and a
+                    // load that failed there was never retried.
+                    Button("Load missing titles") {
+                        Task { await loadMissingSources() }
+                    }
+                    .disabled(isLoadingSources)
+                    if let sourceLoadMessage {
+                        Text(sourceLoadMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 } header: {
                     Text("On Demand sources")
                 } footer: {
-                    Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself. A config file can carry an \"auth\" block per playlist (username + password, or a bearer token): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing.")
+                    Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. No playlist is bundled in the app itself — only the names of the Archive / NASA sources, so ones the config never imported can be listed and added here. A config file can carry an \"auth\" block per playlist (username + password, or a bearer token): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing. Archive / NASA sources the config never imported are listed here with an Add button — no config file needed for those; tap Add, then Load missing titles to load them.")
                 }
 
                 Section {
@@ -917,6 +976,71 @@ struct SettingsView: View {
         try? modelContext.save()
     }
 
+    /// Add one of the web app's known Archive / API sources that
+    /// was never imported (see KnownOnDemandSources): the row is
+    /// created from the frozen config v2 definition, switched on,
+    /// and never loaded yet — its titles load from Load missing
+    /// titles below, or from the On Demand tab.
+    private func addKnownSource(_ entry: KnownOnDemandSources.Entry) {
+        guard !archiveSources.contains(where: { $0.id == entry.id }) else { return }
+        modelContext.insert(entry.makeSource())
+        try? modelContext.save()
+        sourceLoadMessage = "Added \(entry.name). Tap Load missing titles below — or open the On Demand tab — to load its titles."
+    }
+
+    /// Load every enabled On Demand source that has no stored
+    /// titles yet — the same missing set the On Demand tab loads
+    /// on open, run from Settings where the empty counts are
+    /// seen. One source failing does not stop the others, and the
+    /// message says what loaded and what failed, plainly, instead
+    /// of leaving "0 titles" with no explanation. A source that
+    /// already has titles is left alone; pull to refresh on the
+    /// On Demand tab is still the way to re-fetch those.
+    private func loadMissingSources() async {
+        guard !isLoadingSources else { return }
+        isLoadingSources = true
+        defer { isLoadingSources = false }
+        let missingPlaylists = vodPlaylists.filter { playlist in
+            ProfileStore.isPlaylistEnabled(playlist, profile: activeProfile)
+                && vodTitleCount(for: playlist) == 0
+        }
+        let missingSources = archiveSources.filter { source in
+            ProfileStore.isSourceEnabled(id: source.id, fallback: source.isEnabled, profile: activeProfile)
+                && archiveTitleCount(for: source) == 0
+        }
+        guard !missingPlaylists.isEmpty || !missingSources.isEmpty else {
+            sourceLoadMessage = "Every enabled source already has titles loaded."
+            return
+        }
+        var loaded = 0
+        var firstError: String?
+        for playlist in missingPlaylists {
+            do {
+                loaded += try await PlaylistLoader.refreshVod(playlist, context: modelContext)
+            } catch {
+                playlist.lastFetchError = error.localizedDescription
+                if firstError == nil { firstError = "\(playlist.name): \(error.localizedDescription)" }
+                try? modelContext.save()
+            }
+        }
+        for source in missingSources {
+            do {
+                loaded += try await OnDemandSourceLoader.refresh(source, context: modelContext)
+            } catch {
+                source.lastFetchError = error.localizedDescription
+                if firstError == nil { firstError = "\(source.name): \(error.localizedDescription)" }
+                try? modelContext.save()
+            }
+        }
+        if let firstError {
+            sourceLoadMessage = loaded > 0
+                ? "Loaded \(loaded) title\(loaded == 1 ? "" : "s"); still failing: \(firstError)"
+                : "Couldn't load titles: \(firstError)"
+        } else {
+            sourceLoadMessage = "Loaded \(loaded) title\(loaded == 1 ? "" : "s")."
+        }
+    }
+
     private func importConfig(result: Result<[URL], Error>) {
         do {
             let urls = try result.get()
@@ -1019,9 +1143,27 @@ struct SettingsView: View {
             if sourcesUpdated > 0 {
                 parts.append("updated \(sourcesUpdated) On Demand source\(sourcesUpdated == 1 ? "" : "s")")
             }
-            importMessage = parts.isEmpty
-                ? "Nothing new to import — those playlists are already added."
-                : "Imported \(parts.joined(separator: ", "))."
+            // Say plainly when the file held no On Demand sources
+            // at all: an older config (version 1, or a copy from
+            // before `onDemandSources` existed) imports its
+            // playlists fine and used to report success, while the
+            // 10 Archive / NASA sources silently never existed —
+            // Settings then showed only the 3 M3U sources with
+            // nothing saying the rest were missing.
+            let fileSourceCount = config.onDemandSources?.count ?? 0
+            if fileSourceCount == 0 {
+                let note = "This file holds no On Demand sources — the Archive / NASA sources were not imported. Import the current config/playlists.json (version 2) from the web app, or add them from the list in Settings → On Demand sources."
+                importMessage = parts.isEmpty
+                    ? note
+                    : "Imported \(parts.joined(separator: ", ")). \(note)"
+            } else if sourcesAdded == 0 && sourcesUpdated == 0 {
+                importMessage = (parts.isEmpty ? "" : "Imported \(parts.joined(separator: ", ")). ")
+                    + "The file's \(fileSourceCount) On Demand source\(fileSourceCount == 1 ? "" : "s") couldn't be used (unknown type)."
+            } else {
+                importMessage = parts.isEmpty
+                    ? "Nothing new to import — those playlists are already added."
+                    : "Imported \(parts.joined(separator: ", "))."
+            }
         } catch {
             importMessage = "Couldn't import that file: \(error.localizedDescription)"
         }

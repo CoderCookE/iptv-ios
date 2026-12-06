@@ -38,7 +38,12 @@ enum PlaylistLoader {
             ? VodParser.parse(text: text, playlist: playlist, excludeHls: isBoth)
             : []
         guard !channels.isEmpty || !films.isEmpty else {
-            throw PlaylistValidationError.emptyPlaylist
+            // A pure VOD playlist with nothing parsed has no
+            // films, not no channels — say so (see
+            // PlaylistValidationError.emptyVodPlaylist).
+            throw playlist.kind.isVod
+                ? PlaylistValidationError.emptyVodPlaylist
+                : PlaylistValidationError.emptyPlaylist
         }
         if playlist.kind.isLive {
             deleteChannels(for: playlist.slug, context: context)
@@ -127,7 +132,7 @@ enum PlaylistLoader {
             authorization: KeychainHelper.authorizationHeader(for: playlist))
         let parsed = VodParser.parse(text: text, playlist: playlist)
         guard !parsed.isEmpty else {
-            throw PlaylistValidationError.emptyPlaylist
+            throw PlaylistValidationError.emptyVodPlaylist
         }
         // Drop this playlist's sources first, so a re-fetch never
         // duplicates them; films that keep another source survive.
