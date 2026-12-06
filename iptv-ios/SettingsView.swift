@@ -571,8 +571,26 @@ struct SettingsView: View {
                 }
 
                 Section("VPN") {
-                    HStack {
+                    HStack(spacing: 10) {
+                        // Status dot — deliberately large and obvious, not a
+                        // footnote. It reads the same `isVpnDetected` that
+                        // gates VPN-only playback (the lock icon and the
+                        // "VPN only · locked" subtitles), so the dot and the
+                        // lock behaviour can never disagree.
+                        Circle()
+                            .fill(vpnMonitor.isVpnDetected ? Color.green : Color.red)
+                            .frame(width: 14, height: 14)
+                            .overlay(
+                                Circle()
+                                    .stroke((vpnMonitor.isVpnDetected ? Color.green : Color.red).opacity(0.35), lineWidth: 2)
+                                    .frame(width: 20, height: 20)
+                            )
+                            .shadow(color: (vpnMonitor.isVpnDetected ? Color.green : Color.red).opacity(0.5), radius: 4)
+                            .accessibilityHidden(true)
                         Text(vpnMonitor.isVpnDetected ? "VPN detected" : "No VPN detected")
+                            .font(.headline)
+                            .fontWeight(.semibold)
+                            .foregroundStyle(vpnMonitor.isVpnDetected ? Color.green : Color.red)
                         Spacer()
                         if vpnMonitor.isChecking {
                             ProgressView()
