@@ -28,11 +28,24 @@
 //    blocks it under App Transport Security, and this app has no
 //    cleartext exception — see `transportAdvice`.)
 //
+// 3. A bare server address — `https://panel.example.com` with no
+//    path — is not a playlist at all. Fetching it returns the
+//    panel's landing page (or 403), not #EXTM3U. With a stored
+//    username/password the app builds the playlist URL from it
+//    instead: `<server>/get.php?username=…&password=…&type=m3u_plus&output=m3u8`
+//    (see `isBareServer` / `playlistURL(fromBareServer:)`).
+//
 // What this file does, and does not do:
 // - Recognises `get.php` / `player_api.php` URLs, keeps their query
 //   intact (re-encoded through URLQueryItem, so special characters
 //   in the password survive), and does *not* add a Basic header
 //   when the credentials are already in the query.
+// - Recognises a bare Xtream server address and, when a Basic
+//   sign-in is supplied, builds the `get.php` playlist URL from
+//   it — no Basic header is sent, the credentials travel in the
+//   constructed query. With no sign-in, a bare server address
+//   cannot be fetched as a playlist (see
+//   `PlaylistValidationError.bareXtreamServerNeedsSignIn`).
 // - `player_api.php` is an API endpoint returning JSON, not a
 //   playlist — validation rejects it plainly and points at the
 //   `get.php` URL instead. Full Xtream API support (parsing the
@@ -63,6 +76,58 @@ enum XtreamURL {
     /// playlist — it can never validate as #EXTM3U.
     static func isPlayerAPI(_ url: URL) -> Bool {
         url.lastPathComponent.lowercased() == "player_api.php"
+    }
+
+    /// True for a bare Xtream server address: a host with no path
+    /// (or just "/") and no query — e.g.
+    /// `https://riverman1212.trustissues.life`. It is not a
+    /// playlist: fetching it returns the panel's landing page (or
+    /// 403), not #EXTM3U. A URL with any other path (including a
+    /// sub-path) is not treated as bare — only the server root
+    /// gets the `get.php` construction below.
+    static func isBareServer(_ url: URL) -> Bool {
+        guard url.host != nil, !isXtream(url) else { return false }
+        let path = url.path
+        guard path.isEmpty || path == "/" else { return false }
+        return queryItems(url).isEmpty
+    }
+
+    /// The username/password carried by a Basic Authorization
+    /// header ("Basic base64(username:password)"), split on the
+    /// first colon so a colon in the password survives. Nil when
+    /// the header is not a Basic header or does not decode — a
+    /// Bearer token is not an Xtream username/password.
+    static func basicCredentials(from authorization: String?) -> (username: String, password: String)? {
+        guard let authorization,
+              authorization.hasPrefix("Basic ") else { return nil }
+        let encoded = authorization.dropFirst("Basic ".count)
+        guard let data = Data(base64Encoded: String(encoded)),
+              let credentials = String(data: data, encoding: .utf8),
+              let colon = credentials.firstIndex(of: ":") else { return nil }
+        let username = String(credentials[..<colon])
+        let password = String(credentials[credentials.index(after: colon)...])
+        guard !username.isEmpty, !password.isEmpty else { return nil }
+        return (username, password)
+    }
+
+    /// The playlist URL for a bare Xtream server address:
+    /// `<server>/get.php?username=…&password=…&type=m3u_plus&output=m3u8`.
+    /// The query is built through URLQueryItem, so special
+    /// characters in the password survive. Scheme, host and port
+    /// come from the server URL unchanged. Nil when the URL is
+    /// not a bare server address.
+    static func playlistURL(fromBareServer url: URL, username: String, password: String) -> URL? {
+        guard isBareServer(url),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        components.path = "/get.php"
+        components.queryItems = [
+            URLQueryItem(name: "username", value: username),
+            URLQueryItem(name: "password", value: password),
+            URLQueryItem(name: "type", value: "m3u_plus"),
+            URLQueryItem(name: "output", value: "m3u8"),
+        ]
+        return components.url
     }
 
     /// The URL's query items, or [] when it has none.
@@ -123,6 +188,22 @@ enum XtreamURL {
         }
         guard let encodedURL = components.url else { return nil }
         var request = URLRequest(url: encodedURL, timeoutInterval: timeout)
+        // A bare Xtream server address is not a playlist: with a
+        // Basic sign-in, build the get.php playlist URL from it
+        // and send no Authorization header — the credentials
+        // travel in the constructed query, as the panel expects.
+        // With no usable Basic sign-in the bare URL is returned
+        // as-is; the callers (M3UValidator / PlaylistLoader)
+        // reject a bare server address before fetching it, so
+        // this path is only reached by a caller that does not
+        // make that check.
+        if isBareServer(url),
+           let credentials = basicCredentials(from: authorization),
+           let playlistURL = playlistURL(fromBareServer: url, username: credentials.username, password: credentials.password) {
+            var bareRequest = URLRequest(url: playlistURL, timeoutInterval: timeout)
+            bareRequest.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            return bareRequest
+        }
         if isXtream(url) {
             request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             if hasQueryCredentials(url) { return request }
@@ -191,6 +272,9 @@ enum XtreamURL {
     static func statusDetail(code: Int, url: URL, authSent: Bool, redirectedTo: String?) -> String {
         let host = hostDescription(url)
         if code == 403 {
+            if isBareServer(url) {
+                return "That is an Xtream server address, not a playlist — the bare address alone cannot be fetched. Add the username and password in the playlist's sign-in and the app will fetch get.php from this server with them."
+            }
             if let other = redirectedTo {
                 return "The request was redirected to \(other), a different host from \(host), so the sign-in was not sent there — the app never forwards credentials to a host you did not configure. That host answered 403. Use the direct URL for \(other), or check its sign-in."
             }

@@ -1615,6 +1615,17 @@ struct PlaylistDetailView: View {
                     }
                 }
                 Section("Sign-in") {
+                    if let bareURL = URL(string: playlist.url), XtreamURL.isBareServer(bareURL) {
+                        if playlist.authKind == .basic {
+                            Text("This playlist is an Xtream server address — the app fetches get.php from this server with the sign-in below. No get.php needed in the address.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("This playlist is an Xtream server address, not a playlist — a username and password are needed before it can be fetched. Pick Basic sign-in below.")
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                        }
+                    }
                     if playlist.authKind != .none {
                         Text("Sign-in saved: \(playlist.authKind.label)\(playlist.authUsername.isEmpty ? "" : " as \(playlist.authUsername)")")
                             .font(.subheadline)
@@ -1804,6 +1815,18 @@ struct AddPlaylistView: View {
                     Text("This Xtream URL already carries its username and password — a separate sign-in below is not needed and will be ignored.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                if let bareURL = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   XtreamURL.isBareServer(bareURL) {
+                    if authKind == .basic {
+                        Text("This is an Xtream server address, not a playlist — with the username and password below, the app will fetch get.php from this server (…/get.php?username=…&password=…&type=m3u_plus&output=m3u8). No get.php needed in the address.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("This is an Xtream server address, not a playlist — a username and password are needed. Pick Basic sign-in below and the app will fetch get.php from this server with them.")
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                    }
                 }
                 Picker("Type", selection: $kind) {
                     ForEach(PlaylistKind.allCases, id: \.self) { kind in

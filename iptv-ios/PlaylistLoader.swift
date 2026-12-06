@@ -248,6 +248,11 @@ enum PlaylistLoader {
         }
         let step = "Refreshing this playlist"
         let host = XtreamURL.hostDescription(url)
+        // A bare Xtream server address with no usable Basic sign-in:
+        // see M3UValidator.validate — do not fetch the bare domain.
+        if XtreamURL.isBareServer(url) {
+            throw PlaylistValidationError.bareXtreamServerNeedsSignIn(host: host, step: step)
+        }
         let (data, response): (Data, URLResponse)
         do {
             // AuthenticatedFetch, not URLSession.shared: its delegate

@@ -34,6 +34,13 @@ enum PlaylistValidationError: LocalizedError {
     /// playlist — it can never validate as #EXTM3U. Point at the
     /// `get.php` playlist URL instead of a bare "not a playlist".
     case notXtreamAPI
+    /// A bare Xtream server address (`https://panel.example.com`,
+    /// no path) with no usable Basic sign-in: the app cannot build
+    /// the `get.php` playlist URL without a username and password,
+    /// and the bare address itself is not a playlist (fetching it
+    /// returns the panel's landing page or 403). Thrown instead of
+    /// fetching the bare domain.
+    case bareXtreamServerNeedsSignIn(host: String, step: String)
 
     var errorDescription: String? {
         switch self {
@@ -51,6 +58,8 @@ enum PlaylistValidationError: LocalizedError {
             return "That playlist loaded but has no playable films in it."
         case .notXtreamAPI:
             return "That is an Xtream API URL (player_api.php), not a playlist — it returns JSON, not #EXTM3U. Use the get.php playlist URL instead: …/get.php?username=…&password=…&type=m3u_plus&output=m3u8, with the username and password in the address."
+        case .bareXtreamServerNeedsSignIn(let host, let step):
+            return "\(step) — \(host): that is an Xtream server address, not a playlist — add the username and password in the playlist's sign-in, and the app will fetch get.php from this server with them. The bare address alone cannot be fetched as a playlist."
         }
     }
 }
@@ -78,6 +87,15 @@ enum M3UValidator {
         }
         let step = "Checking this playlist"
         let host = XtreamURL.hostDescription(url)
+        // A bare Xtream server address with no usable Basic sign-in:
+        // XtreamURL.request could not build a get.php URL from it
+        // (it needs the username/password), so do not fetch the bare
+        // domain — it is not a playlist and answers 403. When a
+        // Basic sign-in was supplied, request() already built the
+        // get.php URL, so `url` is get.php here and this never fires.
+        if XtreamURL.isBareServer(url) {
+            throw PlaylistValidationError.bareXtreamServerNeedsSignIn(host: host, step: step)
+        }
         let (data, response): (Data, URLResponse)
         do {
             // AuthenticatedFetch, not URLSession.shared: its delegate
