@@ -29,8 +29,10 @@
 //    interfaces carry only link-local IPv6 (fe80::/10) — and at
 //    most a ULA (fd00::/8) — never a tunnel IPv4 address.
 //    169.254/16 link-local IPv4 does not count.
-// 3. NEVPNManager / NETunnelProviderManager
-//    `loadAllFromPreferences`. Apple documents that an app's view
+// 3. NETunnelProviderManager `loadAllFromPreferences` plus
+//    NEVPNManager.shared().loadFromPreferences (NEVPNManager has
+//    no loadAllFromPreferences — that class method lives only on
+//    NETunnelProviderManager). Apple documents that an app's view
 //    of the Network Extension preferences is limited to the
 //    configurations *that app itself* created — and this app
 //    creates none, and must not (no Network Extension
@@ -309,10 +311,18 @@ final class VpnMonitor: ObservableObject {
     /// never downgrade it, so a failed or empty load leaves the
     /// interface classification standing.
     private func refreshManagedConfigs() {
-        NEVPNManager.loadAllFromPreferences { [weak self] managers, _ in
-            let connected = (managers ?? [])
-                .filter { $0.connection.status == .connected }
-                .compactMap(\.localizedDescription)
+        // NEVPNManager has no loadAllFromPreferences — that class
+        // method lives only on NETunnelProviderManager. The
+        // NEVPNManager equivalent is the shared manager's
+        // instance loadFromPreferences, which loads the app's own
+        // configuration (this app has none) and reports its
+        // connection status; its completion takes only an error,
+        // not a managers array.
+        NEVPNManager.shared().loadFromPreferences { [weak self] _ in
+            let manager = NEVPNManager.shared()
+            let connected = manager.connection.status == .connected
+                ? [manager.localizedDescription].compactMap { $0 }
+                : []
             Task { @MainActor in
                 guard let self else { return }
                 self.nevpnConnectedNames = connected
@@ -339,11 +349,14 @@ final class VpnMonitor: ObservableObject {
     /// What the current network path reports, in plain words.
     private func updatePath(_ path: NWPath) {
         var types: [String] = []
-        if path.usesInterfaceType(.wifi) { types.append("Wi-Fi") }
-        if path.usesInterfaceType(.cellular) { types.append("Cellular") }
-        if path.usesInterfaceType(.wiredEthernet) { types.append("Ethernet") }
-        if path.usesInterfaceType(.loopback) { types.append("Loopback") }
-        if path.usesInterfaceType(.other) { types.append("Other") }
+        // Fully qualified: the bare `.cellular` member could not
+        // be inferred from context, so every interface type here
+        // names NWInterface.InterfaceType explicitly.
+        if path.usesInterfaceType(NWInterface.InterfaceType.wifi) { types.append("Wi-Fi") }
+        if path.usesInterfaceType(NWInterface.InterfaceType.cellular) { types.append("Cellular") }
+        if path.usesInterfaceType(NWInterface.InterfaceType.wiredEthernet) { types.append("Ethernet") }
+        if path.usesInterfaceType(NWInterface.InterfaceType.loopback) { types.append("Loopback") }
+        if path.usesInterfaceType(NWInterface.InterfaceType.other) { types.append("Other") }
         let status: String
         switch path.status {
         case .satisfied: status = "Connected"
