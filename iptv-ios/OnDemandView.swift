@@ -33,6 +33,7 @@ struct OnDemandView: View {
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \VodFilm.title) private var films: [VodFilm]
     @Query(sort: \VodResume.updatedAt, order: .reverse) private var resumes: [VodResume]
+    @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
 
     @AppStorage(AppSettingsKey.moviesOrTV) private var moviesOrTV: String = "movies"
     @AppStorage(AppSettingsKey.localOnly) private var localOnly: Bool = false
@@ -44,6 +45,8 @@ struct OnDemandView: View {
     @State private var isLoading: Bool = false
     @State private var loadError: String?
     @State private var selectedFilm: VodFilm?
+    @State private var selectedImportedVideo: ImportedVideo?
+    @State private var playingImportedVideo: ImportedVideo?
 
     private var enabledVodPlaylists: [UserPlaylist] {
         playlists.filter { $0.isEnabled && $0.kind == .vod }
@@ -109,6 +112,14 @@ struct OnDemandView: View {
         let films: [VodFilm]
     }
 
+    /// Imported videos matching the search, if any.
+    private var searchedImportedVideos: [ImportedVideo] {
+        guard !searchText.isEmpty else { return importedVideos }
+        return importedVideos.filter {
+            $0.title.localizedCaseInsensitiveContains(searchText)
+        }
+    }
+
     private var isSearching: Bool { !searchText.isEmpty }
 
     var body: some View {
@@ -134,7 +145,7 @@ struct OnDemandView: View {
                 } else if isLoading, films.isEmpty, loadError == nil {
                     ProgressView("Loading films…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if searchedFilms.isEmpty {
+                } else if searchedFilms.isEmpty, searchedImportedVideos.isEmpty {
                     ContentUnavailableView {
                         Label("No titles to show", systemImage: "film.slash")
                     } description: {
@@ -167,6 +178,12 @@ struct OnDemandView: View {
             .sheet(item: $selectedFilm) { film in
                 FilmDetailView(film: film)
             }
+            .sheet(item: $selectedImportedVideo) { video in
+                ImportedVideoDetailView(video: video) { playingImportedVideo = $0 }
+            }
+            .fullScreenCover(item: $playingImportedVideo) { video in
+                ImportedVideoPlayerView(video: video)
+            }
         }
     }
 
@@ -194,11 +211,20 @@ struct OnDemandView: View {
                 if !isSearching, !continueWatching.isEmpty {
                     continueWatchingRail
                 }
+                if !isSearching, !importedVideos.isEmpty {
+                    importedVideosRail
+                }
                 if isSearching {
                     Text("Results (\(searchedFilms.count))")
                         .font(.headline)
                         .padding(.horizontal)
                     filmGrid(searchedFilms)
+                    if !searchedImportedVideos.isEmpty {
+                        Text("YouTube & Vimeo (\(searchedImportedVideos.count))")
+                            .font(.headline)
+                            .padding(.horizontal)
+                        importedVideosGrid(searchedImportedVideos)
+                    }
                 } else {
                     ForEach(genreRails) { rail in
                         genreRail(rail.group, films: rail.films)
@@ -268,6 +294,39 @@ struct OnDemandView: View {
         ) {
             ForEach(films) { film in
                 FilmCard(film: film) { selectedFilm = film }
+            }
+        }
+        .padding(.horizontal)
+    }
+
+    // MARK: - YouTube & Vimeo (Checkpoint 7)
+
+    /// The imported-videos rail: videos the user pasted in from
+    /// YouTube or Vimeo, in import order. Tapping one opens its
+    /// details, with Play in the native player.
+    private var importedVideosRail: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("YouTube & Vimeo")
+                .font(.headline)
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(spacing: 12) {
+                    ForEach(importedVideos) { video in
+                        ImportedVideoCard(video: video) { selectedImportedVideo = video }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    private func importedVideosGrid(_ videos: [ImportedVideo]) -> some View {
+        LazyVGrid(
+            columns: [GridItem(.flexible()), GridItem(.flexible())],
+            spacing: 16
+        ) {
+            ForEach(videos) { video in
+                ImportedVideoCard(video: video) { selectedImportedVideo = video }
             }
         }
         .padding(.horizontal)
@@ -746,6 +805,110 @@ private extension TmdbDetails {
     var genresList: [String] { (genres ?? []).map(\.name) }
 }
 
+// MARK: - YouTube & Vimeo cards (Checkpoint 7)
+
+struct ImportedVideoCard: View {
+    let video: ImportedVideo
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(alignment: .leading, spacing: 4) {
+                FilmPosterURL(urlString: video.posterURL, width: 120, height: 68)
+                Text(video.title)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+                Text(videoMetaLine)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .frame(width: 120, alignment: .leading)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var videoMetaLine: String {
+        var parts = [video.platform.label]
+        if video.durationSec > 0 { parts.append(formatDuration(video.durationSec)) }
+        if !video.playlistTitle.isEmpty { parts.append(video.playlistTitle) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// An imported video's details: Play in the native player (the
+/// stream is resolved fresh at play time), or Remove it from the
+/// library. The stream itself is never stored — only the video's
+/// metadata — because direct stream links expire.
+struct ImportedVideoDetailView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    let video: ImportedVideo
+    /// Called with the video when the viewer taps Play.
+    let onPlay: (ImportedVideo) -> Void
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        FilmPosterURL(urlString: video.posterURL, width: 90, height: 68)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(video.title).font(.headline)
+                            Text(video.platform.label)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            if video.durationSec > 0 {
+                                Text(formatDuration(video.durationSec))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !video.playlistTitle.isEmpty {
+                                Text("From \(video.playlistTitle)")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Button {
+                        dismiss()
+                        onPlay(video)
+                    } label: {
+                        Label("Play", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Text("Plays in the native player, through the local proxy on this device — no embed, no browser. The stream is resolved fresh each time you press Play.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let url = URL(string: video.watchURL) {
+                        Link("Open on \(video.platform.label)", destination: url)
+                            .font(.subheadline)
+                    }
+                }
+                Section {
+                    Button(role: .destructive) {
+                        modelContext.delete(video)
+                        try? modelContext.save()
+                        dismiss()
+                    } label: {
+                        Label("Remove this video", systemImage: "trash")
+                    }
+                }
+            }
+            .navigationTitle(video.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 /// A poster from an arbitrary URL (TMDB or playlist), for detail rows
 /// that need a poster without a VodFilm.
 struct FilmPosterURL: View {
@@ -774,5 +937,5 @@ struct FilmPosterURL: View {
 
 #Preview {
     OnDemandView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
 }

@@ -21,6 +21,7 @@ struct iptv_iosApp: App {
             TmdbCacheEntry.self,
             WatchProviderPref.self,
             EpgProgramme.self,
+            ImportedVideo.self,
         ])
 
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)

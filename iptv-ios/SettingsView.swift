@@ -14,9 +14,14 @@ struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
+    @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
     @State private var showingAddPlaylist = false
     @State private var showingImporter = false
     @State private var importMessage: String?
+
+    @State private var videoImportURL: String = ""
+    @State private var isImportingVideo: Bool = false
+    @State private var videoImportMessage: String?
 
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
@@ -76,6 +81,76 @@ struct SettingsView: View {
                         Text(importMessage)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
+                    }
+                }
+
+                Section("YouTube & Vimeo") {
+                    Text("Paste a YouTube or Vimeo link — a single video, a YouTube playlist, or a channel — and it joins On Demand in the YouTube & Vimeo rail. It plays in the native player, through the local proxy on this device — no embed, no browser. No sign-in.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    TextField("https://www.youtube.com/watch?v=…", text: $videoImportURL)
+                        .keyboardType(.URL)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button(isImportingVideo ? "Importing…" : "Import") { importVideo() }
+                        .disabled(videoImportURL.trimmingCharacters(in: .whitespaces).isEmpty || isImportingVideo)
+                    if let videoImportMessage {
+                        Text(videoImportMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    if importedVideos.isEmpty {
+                        Text("No videos imported yet.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(groupedImportedVideos, id: \.group) { group in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Text(group.group)
+                                        .font(.subheadline)
+                                        .bold()
+                                    Spacer()
+                                    if group.playlistKey != nil {
+                                        Button("Remove playlist") {
+                                            removeImportedPlaylist(key: group.playlistKey!)
+                                        }
+                                        .font(.subheadline)
+                                        .foregroundStyle(.red)
+                                    }
+                                }
+                                ForEach(group.videos) { video in
+                                    HStack(spacing: 8) {
+                                        Text(video.platform.label)
+                                            .font(.caption2)
+                                            .bold()
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.secondary.opacity(0.2))
+                                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(video.title)
+                                                .font(.subheadline)
+                                                .lineLimit(2)
+                                            if video.durationSec > 0 {
+                                                Text(formatDuration(video.durationSec))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
+                                        }
+                                        Spacer()
+                                        Button(role: .destructive) {
+                                            modelContext.delete(video)
+                                            try? modelContext.save()
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -197,6 +272,53 @@ struct SettingsView: View {
         }
         for provider in providers where !providerPrefs.contains(where: { $0.providerId == provider.providerId }) {
             modelContext.insert(WatchProviderPref(providerId: provider.providerId, name: provider.providerName))
+        }
+        try? modelContext.save()
+    }
+
+    /// Imported videos grouped for the manager: one group per
+    /// playlist (with its playlistKey, so the whole playlist can be
+    /// removed at once), plus one group for single videos.
+    private var groupedImportedVideos: [(group: String, playlistKey: String?, videos: [ImportedVideo])] {
+        let grouped = Dictionary(grouping: importedVideos, by: \.groupTitle)
+        return grouped
+            .map { (group: $0.key, playlistKey: $0.value.first?.playlistKey.isEmpty == true ? nil : $0.value.first?.playlistKey, videos: $0.value.sorted { $0.importedAt < $1.importedAt }) }
+            .sorted { $0.group < $1.group }
+    }
+
+    /// Import the pasted YouTube / Vimeo URL. Metadata comes from
+    /// the platforms' public oEmbed endpoints and playlist pages —
+    /// no API key, no sign-in. A failure is reported plainly.
+    private func importVideo() {
+        let pasted = videoImportURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pasted.isEmpty else { return }
+        isImportingVideo = true
+        videoImportMessage = nil
+        Task {
+            do {
+                let result = try await ImportedVideoService.importURL(pasted, context: modelContext)
+                isImportingVideo = false
+                if result.added == 0 {
+                    videoImportMessage = result.found == 0
+                        ? "Nothing to import."
+                        : "Already imported — nothing new was added."
+                } else if !result.playlistTitle.isEmpty {
+                    videoImportMessage = "Imported \(result.added) video\(result.added == 1 ? "" : "s") from “\(result.playlistTitle)”."
+                } else {
+                    videoImportMessage = "Imported \(result.added) video\(result.added == 1 ? "" : "s")."
+                }
+                videoImportURL = ""
+            } catch {
+                isImportingVideo = false
+                videoImportMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Remove every video imported from one YouTube playlist at once.
+    private func removeImportedPlaylist(key: String) {
+        for video in importedVideos where video.playlistKey == key {
+            modelContext.delete(video)
         }
         try? modelContext.save()
     }
@@ -332,5 +454,5 @@ struct AddPlaylistView: View {
 
 #Preview {
     SettingsView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
 }

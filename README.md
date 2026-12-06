@@ -126,6 +126,26 @@ visible:
   the channels with no programme data. If Xcode reports it cannot
   find the zlib module, add libz.tbd under the target's "Link Binary
   With Libraries" build phase.
+- **Checkpoint 7** — YouTube & Vimeo import and playback. Paste a
+  single video, playlist, or channel URL in Settings → YouTube &
+  Vimeo; title, thumbnail, and duration come from the platforms'
+  public oEmbed endpoints (and the public playlist page for
+  playlists/channels), with no API key and no sign-in. Imports are
+  stored in SwiftData, shown as a "YouTube & Vimeo" rail in On
+  Demand (and in search), and managed in Settings — remove one
+  video or a whole playlist at once. Playback is native AVPlayer
+  through the local proxy, exactly like a channel: the video is
+  resolved to a direct stream at play time (Vimeo's player config;
+  YouTube's player API with several public client profiles, direct
+  itag 22/18 MP4 preferred, signature-ciphered formats skipped),
+  and the resolved URL is never stored, because direct stream links
+  expire — every Play and every Retry re-resolves fresh. The proxy
+  runs on the device, so requests come from the user's own IP,
+  which should avoid the web app's YouTube datacenter bot-wall
+  ("Sign in to confirm you're not a bot"). Where a platform won't
+  give this device a stream — the bot wall, a private video, Vimeo
+  DRM-only streams — the player says so plainly, with a Retry
+  button; there is no embed iframe and no browser fallback.
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.
