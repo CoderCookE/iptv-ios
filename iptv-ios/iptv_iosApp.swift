@@ -18,6 +18,7 @@ struct iptv_iosApp: App {
             VodResume.self,
             GuideChannel.self,
             VodFilm.self,
+            OnDemandSource.self,
             TmdbCacheEntry.self,
             WatchProviderPref.self,
             EpgProgramme.self,

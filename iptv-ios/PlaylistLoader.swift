@@ -91,15 +91,32 @@ enum PlaylistLoader {
         // Drop this playlist's sources first, so a re-fetch never
         // duplicates them; films that keep another source survive.
         deleteFilms(for: playlist.slug, context: context)
+        mergeParsedFilms(parsed, context: context)
+        playlist.lastFetchedAt = Date()
+        playlist.lastFetchError = nil
+        try context.save()
+        return parsed.count
+    }
+
+    /// Merge parsed films into the stored catalog: a film already
+    /// stored under the same key (title + year, see
+    /// VodParser.mergeKey) gains the new sources and keeps its
+    /// genres unioned — a film enriched with TMDB genres keeps
+    /// them — while a new title is inserted. Used by refreshVod
+    /// and by the Archive / API source loader, so the same title
+    /// from an M3U playlist and an Archive collection is one card
+    /// with both sources, MP4 preferred. Call `save()` after this
+    /// when it is not followed by a refresh.
+    @MainActor
+    static func mergeParsedFilms(_ parsed: [VodParser.ParsedFilm], context: ModelContext) {
         for entry in parsed {
             let key = entry.key
             if let existing = try? context.fetch(FetchDescriptor<VodFilm>(
                 predicate: #Predicate { $0.key == key }
             )).first {
-                // Same film from another playlist: add this playlist's
+                // Same film from another source: add the new
                 // sources to it and re-pick the primary. Genres are
-                // unioned, never clobbered — a film enriched with
-                // TMDB genres keeps them.
+                // unioned, never clobbered.
                 var merged = existing.sources
                 for source in entry.sources
                     where !merged.contains(where: { $0.url == source.url }) {
@@ -127,10 +144,6 @@ enum PlaylistLoader {
                 ))
             }
         }
-        playlist.lastFetchedAt = Date()
-        playlist.lastFetchError = nil
-        try context.save()
-        return parsed.count
     }
 
     /// Re-fetch every enabled VOD playlist. One playlist failing does

@@ -79,6 +79,34 @@ struct WebConfigPlaylist: Decodable {
     var epgLabel: String?
 }
 
+/// One entry of a config file's `onDemandSources` array
+/// (version 2), matching the web app's config/playlists.json frozen
+/// schema exactly — field names are the config's, do not rename
+/// them. Common fields on every entry: id, type ("m3u" |
+/// "archive_collection" | "archive_api"), name, enabled,
+/// mediaType, licenseFilter, licenseFilterQuery (the exact Solr
+/// clause, or null) and notes. `m3u` adds playlistId (the id of the
+/// entry in `playlists` — the URL lives only there);
+/// `archive_collection` adds collection and kind; `archive_api`
+/// adds apiBaseUrl and seedQueries.
+struct WebConfigSource: Decodable {
+    var id: String
+    var type: String
+    var name: String
+    var enabled: Bool?
+    var mediaType: String?
+    var licenseFilter: String?
+    var licenseFilterQuery: String?
+    var notes: String?
+    var playlistId: String?
+    var collection: String?
+    var kind: String?
+    var apiBaseUrl: String?
+    var seedQueries: [String]?
+}
+
 struct WebConfigFile: Decodable {
+    var version: Int?
     var playlists: [WebConfigPlaylist]
+    var onDemandSources: [WebConfigSource]?
 }

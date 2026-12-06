@@ -26,11 +26,12 @@
 // Toggles, all persisted in Settings and honoured here:
 // - On Demand sources (Settings → On Demand sources): a film
 //   counts only while at least one of its sources belongs to a
-//   switched-on VOD playlist — the same rule the Guide applies to
-//   live channels. A source switched off drops its titles from the
-//   grid, rails, search, Continue Watching, and counts, and the
-//   player no longer tries its files; switching it back on restores
-//   them, because the stored films are kept while it is off.
+//   switched-on source — a VOD playlist or an Archive / API
+//   source (its id is the source id on the film's sources). A
+//   source switched off drops its titles from the grid, rails,
+//   search, Continue Watching, and counts, and the player no
+//   longer tries its files; switching it back on restores them,
+//   because the stored films are kept while it is off.
 // - Local only: only titles the native player can decode (MP4 /
 //   HLS / MOV) — WEBM/OGV need a transcode this build doesn't do.
 // - Hide WEBM-only: hide titles whose only source is WEBM/OGV.
@@ -51,6 +52,7 @@ import SwiftData
 struct OnDemandView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
+    @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
     @Query(sort: \VodFilm.title) private var films: [VodFilm]
     @Query(sort: \VodResume.updatedAt, order: .reverse) private var resumes: [VodResume]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
@@ -81,19 +83,36 @@ struct OnDemandView: View {
         playlists.filter { $0.isEnabled && $0.kind == .vod }
     }
 
+    /// Archive / API On Demand sources switched on.
+    private var enabledArchiveSources: [OnDemandSource] {
+        archiveSources.filter(\.isEnabled)
+    }
+
     /// Every VOD playlist added, on or off — for telling "none
     /// added yet" apart from "all switched off".
     private var vodPlaylists: [UserPlaylist] {
         playlists.filter { $0.kind == .vod }
     }
 
-    /// Slugs of the On Demand sources switched on. A film counts
-    /// only while at least one of its sources belongs to one of
-    /// these. Sources with no slug are rows stored before per-source
+    /// Whether any On Demand source exists at all, M3U playlist
+    /// or Archive / API source.
+    private var hasAnySource: Bool {
+        !vodPlaylists.isEmpty || !archiveSources.isEmpty
+    }
+
+    /// Whether any On Demand source is switched on.
+    private var hasEnabledSource: Bool {
+        !enabledVodPlaylists.isEmpty || !enabledArchiveSources.isEmpty
+    }
+
+    /// Ids of the On Demand sources switched on: VOD playlist
+    /// slugs plus Archive / API source ids. A film counts only
+    /// while at least one of its sources belongs to one of these.
+    /// Sources with no slug are rows stored before per-source
     /// slugs existed; there is no source to check them against, so
     /// they stay visible.
-    private var enabledVodSlugs: Set<String> {
-        Set(enabledVodPlaylists.map(\.slug))
+    private var enabledSourceIds: Set<String> {
+        Set(enabledVodPlaylists.map(\.slug)).union(enabledArchiveSources.map(\.id))
     }
 
     private var filmByKey: [String: VodFilm] {
@@ -102,7 +121,7 @@ struct OnDemandView: View {
 
     /// Films that survive the mode and the toggles, before search.
     private var visibleFilms: [VodFilm] {
-        let slugs = enabledVodSlugs
+        let slugs = enabledSourceIds
         return films.filter { film in
             guard film.mediaKind == moviesOrTV else { return false }
             guard film.sources.contains(where: { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }) else { return false }
@@ -201,13 +220,13 @@ struct OnDemandView: View {
                     .padding(.horizontal)
                     .padding(.bottom, 8)
 
-                if vodPlaylists.isEmpty {
+                if !hasAnySource {
                     ContentUnavailableView {
                         Label("No films yet", systemImage: "film")
                     } description: {
                         Text("This app ships with no films. Add an On Demand source in Settings → On Demand sources to see its titles here.")
                     }
-                } else if enabledVodPlaylists.isEmpty {
+                } else if !hasEnabledSource {
                     ContentUnavailableView {
                         Label("On Demand sources are off", systemImage: "film.slash")
                     } description: {
@@ -247,6 +266,9 @@ struct OnDemandView: View {
                 await enrichGenres()
             }
             .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
+                Task { await loadMissingFilms() }
+            }
+            .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
                 Task { await loadMissingFilms() }
             }
             .sheet(item: $selectedFilm) { film in
@@ -461,14 +483,20 @@ struct OnDemandView: View {
 
     // MARK: - Loading
 
-    /// Fetch any enabled VOD playlist that has no stored films yet.
+    /// Fetch any enabled VOD playlist or Archive / API source
+    /// that has no stored films yet.
     private func loadMissingFilms() async {
         let missing = enabledVodPlaylists.filter { playlist in
             !films.contains { film in
                 film.sources.contains { $0.playlistSlug == playlist.slug }
             } && playlist.lastFetchedAt == nil
         }
-        guard !missing.isEmpty else { return }
+        let missingSources = enabledArchiveSources.filter { source in
+            !films.contains { film in
+                film.sources.contains { $0.playlistSlug == source.id }
+            } && source.lastFetchedAt == nil
+        }
+        guard !missing.isEmpty || !missingSources.isEmpty else { return }
         isLoading = true
         defer { isLoading = false }
         for playlist in missing {
@@ -480,6 +508,15 @@ struct OnDemandView: View {
                 try? modelContext.save()
             }
         }
+        for source in missingSources {
+            do {
+                _ = try await OnDemandSourceLoader.refresh(source, context: modelContext)
+            } catch {
+                source.lastFetchError = error.localizedDescription
+                loadError = error.localizedDescription
+                try? modelContext.save()
+            }
+        }
     }
 
     private func refreshAll() async {
@@ -487,7 +524,10 @@ struct OnDemandView: View {
         loadError = nil
         defer { isLoading = false }
         await PlaylistLoader.refreshAllVod(enabledVodPlaylists, context: modelContext)
+        await OnDemandSourceLoader.refreshAll(enabledArchiveSources, context: modelContext)
         if let failed = enabledVodPlaylists.first(where: { $0.lastFetchError != nil }) {
+            loadError = failed.lastFetchError
+        } else if let failed = enabledArchiveSources.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         }
         await enrichGenres()
@@ -677,6 +717,7 @@ struct FilmDetailView: View {
     @Query private var resumes: [VodResume]
     @Query private var libraryFilms: [VodFilm]
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
+    @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
 
     let film: VodFilm
 
@@ -710,17 +751,19 @@ struct FilmDetailView: View {
         return film.posterURL
     }
 
-    /// Slugs of the On Demand sources switched on — the same rule
-    /// as the catalog: a related title whose only sources are
-    /// switched off is not offered here, and the player never tries
-    /// those files.
-    private var enabledVodSlugs: Set<String> {
+    /// Ids of the On Demand sources switched on — VOD playlist
+    /// slugs plus Archive / API source ids — the same rule as the
+    /// catalog: a related title whose only sources are switched
+    /// off is not offered here, and the player never tries those
+    /// files.
+    private var enabledSourceIds: Set<String> {
         Set(playlists.filter { $0.isEnabled && $0.kind == .vod }.map(\.slug))
+            .union(archiveSources.filter(\.isEnabled).map(\.id))
     }
 
     /// Library titles from a switched-on source.
     private var visibleLibraryFilms: [VodFilm] {
-        let slugs = enabledVodSlugs
+        let slugs = enabledSourceIds
         return libraryFilms.filter { $0.sources.contains { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty } }
     }
 
@@ -1221,5 +1264,5 @@ struct FilmPosterURL: View {
 
 #Preview {
     OnDemandView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
 }

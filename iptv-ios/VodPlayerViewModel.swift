@@ -94,13 +94,17 @@ final class VodPlayerViewModel: ObservableObject {
         await tryOrigin(at: 0)
     }
 
-    /// Slugs of the On Demand sources switched on, read from the
-    /// SwiftData store. Nil only when the store can't be read at
-    /// all — then every source is tried rather than failing the
-    /// film for a store error.
+    /// Ids of the On Demand sources switched on, read from the
+    /// SwiftData store: VOD playlist slugs plus Archive / API
+    /// source ids (a film's sources carry the playlist slug or the
+    /// source id). Nil only when the store can't be read at all —
+    /// then every source is tried rather than failing the film for
+    /// a store error.
     private func enabledVodSlugs(from context: ModelContext) -> Set<String>? {
         guard let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>()) else { return nil }
+        let archiveIds = (try? context.fetch(FetchDescriptor<OnDemandSource>())) ?? []
         return Set(playlists.filter { $0.isEnabled && $0.kind == .vod }.map(\.slug))
+            .union(archiveIds.filter(\.isEnabled).map(\.id))
     }
 
     private func tryOrigin(at index: Int) async {

@@ -24,22 +24,33 @@ empty. You add your own playlists in Settings:
   fetches it and only saves it if it answers HTTP 200 with a real
   `#EXTM3U` playlist.
 - **On Demand sources** — Settings → On Demand sources lists every
-  On Demand (VOD) playlist you have added, one toggle per source
-  with a combined All on/off and its title count. A source switched
-  off drops its titles from the On Demand grid, rails, search,
-  Continue Watching, and counts, and its files are no longer tried
-  at play time; switching it back on restores them without
-  re-downloading. Add one with **Add VOD playlist** (same
-  validation, kind preset to On Demand), or import the whole list
-  at once:
+  On Demand source you have added, one toggle per source with a
+  combined All on/off and its title count: the M3U (VOD) playlists
+  plus the Internet Archive collections and the NASA library from
+  the config file. A source switched off drops its titles from the
+  On Demand grid, rails, search, Continue Watching, and counts, and
+  its files are no longer tried at play time; switching it back on
+  restores them without re-downloading. Add a playlist with
+  **Add VOD playlist** (same validation, kind preset to On Demand),
+  or import the whole list at once:
 - **Import config file (playlists.json)…** — in Settings → On Demand
   sources. Copy `config/playlists.json` from the
   [IPTV web app repo](https://github.com/CoderCookE/iptv) to the
-  phone and import it here. It holds the web app's playlists,
-  including the On Demand sources — Free Movies (biskyt), Public
-  Domain Movies, and Public Domain Series — plus the live playlists.
-  Imported entries are your own playlists; nothing is bundled in
-  the app itself.
+  phone and import it here. It holds the web app's playlists plus
+  the 13 On Demand sources — Free Movies (biskyt), Public Domain
+  Movies, and Public Domain Series (M3U playlists), 9 Internet
+  Archive collections, and the NASA Image & Video Library. Archive
+  titles are loaded from archive.org's advancedsearch + metadata
+  APIs (public-domain filtered per the config, MP4 preferred) and
+  NASA titles from the NASA image library API's seed queries, then
+  merged into the one On Demand catalog — the same title from
+  several sources is one card. A phone can't ingest whole
+  collections (feature_films alone is ~30k titles), so each
+  Archive collection loads its 50 most-downloaded titles per load
+  and NASA loads the first 50 results per seed query; pull to
+  refresh re-runs the same first page and only resolves titles it
+  hasn't stored yet. Imported entries are your own sources;
+  nothing is bundled in the app itself.
 
 ## TMDB key
 
@@ -174,6 +185,22 @@ visible:
   switching a source back on restores its titles without
   re-downloading. Still no bundled playlists and no bundled config:
   the app ships empty and the config file stays user-imported.
+- **Archive & NASA On Demand sources** — the config file's
+  `onDemandSources` (version 2) is parsed on import: the 3 M3U
+  entries stay VOD playlists, and the 9 Internet Archive
+  collections plus the NASA Image & Video Library become On Demand
+  sources in the same Settings section, with their own toggles
+  that filter the catalog exactly like the playlist toggles.
+  Archive titles load from archive.org's advancedsearch API
+  (collection + mediatype, plus the config's exact licence clause
+  where it has one) with each item resolved to its playable file
+  via the metadata API, MP4 preferred; NASA titles load from the
+  NASA image library API's seed queries with each asset resolved
+  via its collection.json, ~medium MP4 preferred. The same title
+  from several sources is one card. Bounded per load — 50
+  most-downloaded titles per Archive collection, first 50 per NASA
+  seed query — and a refresh only resolves titles not already
+  stored. No playlist URLs are invented for Archive sources.
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.

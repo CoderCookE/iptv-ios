@@ -79,6 +79,135 @@ final class UserPlaylist {
     }
 }
 
+/// The kind of an On Demand source: an M3U playlist, one
+/// Internet Archive collection, or one API-backed source (NASA).
+/// Matches the config file's `type` values exactly.
+enum OnDemandSourceType: String, Codable, CaseIterable {
+    case m3u
+    case archive_collection
+    case archive_api
+}
+
+/// One On Demand source from the web app's config/playlists.json
+/// (`onDemandSources`, version 2) — the frozen schema: every entry
+/// has id, type, name, enabled, mediaType, licenseFilter,
+/// licenseFilterQuery and notes; `m3u` adds playlistId (the id of
+/// the entry in `playlists` — the URL lives only there, never
+/// duplicated); `archive_collection` adds collection (the exact
+/// archive.org collection identifier) and kind (the app's internal
+/// key); `archive_api` adds apiBaseUrl and seedQueries.
+///
+/// Only the Archive / API sources are stored as rows of this model.
+/// The `m3u` entries stay what they already are — VOD
+/// UserPlaylists — so the existing playlist toggles, loading and
+/// deletion keep working untouched; an `m3u` entry's films carry
+/// the playlist's slug as their source id, an Archive / API
+/// entry's films carry this row's id, and the catalog, rails,
+/// search, Continue Watching and the player all filter on the one
+/// combined set of switched-on ids (see OnDemandView).
+///
+/// No source is bundled: on a fresh install this table is empty
+/// and only fills when the user imports a config file.
+@Model
+final class OnDemandSource {
+    @Attribute(.unique) var id: String
+    var typeRaw: String
+    var name: String
+    var isEnabled: Bool
+    var mediaType: String
+    var licenseFilter: String
+    var licenseFilterQuery: String?
+    var notes: String
+    var playlistId: String?
+    var collection: String?
+    var kind: String?
+    var apiBaseUrl: String?
+    /// seedQueries, JSON-encoded array. "" means none.
+    var seedQueriesJSON: String = ""
+    var createdAt: Date
+    /// When this source's titles were last fetched, and the last
+    /// fetch error, if any. Nil until the first fetch.
+    var lastFetchedAt: Date?
+    var lastFetchError: String?
+
+    var type: OnDemandSourceType {
+        get { OnDemandSourceType(rawValue: typeRaw) ?? .archive_collection }
+        set { typeRaw = newValue.rawValue }
+    }
+
+    var seedQueries: [String] {
+        guard !seedQueriesJSON.isEmpty,
+              let data = seedQueriesJSON.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return decoded
+    }
+
+    /// The group label ingested films from this source get. The
+    /// catalog reads it for Movies-vs-TV ("Internet Archive · TV"
+    /// and "… Classic TV" land on TV) and for genre rails
+    /// ("Cartoons & Animation" → Animation, "Prelinger /
+    /// Documentaries" → Documentary) — the same mapping the M3U
+    /// path uses, so no genre is ever invented.
+    var filmGroup: String { name }
+
+    /// Replace the stored seed queries.
+    func setSeedQueries(_ queries: [String]) {
+        guard let data = try? JSONEncoder().encode(queries),
+              let json = String(data: data, encoding: .utf8)
+        else { seedQueriesJSON = ""; return }
+        seedQueriesJSON = json
+    }
+
+    /// Short kind label for the Settings row subtitle.
+    var kindLabel: String {
+        switch type {
+        case .m3u: return "Playlist"
+        case .archive_collection: return "Internet Archive"
+        case .archive_api: return "NASA API"
+        }
+    }
+
+    init(
+        id: String,
+        type: OnDemandSourceType,
+        name: String,
+        isEnabled: Bool = true,
+        mediaType: String = "movies",
+        licenseFilter: String = "none",
+        licenseFilterQuery: String? = nil,
+        notes: String = "",
+        playlistId: String? = nil,
+        collection: String? = nil,
+        kind: String? = nil,
+        apiBaseUrl: String? = nil,
+        seedQueries: [String] = [],
+        createdAt: Date = Date()
+    ) {
+        self.id = id
+        self.typeRaw = type.rawValue
+        self.name = name
+        self.isEnabled = isEnabled
+        self.mediaType = mediaType
+        self.licenseFilter = licenseFilter
+        self.licenseFilterQuery = licenseFilterQuery
+        self.notes = notes
+        self.playlistId = playlistId
+        self.collection = collection
+        self.kind = kind
+        self.apiBaseUrl = apiBaseUrl
+        self.seedQueriesJSON = {
+            guard let data = try? JSONEncoder().encode(seedQueries),
+                  let json = String(data: data, encoding: .utf8)
+            else { return "" }
+            return json
+        }()
+        self.createdAt = createdAt
+        self.lastFetchedAt = nil
+        self.lastFetchError = nil
+    }
+}
+
 /// One parsed channel from a user's playlist. Mirrors one entry of the
 /// web app's parsed guide (a row of its `parseGuidePlaylist` output).
 /// Stored locally so the Guide loads without re-downloading on every

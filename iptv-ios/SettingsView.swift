@@ -20,6 +20,10 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
+    /// Archive / API On Demand sources imported from a config
+    /// file's `onDemandSources` (see OnDemandSource). The `m3u`
+    /// entries live as VOD playlists above, not here.
+    @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
     @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
     @Query(sort: \VodFilm.title) private var films: [VodFilm]
@@ -85,6 +89,49 @@ struct SettingsView: View {
         films.filter { $0.sources.contains { $0.playlistSlug == playlist.slug } }.count
     }
 
+    /// Titles stored from one Archive / API On Demand source:
+    /// films with at least one source from this source. A film
+    /// merged from several sources counts for each of them.
+    private func archiveTitleCount(for source: OnDemandSource) -> Int {
+        films.filter { $0.sources.contains { $0.playlistSlug == source.id } }.count
+    }
+
+    /// Second line under an Archive / API source's name: its kind
+    /// and title count, or why it has none yet. A load failure is
+    /// shown plainly instead of a bare zero.
+    private func archiveSubtitle(for source: OnDemandSource) -> String {
+        let count = archiveTitleCount(for: source)
+        let titles = "\(count) title\(count == 1 ? "" : "s")"
+        if source.lastFetchedAt == nil {
+            return "\(source.kindLabel) · Not loaded yet — open the On Demand tab to load it"
+        }
+        if let error = source.lastFetchError {
+            return "\(source.kindLabel) · \(titles) · last load failed: \(error)"
+        }
+        return "\(source.kindLabel) · \(titles)"
+    }
+
+    /// Every On Demand source switched on, M3U playlists and
+    /// Archive / API sources together — for the combined count.
+    private var enabledSourceCount: Int {
+        vodPlaylists.filter(\.isEnabled).count + archiveSources.filter(\.isEnabled).count
+    }
+
+    /// Every On Demand source, M3U playlists and Archive / API
+    /// sources together — for the combined count.
+    private var totalSourceCount: Int {
+        vodPlaylists.count + archiveSources.count
+    }
+
+    /// Whether every On Demand source is switched on. False when
+    /// there are no sources at all, so the All on/off button never
+    /// offers "All off" on an empty list.
+    private var allSourcesOn: Bool {
+        totalSourceCount > 0
+            && vodPlaylists.allSatisfy(\.isEnabled)
+            && archiveSources.allSatisfy(\.isEnabled)
+    }
+
     /// Second line under an On Demand source's name: its title
     /// count, or why it has none yet. A load failure is shown
     /// plainly instead of a bare zero.
@@ -104,22 +151,23 @@ struct SettingsView: View {
         NavigationStack {
             List {
                 Section("On Demand sources") {
-                    Text("The On Demand playlists behind the On Demand tab — one toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. The app ships with none.")
+                    Text("The On Demand sources behind the On Demand tab — M3U playlists plus Internet Archive collections and the NASA library, one toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. The app ships with none.")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
-                    if vodPlaylists.isEmpty {
+                    if vodPlaylists.isEmpty && archiveSources.isEmpty {
                         Text("No On Demand sources yet. Import the config file below, or add one by URL.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
                         HStack {
-                            Text("\(vodPlaylists.filter(\.isEnabled).count) of \(vodPlaylists.count) on")
+                            Text("\(enabledSourceCount) of \(totalSourceCount) on")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             Spacer()
-                            Button(vodPlaylists.allSatisfy(\.isEnabled) ? "All off" : "All on") {
-                                let turnOn = !vodPlaylists.allSatisfy(\.isEnabled)
+                            Button(allSourcesOn ? "All off" : "All on") {
+                                let turnOn = !allSourcesOn
                                 for playlist in vodPlaylists { playlist.isEnabled = turnOn }
+                                for source in archiveSources { source.isEnabled = turnOn }
                                 try? modelContext.save()
                             }
                             .font(.subheadline)
@@ -141,13 +189,30 @@ struct SettingsView: View {
                             }
                         }
                         .onDelete(perform: deleteVodPlaylists)
+                        ForEach(archiveSources) { source in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(source.name)
+                                    Text(archiveSubtitle(for: source))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { source.isEnabled },
+                                    set: { source.isEnabled = $0; try? modelContext.save() }
+                                ))
+                                .labelsHidden()
+                            }
+                        }
+                        .onDelete(perform: deleteArchiveSources)
                     }
                     Button("Add VOD playlist") {
                         addPlaylistKind = .vod
                         showingAddPlaylist = true
                     }
                     Button("Import config file (playlists.json)…") { showingImporter = true }
-                    Text("Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here. It holds the web app's playlists, including the On Demand sources — Free Movies (biskyt), Public Domain Movies, and Public Domain Series — plus the live playlists. Nothing is bundled in the app itself.")
+                    Text("Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here. It holds the web app's playlists plus the 13 On Demand sources — Free Movies (biskyt), Public Domain Movies, and Public Domain Series, 9 Internet Archive collections, and the NASA Image & Video Library. Nothing is bundled in the app itself.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if let importMessage {
@@ -495,6 +560,18 @@ struct SettingsView: View {
         deletePlaylists(offsets.map { vodPlaylists[$0] })
     }
 
+    /// Swipe-to-delete for an Archive / API On Demand source: its
+    /// stored titles go with it, the same way deleting a VOD
+    /// playlist drops its films. A film that keeps a source from
+    /// another source survives.
+    private func deleteArchiveSources(at offsets: IndexSet) {
+        for source in offsets.map({ archiveSources[$0] }) {
+            PlaylistLoader.deleteFilms(for: source.id, context: modelContext)
+            modelContext.delete(source)
+        }
+        try? modelContext.save()
+    }
+
     private func importConfig(result: Result<[URL], Error>) {
         do {
             let urls = try result.get()
@@ -524,9 +601,63 @@ struct SettingsView: View {
                 modelContext.insert(playlist)
                 added += 1
             }
-            importMessage = added == 0
+            // The config's `onDemandSources` (version 2): the
+            // `m3u` entries are the VOD playlists imported above,
+            // so only the Archive / API entries become
+            // OnDemandSource rows. A re-import refreshes the
+            // config's fields but never clobbers the user's own
+            // toggle or load state, and an unknown `type` is
+            // skipped rather than stored.
+            var sourcesAdded = 0
+            var sourcesUpdated = 0
+            for entry in config.onDemandSources ?? [] {
+                guard let type = OnDemandSourceType(rawValue: entry.type),
+                      type != .m3u
+                else { continue }
+                if let existing = archiveSources.first(where: { $0.id == entry.id }) {
+                    existing.typeRaw = type.rawValue
+                    existing.name = entry.name
+                    existing.mediaType = entry.mediaType ?? "movies"
+                    existing.licenseFilter = entry.licenseFilter ?? "none"
+                    existing.licenseFilterQuery = entry.licenseFilterQuery
+                    existing.notes = entry.notes ?? ""
+                    existing.collection = entry.collection
+                    existing.kind = entry.kind
+                    existing.apiBaseUrl = entry.apiBaseUrl
+                    existing.setSeedQueries(entry.seedQueries ?? [])
+                    sourcesUpdated += 1
+                } else {
+                    modelContext.insert(OnDemandSource(
+                        id: entry.id,
+                        type: type,
+                        name: entry.name,
+                        isEnabled: entry.enabled ?? true,
+                        mediaType: entry.mediaType ?? "movies",
+                        licenseFilter: entry.licenseFilter ?? "none",
+                        licenseFilterQuery: entry.licenseFilterQuery,
+                        notes: entry.notes ?? "",
+                        collection: entry.collection,
+                        kind: entry.kind,
+                        apiBaseUrl: entry.apiBaseUrl,
+                        seedQueries: entry.seedQueries ?? []
+                    ))
+                    sourcesAdded += 1
+                }
+            }
+            try? modelContext.save()
+            var parts: [String] = []
+            if added > 0 {
+                parts.append("\(added) playlist\(added == 1 ? "" : "s")")
+            }
+            if sourcesAdded > 0 {
+                parts.append("\(sourcesAdded) On Demand source\(sourcesAdded == 1 ? "" : "s")")
+            }
+            if sourcesUpdated > 0 {
+                parts.append("updated \(sourcesUpdated) On Demand source\(sourcesUpdated == 1 ? "" : "s")")
+            }
+            importMessage = parts.isEmpty
                 ? "Nothing new to import — those playlists are already added."
-                : "Imported \(added) playlist\(added == 1 ? "" : "s")."
+                : "Imported \(parts.joined(separator: ", "))."
         } catch {
             importMessage = "Couldn't import that file: \(error.localizedDescription)"
         }
@@ -619,5 +750,5 @@ struct AddPlaylistView: View {
 
 #Preview {
     SettingsView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
 }
