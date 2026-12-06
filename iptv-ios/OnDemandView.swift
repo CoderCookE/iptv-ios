@@ -102,6 +102,14 @@ struct OnDemandView: View {
     @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
     @AppStorage(AppSettingsKey.showCuratedRails) private var showCuratedRails: Bool = true
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
+    /// Featured today, JSON-encoded snapshot (see
+    /// FeaturedSnapshot): the pick is chosen once per day and
+    /// survives reloads, so the hero never churns while its pool
+    /// is still loading.
+    @AppStorage(AppSettingsKey.featuredToday) private var featuredTodayRaw: String = ""
+    /// Today's featured pick, loaded from the snapshot or picked
+    /// fresh by loadFeatured().
+    @State private var featured: FeaturedSnapshot?
     /// One shuffle seed per visit: rails mix library and TMDB
     /// titles in an order that is stable within a visit and
     /// different on the next visit. Sorting by a hash of
@@ -325,6 +333,7 @@ struct OnDemandView: View {
             await enrichGenres()
             await loadTrending()
             await loadCurated()
+            await loadFeatured()
             await loadSuggestions()
         }
         .onAppear {
@@ -355,13 +364,18 @@ struct OnDemandView: View {
         .onChange(of: hideUnplayable) { _, _ in
             // Trending is filtered at display, but For you is
             // built once in loadSuggestions, so rebuild it when
-            // the toggle changes.
-            Task { await loadSuggestions() }
+            // the toggle changes. Featured's pool follows the
+            // same rule, so re-pick it too.
+            Task {
+                await loadSuggestions()
+                await loadFeatured()
+            }
         }
         .onChange(of: moviesOrTV) { _, _ in
             Task {
                 await loadTrending()
                 await loadCurated()
+                await loadFeatured()
                 await loadSuggestions()
             }
         }
@@ -370,6 +384,9 @@ struct OnDemandView: View {
         }
         .onChange(of: showCuratedRails) { _, _ in
             Task { await loadCurated() }
+        }
+        .onChange(of: showFeatured) { _, _ in
+            Task { await loadFeatured() }
         }
         .onChange(of: showSuggestions) { _, _ in
             Task { await loadSuggestions() }
@@ -492,6 +509,9 @@ struct OnDemandView: View {
     private var catalogScroll: some View {
         ScrollView(.vertical, showsIndicators: true) {
             LazyVStack(alignment: .leading, spacing: 20) {
+                if !isSearching, showFeatured, let featured {
+                    featuredHero(featured)
+                }
                 if !isSearching, !continueWatching.isEmpty {
                     continueWatchingRail
                 }
@@ -800,6 +820,182 @@ struct OnDemandView: View {
         } else {
             trendingError = nil
         }
+    }
+
+    // MARK: - Featured today
+
+    /// Today's featured pick, as a rail item: the library film
+    /// when the pick is in a switched-on source, else the TMDB
+    /// title alone (its details sheet has no in-app Play).
+    private var featuredItem: TmdbRailItem? {
+        guard let featured else { return nil }
+        let library = featured.libraryKey.flatMap { key in
+            visibleFilms.first { $0.key == key }
+        }
+        return TmdbRailItem(
+            tmdbId: featured.tmdbId,
+            mediaKind: featured.mediaKind,
+            title: featured.title,
+            year: featured.year,
+            posterURL: featured.posterURL,
+            rating: featured.rating > 0 ? featured.rating : nil,
+            libraryFilm: library
+        )
+    }
+
+    /// The Featured today hero: poster, title, year and rating,
+    /// synopsis when TMDB has one, and the "Why today" line.
+    /// Tapping opens the library film's details when the pick is
+    /// in the library, else its TMDB details sheet.
+    private func featuredHero(_ snap: FeaturedSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Featured today")
+                .font(.headline)
+                .padding(.horizontal)
+            Button {
+                if let item = featuredItem { openRailItem(item) }
+            } label: {
+                HStack(alignment: .top, spacing: 12) {
+                    FilmPosterURL(urlString: snap.posterURL, width: 120, height: 180)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(snap.title)
+                            .font(.headline)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        HStack(spacing: 6) {
+                            if snap.year > 0 { Text(String(snap.year)) }
+                            if snap.rating > 0 {
+                                Text(String(format: "★ %.1f", snap.rating))
+                            }
+                            if featuredItem?.libraryFilm != nil {
+                                Text("In library").badgePill(.green)
+                            }
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        if !snap.overview.isEmpty {
+                            Text(snap.overview)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(3)
+                        }
+                        Text("Why today: \(snap.why)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    /// Pick Featured today: one title per day from a curated
+    /// pool — Trending this week and Top rated TMDB titles
+    /// (poster, synopsis and a rating of 6+ required) plus
+    /// playable library titles with a poster. A TMDB title the
+    /// library carries features the library copy, so Play stays
+    /// in-app. The pick is deterministic from the date, skips
+    /// yesterday's pick from the same pool (never the same title
+    /// two days running), and is stored as a snapshot for today
+    /// so it is chosen once per day and survives reloads — the
+    /// live pool shifts while lists are still loading, so
+    /// re-deriving from it mid-load would churn the hero. With
+    /// "Hide titles with no playable source" on, a TMDB-only
+    /// entry cannot be featured (same rule as Trending). Never
+    /// runs when the hero is turned off or no key is saved, so a
+    /// hidden section fetches nothing — it only reads lists
+    /// Trending and the curated rails already loaded.
+    private func loadFeatured() async {
+        guard showFeatured, hasTmdbKey else {
+            featured = nil
+            return
+        }
+        let today = dateKey(Date())
+        if let data = featuredTodayRaw.data(using: .utf8),
+           let snap = try? JSONDecoder().decode(FeaturedSnapshot.self, from: data),
+           snap.date == today, snap.mode == moviesOrTV {
+            featured = snap
+            return
+        }
+        let kind = moviesOrTV == "tv" ? "tv" : "movie"
+        let visible = visibleFilms
+        var pool: [FeaturedSnapshot] = []
+        var seenTitles: Set<String> = []
+        func pushTmdb(_ titles: [TmdbTitle], why: String) {
+            for title in titles {
+                guard title.mediaType == nil || title.mediaType == kind else { continue }
+                guard let poster = title.posterPath, !poster.isEmpty,
+                      let overview = title.overview, !overview.isEmpty,
+                      (title.voteAverage ?? 0) >= 6 else { continue }
+                let library = visible.first {
+                    $0.key == VodParser.mergeKey(title: title.displayTitle, year: title.year)
+                }
+                if hideUnplayable, library == nil { continue }
+                let tk = "\(title.displayTitle.lowercased())|\(title.year)"
+                guard !seenTitles.contains(tk) else { continue }
+                seenTitles.insert(tk)
+                pool.append(FeaturedSnapshot(
+                    date: today, mode: moviesOrTV,
+                    key: "tmdb|\(kind)|\(title.id)", why: why,
+                    tmdbId: title.id, mediaKind: kind,
+                    title: title.displayTitle, year: title.year,
+                    posterURL: title.posterURL,
+                    rating: title.voteAverage ?? 0,
+                    overview: overview,
+                    libraryKey: library?.key
+                ))
+            }
+        }
+        pushTmdb(trendingTitles, why: "Trending this week")
+        let topList = kind == "tv" ? TmdbService.TmdbCuratedList.topTV : TmdbService.TmdbCuratedList.topMovie
+        pushTmdb(curatedTitles[topList.rawValue] ?? [], why: "Top rated")
+        for film in visible where film.isPlayableInApp && !film.posterURL.isEmpty {
+            guard film.durationSec >= 1800 || film.mediaKind == "tv" else { continue }
+            let tk = "\(film.title.lowercased())|\(film.year)"
+            guard !seenTitles.contains(tk) else { continue }
+            seenTitles.insert(tk)
+            pool.append(FeaturedSnapshot(
+                date: today, mode: moviesOrTV,
+                key: "lib|\(film.key)", why: "From the free library",
+                tmdbId: 0, mediaKind: film.mediaKind,
+                title: film.title, year: film.year,
+                posterURL: film.posterURL, rating: 0, overview: "",
+                libraryKey: film.key
+            ))
+        }
+        guard !pool.isEmpty else {
+            featured = nil
+            return
+        }
+        pool.sort { $0.key < $1.key }
+        let yesterday = dateKey(Date().addingTimeInterval(-86_400))
+        var idx = featuredHash(today) % pool.count
+        let yIdx = featuredHash(yesterday) % pool.count
+        if pool.count > 1, idx == yIdx { idx = (idx + 1) % pool.count }
+        let snap = pool[idx]
+        featured = snap
+        if let data = try? JSONEncoder().encode(snap),
+           let json = String(data: data, encoding: .utf8) {
+            featuredTodayRaw = json
+        }
+    }
+
+    /// "2026-12-06" for a date, local time.
+    private func dateKey(_ date: Date) -> String {
+        let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
+
+    /// Small deterministic hash for the Featured pick (same shape
+    /// as the web app's date hash): the same date always picks
+    /// the same pool index.
+    private func featuredHash(_ s: String) -> Int {
+        var h = 0
+        for scalar in s.unicodeScalars {
+            h = (h &* 31 &+ Int(scalar.value)) & 0x7fffffff
+        }
+        return abs(h)
     }
 
     // MARK: - TMDB curated rails
@@ -1143,6 +1339,7 @@ struct OnDemandView: View {
         await enrichGenres()
         await loadTrending()
         await loadCurated()
+        await loadFeatured()
         await loadSuggestions()
     }
 
@@ -1326,6 +1523,27 @@ struct TmdbRail: Identifiable {
     var id: String { title }
     let title: String
     let items: [TmdbRailItem]
+}
+
+/// Featured today's pick, stored as a JSON snapshot in
+/// AppSettingsKey.featuredToday so it is chosen once per day.
+/// `key` is the pool key ("tmdb|movie|123" or "lib|<film key>");
+/// `libraryKey` is the VodFilm key when the pick is in the
+/// library, else nil. `overview` is empty for a library-only
+/// pick (the library stores no synopsis).
+struct FeaturedSnapshot: Codable, Equatable {
+    var date: String
+    var mode: String
+    var key: String
+    var why: String
+    var tmdbId: Int
+    var mediaKind: String
+    var title: String
+    var year: Int
+    var posterURL: String
+    var rating: Double
+    var overview: String
+    var libraryKey: String?
 }
 
 /// One card in a Trending / For you rail: poster, title, year and
