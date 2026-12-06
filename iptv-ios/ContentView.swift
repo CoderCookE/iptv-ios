@@ -5,6 +5,7 @@
 // navigation. The last-used tab is remembered, as in the web app.
 
 import SwiftUI
+import SwiftData
 
 enum AppTab: String, CaseIterable {
     case guide
