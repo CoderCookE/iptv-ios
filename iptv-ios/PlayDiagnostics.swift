@@ -31,6 +31,7 @@
 // in PlayerViewModel says so plainly now, instead of blaming the
 // session or the decoder.
 
+import Combine
 import Foundation
 
 // MARK: - Proxy log
