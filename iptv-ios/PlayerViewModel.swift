@@ -231,7 +231,18 @@ final class PlayerViewModel: ObservableObject {
         isPlaying = false
         statusMessage = nil
         finishDiagnostic(errorChain: chain, failingURL: failingURL)
-        let detail = describeFailure(error)
+        var detail = describeFailure(error, failedHost: failedHost)
+        // Surface a 414 plainly: the proxy log for this attempt
+        // shows the origin answering 414 URI Too Long for the
+        // variant/audio playlist (Pluto's stitcher URLs are ~2,415
+        // characters), but the player only ever reports -1008 →
+        // -16848, so without this the 414 is invisible in the
+        // error line itself. The proxy retries a 414 once without
+        // query parameters; this line means that retry failed too
+        // (or the URL had no query to strip).
+        if (currentDiagnostic?.proxyLog ?? []).contains(where: { $0.status == 414 }) {
+            detail += " The stream host answered 414 URI Too Long for the variant/audio playlist — its address was too long for the host to accept."
+        }
         if origins.count > 1 {
             errorMessage = "None of this channel's \(origins.count) sources played. Last error: \(detail)"
         } else {
@@ -258,8 +269,13 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// The full error chain as one string ("NSURLErrorDomain -1008 →
-    /// CoreMediaErrorDomain -16848"), plus the URL the player was
+    /// NSOSStatusErrorDomain -16848"), plus the URL the player was
     /// loading when it failed (a local proxy URL, never upstream).
+    /// Note the second domain: AVPlayer surfaces the OSStatus here
+    /// as NSOSStatusErrorDomain, not CoreMediaErrorDomain — an
+    /// earlier build matched only CoreMediaErrorDomain, so the
+    /// -16848 branch in describeFailure below never fired and every
+    /// 502 read as the generic -1008 message instead.
     private func errorChainText(_ error: Error?) -> (chain: String, failingURL: String) {
         var chain: [(domain: String, code: Int)] = []
         var current: Error? = error
@@ -286,8 +302,10 @@ final class PlayerViewModel: ObservableObject {
     /// the local proxy couldn't be reached, the proxy's session had
     /// ended, the origin timed out, or the stream couldn't be
     /// decoded. The underlying error codes are appended so a repeat
-    /// can be diagnosed instead of guessed at.
-    private func describeFailure(_ error: Error?) -> String {
+    /// can be diagnosed instead of guessed at. `failedHost` is the
+    /// host of the origin that just failed, so the message names it
+    /// instead of saying only "the stream host".
+    private func describeFailure(_ error: Error?, failedHost: String? = nil) -> String {
         var chain: [(domain: String, code: Int)] = []
         var current: Error? = error
         while let nsError = current as NSError?, chain.count < 5 {
@@ -296,16 +314,22 @@ final class PlayerViewModel: ObservableObject {
         }
         let codes = chain.map { "\($0.domain) \($0.code)" }.joined(separator: " → ")
         let suffix = codes.isEmpty ? "" : " (\(codes))"
-        if chain.contains(where: { $0.domain == "CoreMediaErrorDomain" && $0.code == -16848 }) {
-            // -16848 is a CoreMedia server error: HTTP 502 Bad Gateway
+        if chain.contains(where: { ($0.domain == "NSOSStatusErrorDomain" || $0.domain == "CoreMediaErrorDomain") && $0.code == -16848 }) {
+            // -16848 is a server error: HTTP 502 Bad Gateway
             // (Bitmovin's iOS system-error table). In this app that
             // means the local proxy answered 502 for the playlist or
             // a segment — the stream host didn't give it something
             // playable — and AVPlayer surfaces that as -1008 chained
             // to -16848. It is a proxy/upstream failure, not a decode
             // failure and not a session failure: the proxy log in
-            // Settings → Tools shows which host answered what.
-            return "The local proxy answered with a server error (HTTP 502) — the stream host didn't give it a playable playlist or segment. Check the proxy log in Settings → Tools for what the host answered.\(suffix)"
+            // Settings → Tools shows which host answered what — and
+            // since this fix, the proxy also logs the 502 decision
+            // itself (which step, which host, why).
+            // The domain matters: the chain Eric sees is
+            // NSOSStatusErrorDomain -16848, and matching only
+            // CoreMediaErrorDomain left this branch dead.
+            let hostText = failedHost.map { " for \($0)" } ?? ""
+            return "The local proxy answered with a server error (HTTP 502)\(hostText) — the stream host didn't give it a playable playlist or segment. Check the proxy log in Settings → Tools for what the host answered.\(suffix)"
         }
         if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorResourceUnavailable }) {
             // -1008 means the player couldn't load the resource

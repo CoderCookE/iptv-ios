@@ -7,7 +7,7 @@
 // rendition was relayed, which origin failed, or what the player
 // actually rejected. This file keeps two records:
 //
-// - ProxyLog: the last 50 requests the local proxy made (time, method,
+// - ProxyLog: the last 200 requests the local proxy made (time, method,
 //   host, path, status, bytes, note), kept for the session, viewable
 //   in Settings → Tools → Proxy log and copyable. Only hosts and paths
 //   are logged — never a full upstream URL, query string, or any
@@ -19,17 +19,22 @@
 //   under an expandable Details section with a Copy diagnostics
 //   button, so the whole record can be pasted to Atlas.
 //
-// CoreMedia -16848, seen on 90's Kids as
-// "NSURLErrorDomain -1008 → CoreMediaErrorDomain -16848": per
+// CoreMedia -16848, seen on 90's Kids and on the channel in the
+// Dec 6 screenshot as
+// "NSURLErrorDomain -1008 → NSOSStatusErrorDomain -16848": per
 // Bitmovin's iOS system-error table, -16848 is a server error —
 // HTTP 502 Bad Gateway. That is, the proxy answered 502 for the
 // playlist or a segment (upstream down / not a playlist / unreachable),
 // and AVPlayer surfaces the proxy's 502 as -1008 (resource
-// unavailable) chained to CoreMedia -16848. It is a proxy/upstream
+// unavailable) chained to -16848. It is a proxy/upstream
 // failure, not a decode failure and not a session failure — and the
 // proxy log is what shows which host answered what. The error text
 // in PlayerViewModel says so plainly now, instead of blaming the
 // session or the decoder.
+// The domain matters: the chain arrives as NSOSStatusErrorDomain,
+// not CoreMediaErrorDomain — PlayerViewModel used to match only the
+// latter, so its specific 502 message never fired and the generic
+// -1008 message showed instead. Both domains are matched there now.
 
 import Combine
 import Foundation
@@ -76,11 +81,15 @@ struct ProxyLogEntry: Identifiable, Equatable {
     }
 }
 
-/// The proxy log: the last 50 entries, in memory for the session.
+/// The proxy log: the last 200 entries, in memory for the session.
+/// 200, not 50: a live channel's playlist refreshes and segments
+/// can push the first playlist fetch of a failing attempt out of a
+/// 50-entry log before the diagnostic snapshot is taken, leaving
+/// the record without the very request that failed.
 /// Thread-safe: the proxy runs on its own queue, the UI reads on main.
 final class ProxyLog: ObservableObject {
     static let shared = ProxyLog()
-    static let maxEntries = 50
+    static let maxEntries = 200
 
     @Published private(set) var entries: [ProxyLogEntry] = []
     private var stored: [ProxyLogEntry] = []
@@ -179,7 +188,7 @@ struct PlayDiagnostic: Equatable {
     let startedAt: Date
     var steps: [DiagnosticStep] = []
     var originAttempts: [DiagnosticOriginAttempt] = []
-    /// e.g. "NSURLErrorDomain -1008 → CoreMediaErrorDomain -16848".
+    /// e.g. "NSURLErrorDomain -1008 → NSOSStatusErrorDomain -16848".
     var errorChain: String = ""
     /// The URL AVPlayer was loading when it failed (a local proxy
     /// URL, never an upstream URL with credentials).

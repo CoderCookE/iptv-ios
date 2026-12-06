@@ -444,16 +444,36 @@ final class LocalProxyServer {
     /// followed by URLSession. Returns status, content type,
     /// upstream Content-Range (for 206 answers) and body.
     ///
-    /// Browser headers experiment (2026-12-06): a resolved YouTube
-    /// stream (googlevideo.com) arrives here with no Referer or
-    /// User-Agent of its own — the importing service only hands the
-    /// proxy a bare URL — so the proxy sends a full iOS Safari
-    /// browser header set for YouTube/googlevideo hosts instead of
-    /// URLSession's default. Honest caveat, as in
-    /// ImportedVideoService: YouTube's bot detection also weighs IP
-    /// reputation, TLS fingerprint, missing cookies, and request
-    /// patterns, so headers may help or may not. No cookies are sent.
+    /// 414 retry (Pluto via jmp2.uk, Dec 6 2026): Pluto's stitcher
+    /// variant/audio URLs carry a ~2,415-character query string and
+    /// the edge answers 414 URI Too Long for them — the variant and
+    /// the audio rendition both 414, so the proxy 502s and AVPlayer
+    /// reports -1008 → -16848. The session identity lives in the
+    /// path; the query is stitcher/ad parameters. So on a 414 with a
+    /// query string present, the fetch is retried once with the query
+    /// stripped. That retry can only help — the original already
+    /// failed — and when it also fails, the original 414 is what is
+    /// reported, so a signed URL that truly needs its query is never
+    /// misreported as something else.
     private func fetchUpstream(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data) {
+        let result = try await fetchOnce(url, origin: origin, range: range)
+        guard result.0 == 414, let query = url.query, !query.isEmpty else {
+            return result
+        }
+        var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        components?.query = nil
+        components?.queryItems = nil
+        guard let stripped = components?.url else { return result }
+        let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+        ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil, bytes: 0,
+                               note: "origin answered 414 URI Too Long — retrying without query parameters")
+        return try await fetchOnce(stripped, origin: origin, range: range)
+    }
+
+    /// One upstream fetch, with the origin's headers, logged
+    /// (host + path only). Split out of fetchUpstream so the 414
+    /// retry above reuses it exactly.
+    private func fetchOnce(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data) {
         var request = URLRequest(url: url, timeoutInterval: 30)
         if !origin.referer.isEmpty {
             request.setValue(origin.referer, forHTTPHeaderField: "Referer")
@@ -573,9 +593,20 @@ final class LocalProxyServer {
                 await respondRelay(url, origin: origin, range: range, on: connection)
             }
         } catch let error as LocalProxyError {
+            // Log the 502 decision, not just the upstream fetch:
+            // notAPlaylist / noVariant / tooDeep produce a 502 with
+            // no other distinguishing log line, so without this the
+            // log shows a 200 upstream fetch and then silence while
+            // the player reports -1008 → -16848.
+            let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+            ProxyLog.shared.append(method: "GET", host: host, path: path, status: 502,
+                                   bytes: 0, note: "502 serving playlist — \(error.localizedDescription)")
             send(connection, status: 502, contentType: "text/plain",
                  body: Data((error.localizedDescription).utf8))
         } catch {
+            let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+            ProxyLog.shared.append(method: "GET", host: host, path: path, status: 502,
+                                   bytes: 0, note: "502 serving playlist — host could not be reached: \(error.localizedDescription)")
             send(connection, status: 502, contentType: "text/plain",
                  body: Data("The stream host (\(url.host ?? url.absoluteString)) could not be reached: \(error.localizedDescription)".utf8))
         }
@@ -599,9 +630,20 @@ final class LocalProxyServer {
                  contentType: contentType.isEmpty ? "application/octet-stream" : contentType,
                  body: data, extraHeaders: extra)
         } catch let error as LocalProxyError {
+            // Log the 502 decision: a segment/key/init fetch that
+            // answers non-2xx is otherwise only visible as the
+            // upstream status line, with nothing saying the proxy
+            // turned it into the 502 the player reports as
+            // -1008 → -16848.
+            let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+            ProxyLog.shared.append(method: "GET", host: host, path: path, status: 502,
+                                   bytes: 0, note: "502 relaying segment/key — \(error.localizedDescription)")
             send(connection, status: 502, contentType: "text/plain",
                  body: Data((error.localizedDescription).utf8))
         } catch {
+            let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+            ProxyLog.shared.append(method: "GET", host: host, path: path, status: 502,
+                                   bytes: 0, note: "502 relaying segment/key — host could not be reached: \(error.localizedDescription)")
             send(connection, status: 502, contentType: "text/plain",
                  body: Data("The stream host (\(url.host ?? url.absoluteString)) could not be reached: \(error.localizedDescription)".utf8))
         }
@@ -683,6 +725,39 @@ final class LocalProxyServer {
         // Variant + audio both relayed; hand the player a real master.
         // Each points at its own /play URL inside this session, which
         // fetches and rewrites that playlist on demand.
+        //
+        // CODECS-less master (Pluto, Dec 6 2026: the served master
+        // declares no CODECS and a separate audio rendition — exactly
+        // what Safari rejects with media error 4, and the web proxy
+        // fixes by sniffing real codecs from the first segment).
+        // Before constructing the master, sniff the variant's first
+        // segment, and apply the web 90's Kids audio-skew lesson:
+        // if the variant's segments already carry an audio track,
+        // serve the variant directly instead of constructing a
+        // master at all. Only a genuinely video-only variant gets a
+        // constructed master, with sniffed CODECS when the sniff
+        // worked. Any sniff failure falls back to the old behaviour
+        // (constructed master, no CODECS) — never to an invented
+        // CODECS value, and never to dropping the audio.
+        var variantTag = best.tag.removingAttribute(named: "SUBTITLES")
+        if !best.tag.contains("CODECS=") {
+            if let variantText = try? await fetchVariantText(variantURL, origin: origin),
+               let sniffed = await sniffFirstSegment(variantText: variantText,
+                                                     variantURL: variantURL, origin: origin) {
+                if sniffed.hasAudio, sniffed.codecs != nil {
+                    // Muxed variant: serve it directly, rewritten.
+                    return try await rewritePlaylist(variantText, baseURL: variantURL, session: session,
+                                                     origin: origin, depth: depth + 1)
+                }
+                if let codecs = sniffed.codecs {
+                    variantTag += ",CODECS=\"\(codecs)\""
+                } else {
+                    let (host, path) = ProxyLogEntry.hostAndPath(of: variantURL)
+                    ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil, bytes: 0,
+                                           note: "CODECS sniff found no video codec — serving CODECS-less master, Safari may reject it")
+                }
+            }
+        }
         let audioURL = URL(string: audio.uri, relativeTo: baseURL)?.absoluteURL ?? baseURL
         guard let variantProxy = proxiedURL(upstream: variantURL, sessionId: session.id, isPlaylist: true),
               let audioProxy = proxiedURL(upstream: audioURL, sessionId: session.id, isPlaylist: true)
@@ -691,9 +766,192 @@ final class LocalProxyServer {
         let audioTag = audio.tag.replacingURI(with: audioProxy.absoluteString)
         // Drop the SUBTITLES reference: those renditions are not
         // relayed, and pointing at them would break the load.
-        let variantTag = best.tag.removingAttribute(named: "SUBTITLES")
         return ["#EXTM3U", version, audioTag, variantTag, variantProxy.absoluteString]
             .joined(separator: "\n")
+    }
+
+    /// Fetch one playlist whole and return its text. Used when the
+    /// master needs a look at its variant (CODECS sniffing above) —
+    /// the variant is fetched here, not just pointed at.
+    private func fetchVariantText(_ url: URL, origin: StreamOrigin) async throws -> String {
+        let (status, _, _, data) = try await fetchUpstream(url, origin: origin, range: nil)
+        guard (200..<300).contains(status) else {
+            throw LocalProxyError.upstream(host: url.host ?? "", status: status)
+        }
+        let text = String(decoding: data, as: UTF8.self)
+            .replacingOccurrences(of: "\u{FEFF}", with: "")
+        guard text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") else {
+            throw LocalProxyError.notAPlaylist(host: url.host ?? "", contentType: "")
+        }
+        return text
+    }
+
+    /// What the first segment of a variant tells us: the real codecs
+    /// (for a CODECS-less master) and whether its segments already
+    /// carry an audio track (in which case no constructed master
+    /// with a separate audio rendition is needed at all).
+    struct SniffedCodecs {
+        /// e.g. "avc1.64001f,mp4a.40.2", or nil when undetermined.
+        var codecs: String?
+        /// True when the segment's PMT lists an audio stream.
+        var hasAudio: Bool
+    }
+
+    /// Fetch the first segment of a variant playlist (first 64 KB
+    /// only, via Range) and sniff its codecs from the MPEG-TS
+    /// programme map. Returns nil when anything about the fetch or
+    /// the parse fails — the caller falls back to no CODECS.
+    private func sniffFirstSegment(variantText: String, variantURL: URL,
+                                   origin: StreamOrigin) async -> SniffedCodecs? {
+        guard let segmentLine = variantText.components(separatedBy: .newlines).first(where: { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            return !trimmed.isEmpty && !trimmed.hasPrefix("#")
+        }) else { return nil }
+        guard let segmentURL = URL(string: segmentLine, relativeTo: variantURL)?.absoluteURL else { return nil }
+        let (status, _, _, data): (Int, String, String?, Data)
+        do {
+            (status, _, _, data) = try await fetchUpstream(segmentURL, origin: origin, range: "bytes=0-65535")
+        } catch {
+            return nil
+        }
+        guard (200..<300).contains(status), !data.isEmpty else { return nil }
+        return sniffTS(data)
+    }
+
+    /// Parse the first bytes of an MPEG-TS segment: PAT → PMT →
+    /// stream types, then the H.264 SPS for the video codec and the
+    /// ADTS header for the audio codec. Only the first bytes of each
+    /// stream are needed, so this works off the ranged fetch above.
+    /// Any parse failure returns nil — never an invented codec.
+    private func sniffTS(_ data: Data) -> SniffedCodecs? {
+        let bytes = [UInt8](data)
+        var payloads: [Int: Data] = [:]
+        var i = 0
+        while i + 188 <= bytes.count {
+            guard bytes[i] == 0x47 else { i += 1; continue }
+            let pid = (Int(bytes[i + 1] & 0x1F) << 8) | Int(bytes[i + 2])
+            let adaptation = (bytes[i + 3] >> 4) & 0x3
+            var offset = i + 4
+            if adaptation == 2 || adaptation == 3 {
+                offset += 1 + Int(bytes[i + 4])
+            }
+            if (adaptation == 1 || adaptation == 3), offset < i + 188 {
+                payloads[pid, default: Data()].append(contentsOf: bytes[offset..<(i + 188)])
+            }
+            i += 188
+        }
+        // PAT (PID 0) → PMT PID.
+        guard let pat = payloads[0], pat.count > 8 else { return nil }
+        let patStart = patStartOffset(pat)
+        guard patStart >= 0, pat.count > patStart + 8 else { return nil }
+        let patSection = pat[patStart...]
+        let patLength = ((Int(patSection[patSection.startIndex + 2]) & 0x0F) << 8)
+            | Int(patSection[patSection.startIndex + 3])
+        var pmtPID: Int?
+        var entry = patSection.startIndex + 8
+        let patEnd = min(patSection.startIndex + 3 + patLength, patSection.endIndex)
+        while entry + 4 <= patEnd {
+            let program = (Int(patSection[entry]) << 8) | Int(patSection[entry + 1])
+            let pid = (Int(patSection[entry + 2] & 0x1F) << 8) | Int(patSection[entry + 3])
+            if program != 0 { pmtPID = pid; break }
+            entry += 4
+        }
+        guard let pmtPID, let pmt = payloads[pmtPID], pmt.count > 12 else { return nil }
+        let pmtStart = patStartOffset(pmt)
+        guard pmtStart >= 0, pmt.count > pmtStart + 12 else { return nil }
+        let pmtSection = pmt[pmtStart...]
+        let infoLength = (Int(pmtSection[pmtSection.startIndex + 10] & 0x0F) << 8)
+            | Int(pmtSection[pmtSection.startIndex + 11])
+        var streams: [(type: Int, pid: Int)] = []
+        var pos = pmtSection.startIndex + 12 + infoLength
+        while pos + 5 <= pmtSection.endIndex {
+            let type = Int(pmtSection[pos])
+            let pid = (Int(pmtSection[pos + 1] & 0x1F) << 8) | Int(pmtSection[pos + 2])
+            let esLength = (Int(pmtSection[pos + 3] & 0x0F) << 8) | Int(pmtSection[pos + 4])
+            streams.append((type, pid))
+            pos += 5 + esLength
+        }
+        var videoCodec: String?
+        var audioCodec: String?
+        var hasAudio = false
+        for stream in streams {
+            switch stream.type {
+            case 0x1B: // H.264
+                if let payload = payloads[stream.pid] {
+                    videoCodec = avc1Codec(from: payload)
+                }
+            case 0x0F: // AAC (ADTS)
+                hasAudio = true
+                if let payload = payloads[stream.pid] {
+                    audioCodec = aacCodec(from: payload)
+                }
+            case 0x03, 0x04: // MPEG audio
+                hasAudio = true
+                audioCodec = "mp4a.40.34"
+            case 0x81: // AC-3
+                hasAudio = true
+                audioCodec = "ac-3"
+            case 0x06: // Private data (often AC-3) — audio present, codec unknown.
+                hasAudio = true
+            default:
+                break
+            }
+        }
+        guard videoCodec != nil || audioCodec != nil else { return nil }
+        let codecs = [videoCodec, audioCodec].compactMap { $0 }.joined(separator: ",")
+        return SniffedCodecs(codecs: codecs.isEmpty ? nil : codecs, hasAudio: hasAudio)
+    }
+
+    /// Offset of a PSI section inside a TS payload: a payload-unit-
+    /// start payload begins with a pointer field naming the skip.
+    private func patStartOffset(_ payload: Data) -> Int {
+        guard let first = payload.first else { return -1 }
+        return 1 + Int(first)
+    }
+
+    /// "avc1.64001f" from an H.264 payload: the first SPS NAL
+    /// (type 7) carries profile, constraint flags, and level in its
+    /// first three bytes after the NAL header.
+    private func avc1Codec(from payload: Data) -> String? {
+        let bytes = [UInt8](payload)
+        var i = 0
+        while i + 4 < bytes.count {
+            let startCode: Int
+            if bytes[i] == 0, bytes[i + 1] == 0, bytes[i + 2] == 1 {
+                startCode = 3
+            } else if i + 5 < bytes.count, bytes[i] == 0, bytes[i + 1] == 0,
+                      bytes[i + 2] == 0, bytes[i + 3] == 1 {
+                startCode = 4
+            } else {
+                i += 1
+                continue
+            }
+            let nalHeader = bytes[i + startCode]
+            if nalHeader & 0x1F == 7, i + startCode + 3 < bytes.count {
+                let profile = bytes[i + startCode + 1]
+                let constraints = bytes[i + startCode + 2]
+                let level = bytes[i + startCode + 3]
+                return String(format: "avc1.%02x%02x%02x", profile, constraints, level)
+            }
+            i += startCode + 1
+        }
+        return nil
+    }
+
+    /// "mp4a.40.2" (AAC-LC) and friends from an AAC payload: the
+    /// ADTS header's profile field — the third byte's top two bits —
+    /// gives the MPEG-4 Audio object type (profile + 1).
+    private func aacCodec(from payload: Data) -> String? {
+        let bytes = [UInt8](payload)
+        var i = 0
+        while i + 2 < bytes.count {
+            if bytes[i] == 0xFF, bytes[i + 1] & 0xF0 == 0xF0 {
+                let profile = (bytes[i + 2] >> 6) & 0x3
+                return "mp4a.40.\(profile + 1)"
+            }
+            i += 1
+        }
+        return nil
     }
 
     /// Rewrite a media playlist: every segment line and every

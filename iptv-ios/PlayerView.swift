@@ -13,6 +13,7 @@
 
 import SwiftUI
 import SwiftData
+import UIKit
 import AVKit
 
 struct PlayerView: View {
@@ -24,6 +25,7 @@ struct PlayerView: View {
 
     @StateObject private var viewModel = PlayerViewModel()
     @State private var stopped = false
+    @State private var diagnosticsCopied = false
 
     /// Whether this channel's playlist is VPN-only — looked up
     /// here so the view model can refuse the play with a plain
@@ -125,6 +127,31 @@ struct PlayerView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+            }
+            // The per-play diagnostic record — channel, steps, each
+            // origin tried with its result, the error chain, and the
+            // proxy log for this attempt. It used to be built in the
+            // view model but shown nowhere, so a -1008 → -16848
+            // failure could only be diagnosed from the proxy log in
+            // Settings; now the record itself is here, copyable.
+            if let diagnostic = viewModel.diagnostic {
+                DisclosureGroup("Details — what happened") {
+                    ScrollView {
+                        Text(diagnostic.text)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 220)
+                    Button {
+                        UIPasteboard.general.string = diagnostic.text
+                        diagnosticsCopied = true
+                    } label: {
+                        Label(diagnosticsCopied ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.subheadline)
             }
             if viewModel.originCount > 1 {
                 Text("Source \(viewModel.currentOriginNumber) of \(viewModel.originCount) — tried \(viewModel.triedOrigins)")

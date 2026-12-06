@@ -1,7 +1,7 @@
 // ProxyLogView.swift
 //
 // The proxy log, in Settings → Tools — the iOS equivalent of the web
-// app's proxy log in Tools. The last 50 requests the local proxy made,
+// app's proxy log in Tools. The last 200 requests the local proxy made,
 // newest last, each with time, host, path, status, bytes, and a note
 // (e.g. what CODECS a rewritten playlist declared, whether its audio
 // rendition was relayed). Copy log puts the whole thing on the
