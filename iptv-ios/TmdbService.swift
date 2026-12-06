@@ -5,8 +5,8 @@
 // Cache-first, always: every read checks SwiftData before any network
 // call, and every response is cached before it is shown. TTLs: 30 days
 // for title metadata and search responses, 7 days for watch providers, the provider
-// directory, and recommendations, 24 hours for trending. A stale cache
-// row is still returned when TMDB is unreachable, so a film that
+// directory, and recommendations, 24 hours for trending and curated
+// lists. A stale cache row is still returned when TMDB is unreachable, so a film that
 // loaded before keeps showing its details offline. Requests are throttled (at least
 // 250 ms apart), in-flight requests for the same key are deduped, and
 // a 429 backs off once, retries through the throttle, and then
@@ -189,6 +189,84 @@ enum TmdbService {
             return decoded.results
         } catch {
             if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "trending", context: context) {
+                return stale.results
+            }
+            return []
+        }
+    }
+
+    /// TMDB curated lists — Popular / Top rated / Now playing /
+    /// Upcoming movies, Popular / Top rated / Airing today /
+    /// On the air TV (the web app's TMDB curated rails). Each list
+    /// is its own On Demand rail, cache-first with the same 24-hour
+    /// TTL as Trending, keyed by list, with a stale fallback when
+    /// TMDB is unreachable. A list that comes back empty renders
+    /// no rail.
+    enum TmdbCuratedList: String, CaseIterable {
+        case popularMovie = "popular-movie"
+        case topMovie = "top-movie"
+        case nowPlaying = "now-playing"
+        case upcoming
+        case popularTV = "popular-tv"
+        case topTV = "top-tv"
+        case airingToday = "airing-today"
+        case onTheAir = "on-the-air"
+
+        var mediaKind: String {
+            switch self {
+            case .popularMovie, .topMovie, .nowPlaying, .upcoming: return "movie"
+            case .popularTV, .topTV, .airingToday, .onTheAir: return "tv"
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .popularMovie: return "Popular movies"
+            case .topMovie: return "Top rated movies"
+            case .nowPlaying: return "Now playing in theatres"
+            case .upcoming: return "Upcoming movies"
+            case .popularTV: return "Popular TV shows"
+            case .topTV: return "Top rated TV shows"
+            case .airingToday: return "TV airing today"
+            case .onTheAir: return "On the air"
+            }
+        }
+
+        var path: String {
+            switch self {
+            case .popularMovie: return "/movie/popular"
+            case .topMovie: return "/movie/top_rated"
+            case .nowPlaying: return "/movie/now_playing"
+            case .upcoming: return "/movie/upcoming"
+            case .popularTV: return "/tv/popular"
+            case .topTV: return "/tv/top_rated"
+            case .airingToday: return "/tv/airing_today"
+            case .onTheAir: return "/tv/on_the_air"
+            }
+        }
+
+        /// The lists for the Movies/TV mode in force.
+        static func forMode(_ mode: String) -> [TmdbCuratedList] {
+            mode == "tv"
+                ? [.popularTV, .topTV, .airingToday, .onTheAir]
+                : [.popularMovie, .topMovie, .nowPlaying, .upcoming]
+        }
+    }
+
+    @MainActor
+    static func curatedList(_ list: TmdbCuratedList, context: ModelContext) async -> [TmdbTitle] {
+        guard KeychainHelper.tmdbAPIKey != nil else { return [] }
+        let key = "curated|\(list.rawValue)"
+        if let cached: TmdbSearchResponse = readCache(key: key, kind: "curated", ttlDays: trendingTTL, context: context) {
+            return cached.results
+        }
+        do {
+            let data = try await get(path: list.path, query: [:])
+            let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
+            writeCache(key: key, kind: "curated", value: decoded, context: context)
+            return decoded.results
+        } catch {
+            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "curated", context: context) {
                 return stale.results
             }
             return []
@@ -495,7 +573,7 @@ enum TmdbService {
 
     /// Delete cached TMDB responses, optionally only of the given
     /// kinds ("metadata", "providers", "recommendations",
-    /// "trending", "search", "directory"). Returns how many rows
+    /// "trending", "curated", "search", "directory"). Returns how many rows
     /// were deleted. Only TmdbCacheEntry rows are touched — never
     /// the Keychain (the API key), favourites, playlists, or
     /// resume positions. The next read for a deleted row fetches
