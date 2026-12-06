@@ -54,17 +54,20 @@ final class VodPlayerViewModel: ObservableObject {
     /// Start playing a film's sources, in order. The first source
     /// the player accepts wins; failures fall through. Pass a saved
     /// position to resume from it, or nil to start from the beginning.
-    /// Pass `enabledPlaylistSlugs` (the switched-on On Demand
-    /// sources) and only those sources are tried: a source the user
-    /// switched off in Settings → On Demand sources is never played,
-    /// even when it is the film's best-ranked source. Nil tries
-    /// every source.
-    func play(film: VodFilm, resumeFrom: Double?, context: ModelContext, enabledPlaylistSlugs: Set<String>? = nil) async {
+    /// Only sources from switched-on On Demand sources are tried:
+    /// the switched-on slugs are read from the same SwiftData store
+    /// the catalog reads, so a source the user switched off in
+    /// Settings → On Demand sources is never played, even when it
+    /// is the film's best-ranked source. Sources with no slug are
+    /// rows stored before per-source slugs existed; there is no
+    /// source to check them against, so they are always tried.
+    func play(film: VodFilm, resumeFrom: Double?, context: ModelContext) async {
         stop()
         self.film = film
         self.filmKey = film.key
         self.resumeFrom = resumeFrom
-        let sources = enabledPlaylistSlugs.map { slugs in
+        let enabledSlugs = enabledVodSlugs(from: context)
+        let sources = enabledSlugs.map { slugs in
             film.sources.filter { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }
         } ?? film.sources
         self.origins = sources.map {
@@ -77,9 +80,9 @@ final class VodPlayerViewModel: ObservableObject {
         errorMessage = nil
         statusMessage = nil
         guard !origins.isEmpty else {
-            errorMessage = enabledPlaylistSlugs == nil
-                ? "This title has no playable file saved."
-                : "This title's sources are all switched off in Settings → On Demand sources."
+            errorMessage = enabledSlugs != nil && !film.sources.isEmpty
+                ? "This title's sources are all switched off in Settings → On Demand sources."
+                : "This title has no playable file saved."
             return
         }
         isLoading = true
@@ -89,6 +92,15 @@ final class VodPlayerViewModel: ObservableObject {
             return
         }
         await tryOrigin(at: 0)
+    }
+
+    /// Slugs of the On Demand sources switched on, read from the
+    /// SwiftData store. Nil only when the store can't be read at
+    /// all — then every source is tried rather than failing the
+    /// film for a store error.
+    private func enabledVodSlugs(from context: ModelContext) -> Set<String>? {
+        guard let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>()) else { return nil }
+        return Set(playlists.filter { $0.isEnabled && $0.kind == .vod }.map(\.slug))
     }
 
     private func tryOrigin(at index: Int) async {

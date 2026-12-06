@@ -761,7 +761,7 @@ struct FilmDetailView: View {
                 FilmDetailView(film: related)
             }
             .fullScreenCover(isPresented: $showPlayer) {
-                VodPlayerView(film: film, resumeFrom: playFrom, enabledPlaylistSlugs: enabledVodSlugs)
+                VodPlayerView(film: film, resumeFrom: playFrom)
             }
         }
     }
