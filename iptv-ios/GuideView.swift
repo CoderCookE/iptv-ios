@@ -355,7 +355,7 @@ struct GuideView: View {
     /// filter panel. Tapping a selected chip clears it; "Show
     /// everything" clears every filter at once.
     private var filterBar: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             if !availableCountries.isEmpty {
                 chipRow(title: "Country") {
                     ForEach(availableCountries, id: \.code) { country in
@@ -386,7 +386,7 @@ struct GuideView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
     }
 
     private func chipRow<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -460,7 +460,7 @@ private struct GuideGridView: View {
     /// Size of the Guide area, for the visible programme width.
     @State private var guideSize: CGSize = .zero
 
-    private let rowHeight: CGFloat = 56
+    private let rowHeight: CGFloat = 64
     private let rulerHeight: CGFloat = 30
     private let channelColumnWidth: CGFloat = 132
     private let dividerWidth: CGFloat = 1
@@ -542,7 +542,7 @@ private struct GuideGridView: View {
                         .fill(Color.secondary.opacity(0.4))
                         .frame(width: dividerWidth)
                         .frame(maxHeight: .infinity)
-                        .offset(x: channelColumnWidth)
+                        .offset(x: channelColumnWidth, y: rulerHeight)
                     Rectangle()
                         .fill(Color.red)
                         .frame(width: 2)
@@ -615,9 +615,15 @@ private struct GuideGridView: View {
     private func horizontalDragGesture() -> some Gesture {
         DragGesture(minimumDistance: 8)
             .updating($dragTranslation) { value, state, _ in
-                state = value.translation.width
+                // Only the horizontal component belongs to the time
+                // scroll: a mostly-vertical drag is the user
+                // scrolling the channel list, and it used to slide
+                // the grid sideways at the same time.
+                state = abs(value.translation.width) > abs(value.translation.height)
+                    ? value.translation.width : 0
             }
             .onEnded { value in
+                guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 // Inertia: project from the release velocity, then settle.
                 let projected = horizontalOffset + value.translation.width + value.velocity.width * 0.15
                 withAnimation(.easeOut(duration: 0.3)) {
@@ -649,7 +655,7 @@ private struct GuideGridView: View {
                             .font(.subheadline)
                             .fontWeight(.semibold)
                             .lineLimit(2)
-                        Text(channel.categories.first ?? "Uncategorised")
+                        Text(channel.categories.first ?? "Uncategorized")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -711,8 +717,13 @@ private struct GuideGridView: View {
     /// One programme block: title, and for the programme on now a
     /// progress bar and minutes left. Blocks are inset 1pt so
     /// neighbours read as separate programmes, not one smear.
+    /// Short programmes get a compact block — title only — so a
+    /// 30-minute show (60pt wide) isn't crammed with a minutes
+    /// label and a start time it has no room for.
     private func programmeBlock(_ programme: EpgProgramme, width: CGFloat) -> some View {
         let isCurrent = programme.start <= now && now < programme.end
+        let compact = width < 96
+        let showMinutes = width >= 150
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(programme.title)
@@ -720,21 +731,23 @@ private struct GuideGridView: View {
                     .fontWeight(isCurrent ? .semibold : .regular)
                     .lineLimit(1)
                 Spacer(minLength: 2)
-                if isCurrent {
+                if isCurrent, showMinutes {
                     Text("\(programme.minutesLeft(from: now)) min")
                         .font(.caption2)
                         .fontWeight(.semibold)
                         .foregroundStyle(Color.accentColor)
                 }
             }
-            if isCurrent {
-                ProgressView(value: programme.progress(at: now))
-                    .progressViewStyle(.linear)
-                    .tint(.accentColor)
-            } else {
-                Text(hourLabel(for: programme.start))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
+            if !compact {
+                if isCurrent {
+                    ProgressView(value: programme.progress(at: now))
+                        .progressViewStyle(.linear)
+                        .tint(.accentColor)
+                } else {
+                    Text(hourLabel(for: programme.start))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
         .padding(.horizontal, 6)
@@ -898,6 +911,7 @@ struct ChannelDetailView: View {
                 Section("Stream") {
                     Text(channel.streamURL)
                         .font(.caption)
+                        .lineLimit(3)
                         .textSelection(.enabled)
                     if !channel.referer.isEmpty {
                         LabeledContent("Referer", value: channel.referer)

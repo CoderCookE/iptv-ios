@@ -312,11 +312,13 @@ struct OnDemandView: View {
                 Text("TV").tag("tv")
             }
             .pickerStyle(.segmented)
-            .padding()
+            .padding(.horizontal)
+            .padding(.top, 8)
 
             Toggle("Local only", isOn: $localOnly)
                 .padding(.horizontal)
-                .padding(.bottom, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 12)
         }
     }
 
@@ -461,6 +463,7 @@ struct OnDemandView: View {
                                     .foregroundStyle(.secondary)
                                 ProgressView(value: resumeProgress(for: entry.resume))
                                     .progressViewStyle(.linear)
+                                    .tint(.accentColor)
                             }
                             .frame(width: 120, alignment: .leading)
                         }
@@ -999,16 +1002,17 @@ struct TmdbRailCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if item.libraryFilm != nil {
-                    Text("In library")
-                        .font(.caption2)
-                        .bold()
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text("Not in library")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                // "In library" as a pill when playable in-app;
+                // nothing when not, in a fixed-height row so rail
+                // cards end at the same height instead of staggering.
+                Group {
+                    if item.libraryFilm != nil {
+                        Text("In library").badgePill(.green)
+                    } else {
+                        Text("").badgePill(.clear)
+                    }
                 }
+                .frame(height: 18, alignment: .leading)
             }
             .frame(width: 120, alignment: .leading)
         }
@@ -1250,11 +1254,19 @@ struct FilmCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if film.isWebmOnly {
-                    Text("WEBM only").badgePill(.orange)
-                } else if !film.isPlayable {
-                    Text("No playable source").badgePill(.red)
+                // A fixed-height badge row, so cards with a badge
+                // and cards without one end at the same height and
+                // grid rows don't stagger.
+                Group {
+                    if film.isWebmOnly {
+                        Text("WEBM only").badgePill(.orange)
+                    } else if !film.isPlayable {
+                        Text("No playable source").badgePill(.red)
+                    } else {
+                        Text("").badgePill(.clear)
+                    }
                 }
+                .frame(height: 18, alignment: .leading)
             }
             .frame(width: fixedWidth, alignment: .leading)
         }
@@ -1461,7 +1473,7 @@ struct FilmDetailView: View {
     @ViewBuilder
     private var playActionsView: some View {
         if film.isWebmOnly {
-            Label("WEBM · MAY NOT PLAY ON iPHONE — this title is only available as WEBM, which the iPhone can't play natively, and this app doesn't convert it on-device.", systemImage: "exclamationmark.triangle")
+            Label("WEBM only — this title can't play on iPhone, and this app doesn't convert it on-device.", systemImage: "exclamationmark.triangle")
                 .font(.subheadline)
                 .foregroundStyle(.orange)
         }
