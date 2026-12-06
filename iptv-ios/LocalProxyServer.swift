@@ -442,6 +442,16 @@ final class LocalProxyServer {
     /// Fetch one upstream URL with an origin's headers. Redirects are
     /// followed by URLSession. Returns status, content type,
     /// upstream Content-Range (for 206 answers) and body.
+    ///
+    /// Browser headers experiment (2026-12-06): a resolved YouTube
+    /// stream (googlevideo.com) arrives here with no Referer or
+    /// User-Agent of its own — the importing service only hands the
+    /// proxy a bare URL — so the proxy sends a full iOS Safari
+    /// browser header set for YouTube/googlevideo hosts instead of
+    /// URLSession's default. Honest caveat, as in
+    /// ImportedVideoService: YouTube's bot detection also weighs IP
+    /// reputation, TLS fingerprint, missing cookies, and request
+    /// patterns, so headers may help or may not. No cookies are sent.
     private func fetchUpstream(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data) {
         var request = URLRequest(url: url, timeoutInterval: 30)
         if !origin.referer.isEmpty {
@@ -449,6 +459,23 @@ final class LocalProxyServer {
         }
         if !origin.userAgent.isEmpty {
             request.setValue(origin.userAgent, forHTTPHeaderField: "User-Agent")
+        }
+        // YouTube / googlevideo with no origin headers of its own:
+        // send the iOS Safari browser set, so the stream fetch looks
+        // like a browser on this device, not a bare client.
+        let host = url.host?.lowercased() ?? ""
+        let isYouTubeHost = host == "youtube.com" || host.hasSuffix(".youtube.com")
+            || host == "youtu.be" || host.hasSuffix(".googlevideo.com")
+            || host == "googlevideo.com" || host.hasSuffix(".ytimg.com")
+        var browserHeadersNote = ""
+        if isYouTubeHost && origin.referer.isEmpty && origin.userAgent.isEmpty {
+            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+                             forHTTPHeaderField: "User-Agent")
+            request.setValue("*/*", forHTTPHeaderField: "Accept")
+            request.setValue("en-US,en;q=0.9", forHTTPHeaderField: "Accept-Language")
+            request.setValue("https://www.youtube.com/", forHTTPHeaderField: "Referer")
+            request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
+            browserHeadersNote = "iOS Safari browser headers (YouTube)"
         }
         if let range {
             request.setValue(range, forHTTPHeaderField: "Range")
@@ -465,8 +492,10 @@ final class LocalProxyServer {
             throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: 0)
         }
         // Diagnostic log: host + path only, never the full URL or query.
+        let rangeNote = range == nil ? "" : "Range: \(range!)"
+        let note = [browserHeadersNote, rangeNote].filter { !$0.isEmpty }.joined(separator: "; ")
         ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: data.count,
-                                       note: range == nil ? "" : "Range: \(range!)")
+                                       note: note)
         return (http.statusCode, http.value(forHTTPHeaderField: "Content-Type") ?? "",
                 http.value(forHTTPHeaderField: "Content-Range"), data)
     }

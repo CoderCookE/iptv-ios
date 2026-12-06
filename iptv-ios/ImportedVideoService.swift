@@ -18,6 +18,22 @@
 //   signatures. A resolved URL is used once and never stored: direct
 //   stream URLs expire, so every Play re-resolves.
 //
+// Browser headers experiment (2026-12-06): YouTube answers
+// LOGIN_REQUIRED ("Sign in to confirm you're not a bot") for
+// playback data even from this device, so the player-API calls and
+// the proxy's fetches of the resolved googlevideo stream now send a
+// full real-browser header set (iOS Safari User-Agent,
+// Accept-Language, Referer/Origin, Sec-Fetch-*,
+// X-YouTube-Client-Name/Version) instead of a bare User-Agent.
+// Honest caveat: YouTube's bot detection is not just headers — it
+// also weighs IP reputation, TLS fingerprint, missing cookies, and
+// request patterns — so browser headers may help, may not, and may
+// work for some videos and not others. No cookies and no sign-in
+// session are sent (Eric did not agree to that), and the honest
+// bot-wall error stays when YouTube still blocks it. What was tried
+// (headers sent + response) is logged in the proxy log, so a failure
+// can be diagnosed instead of guessed at.
+//
 // Honest errors throughout: where a platform won't serve this
 // device — YouTube's bot wall ("Sign in to confirm you're not a
 // bot"), a private video, Vimeo DRM-only streams — the error says so
@@ -68,6 +84,51 @@ enum ImportedVideoService {
     /// fetches. The player-API calls use their own per-client agents.
     static let browserUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+    /// What a real Safari on an iPhone sends as its User-Agent.
+    /// Used for the YouTube playback-data requests, so they look
+    /// like a browser on this device rather than a bare API client.
+    static let iosSafariUserAgent =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+
+    /// Language header a real browser sends. No cookies are sent.
+    static let browserAcceptLanguage = "en-US,en;q=0.9"
+
+    /// Apply a full real-browser header set to a YouTube request.
+    /// `clientName`/`clientVersion` are YouTube's own client
+    /// identifiers for the profile in use (sent as
+    /// X-YouTube-Client-Name/Version, as a browser's YouTube player
+    /// does). `secFetchDest` is "empty" for XHR/API calls and
+    /// "document" for page loads; `secFetchSite` is "same-origin"
+    /// for youtube.com requests. Pass an empty referer / nil origin
+    /// for profiles that are not browser profiles (e.g. ANDROID),
+    /// which send no Referer/Origin/Sec-Fetch headers.
+    static func applyBrowserHeaders(to request: inout URLRequest, userAgent: String,
+                                    accept: String, referer: String, origin: String?,
+                                    secFetchDest: String, secFetchMode: String = "cors",
+                                    secFetchSite: String = "same-origin",
+                                    clientName: String? = nil, clientVersion: String? = nil) {
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        request.setValue(browserAcceptLanguage, forHTTPHeaderField: "Accept-Language")
+        if !referer.isEmpty {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        if let origin {
+            request.setValue(origin, forHTTPHeaderField: "Origin")
+        }
+        if !secFetchDest.isEmpty {
+            request.setValue(secFetchDest, forHTTPHeaderField: "Sec-Fetch-Dest")
+            request.setValue(secFetchMode, forHTTPHeaderField: "Sec-Fetch-Mode")
+            request.setValue(secFetchSite, forHTTPHeaderField: "Sec-Fetch-Site")
+        }
+        if let clientName {
+            request.setValue(clientName, forHTTPHeaderField: "X-YouTube-Client-Name")
+        }
+        if let clientVersion {
+            request.setValue(clientVersion, forHTTPHeaderField: "X-YouTube-Client-Version")
+        }
+    }
 
     /// YouTube's public innertube key for the embedded-player client.
     /// This is a public client key, published in YouTube's own web
@@ -400,18 +461,46 @@ enum ImportedVideoService {
     /// signatures. On a datacenter server YouTube answers
     /// LOGIN_REQUIRED ("Sign in to confirm you're not a bot") for
     /// playback data; on this device the request comes from the
-    /// user's own IP, which should avoid that wall — but if YouTube
-    /// still answers it, the error says so plainly.
+    /// user's own IP, which should avoid that wall — but it did not
+    /// (2026-12-06: the wall still answered on the device), so
+    /// every profile now also sends a full real-browser header set
+    /// (see applyBrowserHeaders). That may help or may not: bot
+    /// detection also weighs IP reputation, TLS fingerprint, missing
+    /// cookies, and request patterns. If YouTube still answers the
+    /// wall, the error says so plainly, and the proxy log records
+    /// which profile and headers were tried.
     private static func resolveYouTubeStream(videoId: String) async throws -> URL {
         struct ClientProfile {
             var name: String
             var version: String
+            /// YouTube's client number for X-YouTube-Client-Name.
+            var clientName: String
             var userAgent: String
+            var referer: String
+            var origin: String?
+            /// "" for non-browser profiles (ANDROID), which send no
+            /// Sec-Fetch headers; "empty" for browser XHR calls.
+            var secFetchDest: String
         }
+        // WEB (iOS Safari) first: the browser-headers experiment —
+        // a real Safari on this iPhone hitting the player API as the
+        // WEB client, with the full Safari header set. Then the
+        // profiles that worked before, now also with their full
+        // browser header sets instead of a bare User-Agent.
         let clients: [ClientProfile] = [
-            ClientProfile(name: "WEB_EMBEDDED_PLAYER", version: "1.20240111.09.00", userAgent: browserUserAgent),
-            ClientProfile(name: "TVHTML5", version: "7.20240111.18.00", userAgent: "Mozilla/5.0 (PlayStation; PlayStation 4/8.00) AppleWebKit/605.1.15"),
-            ClientProfile(name: "ANDROID", version: "19.09.37", userAgent: "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip"),
+            ClientProfile(name: "WEB", version: "2.20240111.09.00", clientName: "1",
+                          userAgent: iosSafariUserAgent, referer: "https://www.youtube.com/",
+                          origin: "https://www.youtube.com", secFetchDest: "empty"),
+            ClientProfile(name: "WEB_EMBEDDED_PLAYER", version: "1.20240111.09.00", clientName: "56",
+                          userAgent: browserUserAgent, referer: "https://www.youtube.com/",
+                          origin: "https://www.youtube.com", secFetchDest: "empty"),
+            ClientProfile(name: "TVHTML5", version: "7.20240111.18.00", clientName: "7",
+                          userAgent: "Mozilla/5.0 (PlayStation; PlayStation 4/8.00) AppleWebKit/605.1.15",
+                          referer: "https://www.youtube.com/tv", origin: "https://www.youtube.com",
+                          secFetchDest: "empty"),
+            ClientProfile(name: "ANDROID", version: "19.09.37", clientName: "3",
+                          userAgent: "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip",
+                          referer: "", origin: nil, secFetchDest: ""),
         ]
         var wallReason = ""
         var sawCipherOnly = false
@@ -420,7 +509,10 @@ enum ImportedVideoService {
             var request = URLRequest(url: url, timeoutInterval: 20)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.setValue(client.userAgent, forHTTPHeaderField: "User-Agent")
+            applyBrowserHeaders(to: &request, userAgent: client.userAgent,
+                                accept: "application/json", referer: client.referer,
+                                origin: client.origin, secFetchDest: client.secFetchDest,
+                                clientName: client.clientName, clientVersion: client.version)
             let body: [String: Any] = [
                 "context": ["client": ["clientName": client.name, "clientVersion": client.version, "hl": "en", "gl": "US"]],
                 "videoId": videoId,
@@ -429,14 +521,28 @@ enum ImportedVideoService {
                 "contentCheckOk": true,
             ]
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
+            let fetched: (data: Data, status: Int)?
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                fetched = (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+            } catch {
+                ProxyLog.shared.appendUpstream(method: "POST", url: url, status: nil, bytes: 0,
+                                               note: "YouTube player API as \(client.name) — browser headers; no response: \(error.localizedDescription)")
+                continue
+            }
+            guard let (data, status) = fetched, status == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { continue }
+            else {
+                ProxyLog.shared.appendUpstream(method: "POST", url: url, status: fetched?.status, bytes: fetched?.data.count ?? 0,
+                                               note: "YouTube player API as \(client.name) — browser headers; HTTP \(fetched?.status ?? 0), no usable player response")
+                continue
+            }
             if let status = (json["playabilityStatus"] as? [String: Any])?["status"] as? String,
                status == "LOGIN_REQUIRED" {
                 wallReason = (json["playabilityStatus"] as? [String: Any])?["reason"] as? String
                     ?? "Sign in to confirm you're not a bot"
+                ProxyLog.shared.appendUpstream(method: "POST", url: url, status: 200, bytes: data.count,
+                                               note: "YouTube player API as \(client.name) — browser headers; LOGIN_REQUIRED: \(wallReason)")
                 continue
             }
             let formats = ((json["streamingData"] as? [String: Any])?["formats"] as? [[String: Any]]) ?? []
@@ -450,8 +556,12 @@ enum ImportedVideoService {
                 ?? direct.first(where: { $0.itag == 18 })
                 ?? direct.filter { $0.mime.hasPrefix("video/mp4") }.sorted { $0.height > $1.height }.first
             if let pick, let streamURL = URL(string: pick.url) {
+                ProxyLog.shared.appendUpstream(method: "POST", url: url, status: 200, bytes: data.count,
+                                               note: "YouTube player API as \(client.name) — browser headers; resolved itag \(pick.itag)")
                 return streamURL
             }
+            ProxyLog.shared.appendUpstream(method: "POST", url: url, status: 200, bytes: data.count,
+                                           note: "YouTube player API as \(client.name) — browser headers; \(formats.count) format(s), none directly usable")
             if !formats.isEmpty { sawCipherOnly = true }
         }
         if !wallReason.isEmpty {
@@ -465,13 +575,16 @@ enum ImportedVideoService {
 
     // MARK: - Small fetch helpers
 
-    /// GET a JSON document with the browser User-Agent. Returns the
+    /// GET a JSON document with the browser header set. Returns the
     /// HTTP status and the parsed JSON, or (status, nil) when the
     /// body isn't JSON. Throws only when the host can't be reached.
     private static func fetchJSON(url: URL) async throws -> (Int, [String: Any]?) {
         var request = URLRequest(url: url, timeoutInterval: 20)
-        request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let isYouTube = url.host?.hasSuffix("youtube.com") == true
+        applyBrowserHeaders(to: &request, userAgent: browserUserAgent, accept: "application/json",
+                            referer: isYouTube ? "https://www.youtube.com/" : "",
+                            origin: isYouTube ? "https://www.youtube.com" : nil,
+                            secFetchDest: "empty", secFetchSite: isYouTube ? "same-origin" : "cross-site")
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status == 200 else { return (status, nil) }
@@ -479,14 +592,20 @@ enum ImportedVideoService {
         return (status, json)
     }
 
-    /// GET an HTML page with the browser User-Agent. Throws when the
+    /// GET an HTML page with the browser header set. Throws when the
     /// host can't be reached; a non-200 status is an error too.
     private static func fetchHTML(url: URL) async throws -> String {
         var request = URLRequest(url: url, timeoutInterval: 25)
-        request.setValue(browserUserAgent, forHTTPHeaderField: "User-Agent")
-        request.setValue("text/html", forHTTPHeaderField: "Accept")
+        let isYouTube = url.host?.hasSuffix("youtube.com") == true
+        applyBrowserHeaders(to: &request, userAgent: browserUserAgent, accept: "text/html",
+                            referer: isYouTube ? "https://www.youtube.com/" : "",
+                            origin: isYouTube ? "https://www.youtube.com" : nil,
+                            secFetchDest: "document", secFetchMode: "navigate",
+                            secFetchSite: isYouTube ? "same-origin" : "cross-site")
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        ProxyLog.shared.appendUpstream(method: "GET", url: url, status: status, bytes: data.count,
+                                       note: "browser headers")
         guard (200..<300).contains(status) else {
             throw ImportedVideoError.network("YouTube answered \(status) when this device asked for that page.")
         }
