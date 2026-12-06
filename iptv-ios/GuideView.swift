@@ -31,6 +31,7 @@ import SwiftData
 struct GuideView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
+    @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
     @Query(sort: \GuideChannel.name) private var channels: [GuideChannel]
     @Query(sort: \Favorite.createdAt) private var favorites: [Favorite]
     @Query(sort: \EpgProgramme.start) private var programmes: [EpgProgramme]
@@ -91,7 +92,10 @@ struct GuideView: View {
     @State private var nowRequest = 0
 
     private var livePlaylists: [UserPlaylist] {
-        playlists.filter { $0.isEnabled && $0.kind == .live }
+        // Profiles share the playlists: a profile only decides
+        // which of them are switched on for it.
+        let profile = ProfileStore.activeProfile(profiles: profiles)
+        return playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind == .live }
     }
 
     private var favoriteKeys: Set<String> {
@@ -998,5 +1002,5 @@ struct ChannelDetailView: View {
 
 #Preview {
     GuideView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ViewingProfile.self], inMemory: true)
 }

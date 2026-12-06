@@ -60,6 +60,7 @@ struct OnDemandView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
+    @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
     @Query(sort: \VodFilm.title) private var films: [VodFilm]
     @Query(sort: \VodResume.updatedAt, order: .reverse) private var resumes: [VodResume]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
@@ -102,13 +103,22 @@ struct OnDemandView: View {
     /// is open (a library match opens FilmDetailView instead).
     @State private var selectedTmdbTitle: TmdbRailItem?
 
-    private var enabledVodPlaylists: [UserPlaylist] {
-        playlists.filter { $0.isEnabled && $0.kind == .vod }
+    /// The active profile: profiles share the playlists, a profile
+    /// only decides which sources are switched on for it.
+    private var activeProfile: ViewingProfile? {
+        ProfileStore.activeProfile(profiles: profiles)
     }
 
-    /// Archive / API On Demand sources switched on.
+    private var enabledVodPlaylists: [UserPlaylist] {
+        playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) && $0.kind == .vod }
+    }
+
+    /// Archive / API On Demand sources switched on for the active
+    /// profile (their ids live in the same per-source map).
     private var enabledArchiveSources: [OnDemandSource] {
-        archiveSources.filter(\.isEnabled)
+        archiveSources.filter {
+            ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: activeProfile)
+        }
     }
 
     /// Every VOD playlist added, on or off — for telling "none
@@ -1299,6 +1309,7 @@ struct FilmDetailView: View {
     @Query private var libraryFilms: [VodFilm]
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
+    @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
 
     let film: VodFilm
 
@@ -1351,14 +1362,22 @@ struct FilmDetailView: View {
         return film.posterURL
     }
 
+    /// The active profile: profiles share the playlists, a profile
+    /// only decides which sources are switched on for it.
+    private var activeProfile: ViewingProfile? {
+        ProfileStore.activeProfile(profiles: profiles)
+    }
+
     /// Ids of the On Demand sources switched on — VOD playlist
     /// slugs plus Archive / API source ids — the same rule as the
     /// catalog: a related title whose only sources are switched
     /// off is not offered here, and the player never tries those
-    /// files.
+    /// files. Profile-aware: the active profile's map wins.
     private var enabledSourceIds: Set<String> {
-        Set(playlists.filter { $0.isEnabled && $0.kind == .vod }.map(\.slug))
-            .union(archiveSources.filter(\.isEnabled).map(\.id))
+        Set(playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) && $0.kind == .vod }.map(\.slug))
+            .union(archiveSources.filter {
+                ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: activeProfile)
+            }.map(\.id))
     }
 
     /// Library titles from a switched-on source.
@@ -1873,5 +1892,5 @@ struct FilmPosterURL: View {
 
 #Preview {
     OnDemandView()
-        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, ViewingProfile.self], inMemory: true)
 }

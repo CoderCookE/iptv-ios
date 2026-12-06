@@ -27,6 +27,7 @@ struct SettingsView: View {
     @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
     @Query(sort: \VodFilm.title) private var films: [VodFilm]
+    @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
     @State private var showingAddPlaylist = false
     /// Kind the Add Playlist sheet opens with: .live from the Live
     /// TV playlists section, .vod from On Demand sources.
@@ -39,6 +40,11 @@ struct SettingsView: View {
     /// A slug, not the row, because the sheet must survive the
     /// list re-rendering under it.
     @State private var detailPlaylistSlug: String?
+    @State private var showingAddProfile = false
+    @State private var newProfileName = ""
+    @State private var showingRenameProfile = false
+    @State private var renameName = ""
+    @State private var showingDeleteProfile = false
 
     @State private var videoImportURL: String = ""
     @State private var isImportingVideo: Bool = false
@@ -77,6 +83,47 @@ struct SettingsView: View {
     @State private var tmdbKeyStatus: String?
     @State private var tmdbKeyValid: Bool?
     @State private var isVerifyingKey = false
+
+    /// The active viewing profile: profiles share the playlists,
+    /// a profile only decides which sources are switched on for it
+    /// and which toggles are on. Nil before the Default profile is
+    /// created at launch — then a source's own switch is used.
+    private var activeProfile: ViewingProfile? {
+        ProfileStore.activeProfile(profiles: profiles)
+    }
+
+    /// Binding for one playlist's on/off switch, for the active
+    /// profile. The playlist row itself is never rewritten — only
+    /// the profile's per-source map.
+    private func playlistEnabledBinding(for playlist: UserPlaylist) -> Binding<Bool> {
+        Binding(
+            get: { ProfileStore.isPlaylistEnabled(playlist, profile: self.activeProfile) },
+            set: { newValue in
+                if let profile = self.activeProfile {
+                    ProfileStore.setPlaylistEnabled(newValue, for: playlist, profile: profile, context: self.modelContext)
+                } else {
+                    playlist.isEnabled = newValue
+                    try? self.modelContext.save()
+                }
+            }
+        )
+    }
+
+    /// Binding for one Archive / API source's on/off switch, same
+    /// rule — its id lives in the same per-source map.
+    private func sourceEnabledBinding(for source: OnDemandSource) -> Binding<Bool> {
+        Binding(
+            get: { ProfileStore.isSourceEnabled(id: source.id, fallback: source.isEnabled, profile: self.activeProfile) },
+            set: { newValue in
+                if let profile = self.activeProfile {
+                    ProfileStore.setSourceEnabled(newValue, id: source.id, profile: profile, context: self.modelContext)
+                } else {
+                    source.isEnabled = newValue
+                    try? self.modelContext.save()
+                }
+            }
+        )
+    }
 
     /// Live TV playlists only — the On Demand (VOD) ones live in
     /// the On Demand sources section below, not mixed in here.
@@ -138,8 +185,12 @@ struct SettingsView: View {
 
     /// Every On Demand source switched on, M3U playlists and
     /// Archive / API sources together — for the combined count.
+    /// Profile-aware: the active profile's map wins.
     private var enabledSourceCount: Int {
-        vodPlaylists.filter(\.isEnabled).count + archiveSources.filter(\.isEnabled).count
+        vodPlaylists.filter { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) }.count
+            + archiveSources.filter {
+                ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: activeProfile)
+            }.count
     }
 
     /// Every On Demand source, M3U playlists and Archive / API
@@ -150,11 +201,13 @@ struct SettingsView: View {
 
     /// Whether every On Demand source is switched on. False when
     /// there are no sources at all, so the All on/off button never
-    /// offers "All off" on an empty list.
+    /// offers "All off" on an empty list. Profile-aware.
     private var allSourcesOn: Bool {
         totalSourceCount > 0
-            && vodPlaylists.allSatisfy(\.isEnabled)
-            && archiveSources.allSatisfy(\.isEnabled)
+            && vodPlaylists.allSatisfy { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) }
+            && archiveSources.allSatisfy {
+                ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: activeProfile)
+            }
     }
 
     /// Second line under an On Demand source's name: its title
@@ -185,7 +238,7 @@ struct SettingsView: View {
         if playlist.vpnOnly {
             parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected" : "VPN only · locked")
         }
-        if !playlist.isEnabled { parts.append("Off") }
+        if !ProfileStore.isPlaylistEnabled(playlist, profile: activeProfile) { parts.append("Off") }
         return parts.joined(separator: " · ")
     }
 
@@ -256,9 +309,19 @@ struct SettingsView: View {
                             Spacer()
                             Button(allSourcesOn ? "All off" : "All on") {
                                 let turnOn = !allSourcesOn
-                                for playlist in vodPlaylists { playlist.isEnabled = turnOn }
-                                for source in archiveSources { source.isEnabled = turnOn }
-                                try? modelContext.save()
+                                if let profile = activeProfile {
+                                    ProfileStore.setAllPlaylistsEnabled(turnOn, playlists: vodPlaylists, profile: profile, context: modelContext)
+                                    var settings = profile.settings
+                                    for source in archiveSources {
+                                        settings.sourceEnabled[source.id] = turnOn
+                                    }
+                                    profile.settings = settings
+                                    try? modelContext.save()
+                                } else {
+                                    for playlist in vodPlaylists { playlist.isEnabled = turnOn }
+                                    for source in archiveSources { source.isEnabled = turnOn }
+                                    try? modelContext.save()
+                                }
                             }
                             .font(.subheadline)
                         }
@@ -277,10 +340,7 @@ struct SettingsView: View {
                                     Image(systemName: "info.circle")
                                 }
                                 .buttonStyle(.borderless)
-                                Toggle("", isOn: Binding(
-                                    get: { playlist.isEnabled },
-                                    set: { playlist.isEnabled = $0; try? modelContext.save() }
-                                ))
+                                Toggle("", isOn: playlistEnabledBinding(for: playlist))
                                 .labelsHidden()
                             }
                         }
@@ -294,10 +354,7 @@ struct SettingsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
-                                Toggle("", isOn: Binding(
-                                    get: { source.isEnabled },
-                                    set: { source.isEnabled = $0; try? modelContext.save() }
-                                ))
+                                Toggle("", isOn: sourceEnabledBinding(for: source))
                                 .labelsHidden()
                             }
                         }
@@ -333,10 +390,7 @@ struct SettingsView: View {
                                 Image(systemName: "info.circle")
                             }
                             .buttonStyle(.borderless)
-                            Toggle("", isOn: Binding(
-                                get: { playlist.isEnabled },
-                                set: { playlist.isEnabled = $0; try? modelContext.save() }
-                            ))
+                            Toggle("", isOn: playlistEnabledBinding(for: playlist))
                             .labelsHidden()
                         }
                     }
@@ -345,6 +399,47 @@ struct SettingsView: View {
                         addPlaylistKind = .live
                         showingAddPlaylist = true
                     }
+                }
+
+                Section("Profile") {
+                    Picker("Profile", selection: Binding(
+                        get: { activeProfile?.id ?? "" },
+                        set: { id in
+                            if let target = profiles.first(where: { $0.id == id }) {
+                                ProfileStore.switchProfile(to: target, profiles: profiles, context: modelContext)
+                            }
+                        }
+                    )) {
+                        ForEach(profiles) { profile in
+                            Text(profile.name).tag(profile.id)
+                        }
+                    }
+                    Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Switching applies that profile's settings; your playlists, films, and favourites stay the same.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Add profile…") { showingAddProfile = true }
+                    if profiles.count > 1 {
+                        Button("Rename this profile…") { renameName = activeProfile?.name ?? ""; showingRenameProfile = true }
+                        Button("Delete this profile", role: .destructive) { showingDeleteProfile = true }
+                    }
+                }
+                .alert("Add profile", isPresented: $showingAddProfile) {
+                    TextField("Profile name", text: $newProfileName)
+                    Button("Add") { addProfile() }
+                    Button("Cancel", role: .cancel) { newProfileName = "" }
+                } message: {
+                    Text("The new profile starts as a copy of the settings on screen now.")
+                }
+                .alert("Rename profile", isPresented: $showingRenameProfile) {
+                    TextField("Profile name", text: $renameName)
+                    Button("Rename") { renameProfile() }
+                    Button("Cancel", role: .cancel) { renameName = "" }
+                }
+                .alert("Delete this profile?", isPresented: $showingDeleteProfile) {
+                    Button("Delete", role: .destructive) { deleteActiveProfile() }
+                    Button("Cancel", role: .cancel) { }
+                } message: {
+                    Text("The profile's saved settings go with it. Your playlists, films, and favourites are shared and stay.")
                 }
 
                 Section("VPN") {
@@ -544,7 +639,7 @@ struct SettingsView: View {
             )) {
                 if let slug = detailPlaylistSlug,
                    let playlist = playlists.first(where: { $0.slug == slug }) {
-                    PlaylistDetailView(playlist: playlist) {
+                    PlaylistDetailView(playlist: playlist, profile: activeProfile) {
                         detailPlaylistSlug = nil
                     }
                 }
@@ -653,6 +748,38 @@ struct SettingsView: View {
             modelContext.delete(video)
         }
         try? modelContext.save()
+    }
+
+    /// Add a profile starting as a copy of the settings on screen
+    /// now — including which sources are switched on — and switch
+    /// to it.
+    private func addProfile() {
+        let name = newProfileName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        let profile = ViewingProfile(
+            name: name,
+            settings: ProfileStore.snapshotCurrentSettings(preserving: activeProfile))
+        modelContext.insert(profile)
+        try? modelContext.save()
+        newProfileName = ""
+        ProfileStore.switchProfile(to: profile, profiles: profiles + [profile], context: modelContext)
+    }
+
+    /// Rename the active profile.
+    private func renameProfile() {
+        let name = renameName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty, let profile = activeProfile else { return }
+        profile.name = name
+        try? modelContext.save()
+        renameName = ""
+    }
+
+    /// Delete the active profile (never the last one — the button
+    /// is hidden then). The oldest remaining profile becomes
+    /// active and its settings are applied.
+    private func deleteActiveProfile() {
+        guard let profile = activeProfile else { return }
+        ProfileStore.deleteProfile(profile, profiles: profiles, context: modelContext)
     }
 
     /// Drop the given playlists and their stored channels / film
@@ -818,6 +945,9 @@ struct PlaylistDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     let playlist: UserPlaylist
+    /// The active profile, for the Enabled toggle: the toggle
+    /// writes the profile's per-source map, never the playlist row.
+    let profile: ViewingProfile?
     /// Called after a delete, so Settings closes the sheet.
     let onDeleted: () -> Void
 
@@ -828,8 +958,9 @@ struct PlaylistDetailView: View {
     @State private var authMessage: String?
     @State private var authIsError: Bool = false
 
-    init(playlist: UserPlaylist, onDeleted: @escaping () -> Void) {
+    init(playlist: UserPlaylist, profile: ViewingProfile? = nil, onDeleted: @escaping () -> Void) {
         self.playlist = playlist
+        self.profile = profile
         self.onDeleted = onDeleted
         _editAuthKind = State(initialValue: playlist.authKind)
         _editAuthUsername = State(initialValue: playlist.authUsername)
@@ -841,8 +972,15 @@ struct PlaylistDetailView: View {
                 Section {
                     LabeledContent("Type", value: playlist.kind.label)
                     Toggle("Enabled", isOn: Binding(
-                        get: { playlist.isEnabled },
-                        set: { playlist.isEnabled = $0; try? modelContext.save() }
+                        get: { ProfileStore.isPlaylistEnabled(playlist, profile: profile) },
+                        set: { newValue in
+                            if let profile {
+                                ProfileStore.setPlaylistEnabled(newValue, for: playlist, profile: profile, context: modelContext)
+                            } else {
+                                playlist.isEnabled = newValue
+                                try? modelContext.save()
+                            }
+                        }
                     ))
                     if let error = playlist.lastFetchError {
                         Text("Last load failed: \(error)")
@@ -1118,5 +1256,5 @@ struct AddPlaylistView: View {
 
 #Preview {
     SettingsView()
-        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, ViewingProfile.self], inMemory: true)
 }

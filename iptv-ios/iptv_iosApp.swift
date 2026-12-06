@@ -23,6 +23,7 @@ struct iptv_iosApp: App {
             WatchProviderPref.self,
             EpgProgramme.self,
             ImportedVideo.self,
+            ViewingProfile.self,
         ])
 
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)

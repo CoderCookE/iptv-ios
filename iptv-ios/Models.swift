@@ -791,4 +791,7 @@ enum AppSettingsKey {
     /// convention for unknown country.
     static let defaultGuideCountry = "defaultGuideCountry"
     static let defaultGuideCategory = "defaultGuideCategory"
+    /// Id of the active viewing profile (see Profiles.swift).
+    /// Stored in UserDefaults so it can sync via iCloud.
+    static let activeProfileId = "activeProfileId"
 }

@@ -53,9 +53,13 @@ enum PlaylistLoader {
 
     /// Re-fetch every enabled live playlist. One playlist failing does
     /// not stop the others; failures are recorded on each playlist.
+    /// Callers pass the already-filtered list (the Guide's live
+    /// playlists for the active profile) — this does not re-check
+    /// isEnabled here, because a profile can switch a playlist on
+    /// whose row is off, and re-checking would silently skip it.
     @MainActor
     static func refreshAll(_ playlists: [UserPlaylist], context: ModelContext) async {
-        for playlist in playlists where playlist.isEnabled && playlist.kind == .live {
+        for playlist in playlists where playlist.kind == .live {
             do {
                 _ = try await refresh(playlist, context: context)
             } catch {
@@ -152,9 +156,10 @@ enum PlaylistLoader {
 
     /// Re-fetch every enabled VOD playlist. One playlist failing does
     /// not stop the others; failures are recorded on each playlist.
+    /// Callers pass the already-filtered list (see refreshAll).
     @MainActor
     static func refreshAllVod(_ playlists: [UserPlaylist], context: ModelContext) async {
-        for playlist in playlists where playlist.isEnabled && playlist.kind == .vod {
+        for playlist in playlists where playlist.kind == .vod {
             do {
                 _ = try await refreshVod(playlist, context: context)
             } catch {

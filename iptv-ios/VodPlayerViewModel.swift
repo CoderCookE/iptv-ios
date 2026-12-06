@@ -111,14 +111,21 @@ final class VodPlayerViewModel: ObservableObject {
     /// Ids of the On Demand sources switched on, read from the
     /// SwiftData store: VOD playlist slugs plus Archive / API
     /// source ids (a film's sources carry the playlist slug or the
-    /// source id). Nil only when the store can't be read at all —
-    /// then every source is tried rather than failing the film for
-    /// a store error.
+    /// source id). Profile-aware: the active profile's per-source
+    /// map wins over each source's own switch. Nil only when the
+    /// store can't be read at all — then every source is tried
+    /// rather than failing the film for a store error.
     private func enabledVodSlugs(from context: ModelContext) -> Set<String>? {
         guard let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>()) else { return nil }
         let archiveIds = (try? context.fetch(FetchDescriptor<OnDemandSource>())) ?? []
-        return Set(playlists.filter { $0.isEnabled && $0.kind == .vod }.map(\.slug))
-            .union(archiveIds.filter(\.isEnabled).map(\.id))
+        let profiles = (try? context.fetch(FetchDescriptor<ViewingProfile>())) ?? []
+        let profile = ProfileStore.activeProfile(profiles: profiles)
+        return Set(playlists.filter {
+            ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind == .vod
+        }.map(\.slug))
+            .union(archiveIds.filter {
+                ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: profile)
+            }.map(\.id))
     }
 
     /// Slugs of the VOD playlists that are VPN-only while no VPN is

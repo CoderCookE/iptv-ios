@@ -243,6 +243,15 @@ visible:
   change or remove its sign-in (a blank secret field keeps the saved
   one), the VPN-only toggle, and delete. The Live TV and On Demand
   sections below stay the working toggles.
+- **Viewing profiles** — Settings → Profile. Profiles share the
+  playlists: a profile only remembers which sources are shown and
+  which filters are on (source toggles, Favorites only, Only guide
+  data, Adult visibility, Local only, the film-detail toggles, the
+  Movies-or-TV pick, and the default country / category). Switching
+  a profile applies its settings; playlists, films, and favourites
+  stay the same for every profile. Add, rename, and delete profiles
+  there — the last profile can't be deleted, and deleting the active
+  one falls back to the oldest remaining profile.
 - **UI polish + performance** — one shared `DesignSystem.swift`:
   posters/logos load through a memory-cached `CachedPosterImage`
   instead of bare `AsyncImage`, so scrolling never re-downloads or

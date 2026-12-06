@@ -30,6 +30,7 @@ enum AppTab: String, CaseIterable {
 }
 
 struct ContentView: View {
+    @Environment(\.modelContext) private var modelContext
     @AppStorage(AppSettingsKey.lastTab) private var selectedTabRaw: String = AppTab.guide.rawValue
 
     var body: some View {
@@ -47,10 +48,16 @@ struct ContentView: View {
                 .tabItem { Label(AppTab.settings.title, systemImage: AppTab.settings.systemImage) }
                 .tag(AppTab.settings)
         }
+        .task {
+            // Profiles share the playlists; the Default profile must
+            // exist before the Guide or On Demand read which sources
+            // are switched on for it.
+            ProfileStore.ensureDefaultProfile(context: modelContext)
+        }
     }
 }
 
 #Preview {
     ContentView()
-        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, ViewingProfile.self], inMemory: true)
 }
