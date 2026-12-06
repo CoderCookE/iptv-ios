@@ -15,6 +15,33 @@
 // Retry re-resolves through the proxy first before falling back
 // to the embed again.
 //
+// Error 153 fix (2026-12-06): the first version loaded the embed
+// URL directly with `webView.load(URLRequest(url: embedURL))`.
+// That gives the player no parent page, so WKWebView sends no
+// HTTP Referer on the embed request, and YouTube refuses to finish
+// configuring the player: "Video player configuration error —
+// Error 153". Per YouTube's IFrame Player API docs, error 153
+// means "the request does not include the HTTP Referer header or
+// equivalent API Client identification". The fix is to give the
+// embed a real origin: the WebView now loads a small wrapper HTML
+// page with `loadHTMLString(_:baseURL:)` whose base URL is
+// https://<app bundle id> (codercooke.iptv-ios), and the iframe
+// carries `origin=https://<app bundle id>` plus `enablejsapi=1`,
+// so the iframe request sends that origin as its Referer and
+// YouTube can identify the embedder. The regular
+// www.youtube.com/embed host was NOT substituted: the
+// privacy-enhanced nocookie host is kept, since it is the
+// Duck Player form Eric agreed to, and the origin — not the host
+// — is what Error 153 is about.
+//
+// Embed failures are now detected, not just shown by YouTube:
+// the wrapper page uses the IFrame Player API and reports
+// onError codes back through a WKScriptMessageHandler, so a
+// genuinely unplayable video (e.g. embedding disabled by its
+// owner, or Error 153 persisting) shows a plain-language message
+// with an "Open in YouTube app" button instead of YouTube's bare
+// Error 153 screen.
+//
 // Vimeo gets no embed fallback — native proxy only, honest errors.
 
 import SwiftUI
@@ -26,17 +53,45 @@ import WebKit
 struct YouTubeEmbedView: View {
     let videoId: String
 
+    @State private var playerError: Int?
+
     var body: some View {
-        if YouTubeEmbedView.isValidVideoId(videoId) {
-            EmbedWebView(url: embedURL)
-                .background(Color.black)
-        } else {
+        if !YouTubeEmbedView.isValidVideoId(videoId) {
             ContentUnavailableView {
                 Label("Can't play this video", systemImage: "exclamationmark.triangle")
             } description: {
                 Text("This video has no valid YouTube video id saved.")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+        } else if let code = playerError {
+            // The embed player itself reported a failure (via the
+            // IFrame Player API onError). Say so plainly instead of
+            // leaving YouTube's bare error screen on display.
+            VStack(spacing: 12) {
+                Label("This video can't play in the embed.", systemImage: "exclamationmark.triangle")
+                    .font(.headline)
+                    .foregroundStyle(.red)
+                Text(YouTubeEmbedView.plainError(for: code))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                Button {
+                    if let url = URL(string: "https://www.youtube.com/watch?v=\(videoId)") {
+                        UIApplication.shared.open(url)
+                    }
+                } label: {
+                    Label("Open in YouTube app", systemImage: "arrow.up.forward.app")
+                }
+                .font(.subheadline)
+            }
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+        } else {
+            EmbedWebView(videoId: videoId) { code in
+                playerError = code
+            }
             .background(Color.black)
         }
     }
@@ -46,23 +101,71 @@ struct YouTubeEmbedView: View {
             && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
     }
 
-    private var embedURL: URL {
-        // Validated above, so force-unwrap is safe here.
-        URL(string: "https://www.youtube-nocookie.com/embed/\(videoId)?autoplay=1&rel=0&playsinline=1&modestbranding=1")!
+    /// Plain-language meaning of a YouTube IFrame Player API
+    /// onError code, per YouTube's IFrame Player API reference.
+    static func plainError(for code: Int) -> String {
+        switch code {
+        case 153:
+            return "YouTube couldn't verify this app as the embedder (Error 153) — it still didn't accept the app's origin for this video. Try opening it in the YouTube app instead."
+        case 101, 150:
+            return "The video's owner doesn't allow it to be played in an embedded player (Error \(code)). Try opening it in the YouTube app instead."
+        case 100:
+            return "YouTube couldn't find this video, or it's private (Error 100)."
+        case 2:
+            return "YouTube rejected this video id (Error 2)."
+        case 5:
+            return "The YouTube HTML5 player couldn't play this video (Error 5)."
+        default:
+            return "The YouTube player reported an error (Error \(code)). Try opening it in the YouTube app instead."
+        }
+    }
+
+    /// The embedder origin YouTube uses to identify this app:
+    /// https://<bundle id>. Derived from the app's own bundle
+    /// identifier at runtime, so it stays correct if the bundle
+    /// id ever changes; falls back to the known id.
+    static var embedOrigin: String {
+        let bundleId = Bundle.main.bundleIdentifier ?? "codercooke.iptv-ios"
+        return "https://\(bundleId)"
     }
 }
 
-/// Thin WKWebView wrapper: loads the embed URL once and leaves it
-/// alone. No cookie or sign-in handling of any kind.
+/// WKWebView wrapper that loads a small wrapper HTML page — not
+/// the embed URL directly — so the YouTube iframe is created from
+/// a page with a real origin. That origin is sent as the HTTP
+/// Referer of the iframe request, which is what YouTube requires
+/// (Error 153 is the refusal when it is missing). The wrapper
+/// uses the IFrame Player API and reports player errors back via
+/// a script message handler. No cookie or sign-in handling of any
+/// kind.
 private struct EmbedWebView: UIViewRepresentable {
-    let url: URL
+    let videoId: String
+    let onPlayerError: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(onPlayerError: onPlayerError)
     }
 
-    final class Coordinator {
-        var loadedURL: URL?
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var loadedVideoId: String?
+        let onPlayerError: (Int) -> Void
+
+        init(onPlayerError: @escaping (Int) -> Void) {
+            self.onPlayerError = onPlayerError
+        }
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == "ytPlayerError",
+                  let code = message.body as? Int else { return }
+            onPlayerError(code)
+        }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            // A navigation failure (e.g. no network) is not a
+            // player error code; leave the WebView's own state
+            // alone — the caller still shows Retry / Open in
+            // YouTube app. Do not invent a player error code.
+        }
     }
 
     func makeUIView(context: Context) -> WKWebView {
@@ -71,20 +174,56 @@ private struct EmbedWebView: UIViewRepresentable {
         configuration.allowsPictureInPictureMediaPlayback = true
         // Autoplay inside the embed: no tap-to-play gate.
         configuration.mediaTypesRequiringUserActionForPlayback = []
+        configuration.userContentController.add(context.coordinator, name: "ytPlayerError")
         let webView = WKWebView(frame: .zero, configuration: configuration)
+        webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .black
-        webView.load(URLRequest(url: url))
-        context.coordinator.loadedURL = url
+        webView.loadHTMLString(wrapperHTML, baseURL: URL(string: YouTubeEmbedView.embedOrigin))
+        context.coordinator.loadedVideoId = videoId
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         // Load once; SwiftUI re-renders must not restart the video.
-        if context.coordinator.loadedURL != url {
-            webView.load(URLRequest(url: url))
-            context.coordinator.loadedURL = url
+        if context.coordinator.loadedVideoId != videoId {
+            webView.loadHTMLString(wrapperHTML, baseURL: URL(string: YouTubeEmbedView.embedOrigin))
+            context.coordinator.loadedVideoId = videoId
         }
+    }
+
+    /// Wrapper page: a full-viewport iframe for the
+    /// privacy-enhanced embed, created from a page whose origin
+    /// is this app's bundle id. The iframe's `origin` parameter
+    /// matches that base URL, the player `host` stays the
+    /// nocookie domain, and the IFrame Player API reports
+    /// errors back to the app.
+    private var wrapperHTML: String {
+        let origin = YouTubeEmbedView.embedOrigin
+        return """
+        <!DOCTYPE html>
+        <html><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+        <style>html,body{margin:0;padding:0;background:#000;height:100%;overflow:hidden}
+        #player{position:absolute;top:0;left:0;width:100%;height:100%}</style></head>
+        <body><div id="player"></div>
+        <script src="https://www.youtube.com/iframe_api"></script>
+        <script>
+        var player;
+        function onYouTubeIframeAPIReady() {
+          player = new YT.Player('player', {
+            host: 'https://www.youtube-nocookie.com',
+            videoId: '\(videoId)',
+            playerVars: { autoplay: 1, rel: 0, playsinline: 1, modestbranding: 1, origin: '\(origin)' },
+            events: {
+              onReady: function(e) { e.target.playVideo(); },
+              onError: function(e) {
+                window.webkit.messageHandlers.ytPlayerError.postMessage(e.data);
+              }
+            }
+          });
+        }
+        </script></body></html>
+        """
     }
 }
 
