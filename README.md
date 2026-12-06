@@ -65,6 +65,16 @@ empty. You add your own playlists in Settings:
   kind and username stay on the playlist. The config file itself
   is plain text, so credentials in it are plain text there: delete
   the file from the phone after importing.
+- **Export config…** — in Settings → On Demand sources, next to
+  Import. Writes the current playlists and On Demand sources back
+  out as a version-2 `playlists.json` and opens the share sheet,
+  so it can be saved to Files or copied to another phone;
+  re-importing it on a clean install restores the same playlists
+  and source toggles. A playlist that needs a sign-in is marked
+  with an `auth` flag only (`{ "kind": "basic" }` or
+  `{ "kind": "bearer" }`) — the password / token is never written
+  out, so re-enter the sign-in after re-importing. The TMDB key,
+  favourites, and resume positions are never exported.
 
 ## TMDB key
 
