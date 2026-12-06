@@ -247,6 +247,9 @@ final class LocalProxyServer {
         queue.sync {
             sessions[id] = ProxySession(id: id, origins: origins, createdAt: Date())
         }
+        ProxyLog.shared.append(method: "SESSION", host: "local proxy",
+                               path: "/play/\(String(id.prefix(8)))", status: nil, bytes: 0,
+                               note: "session created — \(origins.count) origin\(origins.count == 1 ? "" : "s"), first host \(origins.first?.host ?? "(none)")")
         return id
     }
 
@@ -402,6 +405,9 @@ final class LocalProxyServer {
         let kind = pathParts[0]
         let sessionId = pathParts[1]
         guard let session = session(for: sessionId), let firstOrigin = session.origins.first else {
+            ProxyLog.shared.append(method: "GET", host: "local proxy",
+                                   path: "/\(kind)/\(sessionId)", status: 410, bytes: 0,
+                                   note: "session not found or expired")
             send(connection, status: 410, contentType: "text/plain",
                  body: Data("That play session has ended — open the channel again.".utf8))
             return
@@ -447,10 +453,20 @@ final class LocalProxyServer {
         if let range {
             request.setValue(range, forHTTPHeaderField: "Range")
         }
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await URLSession.shared.data(for: request)
+        } catch {
+            ProxyLog.shared.appendUpstream(url: url, status: nil, bytes: 0,
+                                           note: "could not be reached: \(error.localizedDescription)")
+            throw error
+        }
         guard let http = response as? HTTPURLResponse else {
             throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: 0)
         }
+        // Diagnostic log: host + path only, never the full URL or query.
+        ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: data.count,
+                                       note: range == nil ? "" : "Range: \(range!)")
         return (http.statusCode, http.value(forHTTPHeaderField: "Content-Type") ?? "",
                 http.value(forHTTPHeaderField: "Content-Range"), data)
     }
@@ -488,6 +504,23 @@ final class LocalProxyServer {
             if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
                 let rewritten = try await rewritePlaylist(text, baseURL: url, session: session,
                                                           origin: origin, depth: 0)
+                // Diagnostic log: what the player was actually handed —
+                // the CODECS the rewritten playlist declares and
+                // whether its audio rendition was relayed. A missing
+                // CODECS or a dropped audio rendition is exactly what
+                // makes Safari reject a stream with media error 4.
+                var codecs = ""
+                if let codecsLine = rewritten.components(separatedBy: .newlines)
+                    .first(where: { $0.contains("CODECS=\"") }),
+                   let start = codecsLine.range(of: "CODECS=\"")?.upperBound,
+                   let end = codecsLine[start...].firstIndex(of: "\"") {
+                    codecs = String(codecsLine[start..<end])
+                }
+                let hasAudio = rewritten.contains("#EXT-X-MEDIA:TYPE=AUDIO")
+                let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+                ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
+                                       bytes: rewritten.utf8.count,
+                                       note: "playlist served — CODECS=\(codecs.isEmpty ? "(none declared)" : codecs), audio rendition: \(hasAudio ? "yes" : "no")")
                 send(connection, status: 200, contentType: "application/vnd.apple.mpegurl",
                      body: Data(rewritten.utf8))
             } else if url.pathExtension.lowercased() == "m3u8" {

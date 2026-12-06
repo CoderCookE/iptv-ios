@@ -110,7 +110,6 @@ visible:
   In-app Play is always first. Settings also gains Show TMDB details
   and Show Where to watch toggles; Hide titles with no playable
   source stays on by default. No bundled playlists, no key in the code.
-
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.

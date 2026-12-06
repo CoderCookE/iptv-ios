@@ -36,6 +36,13 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var triedOrigins: Int = 0
+    /// The diagnostic record for the current / last play attempt —
+    /// channel, session, steps, origins tried, error chain, failing
+    /// URL, and the proxy log for the attempt. Shown in PlayerView
+    /// under Details, with a Copy diagnostics button.
+    @Published private(set) var diagnostic: PlayDiagnostic?
+    private var currentDiagnostic: PlayDiagnostic?
+    private var currentPlayURL: URL?
 
     private var origins: [StreamOrigin] = []
     private var originIndex = 0
@@ -73,11 +80,18 @@ final class PlayerViewModel: ObservableObject {
             return
         }
         isLoading = true
+        // Start a fresh diagnostic record for this attempt.
+        currentDiagnostic = PlayDiagnostic(channelName: channelName, sessionId: "",
+                                           startedAt: Date())
+        recordStep("Play started", "\(origins.count) origin\(origins.count == 1 ? "" : "s")")
         guard await LocalProxyServer.shared.start() != nil else {
             isLoading = false
+            recordStep("Local proxy failed to start", "")
+            finishDiagnostic(errorChain: "Local proxy couldn't start", failingURL: "")
             errorMessage = "The local proxy couldn't start, so the stream can't be relayed."
             return
         }
+        recordStep("Local proxy running", "")
         await tryOrigin(at: 0, attempt: attemptId)
     }
 
@@ -111,11 +125,16 @@ final class PlayerViewModel: ObservableObject {
         }
         let session = proxy.createSession(origins: Array(origins[index...]))
         sessionId = session
+        currentDiagnostic?.sessionId = session
+        recordStep("Trying origin \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
         guard let url = proxy.playURL(sessionId: session) else {
             isLoading = false
+            recordStep("Local proxy has no URL", "")
+            finishDiagnostic(errorChain: "Local proxy isn't running", failingURL: "")
             errorMessage = "The local proxy isn't running, so the stream can't be relayed."
             return
         }
+        currentPlayURL = url
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
         player.allowsExternalPlayback = true
@@ -140,6 +159,8 @@ final class PlayerViewModel: ObservableObject {
                     case .readyToPlay:
                         self.isLoading = false
                         self.isPlaying = true
+                        self.recordStep("Player ready — playing", "origin \(self.originIndex + 1) of \(self.origins.count)")
+                        self.finishDiagnostic(errorChain: "", failingURL: "")
                         if self.originIndex > 0 {
                             self.statusMessage = "Playing via alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
                         } else {
@@ -179,6 +200,11 @@ final class PlayerViewModel: ObservableObject {
         // Invalidate this attempt first, so a second notification
         // for the same failure can't re-enter tryOrigin.
         attemptId += 1
+        let (chain, failingURL) = errorChainText(error)
+        let failedHost = origins[safe: originIndex]?.host ?? "(unknown host)"
+        recordStep("Origin \(originIndex + 1) failed", "\(failedHost) — \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)")
+        currentDiagnostic?.originAttempts.append(
+            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)"))
         if originIndex + 1 < origins.count {
             let failed = origins[originIndex]
             statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failed.host)) didn't play — trying the next one…"
@@ -190,12 +216,56 @@ final class PlayerViewModel: ObservableObject {
         isLoading = false
         isPlaying = false
         statusMessage = nil
+        finishDiagnostic(errorChain: chain, failingURL: failingURL)
         let detail = describeFailure(error)
         if origins.count > 1 {
             errorMessage = "None of this channel's \(origins.count) sources played. Last error: \(detail)"
         } else {
             errorMessage = "This channel couldn't play. \(detail)"
         }
+    }
+
+    // MARK: - Diagnostics
+
+    private func recordStep(_ label: String, _ detail: String) {
+        currentDiagnostic?.steps.append(DiagnosticStep(time: Date(), label: label, detail: detail))
+        diagnostic = currentDiagnostic
+    }
+
+    /// Freeze the current diagnostic record with the proxy log for
+    /// this attempt, and publish it for the Details view.
+    private func finishDiagnostic(errorChain: String, failingURL: String) {
+        guard var record = currentDiagnostic else { return }
+        record.errorChain = errorChain
+        record.failingURL = failingURL
+        record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
+        currentDiagnostic = record
+        diagnostic = record
+    }
+
+    /// The full error chain as one string ("NSURLErrorDomain -1008 →
+    /// CoreMediaErrorDomain -16848"), plus the URL the player was
+    /// loading when it failed (a local proxy URL, never upstream).
+    private func errorChainText(_ error: Error?) -> (chain: String, failingURL: String) {
+        var chain: [(domain: String, code: Int)] = []
+        var current: Error? = error
+        while let nsError = current as NSError?, chain.count < 6 {
+            chain.append((nsError.domain, nsError.code))
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        let chainText = chain.map { "\($0.domain) \($0.code)" }.joined(separator: " → ")
+        var failing = ""
+        if let nsError = error as NSError? {
+            if let url = nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String {
+                failing = url
+            } else if let url = nsError.userInfo["NSErrorFailingURLStringKey"] as? String {
+                failing = url
+            }
+        }
+        if failing.isEmpty, let url = currentPlayURL {
+            failing = url.absoluteString
+        }
+        return (chainText, failing)
     }
 
     /// Plain-language failure, with the cause distinguished:
@@ -212,6 +282,17 @@ final class PlayerViewModel: ObservableObject {
         }
         let codes = chain.map { "\($0.domain) \($0.code)" }.joined(separator: " → ")
         let suffix = codes.isEmpty ? "" : " (\(codes))"
+        if chain.contains(where: { $0.domain == "CoreMediaErrorDomain" && $0.code == -16848 }) {
+            // -16848 is a CoreMedia server error: HTTP 502 Bad Gateway
+            // (Bitmovin's iOS system-error table). In this app that
+            // means the local proxy answered 502 for the playlist or
+            // a segment — the stream host didn't give it something
+            // playable — and AVPlayer surfaces that as -1008 chained
+            // to -16848. It is a proxy/upstream failure, not a decode
+            // failure and not a session failure: the proxy log in
+            // Settings → Tools shows which host answered what.
+            return "The local proxy answered with a server error (HTTP 502) — the stream host didn't give it a playable playlist or segment. Check the proxy log in Settings → Tools for what the host answered.\(suffix)"
+        }
         if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorResourceUnavailable }) {
             // -1008 means the player couldn't load the resource
             // through the proxy — it does NOT by itself mean the
