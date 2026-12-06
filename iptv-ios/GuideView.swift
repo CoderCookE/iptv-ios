@@ -498,18 +498,18 @@ private struct GuideGridView: View {
 
     /// Horizontal offset of the programme grid in points. Starts
     /// one hour in, so now sits near the left edge.
-    @State private var horizontalOffset: CGFloat = 120
+    @State private var horizontalOffset: CGFloat = 180
     /// Live horizontal drag, added to horizontalOffset while a drag
     /// is in flight and folded in when it ends.
     @GestureState private var dragTranslation: CGFloat = 0
     /// Size of the Guide area, for the visible programme width.
     @State private var guideSize: CGSize = .zero
 
-    private let rowHeight: CGFloat = 64
-    private let rulerHeight: CGFloat = 30
-    private let channelColumnWidth: CGFloat = 132
+    private let rowHeight: CGFloat = 76
+    private let rulerHeight: CGFloat = 36
+    private let channelColumnWidth: CGFloat = 176
     private let dividerWidth: CGFloat = 1
-    private let hourWidth: CGFloat = 120
+    private let hourWidth: CGFloat = 180
     private let hoursShown = 12
 
     /// Window start: the start of the previous hour, so now sits one
@@ -633,7 +633,7 @@ private struct GuideGridView: View {
                             byAdding: .hour, value: hour, to: start) ?? start
                         VStack(alignment: .leading, spacing: 2) {
                             Text(hourLabel(for: hourDate))
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             Rectangle()
                                 .fill(Color.secondary.opacity(0.4))
@@ -693,17 +693,17 @@ private struct GuideGridView: View {
                     HStack(spacing: 8) {
                         CachedPosterImage(
                             urlString: channel.logoURL,
-                            width: 32, height: 32,
+                            width: 40, height: 40,
                             cornerRadius: 6,
                             placeholderSystemImage: "tv"
                         )
                         VStack(alignment: .leading, spacing: 2) {
                             Text(channel.name)
-                                .font(.subheadline)
+                                .font(.body)
                                 .fontWeight(.semibold)
                                 .lineLimit(2)
                             Text(channel.categories.first ?? "Uncategorized")
-                                .font(.caption)
+                                .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -723,15 +723,15 @@ private struct GuideGridView: View {
                 // Favourite star: its own button beside the row tap
                 // area, so tapping it never opens the details.
                 // Filled yellow when favourited, outline when not.
-                // The row is 64pt tall, so a 32pt target fits with
+                // The row is 76pt tall, so a 36pt target fits with
                 // room to spare and is easy to hit.
                 Button {
                     onToggleFavorite(channel)
                 } label: {
                     Image(systemName: favoriteKeys.contains(channel.key) ? "star.fill" : "star")
-                        .font(.body)
+                        .font(.title3)
                         .foregroundStyle(favoriteKeys.contains(channel.key) ? Color.yellow : Color.secondary)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 36, height: 36)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -780,7 +780,7 @@ private struct GuideGridView: View {
                         totalGridWidth,
                         CGFloat(programme.end.timeIntervalSince(start)) / 3600 * hourWidth
                     )
-                    programmeBlock(programme, width: max(24, endX - x))
+                    programmeBlock(programme, width: max(36, endX - x))
                         .offset(x: x + 1)
                 }
             }
@@ -792,22 +792,22 @@ private struct GuideGridView: View {
     /// progress bar and minutes left. Blocks are inset 1pt so
     /// neighbours read as separate programmes, not one smear.
     /// Short programmes get a compact block — title only — so a
-    /// 30-minute show (60pt wide) isn't crammed with a minutes
+    /// 30-minute show (90pt wide) isn't crammed with a minutes
     /// label and a start time it has no room for.
     private func programmeBlock(_ programme: EpgProgramme, width: CGFloat) -> some View {
         let isCurrent = programme.start <= now && now < programme.end
-        let compact = width < 96
-        let showMinutes = width >= 150
+        let compact = width < 144
+        let showMinutes = width >= 225
         return VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(programme.title)
-                    .font(.subheadline)
+                    .font(.body)
                     .fontWeight(isCurrent ? .semibold : .regular)
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 if isCurrent, showMinutes {
                     Text("\(programme.minutesLeft(from: now)) min")
-                        .font(.caption2)
+                        .font(.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(Color.accentColor)
                 }
@@ -819,14 +819,14 @@ private struct GuideGridView: View {
                         .tint(.accentColor)
                 } else {
                     Text(hourLabel(for: programme.start))
-                        .font(.caption2)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                 }
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
-        .frame(width: max(24, width - 2), height: rowHeight - 4, alignment: .topLeading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(width: max(36, width - 2), height: rowHeight - 4, alignment: .topLeading)
         .background(isCurrent ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 6))
     }
@@ -837,7 +837,7 @@ private struct GuideGridView: View {
     private func programmeEmptyState(channel: GuideChannel, width: CGFloat) -> some View {
         HStack(spacing: 0) {
             Text(epgLoadingSlugs.contains(channel.playlistSlug) ? "Loading…" : "Unknown")
-                .font(.caption)
+                .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .padding(.leading, 8)
             Spacer(minLength: 0)
