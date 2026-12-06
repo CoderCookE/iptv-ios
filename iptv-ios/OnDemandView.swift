@@ -740,162 +740,14 @@ struct FilmDetailView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    HStack(spacing: 12) {
-                        FilmPosterURL(urlString: posterURL, width: 90, height: 135)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(film.title).font(.headline)
-                            if film.year > 0 {
-                                Text(String(film.year))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text(film.group)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                            if film.durationSec > 0 {
-                                Text(formatDuration(film.durationSec))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if let rating = tmdbDetails?.voteAverage, rating > 0 {
-                                Text(String(format: "★ %.1f on TMDB", rating))
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                    if showTmdbDetails, let details = tmdbDetails {
-                        if let overview = details.overview, !overview.isEmpty {
-                            Text(overview).font(.subheadline)
-                        }
-                        if !details.genresList.isEmpty {
-                            Text(details.genresList.joined(separator: " · "))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if let director = details.director {
-                            Text("Directed by \(director)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        if !details.topCast.isEmpty {
-                            Text("Cast: \(details.topCast.joined(separator: ", "))")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    } else if showTmdbDetails, tmdbLoaded, !hasTmdbKey {
-                        Text("Add a TMDB API key in Settings → TMDB API key for a synopsis, cast, and where to watch.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if showTmdbDetails, let tmdbError {
-                        Text(tmdbError)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                        Button("Try again") {
-                            Task {
-                                tmdbLoaded = false
-                                await loadTmdb()
-                            }
-                        }
-                        .font(.caption)
-                    }
-                    if film.isWebmOnly {
-                        Label("WEBM · MAY NOT PLAY ON iPHONE — this title is only available as WEBM, which the iPhone can't play natively, and this app doesn't convert it on-device.", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline)
-                            .foregroundStyle(.orange)
-                    }
-                    if !film.isPlayable {
-                        Label("No playable source — this title has no video file saved.", systemImage: "exclamationmark.triangle")
-                            .font(.subheadline)
-                            .foregroundStyle(.red)
-                    }
-                    if film.isPlayableInApp {
-                        if let resume {
-                            Button {
-                                playFrom = resume.positionSeconds
-                                showPlayer = true
-                            } label: {
-                                Label("Resume — \(formatDuration(Int(resume.durationSeconds - resume.positionSeconds))) left", systemImage: "play.fill")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                            Button {
-                                playFrom = nil
-                                showPlayer = true
-                            } label: {
-                                Label("From start", systemImage: "arrow.counterclockwise")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                        } else {
-                            Button {
-                                playFrom = nil
-                                showPlayer = true
-                            } label: {
-                                Label("Play", systemImage: "play.fill")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.borderedProminent)
-                        }
-                    } else if film.isPlayable {
-                        Text("This title isn't playable in the app (WEBM only) — see Where to watch below for other services.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    if film.sources.count > 1 {
-                        Text("\(film.sources.count) sources — the player tries them in order if one fails.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                detailSection
                 if showWhereToWatch {
                     whereToWatchSection
                 }
                 if !relatedItems.isEmpty {
-                    Section("You might also like") {
-                        ForEach(relatedItems) { item in
-                            Button {
-                                if let film = item.libraryFilm {
-                                    selectedRelatedFilm = film
-                                }
-                            } label: {
-                                HStack(spacing: 12) {
-                                    FilmPosterURL(urlString: item.posterURL, width: 45, height: 68)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(item.title).font(.subheadline)
-                                        Text(item.subtitle)
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    if item.libraryFilm != nil {
-                                        Text("In library")
-                                            .font(.caption2)
-                                            .bold()
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(item.libraryFilm == nil)
-                        }
-                    }
+                    relatedSection
                 }
-                Section("Sources") {
-                    ForEach(film.sources, id: \.url) { source in
-                        HStack {
-                            Text(source.format.uppercased())
-                                .font(.caption)
-                                .bold()
-                            Text(source.url)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(2)
-                        }
-                    }
-                }
+                sourcesSection
             }
             .navigationTitle(film.title)
             .navigationBarTitleDisplayMode(.inline)
@@ -910,6 +762,190 @@ struct FilmDetailView: View {
             }
             .fullScreenCover(isPresented: $showPlayer) {
                 VodPlayerView(film: film, resumeFrom: playFrom, enabledPlaylistSlugs: enabledVodSlugs)
+            }
+        }
+    }
+
+    /// The first section — header, TMDB details, warnings, and
+    /// Play. Split out of `body` so the type checker sees each
+    /// piece on its own (Xcode: "unable to type-check this
+    /// expression in reasonable time" at the old single body).
+    /// No layout or behaviour change.
+    private var detailSection: some View {
+        Section {
+            filmHeaderView
+            tmdbDetailsView
+            playActionsView
+        }
+    }
+
+    private var filmHeaderView: some View {
+        HStack(spacing: 12) {
+            FilmPosterURL(urlString: posterURL, width: 90, height: 135)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(film.title).font(.headline)
+                if film.year > 0 {
+                    Text(String(film.year))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Text(film.group)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if film.durationSec > 0 {
+                    Text(formatDuration(film.durationSec))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                if let rating = tmdbDetails?.voteAverage, rating > 0 {
+                    Text(String(format: "★ %.1f on TMDB", rating))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var tmdbDetailsView: some View {
+        if showTmdbDetails, let details = tmdbDetails {
+            if let overview = details.overview, !overview.isEmpty {
+                Text(overview).font(.subheadline)
+            }
+            if !details.genresList.isEmpty {
+                Text(details.genresList.joined(separator: " · "))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let director = details.director {
+                Text("Directed by \(director)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !details.topCast.isEmpty {
+                Text("Cast: \(details.topCast.joined(separator: ", "))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } else if showTmdbDetails, tmdbLoaded, !hasTmdbKey {
+            Text("Add a TMDB API key in Settings → TMDB API key for a synopsis, cast, and where to watch.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if showTmdbDetails, let tmdbError {
+            Text(tmdbError)
+                .font(.caption)
+                .foregroundStyle(.red)
+            Button("Try again") {
+                Task {
+                    tmdbLoaded = false
+                    await loadTmdb()
+                }
+            }
+            .font(.caption)
+        }
+    }
+
+    @ViewBuilder
+    private var playActionsView: some View {
+        if film.isWebmOnly {
+            Label("WEBM · MAY NOT PLAY ON iPHONE — this title is only available as WEBM, which the iPhone can't play natively, and this app doesn't convert it on-device.", systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+                .foregroundStyle(.orange)
+        }
+        if !film.isPlayable {
+            Label("No playable source — this title has no video file saved.", systemImage: "exclamationmark.triangle")
+                .font(.subheadline)
+                .foregroundStyle(.red)
+        }
+        if film.isPlayableInApp {
+            if let resume {
+                Button {
+                    playFrom = resume.positionSeconds
+                    showPlayer = true
+                } label: {
+                    Label("Resume — \(formatDuration(Int(resume.durationSeconds - resume.positionSeconds))) left", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    playFrom = nil
+                    showPlayer = true
+                } label: {
+                    Label("From start", systemImage: "arrow.counterclockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            } else {
+                Button {
+                    playFrom = nil
+                    showPlayer = true
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        } else if film.isPlayable {
+            Text("This title isn't playable in the app (WEBM only) — see Where to watch below for other services.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        if film.sources.count > 1 {
+            Text("\(film.sources.count) sources — the player tries them in order if one fails.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var relatedSection: some View {
+        Section("You might also like") {
+            ForEach(relatedItems) { item in
+                relatedRow(item)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func relatedRow(_ item: RelatedItem) -> some View {
+        Button {
+            if let film = item.libraryFilm {
+                selectedRelatedFilm = film
+            }
+        } label: {
+            HStack(spacing: 12) {
+                FilmPosterURL(urlString: item.posterURL, width: 45, height: 68)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(item.title).font(.subheadline)
+                    Text(item.subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if item.libraryFilm != nil {
+                    Text("In library")
+                        .font(.caption2)
+                        .bold()
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(item.libraryFilm == nil)
+    }
+
+    private var sourcesSection: some View {
+        Section("Sources") {
+            ForEach(film.sources, id: \.url) { source in
+                HStack {
+                    Text(source.format.uppercased())
+                        .font(.caption)
+                        .bold()
+                    Text(source.url)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
             }
         }
     }
