@@ -19,6 +19,7 @@
 // re-checks on a slow timer, so connecting a VPN while the app is
 // open unlocks a locked source without reopening anything.
 
+import Combine
 import Foundation
 import Network
 import SystemConfiguration
