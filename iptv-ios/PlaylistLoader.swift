@@ -272,9 +272,20 @@ enum PlaylistLoader {
         guard http.statusCode == 200 else {
             let redirectedTo = AuthenticatedFetch.redirectedCrossHost(request: request, response: response)
             let authSent = request.value(forHTTPHeaderField: "Authorization") != nil
+            // Whether the get.php URL being refreshed was built by
+            // the app from a bare server address + the saved
+            // sign-in (see XtreamURL.statusDetail): the user never
+            // typed that URL, so the 403 advice must not tell
+            // them to check credentials "in the playlist URL
+            // itself". A Cloudflare block page overrides both —
+            // Cloudflare answered before the panel saw anything.
+            let constructedFromBareServer = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines))
+                .map(XtreamURL.isBareServer) ?? false
+            let advice = XtreamURL.cloudflareBlockDetail(host: host, data: data)
+                ?? XtreamURL.statusDetail(code: http.statusCode, url: url, authSent: authSent, redirectedTo: redirectedTo, constructedFromBareServer: constructedFromBareServer)
             throw PlaylistValidationError.badStatus(
                 code: http.statusCode, host: host, step: step,
-                advice: XtreamURL.statusDetail(code: http.statusCode, url: url, authSent: authSent, redirectedTo: redirectedTo))
+                advice: advice)
         }
         guard let text = String(data: data, encoding: .utf8),
               text.contains("#EXTM3U")

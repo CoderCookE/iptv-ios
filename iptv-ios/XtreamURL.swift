@@ -35,6 +35,15 @@
 //    instead: `<server>/get.php?username=…&password=…&type=m3u_plus&output=m3u8`
 //    (see `isBareServer` / `playlistURL(fromBareServer:)`).
 //
+// 4. A 403 can come from Cloudflare, not the panel: when the
+//    panel sits behind Cloudflare and Cloudflare has restricted
+//    the zone, every request — bare root and get.php alike —
+//    answers 403 with a "Website Access Blocked" page before the
+//    panel sees it, so the credentials are never evaluated.
+//    Verified Dec 2026 for riverman1212.trustissues.life (see
+//    `cloudflareBlockDetail`). The app detects that page in the
+//    response body and says so, instead of blaming the password.
+//
 // What this file does, and does not do:
 // - Recognises `get.php` / `player_api.php` URLs, keeps their query
 //   intact (re-encoded through URLQueryItem, so special characters
@@ -269,7 +278,15 @@ enum XtreamURL {
     /// whether an Authorization header was actually sent on the
     /// request; `redirectedTo` is the host the request ended up on
     /// when it differs from the host that was asked for.
-    static func statusDetail(code: Int, url: URL, authSent: Bool, redirectedTo: String?) -> String {
+    /// `constructedFromBareServer` is true when `url` is a get.php
+    /// URL the app itself built from a bare server address plus
+    /// the saved Basic sign-in — the user never typed that URL,
+    /// so the advice must not tell them to check "the username
+    /// and password in the playlist URL itself" or the `type` /
+    /// `output` parameters "still in the URL": both were set by
+    /// the app, and the only thing they can check is the saved
+    /// sign-in in the playlist's detail sheet.
+    static func statusDetail(code: Int, url: URL, authSent: Bool, redirectedTo: String?, constructedFromBareServer: Bool = false) -> String {
         let host = hostDescription(url)
         if code == 403 {
             if isBareServer(url) {
@@ -277,6 +294,9 @@ enum XtreamURL {
             }
             if let other = redirectedTo {
                 return "The request was redirected to \(other), a different host from \(host), so the sign-in was not sent there — the app never forwards credentials to a host you did not configure. That host answered 403. Use the direct URL for \(other), or check its sign-in."
+            }
+            if constructedFromBareServer {
+                return "The app built the Xtream playlist address from your server address and the username and password saved in the playlist's sign-in — get.php on \(host) — and the panel still answered 403. Check the saved username and password in the playlist's detail sheet (not the address — the address has no username or password in it), and that the panel account is active. The `type` and `output` values are set by the app, not by you."
             }
             if hasQueryCredentials(url) {
                 return "The Xtream URL for \(host) carries its username and password in the address, and the panel still answered 403. Check the username and password in the playlist URL itself, that the panel account is active, and that the `type` and `output` parameters are still in the URL."
@@ -290,5 +310,27 @@ enum XtreamURL {
             return "The panel at \(host) answered 401 — it needs a sign-in. Add the username and password in the playlist's detail sheet."
         }
         return "The server at \(host) answered with status \(code) instead of 200."
+    }
+
+    /// A Cloudflare block page in the response body, if the server
+    /// answered with one — Cloudflare issues the 403 itself, before
+    /// the panel ever sees the request, so the credentials are
+    /// never evaluated and no password or `type`/`output` change
+    /// can fix it. Verified Dec 2026 against
+    /// riverman1212.trustissues.life: the bare root and a get.php
+    /// request both return the identical Cloudflare "Website
+    /// Access Blocked" page ("Cloudflare has restricted access to
+    /// this website due to Terms of Service violations. The
+    /// affected zone is trustissues.life"), even with a stock
+    /// Safari iPhone User-Agent. Returns nil when the body is not
+    /// a Cloudflare block page. Only the host is named; the body
+    /// is never shown or logged.
+    static func cloudflareBlockDetail(host: String, data: Data) -> String? {
+        guard data.count > 0,
+              let head = String(data: data.prefix(8192), encoding: .utf8)?.lowercased(),
+              head.contains("website access blocked"),
+              head.contains("cloudflare")
+        else { return nil }
+        return "Cloudflare itself blocked access to \(host) before the panel ever saw the request — the page says Cloudflare restricted the site due to Terms of Service violations. The username and password were never checked, so re-entering them cannot fix this. Check the same address in Safari on this phone: if it shows the same blocked page, the panel is unreachable for everyone until Cloudflare or the panel owner lifts it."
     }
 }
