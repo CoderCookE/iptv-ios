@@ -1,0 +1,75 @@
+# IPTV iOS
+
+A native iOS TV guide and player, in SwiftUI — the iOS version of the
+[IPTV Proxy web app](https://github.com/CoderCookE/iptv).
+
+It has the same three tabs as the web app — a channel **Guide**, an
+**On Demand** film library, and **Settings** — with a native AVPlayer,
+a local proxy running on the device, and all data (playlists, settings,
+favorites, recently watched, resume positions) stored on the device
+with SwiftData.
+
+## It ships with no playlists
+
+This is deliberate, and it is the reason the app can exist at all: a
+player app that ships with channels in it is treated by App Store
+review as a streaming service and asked to prove licences for every
+stream. A player that ships empty — like VLC — is a tool.
+
+So this repository contains **no bundled playlists and no config file
+listing any**. On a fresh install the Guide and On Demand tabs are
+empty. You add your own playlists in Settings:
+
+- **Add Playlist** — paste a name and a `.m3u` / `.m3u8` URL. The app
+  fetches it and only saves it if it answers HTTP 200 with a real
+  `#EXTM3U` playlist.
+- **Import config file…** — import a `.json` file in the web app's
+  `config/playlists.json` format (`{ "playlists": [{ "id", "name",
+  "url", "kind", "enabled", … }] }`). Imported entries are your own
+  playlists; nothing is bundled in the app itself.
+
+## TMDB key
+
+Film details (summaries, posters, where to watch) come from TMDB, which
+asks each user to have their own free key:
+
+1. Create a free account at [themoviedb.org](https://www.themoviedb.org).
+2. Open **Settings → API** and request a free Developer key.
+
+Enter it in this app's **Settings → Film metadata (TMDB)**. It is
+stored in the Keychain on your device. The app only ever shows that a
+key is present and its last 4 characters — **never put the key in the
+code or commit it**.
+
+## Building it
+
+Open `iptv-ios.xcodeproj` in Xcode on a Mac and run it on your iPhone
+or the simulator. This repository was written on a machine with no
+Xcode, so **it has not been compiled here** — Swift syntax was checked
+by inspection only. The first thing to do on a Mac is build it and fix
+whatever Xcode reports.
+
+## Checkpoints
+
+Work lands in small checkpoints, one piece at a time, so progress is
+visible:
+
+- **Checkpoint 1** — app shell (Guide / On Demand / Settings tabs),
+  empty state everywhere, local SwiftData data layer, Add Playlist
+  with `#EXTM3U` validation, config-file import, TMDB key in the
+  Keychain. No playback yet.
+- **Checkpoint 2** — M3U parsing and Guide channel loading, with the
+  pinned channel column and time ruler.
+- **Checkpoint 3** — native AVPlayer playback with the local proxy
+  (header-gated streams, origin retry).
+- **Checkpoint 4** — On Demand rails, search, and resume.
+- **Checkpoint 5** — TMDB metadata, watch providers, and settings
+  polish.
+
+## What NOT to do
+
+- **Do not commit a TMDB key** or any password, in any file, ever.
+- **Do not add bundled playlists** to this repository — that is what
+  keeps it a player rather than a streaming service.
+- **Do not commit the database** — no file ending in `.db` or
+  `.sqlite`. SwiftData's store lives on the device and is private.

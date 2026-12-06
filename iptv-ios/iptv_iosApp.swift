@@ -1,5 +1,5 @@
+// iptv_iosApp.swift
 //
-//  iptv_iosApp.swift
 //  iptv-ios
 //
 //  Created by Eric Cook on 12/6/26.
@@ -12,8 +12,12 @@ import SwiftData
 struct iptv_iosApp: App {
     var sharedModelContainer: ModelContainer = {
         let schema = Schema([
-            Item.self,
+            UserPlaylist.self,
+            Favorite.self,
+            RecentlyWatched.self,
+            VodResume.self,
         ])
+
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
 
         do {

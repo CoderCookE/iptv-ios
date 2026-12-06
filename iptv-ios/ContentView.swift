@@ -1,61 +1,55 @@
+// ContentView.swift
 //
-//  ContentView.swift
-//  iptv-ios
-//
-//  Created by Eric Cook on 12/6/26.
-//
+// App shell — Checkpoint 1.
+// TabView with Guide / On Demand / Settings, matching the web app's
+// navigation. The last-used tab is remembered, as in the web app.
 
 import SwiftUI
-import SwiftData
+
+enum AppTab: String, CaseIterable {
+    case guide
+    case vod
+    case settings
+
+    var title: String {
+        switch self {
+        case .guide: return "Guide"
+        case .vod: return "On Demand"
+        case .settings: return "Settings"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .guide: return "list.bullet.rectangle"
+        case .vod: return "film"
+        case .settings: return "gear"
+        }
+    }
+}
 
 struct ContentView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Query private var items: [Item]
+    @AppStorage(AppSettingsKey.lastTab) private var selectedTabRaw: String = AppTab.guide.rawValue
 
     var body: some View {
-        NavigationSplitView {
-            List {
-                ForEach(items) { item in
-                    NavigationLink {
-                        Text("Item at \(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))")
-                    } label: {
-                        Text(item.timestamp, format: Date.FormatStyle(date: .numeric, time: .standard))
-                    }
-                }
-                .onDelete(perform: deleteItems)
-            }
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    EditButton()
-                }
-                ToolbarItem {
-                    Button(action: addItem) {
-                        Label("Add Item", systemImage: "plus")
-                    }
-                }
-            }
-        } detail: {
-            Text("Select an item")
-        }
-    }
-
-    private func addItem() {
-        withAnimation {
-            let newItem = Item(timestamp: Date())
-            modelContext.insert(newItem)
-        }
-    }
-
-    private func deleteItems(offsets: IndexSet) {
-        withAnimation {
-            for index in offsets {
-                modelContext.delete(items[index])
-            }
+        TabView(selection: Binding(
+            get: { AppTab(rawValue: selectedTabRaw) ?? .guide },
+            set: { selectedTabRaw = $0.rawValue }
+        )) {
+            GuideView()
+                .tabItem { Label(AppTab.guide.title, systemImage: AppTab.guide.systemImage) }
+                .tag(AppTab.guide)
+            OnDemandView()
+                .tabItem { Label(AppTab.vod.title, systemImage: AppTab.vod.systemImage) }
+                .tag(AppTab.vod)
+            SettingsView()
+                .tabItem { Label(AppTab.settings.title, systemImage: AppTab.settings.systemImage) }
+                .tag(AppTab.settings)
         }
     }
 }
 
 #Preview {
     ContentView()
-        .modelContainer(for: Item.self, inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self], inMemory: true)
 }

@@ -1,0 +1,12 @@
+# Xcode
+DerivedData/
+*.xcuserstate
+*.xcscmblueprint
+xcuserdata/
+# SwiftData / local stores (on-device data, never committed)
+*.db
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+# macOS
+.DS_Store
