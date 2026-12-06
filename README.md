@@ -201,6 +201,22 @@ visible:
   most-downloaded titles per Archive collection, first 50 per NASA
   seed query — and a refresh only resolves titles not already
   stored. No playlist URLs are invented for Archive sources.
+- **UI polish + performance** — one shared `DesignSystem.swift`:
+  posters/logos load through a memory-cached `CachedPosterImage`
+  instead of bare `AsyncImage`, so scrolling never re-downloads or
+  flashes placeholders. The Guide is a real grid now: each
+  programme is a block positioned by its start time and sized by
+  its duration, with the programme on now highlighted with progress
+  and minutes left, and the time drag lives in its own
+  `GuideGridView`, so a drag frame re-renders only the grid instead
+  of re-filtering every channel; the programme grouping is built
+  once per render instead of once per channel; genre rails are built
+  in one pass instead of twelve filters+sorts; TMDB genre enrichment
+  saves once at the end instead of once per film; Settings counts
+  titles once per render instead of once per source row. Grid cards
+  fill their column (they were always 120pt wide in a flexible grid),
+  rails share one header style, warnings are small pills, and long
+  Settings explanations live in section footers.
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.

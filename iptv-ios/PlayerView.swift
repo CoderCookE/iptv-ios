@@ -28,6 +28,7 @@ struct PlayerView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 playerArea
+                Divider()
                 statusArea
             }
             .navigationTitle(channel.name)
@@ -95,7 +96,7 @@ struct PlayerView: View {
     // MARK: - Status / controls
 
     private var statusArea: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 12) {
             if let status = viewModel.statusMessage {
                 Label(status, systemImage: "arrow.triangle.2.circlepath")
                     .font(.subheadline)

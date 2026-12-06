@@ -167,9 +167,11 @@ struct OnDemandView: View {
     /// Continue Watching: resume rows whose film still exists and
     /// still passes the toggles, newest first.
     private var continueWatching: [ContinueWatchingEntry] {
-        resumes.compactMap { resume in
-            guard let film = filmByKey[resume.key],
-                  visibleFilms.contains(where: { $0.key == film.key })
+        let visibleKeys = Set(visibleFilms.map(\.key))
+        let byKey = filmByKey
+        return resumes.compactMap { resume in
+            guard visibleKeys.contains(resume.key),
+                  let film = byKey[resume.key]
             else { return nil }
             return ContinueWatchingEntry(film: film, resume: resume)
         }
@@ -199,12 +201,15 @@ struct OnDemandView: View {
     /// in the web app. Built from visibleFilms (mode + toggles
     /// applied, search not applied) so the rails show the full set.
     private var genreRails: [GenreRail] {
-        VodFilmGenres.canonical.compactMap { genre in
-            let films = visibleFilms
-                .filter { filmGenres($0).contains(genre) }
-                .sorted { $0.title < $1.title }
-            guard !films.isEmpty else { return nil }
-            return GenreRail(group: genre, films: films)
+        var buckets: [String: [VodFilm]] = [:]
+        for film in visibleFilms {
+            for genre in filmGenres(film) {
+                buckets[genre, default: []].append(film)
+            }
+        }
+        return VodFilmGenres.canonical.compactMap { genre in
+            guard let films = buckets[genre], !films.isEmpty else { return nil }
+            return GenreRail(group: genre, films: films.sorted { $0.title < $1.title })
         }
     }
 
@@ -440,14 +445,7 @@ struct OnDemandView: View {
 
     private var continueWatchingRail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Continue Watching")
-                    .font(.headline)
-                Spacer()
-                Button("View all") { showAllContinueWatching = true }
-                    .font(.subheadline)
-            }
-            .padding(.horizontal)
+            RailHeader(title: "Continue Watching") { showAllContinueWatching = true }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(continueWatching) { entry in
@@ -478,17 +476,7 @@ struct OnDemandView: View {
     /// alphabetical list for that genre.
     private func genreRail(_ rail: GenreRail) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(rail.group)
-                    .font(.headline)
-                Text("(\(rail.films.count))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("View all") { selectedGenreRail = rail }
-                    .font(.subheadline)
-            }
-            .padding(.horizontal)
+            RailHeader(title: rail.group, count: rail.films.count) { selectedGenreRail = rail }
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(rail.films) { film in
@@ -506,14 +494,17 @@ struct OnDemandView: View {
     /// library is shown once, as the library film, so it can be
     /// played in-app; the rest open their TMDB details sheet.
     private var trendingItems: [TmdbRailItem] {
-        trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie") }
+        // Capture the visible list once: the old code re-ran the
+        // whole visible-films filter for every trending title.
+        let visible = visibleFilms
+        return trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie", visibleFilms: visible) }
     }
 
     /// One TMDB title as a rail item, matched against the library
     /// by the same title+year merge key the parser uses. Only a
     /// film that survives the mode and the toggles (visibleFilms)
     /// can match, so a switched-off source never surfaces here.
-    private func railItem(for title: TmdbTitle, mediaKind: String) -> TmdbRailItem {
+    private func railItem(for title: TmdbTitle, mediaKind: String, visibleFilms: [VodFilm]) -> TmdbRailItem {
         let kind = title.mediaType ?? mediaKind
         let library = visibleFilms.first {
             $0.key == VodParser.mergeKey(title: title.displayTitle, year: title.year)
@@ -541,19 +532,9 @@ struct OnDemandView: View {
 
     private var trendingRail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Trending")
-                    .font(.headline)
-                Text("(\(trendingTitles.count))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("View all") {
-                    selectedTmdbRail = TmdbRail(title: "Trending", items: trendingItems)
-                }
-                .font(.subheadline)
+            RailHeader(title: "Trending", count: trendingTitles.count) {
+                selectedTmdbRail = TmdbRail(title: "Trending", items: trendingItems)
             }
-            .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(trendingItems) { item in
@@ -567,19 +548,9 @@ struct OnDemandView: View {
 
     private var suggestionsRail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("For you")
-                    .font(.headline)
-                Text("(\(suggestionItems.count))")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Button("View all") {
-                    selectedTmdbRail = TmdbRail(title: "For you", items: suggestionItems)
-                }
-                .font(.subheadline)
+            RailHeader(title: "For you", count: suggestionItems.count) {
+                selectedTmdbRail = TmdbRail(title: "For you", items: suggestionItems)
             }
-            .padding(.horizontal)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(suggestionItems) { item in
@@ -698,11 +669,14 @@ struct OnDemandView: View {
         }
         isLoadingSuggestions = true
         defer { isLoadingSuggestions = false }
+        // Capture once: the old code re-ran the visible-films
+        // filter for every seed and every recommendation.
+        let visible = visibleFilms
         var out: [TmdbRailItem] = []
         var seenLibraryKeys: Set<String> = []
         var seenItemIds: Set<String> = []
         for seed in seeds {
-            for other in visibleFilms where other.key != seed.key {
+            for other in visible where other.key != seed.key {
                 guard !seenLibraryKeys.contains(other.key) else { continue }
                 let sameGroup = other.group == seed.group
                 let nearDecade = seed.year > 0 && other.year > 0 && abs(other.year - seed.year) <= 10
@@ -726,7 +700,7 @@ struct OnDemandView: View {
         for seed in seeds {
             let recs = await TmdbService.recommendations(for: seed, context: modelContext)
             for title in recs {
-                let item = railItem(for: title, mediaKind: seed.mediaKind == "tv" ? "tv" : "movie")
+                let item = railItem(for: title, mediaKind: seed.mediaKind == "tv" ? "tv" : "movie", visibleFilms: visible)
                 guard !seenItemIds.contains(item.id) else { continue }
                 if let library = item.libraryFilm {
                     guard !seenLibraryKeys.contains(library.key) else { continue }
@@ -775,7 +749,7 @@ struct OnDemandView: View {
             spacing: 16
         ) {
             ForEach(films) { film in
-                FilmCard(film: film) { selectedFilm = film }
+                FilmCard(film: film, fixedWidth: nil) { selectedFilm = film }
             }
         }
         .padding(.horizontal)
@@ -788,9 +762,7 @@ struct OnDemandView: View {
     /// details, with Play in the native player.
     private var importedVideosRail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("YouTube & Vimeo")
-                .font(.headline)
-                .padding(.horizontal)
+            RailHeader(title: "YouTube & Vimeo")
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(importedVideos) { video in
@@ -808,7 +780,7 @@ struct OnDemandView: View {
             spacing: 16
         ) {
             ForEach(videos) { video in
-                ImportedVideoCard(video: video) { selectedImportedVideo = video }
+                ImportedVideoCard(video: video, fixedWidth: nil) { selectedImportedVideo = video }
             }
         }
         .padding(.horizontal)
@@ -899,8 +871,12 @@ struct OnDemandView: View {
             guard !genres.isEmpty else { continue }
             film.setGenres(genres)
             fetched += 1
-            try? modelContext.save()
         }
+        // Save ONCE at the end. The old code saved after every film,
+        // and every save invalidated the @Query films list, which
+        // re-rendered the whole tab and rebuilt every genre rail —
+        // up to 30 full re-renders per enrichment pass.
+        if fetched > 0 { try? modelContext.save() }
     }
 
     // MARK: - Resume helpers
@@ -938,28 +914,9 @@ struct FilmPoster: View {
     let height: CGFloat
 
     var body: some View {
-        Group {
-            if let url = URL(string: film.posterURL), !film.posterURL.isEmpty {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    posterFallback
-                }
-            } else {
-                posterFallback
-            }
-        }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
-    }
-
-    private var posterFallback: some View {
-        ZStack {
-            Color.secondary.opacity(0.2)
-            Image(systemName: "film")
-                .font(.title)
-                .foregroundStyle(.secondary)
-        }
+        // Cached, so scrolling a rail back and forth never
+        // re-downloads or flashes the placeholder again.
+        CachedPosterImage(urlString: film.posterURL, width: width, height: height)
     }
 }
 
@@ -980,7 +937,7 @@ struct FilmGridSheet: View {
                     spacing: 16
                 ) {
                     ForEach(films) { film in
-                        FilmCard(film: film) { selectedFilm = film }
+                        FilmCard(film: film, fixedWidth: nil) { selectedFilm = film }
                     }
                 }
                 .padding()
@@ -1035,6 +992,7 @@ struct TmdbRailCard: View {
                 FilmPosterURL(urlString: item.posterURL, width: 120, height: 180)
                 Text(item.title)
                     .font(.subheadline)
+                    .fontWeight(.semibold)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Text(metaLine)
@@ -1223,14 +1181,8 @@ struct TmdbTitleSheet: View {
                         .bold()
                     ForEach(group.entries) { entry in
                         HStack(spacing: 10) {
-                            if let logo = URL(string: entry.provider.logoURL), !entry.provider.logoURL.isEmpty {
-                                AsyncImage(url: logo) { image in
-                                    image.resizable().scaledToFit()
-                                } placeholder: {
-                                    Color.secondary.opacity(0.2)
-                                }
-                                .frame(width: 32, height: 32)
-                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            if !entry.provider.logoURL.isEmpty {
+                                CachedPosterImage(urlString: entry.provider.logoURL, width: 32, height: 32, cornerRadius: 6)
                             }
                             Text(entry.provider.providerName)
                                 .font(.subheadline)
@@ -1270,14 +1222,28 @@ struct TmdbTitleSheet: View {
 
 struct FilmCard: View {
     let film: VodFilm
+    /// Fixed width in horizontal rails; nil lets the card fill its
+    /// grid column. The old card was always 120pt wide even in the
+    /// two-column grid, leaving a strip of dead space down every
+    /// column — the main reason the grid looked unfinished.
+    var fixedWidth: CGFloat? = 120
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 4) {
-                FilmPoster(film: film, width: 120, height: 180)
+            VStack(alignment: .leading, spacing: 6) {
+                if let fixedWidth {
+                    FilmPoster(film: film, width: fixedWidth, height: fixedWidth * 1.5)
+                } else {
+                    CachedPosterImage(urlString: film.posterURL)
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(2 / 3, contentMode: .fit)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
                 Text(film.title)
                     .font(.subheadline)
+                    .fontWeight(.semibold)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Text(filmMetaLine)
@@ -1285,18 +1251,12 @@ struct FilmCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 if film.isWebmOnly {
-                    Text("WEBM · MAY NOT PLAY ON iPHONE")
-                        .font(.caption2)
-                        .bold()
-                        .foregroundStyle(.orange)
+                    Text("WEBM only").badgePill(.orange)
                 } else if !film.isPlayable {
-                    Text("No playable source")
-                        .font(.caption2)
-                        .bold()
-                        .foregroundStyle(.red)
+                    Text("No playable source").badgePill(.red)
                 }
             }
-            .frame(width: 120, alignment: .leading)
+            .frame(width: fixedWidth, alignment: .leading)
         }
         .buttonStyle(.plain)
     }
@@ -1651,14 +1611,8 @@ struct FilmDetailView: View {
         let serviceURL = WatchProviders.serviceURL(for: entry.provider, title: film.title)
         let fallbackURL = tmdbDetails.map { WatchProviders.tmdbWatchURL(tmdbId: $0.id, mediaKind: film.mediaKind) } ?? nil
         HStack(spacing: 10) {
-            if let logo = URL(string: entry.provider.logoURL), !entry.provider.logoURL.isEmpty {
-                AsyncImage(url: logo) { image in
-                    image.resizable().scaledToFit()
-                } placeholder: {
-                    Color.secondary.opacity(0.2)
-                }
-                .frame(width: 32, height: 32)
-                .clipShape(RoundedRectangle(cornerRadius: 6))
+            if !entry.provider.logoURL.isEmpty {
+                CachedPosterImage(urlString: entry.provider.logoURL, width: 32, height: 32, cornerRadius: 6)
             }
             Text(entry.provider.providerName)
                 .font(.subheadline)
@@ -1745,14 +1699,26 @@ private extension TmdbDetails {
 
 struct ImportedVideoCard: View {
     let video: ImportedVideo
+    /// Fixed width in the horizontal rail; nil lets the card fill
+    /// its grid column, like FilmCard.
+    var fixedWidth: CGFloat? = 120
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
-            VStack(alignment: .leading, spacing: 4) {
-                FilmPosterURL(urlString: video.posterURL, width: 120, height: 68)
+            VStack(alignment: .leading, spacing: 6) {
+                if let fixedWidth {
+                    FilmPosterURL(urlString: video.posterURL, width: fixedWidth, height: 68)
+                } else {
+                    CachedPosterImage(urlString: video.posterURL)
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .clipped()
+                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                }
                 Text(video.title)
                     .font(.subheadline)
+                    .fontWeight(.semibold)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                 Text(videoMetaLine)
@@ -1760,7 +1726,7 @@ struct ImportedVideoCard: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            .frame(width: 120, alignment: .leading)
+            .frame(width: fixedWidth, alignment: .leading)
         }
         .buttonStyle(.plain)
     }
@@ -1866,21 +1832,7 @@ struct FilmPosterURL: View {
     let height: CGFloat
 
     var body: some View {
-        Group {
-            if let url = URL(string: urlString), !urlString.isEmpty {
-                AsyncImage(url: url) { image in
-                    image.resizable().scaledToFill()
-                } placeholder: {
-                    Color.secondary.opacity(0.2)
-                        .overlay(Image(systemName: "film").foregroundStyle(.secondary))
-                }
-            } else {
-                Color.secondary.opacity(0.2)
-                    .overlay(Image(systemName: "film").foregroundStyle(.secondary))
-            }
-        }
-        .frame(width: width, height: height)
-        .clipShape(RoundedRectangle(cornerRadius: 8))
+        CachedPosterImage(urlString: urlString, width: width, height: height)
     }
 }
 

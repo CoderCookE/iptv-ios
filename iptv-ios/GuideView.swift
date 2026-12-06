@@ -56,27 +56,26 @@ struct GuideView: View {
     @State private var isEpgLoading: Bool = false
     @State private var loadError: String?
     @State private var selectedChannel: GuideChannel?
-    /// Horizontal offset of the programme grid in points, shared by
-    /// the time ruler and every programme row. Starts one hour in
-    /// (one hourWidth), so now sits near the left edge, as the old
-    /// hour-1 scroll target did.
-    @State private var horizontalOffset: CGFloat = 120
-    /// Live horizontal drag, added to horizontalOffset while a drag
-    /// is in flight and folded in when it ends.
-    @GestureState private var dragTranslation: CGFloat = 0
-    /// Size of the Guide area, for the visible programme width.
-    @State private var guideSize: CGSize = .zero
+    /// Slugs of the playlists whose guide is still downloading, so
+    /// the grid can say "Loading…" for their channels without
+    /// re-checking every playlist per row. Rebuilt per render from
+    /// the playlist rows, which is a handful of items.
+    private var epgLoadingSlugs: Set<String> {
+        guard isEpgLoading else { return [] }
+        return Set(livePlaylists.filter {
+            !$0.epgURL.isEmpty && $0.epgLastFetchedAt == nil && $0.epgLastFetchError == nil
+        }.map(\.slug))
+    }
     /// Top row of the one vertical scroll view. The only scrollPosition
     /// left: a single scroller needs no sync, and setting it is how a
     /// filter change restarts the Guide at its first row (Checkpoint 8).
     @State private var topRowID: String?
-
-    private let rowHeight: CGFloat = 56
-    private let rulerHeight: CGFloat = 30
-    private let channelColumnWidth: CGFloat = 132
-    private let dividerWidth: CGFloat = 1
-    private let hourWidth: CGFloat = 120
-    private let hoursShown = 12
+    /// Bumped on every filter change so the grid resets its time
+    /// offset to one hour in. A separate counter because topRowID
+    /// also changes as the user scrolls, which must NOT reset time.
+    @State private var gridResetRequest = 0
+    /// Bumped when the user taps Now, so the grid scrolls time to now.
+    @State private var nowRequest = 0
 
     private var livePlaylists: [UserPlaylist] {
         playlists.filter { $0.isEnabled && $0.kind == .live }
@@ -134,7 +133,13 @@ struct GuideView: View {
     /// names and programme titles (where guide data exists), and
     /// collapses the Guide to the matching channels.
     private var visibleChannels: [GuideChannel] {
-        liveChannels.filter { channel in
+        // Build the programme grouping ONCE for this evaluation.
+        // The old code called programmes(for:) per channel, and
+        // that rebuilt a Dictionary(grouping:) over every stored
+        // programme for every channel — O(channels × programmes)
+        // on every render, including every drag frame.
+        let byChannel = programmesByChannel
+        return liveChannels.filter { channel in
             if !adultVisible, channel.categories.contains("Adult") { return false }
             if favoritesOnly, !favoriteKeys.contains(channel.key) { return false }
             if onlyGuideData, !channel.hasGuideData { return false }
@@ -144,7 +149,7 @@ struct GuideView: View {
             let query = searchText.trimmingCharacters(in: .whitespaces)
             if !query.isEmpty {
                 let nameMatch = channel.name.localizedCaseInsensitiveContains(query)
-                let programmeMatch = programmes(for: channel).contains {
+                let programmeMatch = (byChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []).contains {
                     $0.title.localizedCaseInsensitiveContains(query)
                 }
                 if !nameMatch && !programmeMatch { return false }
@@ -222,95 +227,105 @@ struct GuideView: View {
     }
 
     var body: some View {
-        TimelineView(.periodic(from: Date(), by: 60)) { timeline in
-            let now = timeline.date
-            NavigationStack {
-                VStack(spacing: 0) {
-                    if livePlaylists.isEmpty {
-                        ContentUnavailableView {
-                            Label("No playlists yet", systemImage: "tv")
-                        } description: {
-                            Text("This app ships with no channels. Add a playlist in Settings to see its channels here.")
-                        } actions: {
-                            Text("Open the Settings tab to add one.")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+        // The 60-second clock used to wrap the whole NavigationStack,
+        // so every minute re-rendered the filter bar, the toolbar and
+        // every derived list. It now wraps only the grid, which is
+        // the only part that shows "minutes left".
+        NavigationStack {
+            VStack(spacing: 0) {
+                if livePlaylists.isEmpty {
+                    ContentUnavailableView {
+                        Label("No playlists yet", systemImage: "tv")
+                    } description: {
+                        Text("This app ships with no channels. Add a playlist in Settings to see its channels here.")
+                    } actions: {
+                        Text("Open the Settings tab to add one.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if isLoading, visibleChannels.isEmpty, loadError == nil {
+                    ProgressView("Loading channels…")
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if visibleChannels.isEmpty {
+                    ContentUnavailableView {
+                        Label(emptyTitle, systemImage: "tv.slash")
+                    } description: {
+                        Text(emptyReason)
+                    } actions: {
+                        if hasActiveFilters, loadError == nil {
+                            Button("Show everything") { clearAllFilters() }
                         }
-                    } else if isLoading, visibleChannels.isEmpty, loadError == nil {
-                        ProgressView("Loading channels…")
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else if visibleChannels.isEmpty {
-                        ContentUnavailableView {
-                            Label(emptyTitle, systemImage: "tv.slash")
-                        } description: {
-                            Text(emptyReason)
-                        } actions: {
-                            if hasActiveFilters, loadError == nil {
-                                Button("Show everything") { clearAllFilters() }
-                            }
-                            if loadError != nil {
-                                Button("Try again") { Task { await refreshAll() } }
-                            }
+                        if loadError != nil {
+                            Button("Try again") { Task { await refreshAll() } }
                         }
-                    } else {
-                        filterBar
-                        guideGrid(now: now)
+                    }
+                } else {
+                    filterBar
+                    TimelineView(.periodic(from: Date(), by: 60)) { timeline in
+                        GuideGridView(
+                            channels: visibleChannels,
+                            programmesByChannel: programmesByChannel,
+                            epgLoadingSlugs: epgLoadingSlugs,
+                            now: timeline.date,
+                            topRowID: $topRowID,
+                            resetRequest: gridResetRequest,
+                            nowRequest: nowRequest,
+                            onSelect: { selectedChannel = $0 },
+                            onRefresh: { await refreshAll() }
+                        )
                     }
                 }
-                .onGeometryChange(for: CGSize.self, of: \.size) { newSize in
-                    guideSize = newSize
-                }
-                .navigationTitle("Guide")
-                .searchable(text: $searchText, prompt: "Search channels and programmes")
-                .toolbar {
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Menu {
-                            Toggle("Favorites only", isOn: $favoritesOnly)
-                            Toggle("Only guide data", isOn: $onlyGuideData)
-                            Toggle("Show adult channels", isOn: $adultVisible)
-                            Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
-                        } label: {
-                            Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
-                        }
-                    }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button("Now") { scrollToNow() }
-                    }
-                    ToolbarItem(placement: .navigationBarTrailing) {
-                        Button {
-                            Task { await refreshAll() }
-                        } label: {
-                            Label("Refresh", systemImage: "arrow.clockwise")
-                        }
-                        .disabled(isLoading)
+            }
+            .navigationTitle("Guide")
+            .searchable(text: $searchText, prompt: "Search channels and programmes")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        Toggle("Favorites only", isOn: $favoritesOnly)
+                        Toggle("Only guide data", isOn: $onlyGuideData)
+                        Toggle("Show adult channels", isOn: $adultVisible)
+                        Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
+                    } label: {
+                        Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
                     }
                 }
-                .task {
-                    seedDefaultFilters()
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Now") { nowRequest += 1 }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        Task { await refreshAll() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(isLoading)
+                }
+            }
+            .task {
+                seedDefaultFilters()
+                await loadMissingChannels()
+                await loadMissingEpg()
+            }
+            .onChange(of: channels.count) { _, _ in
+                if !didSeedDefaultFilters { seedDefaultFilters() }
+            }
+            .onChange(of: filterSignature) { _, _ in
+                topRowID = visibleChannels.first?.key
+                gridResetRequest += 1
+            }
+            .onChange(of: livePlaylists.map(\.slug)) { _, _ in
+                Task {
                     await loadMissingChannels()
                     await loadMissingEpg()
                 }
-                .onChange(of: channels.count) { _, _ in
-                    if !didSeedDefaultFilters { seedDefaultFilters() }
-                }
-                .onChange(of: filterSignature) { _, _ in
-                    topRowID = visibleChannels.first?.key
-                    horizontalOffset = hourWidth
-                }
-                .onChange(of: livePlaylists.map(\.slug)) { _, _ in
-                    Task {
-                        await loadMissingChannels()
-                        await loadMissingEpg()
-                    }
-                }
-                .sheet(item: $selectedChannel) { channel in
-                    ChannelDetailView(
-                        channel: channel,
-                        isFavorite: favoriteKeys.contains(channel.key),
-                        nowPlaying: currentProgramme(for: channel, now: Date())
-                    ) {
-                        toggleFavorite(channel)
-                    }
+            }
+            .sheet(item: $selectedChannel) { channel in
+                ChannelDetailView(
+                    channel: channel,
+                    isFavorite: favoriteKeys.contains(channel.key),
+                    nowPlaying: currentProgramme(for: channel, now: Date())
+                ) {
+                    toggleFavorite(channel)
                 }
             }
         }
@@ -340,7 +355,7 @@ struct GuideView: View {
     /// filter panel. Tapping a selected chip clears it; "Show
     /// everything" clears every filter at once.
     private var filterBar: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             if !availableCountries.isEmpty {
                 chipRow(title: "Country") {
                     ForEach(availableCountries, id: \.code) { country in
@@ -371,11 +386,11 @@ struct GuideView: View {
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
     }
 
     private func chipRow<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -385,7 +400,72 @@ struct GuideView: View {
         }
     }
 
-    // MARK: - The grid
+    // MARK: - Programme lookup
+
+    /// Stored programmes grouped by normalised channel id, so a
+    /// guide's "ABC.us@SD" finds a channel whose tvg-id is "ABC.us".
+    /// Computed once per body evaluation and passed to the grid;
+    /// the old code rebuilt this grouping for every channel on
+    /// every render.
+    private var programmesByChannel: [String: [EpgProgramme]] {
+        Dictionary(grouping: programmes, by: \.channelId)
+    }
+
+    private func programmes(for channel: GuideChannel) -> [EpgProgramme] {
+        programmesByChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []
+    }
+
+    private func currentProgramme(for channel: GuideChannel, now: Date) -> EpgProgramme? {
+        programmes(for: channel).first { $0.start <= now && now < $0.end }
+    }
+
+/// The Guide grid, as its own view — the performance fix that
+/// matters most here.
+///
+/// The old layout kept the horizontal time offset and the drag
+/// gesture state in GuideView itself, so every drag frame
+/// re-ran GuideView's whole body: the visible-channel filter
+/// over every loaded channel, the country/category counts, the
+/// programme grouping, the filter bar — all of it, per frame.
+/// Now the drag state lives here, inside the grid, and a drag
+/// frame re-renders only this view. GuideView re-renders only
+/// when its data or filters actually change, and the 60-second
+/// clock ticks only this view too.
+///
+/// The grid is still ONE vertical scroll view — each row is its
+/// channel cell plus its programme row — so the column and the
+/// programmes scroll together by construction. Time scrolls
+/// horizontally through one shared offset used by the ruler and
+/// every row, so they can never drift apart.
+private struct GuideGridView: View {
+    let channels: [GuideChannel]
+    let programmesByChannel: [String: [EpgProgramme]]
+    /// Playlist slugs whose guide is still downloading.
+    let epgLoadingSlugs: Set<String>
+    let now: Date
+    @Binding var topRowID: String?
+    /// Bumped by the parent on every filter change: reset time.
+    let resetRequest: Int
+    /// Bumped by the parent when the user taps Now: scroll to now.
+    let nowRequest: Int
+    let onSelect: (GuideChannel) -> Void
+    let onRefresh: () async -> Void
+
+    /// Horizontal offset of the programme grid in points. Starts
+    /// one hour in, so now sits near the left edge.
+    @State private var horizontalOffset: CGFloat = 120
+    /// Live horizontal drag, added to horizontalOffset while a drag
+    /// is in flight and folded in when it ends.
+    @GestureState private var dragTranslation: CGFloat = 0
+    /// Size of the Guide area, for the visible programme width.
+    @State private var guideSize: CGSize = .zero
+
+    private let rowHeight: CGFloat = 56
+    private let rulerHeight: CGFloat = 30
+    private let channelColumnWidth: CGFloat = 132
+    private let dividerWidth: CGFloat = 1
+    private let hourWidth: CGFloat = 120
+    private let hoursShown = 12
 
     /// Window start: the start of the previous hour, so now sits one
     /// hour into the ruler and the Now button has somewhere to go.
@@ -395,9 +475,7 @@ struct GuideView: View {
     }
 
     private func hourLabel(for date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h a"
-        return formatter.string(from: date)
+        SharedFormatters.hour.string(from: date)
     }
 
     /// Total width of the programme area (12 hours).
@@ -423,28 +501,16 @@ struct GuideView: View {
         min(max(value, 0), maxHorizontalOffset)
     }
 
-    /// The whole grid is ONE vertical scroll view: each row is a
-    /// channel cell plus its programme row, so the column and the
-    /// programmes scroll together by construction — there is nothing
-    /// to keep in step. (The old layout had two vertical scroll
-    /// views sharing one scrollPosition id; an id can only say which
-    /// row is on top, never a fractional offset, and scrollPosition
-    /// only moves a view the minimum to make the id visible — so the
-    /// column stayed put while the grid scrolled.)
-    ///
-    /// Time scrolls horizontally through one shared offset: the
-    /// pinned ruler and every programme row are shifted by the same
-    /// value, so they can never drift apart either.
-    private func guideGrid(now: Date) -> some View {
+    var body: some View {
         let start = windowStart(now: now)
         let nowX = CGFloat(now.timeIntervalSince(start)) / 3600 * hourWidth
         let offset = effectiveHorizontalOffset
         let rowWidth = channelColumnWidth + dividerWidth + programmeVisibleWidth
         let nowLineVisible = nowX - offset >= 0 && nowX - offset <= programmeVisibleWidth
-        return ScrollView(.vertical, showsIndicators: false) {
+        ScrollView(.vertical, showsIndicators: false) {
             LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
-                    ForEach(visibleChannels) { channel in
+                    ForEach(channels) { channel in
                         HStack(spacing: 0) {
                             channelCell(channel)
                                 .frame(width: channelColumnWidth)
@@ -453,16 +519,9 @@ struct GuideView: View {
                             // totalGridWidth wide and shifted left by the
                             // time offset, but it is drawn INSIDE this
                             // clipped viewport, whose left edge is the
-                            // right edge of the channel column. Before,
-                            // the offset was applied to the programme
-                            // row itself in the row HStack, so it started
-                            // at x = channelColumnWidth - offset and
-                            // drew over the channel column (programme
-                            // titles and progress bars on top of the
-                            // channel logos/names). The viewport clips
-                            // the scrolled-off hours instead.
+                            // right edge of the channel column.
                             ZStack(alignment: .topLeading) {
-                                programmeRow(channel, width: totalGridWidth, now: now)
+                                programmeRow(channel, width: totalGridWidth, start: start)
                                     .offset(x: -offset)
                             }
                             .frame(width: programmeVisibleWidth, alignment: .topLeading)
@@ -497,8 +556,19 @@ struct GuideView: View {
             }
         }
         .scrollPosition(id: $topRowID)
-        .refreshable { await refreshAll() }
+        .refreshable { await onRefresh() }
         .simultaneousGesture(horizontalDragGesture())
+        .onGeometryChange(for: CGSize.self, of: \.size) { newSize in
+            guideSize = newSize
+        }
+        .onChange(of: resetRequest) { _, _ in
+            withAnimation(.easeOut(duration: 0.3)) {
+                horizontalOffset = hourWidth
+            }
+        }
+        .onChange(of: nowRequest) { _, _ in
+            scrollToNow()
+        }
     }
 
     /// The time ruler, pinned to the top while the grid scrolls
@@ -510,9 +580,7 @@ struct GuideView: View {
             // Same clipped programme viewport as the rows: the hour
             // labels are shifted left by the time offset INSIDE this
             // viewport, so the first hour is hidden behind the channel
-            // column instead of drawing over it (the old layout
-            // offset the whole hour strip, so "2 PM" started at the
-            // left edge of the screen).
+            // column instead of drawing over it.
             ZStack(alignment: .topLeading) {
                 HStack(spacing: 0) {
                     ForEach(0..<hoursShown, id: \.self) { hour in
@@ -558,11 +626,9 @@ struct GuideView: View {
             }
     }
 
-    /// Jump so now sits one hour in from the left edge, as the old
-    /// hour-1 scroll target did.
+    /// Jump so now sits one hour in from the left edge.
     private func scrollToNow() {
-        let now = Date()
-        let nowX = CGFloat(now.timeIntervalSince(windowStart(now: now))) / 3600 * hourWidth
+        let nowX = CGFloat(Date().timeIntervalSince(windowStart(now: Date()))) / 3600 * hourWidth
         withAnimation(.easeOut(duration: 0.3)) {
             horizontalOffset = clampHorizontalOffset(nowX - hourWidth)
         }
@@ -570,20 +636,18 @@ struct GuideView: View {
 
     private func channelCell(_ channel: GuideChannel) -> some View {
         VStack(spacing: 0) {
-            Button { selectedChannel = channel } label: {
+            Button { onSelect(channel) } label: {
                 HStack(spacing: 8) {
-                    AsyncImage(url: URL(string: channel.logoURL)) { image in
-                        image.resizable().scaledToFit()
-                    } placeholder: {
-                        Image(systemName: "tv")
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(width: 32, height: 32)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-
+                    CachedPosterImage(
+                        urlString: channel.logoURL,
+                        width: 32, height: 32,
+                        cornerRadius: 6,
+                        placeholderSystemImage: "tv"
+                    )
                     VStack(alignment: .leading, spacing: 2) {
                         Text(channel.name)
                             .font(.subheadline)
+                            .fontWeight(.semibold)
                             .lineLimit(2)
                         Text(channel.categories.first ?? "Uncategorised")
                             .font(.caption)
@@ -600,110 +664,101 @@ struct GuideView: View {
         }
     }
 
-    private func programmeRow(_ channel: GuideChannel, width: CGFloat, now: Date) -> some View {
+    private func programmeRow(_ channel: GuideChannel, width: CGFloat, start: Date) -> some View {
         VStack(spacing: 0) {
-            Button { selectedChannel = channel } label: {
-                programmeCell(channel, width: width, now: now)
+            Button { onSelect(channel) } label: {
+                programmeCell(channel, width: width, start: start)
             }
             .buttonStyle(.plain)
             Divider()
         }
     }
 
-    /// The programme slot for one channel: the programme playing now
-    /// with its progress bar and minutes left, the next programme
-    /// when nothing is on yet, "Loading…" while its playlist's guide
-    /// is still downloading, or "Unknown" when its playlist declares
-    /// no guide at all.
-    private func programmeCell(_ channel: GuideChannel, width: CGFloat, now: Date) -> some View {
-        Group {
-            if let current = currentProgramme(for: channel, now: now) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(current.title)
-                            .font(.subheadline)
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Text("\(current.minutesLeft(from: now)) min left")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    ProgressView(value: current.progress(at: now))
-                        .progressViewStyle(.linear)
+    /// The programme row for one channel: real time-positioned
+    /// blocks, like a TV guide should be — each programme sits at
+    /// the horizontal position of its start time and is as wide as
+    /// its duration, inside the 12-hour window. The programme on
+    /// now is highlighted with its progress bar and minutes left.
+    /// The old row was one full-width coloured strip showing only
+    /// the current programme's title, which is why the grid never
+    /// looked like a guide: you couldn't see what was on next, or
+    /// when anything started or ended.
+    private func programmeCell(_ channel: GuideChannel, width: CGFloat, start: Date) -> some View {
+        let list = programmesByChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []
+        let windowEnd = start.addingTimeInterval(TimeInterval(hoursShown) * 3600)
+        let blocks = list
+            .filter { $0.end > start && $0.start < windowEnd }
+            .sorted { $0.start < $1.start }
+        if blocks.isEmpty {
+            return AnyView(programmeEmptyState(channel: channel, width: width))
+        }
+        return AnyView(
+            ZStack(alignment: .topLeading) {
+                ForEach(blocks) { programme in
+                    let x = max(0, CGFloat(programme.start.timeIntervalSince(start)) / 3600 * hourWidth)
+                    let endX = min(
+                        totalGridWidth,
+                        CGFloat(programme.end.timeIntervalSince(start)) / 3600 * hourWidth
+                    )
+                    programmeBlock(programme, width: max(24, endX - x))
+                        .offset(x: x + 1)
                 }
-                .padding(.horizontal, 8)
-                .frame(width: width, height: rowHeight, alignment: .leading)
-                .background(Color.accentColor.opacity(0.08))
-            } else if let next = nextProgramme(for: channel, now: now) {
-                HStack(spacing: 0) {
-                    Text("Next: \(next.title) · \(hourLabel(for: next.start))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.leading, 8)
-                    Spacer(minLength: 0)
+            }
+            .frame(width: width, height: rowHeight, alignment: .topLeading)
+        )
+    }
+
+    /// One programme block: title, and for the programme on now a
+    /// progress bar and minutes left. Blocks are inset 1pt so
+    /// neighbours read as separate programmes, not one smear.
+    private func programmeBlock(_ programme: EpgProgramme, width: CGFloat) -> some View {
+        let isCurrent = programme.start <= now && now < programme.end
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Text(programme.title)
+                    .font(.subheadline)
+                    .fontWeight(isCurrent ? .semibold : .regular)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                if isCurrent {
+                    Text("\(programme.minutesLeft(from: now)) min")
+                        .font(.caption2)
+                        .fontWeight(.semibold)
+                        .foregroundStyle(.accentColor)
                 }
-                .frame(width: width, height: rowHeight, alignment: .leading)
-                .background(Color.secondary.opacity(0.06))
-            } else if isEpgLoading(for: channel) {
-                HStack(spacing: 0) {
-                    Text("Loading…")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 8)
-                    Spacer(minLength: 0)
-                }
-                .frame(width: width, height: rowHeight, alignment: .leading)
-                .background(Color.secondary.opacity(0.06))
+            }
+            if isCurrent {
+                ProgressView(value: programme.progress(at: now))
+                    .progressViewStyle(.linear)
+                    .tint(.accentColor)
             } else {
-                HStack(spacing: 0) {
-                    Text("Unknown")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.leading, 8)
-                    Spacer(minLength: 0)
-                }
-                .frame(width: width, height: rowHeight, alignment: .leading)
-                .background(Color.secondary.opacity(0.06))
+                Text(hourLabel(for: programme.start))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 5)
+        .frame(width: max(24, width - 2), height: rowHeight - 4, alignment: .topLeading)
+        .background(isCurrent ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
     }
 
-    // MARK: - Programme lookup
-
-    /// Stored programmes grouped by normalised channel id, so a
-    /// guide's "ABC.us@SD" finds a channel whose tvg-id is "ABC.us".
-    private var programmesByChannel: [String: [EpgProgramme]] {
-        Dictionary(grouping: programmes, by: \.channelId)
+    /// No programmes in the window for this channel: "Loading…"
+    /// while its playlist's guide is still downloading, or
+    /// "Unknown" when its playlist declares no guide at all.
+    private func programmeEmptyState(channel: GuideChannel, width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            Text(epgLoadingSlugs.contains(channel.playlistSlug) ? "Loading…" : "Unknown")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 8)
+            Spacer(minLength: 0)
+        }
+        .frame(width: width, height: rowHeight, alignment: .leading)
+        .background(Color.secondary.opacity(0.06))
     }
-
-    private func programmes(for channel: GuideChannel) -> [EpgProgramme] {
-        programmesByChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []
-    }
-
-    private func currentProgramme(for channel: GuideChannel, now: Date) -> EpgProgramme? {
-        programmes(for: channel).first { $0.start <= now && now < $0.end }
-    }
-
-    private func nextProgramme(for channel: GuideChannel, now: Date) -> EpgProgramme? {
-        programmes(for: channel)
-            .filter { $0.start > now }
-            .min(by: { $0.start < $1.start })
-    }
-
-    /// True when this channel's playlist declares a guide that has
-    /// never loaded and is not known to have failed — i.e. its
-    /// programmes are genuinely still on their way, not absent.
-    private func isEpgLoading(for channel: GuideChannel) -> Bool {
-        guard isEpgLoading,
-              let playlist = livePlaylists.first(where: { $0.slug == channel.playlistSlug }),
-              !playlist.epgURL.isEmpty,
-              playlist.epgLastFetchedAt == nil,
-              playlist.epgLastFetchError == nil
-        else { return false }
-        return true
-    }
-
+}
     // MARK: - Loading
 
     /// Fetch any enabled live playlist that has no stored channels yet.
@@ -804,14 +859,12 @@ struct ChannelDetailView: View {
             List {
                 Section {
                     HStack(spacing: 12) {
-                        AsyncImage(url: URL(string: channel.logoURL)) { image in
-                            image.resizable().scaledToFit()
-                        } placeholder: {
-                            Image(systemName: "tv").font(.largeTitle)
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(width: 56, height: 56)
-                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                        CachedPosterImage(
+                            urlString: channel.logoURL,
+                            width: 56, height: 56,
+                            cornerRadius: 8,
+                            placeholderSystemImage: "tv"
+                        )
                         VStack(alignment: .leading, spacing: 4) {
                             Text(channel.name).font(.headline)
                             Text(channel.categories.joined(separator: " · "))

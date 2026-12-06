@@ -84,18 +84,35 @@ struct SettingsView: View {
         playlists.filter { $0.kind == .vod }
     }
 
+    /// Titles stored per On Demand source, computed ONCE per render.
+    /// The old code scanned every stored film for every source row
+    /// on every render — O(sources × films) — so toggling anything
+    /// in Settings stalled while it re-counted.
+    private var vodTitleCounts: [String: Int] {
+        var counts: [String: Int] = [:]
+        for film in films {
+            for slug in Set(film.sources.map(\.playlistSlug)) {
+                counts[slug, default: 0] += 1
+            }
+        }
+        return counts
+    }
+
     /// Titles stored from one On Demand source: films with at least
     /// one source from this playlist. A film merged from several
     /// sources counts for each of them.
     private func vodTitleCount(for playlist: UserPlaylist) -> Int {
-        films.filter { $0.sources.contains { $0.playlistSlug == playlist.slug } }.count
+        vodTitleCounts[playlist.slug] ?? 0
     }
 
     /// Titles stored from one Archive / API On Demand source:
     /// films with at least one source from this source. A film
     /// merged from several sources counts for each of them.
     private func archiveTitleCount(for source: OnDemandSource) -> Int {
-        films.filter { $0.sources.contains { $0.playlistSlug == source.id } }.count
+        // Same once-per-render counts as the M3U sources: the old
+        // code scanned every stored film for every archive source
+        // row on every render.
+        vodTitleCounts[source.id] ?? 0
     }
 
     /// Second line under an Archive / API source's name: its kind
@@ -152,10 +169,7 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("On Demand sources") {
-                    Text("The On Demand sources behind the On Demand tab — M3U playlists plus Internet Archive collections and the NASA library, one toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. The app ships with none.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                Section {
                     if vodPlaylists.isEmpty && archiveSources.isEmpty {
                         Text("No On Demand sources yet. Import the config file below, or add one by URL.")
                             .font(.subheadline)
@@ -214,14 +228,15 @@ struct SettingsView: View {
                         showingAddPlaylist = true
                     }
                     Button("Import config file (playlists.json)…") { showingImporter = true }
-                    Text("Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here. It holds the web app's playlists plus the 13 On Demand sources — Free Movies (biskyt), Public Domain Movies, and Public Domain Series, 9 Internet Archive collections, and the NASA Image & Video Library. Nothing is bundled in the app itself.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                     if let importMessage {
                         Text(importMessage)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                } header: {
+                    Text("On Demand sources")
+                } footer: {
+                    Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself.")
                 }
 
                 Section("Live TV playlists") {
@@ -295,10 +310,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
-                Section("YouTube & Vimeo") {
-                    Text("Paste a YouTube or Vimeo link — a single video, a YouTube playlist, or a channel — and it joins On Demand in the YouTube & Vimeo rail. It plays in the native player, through the local proxy on this device. No sign-in. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                Section {
                     TextField("https://www.youtube.com/watch?v=…", text: $videoImportURL)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
@@ -363,6 +375,10 @@ struct SettingsView: View {
                             }
                         }
                     }
+                } header: {
+                    Text("YouTube & Vimeo")
+                } footer: {
+                    Text("Paste a YouTube or Vimeo link — a single video, a playlist, or a channel — and it joins On Demand in the YouTube & Vimeo rail. It plays in the native player, through the local proxy on this device. No sign-in. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
                 }
 
                 Section("On Demand") {
