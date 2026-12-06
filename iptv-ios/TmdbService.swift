@@ -34,7 +34,7 @@ enum TmdbError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noAPIKey:
-            return "Add a TMDB API key in Settings → Film metadata to see details and where to watch."
+            return "Add a TMDB API key in Settings → TMDB API key to see details and where to watch."
         case .rateLimited:
             return "TMDB is rate-limiting requests right now. Showing saved details — try again in a bit."
         case .notFound:

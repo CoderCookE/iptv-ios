@@ -568,7 +568,7 @@ struct FilmDetailView: View {
                                 .foregroundStyle(.secondary)
                         }
                     } else if showTmdbDetails, tmdbLoaded, !hasTmdbKey {
-                        Text("Add a TMDB API key in Settings → Film metadata for a synopsis, cast, and where to watch.")
+                        Text("Add a TMDB API key in Settings → TMDB API key for a synopsis, cast, and where to watch.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -695,7 +695,7 @@ struct FilmDetailView: View {
     private var whereToWatchSection: some View {
         Section("Where to watch") {
             if !hasTmdbKey {
-                Text("Add a TMDB API key in Settings → Film metadata to see where this title streams, rents, or is free.")
+                Text("Add a TMDB API key in Settings → TMDB API key to see where this title streams, rents, or is free.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if tmdbLoaded, watchProviders.isEmpty {

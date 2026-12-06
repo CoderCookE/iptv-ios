@@ -36,7 +36,7 @@ asks each user to have their own free key:
 1. Create a free account at [themoviedb.org](https://www.themoviedb.org).
 2. Open **Settings → API** and request a free Developer key.
 
-Enter it in this app's **Settings → Film metadata (TMDB)**. It is
+Enter it in this app's **Settings → TMDB API key**. It is
 stored in the Keychain on your device. The app only ever shows that a
 key is present and its last 4 characters — **never put the key in the
 code or commit it**.

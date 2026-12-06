@@ -3,8 +3,6 @@
 // Settings — Checkpoint 1: playlist management (list, enable/disable,
 // delete, Add Playlist with #EXTM3U validation, config-file import),
 // the On Demand and Guide toggles, and the TMDB key field.
-// Checkpoint 8: Guide defaults — the default country/category the
-// Guide opens with, picked from the loaded channels.
 // The TMDB key is typed in by the user and stored in the Keychain;
 // the app only ever shows that a key is present and its last 4 characters.
 
@@ -15,7 +13,6 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
-    @Query(sort: \GuideChannel.name) private var channels: [GuideChannel]
     @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
     @State private var showingAddPlaylist = false
@@ -33,8 +30,6 @@ struct SettingsView: View {
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
     @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails: Bool = true
     @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
-    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry: String = ""
-    @AppStorage(AppSettingsKey.defaultGuideCategory) private var defaultGuideCategory: String = ""
 
     @State private var directoryProviders: [TmdbProvider] = []
     @State private var directoryLoaded = false
@@ -50,32 +45,6 @@ struct SettingsView: View {
         return grouped
             .map { (category: $0.key, prefs: $0.value.sorted { $0.name < $1.name }) }
             .sorted { (order.firstIndex(of: $0.category) ?? 99) < (order.firstIndex(of: $1.category) ?? 99) }
-    }
-
-    /// Countries and categories for the Guide-default pickers,
-    /// derived from the loaded live channels (never hard-coded).
-    /// "xx" is channels with no country stored, the web app's
-    /// convention for unknown country.
-    private var defaultCountryOptions: [String] {
-        let slugs = Set(playlists.filter { $0.isEnabled && $0.kind == .live }.map(\.slug))
-        var codes = Set<String>()
-        for channel in channels where slugs.contains(channel.playlistSlug) {
-            codes.insert(channel.country.isEmpty ? "xx" : channel.country)
-        }
-        return codes.sorted { a, b in
-            if a == "xx" { return false }
-            if b == "xx" { return true }
-            return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
-        }
-    }
-
-    private var defaultCategoryOptions: [String] {
-        let slugs = Set(playlists.filter { $0.isEnabled && $0.kind == .live }.map(\.slug))
-        var cats = Set<String>()
-        for channel in channels where slugs.contains(channel.playlistSlug) {
-            for category in channel.categories { cats.insert(category) }
-        }
-        return cats.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
     }
 
     @State private var tmdbKeyInput: String = ""
@@ -113,6 +82,39 @@ struct SettingsView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                Section("TMDB API key") {
+                    if let lastFour = tmdbSavedLastFour {
+                        Text("Key saved ····\(lastFour)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("No TMDB API key saved yet. Paste your free TMDB API key below — film details, cast, and Where to watch need it.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    SecureField("TMDB API key", text: $tmdbKeyInput)
+                        .textContentType(.password)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    HStack {
+                        Button("Save key") {
+                            KeychainHelper.tmdbAPIKey = tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                            tmdbSavedLastFour = KeychainHelper.tmdbAPIKeyLastFour
+                            tmdbKeyInput = ""
+                        }
+                        .disabled(tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        if tmdbSavedLastFour != nil {
+                            Button("Remove key", role: .destructive) {
+                                KeychainHelper.tmdbAPIKey = nil
+                                tmdbSavedLastFour = nil
+                            }
+                        }
+                    }
+                    Text("Get a free key at themoviedb.org → Settings → API. The key is stored in the Keychain on this device and is never put in the code. Only the last 4 characters are ever shown.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Section("YouTube & Vimeo") {
@@ -197,7 +199,7 @@ struct SettingsView: View {
 
                 Section("Watch providers") {
                     if !hasTmdbKey {
-                        Text("Add a TMDB API key above to load the provider list. Providers you turn off never appear in film details.")
+                        Text("Add a TMDB API key in the TMDB API key section at the top of Settings to load the provider list. Providers you turn off never appear in film details.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else if !directoryLoaded {
@@ -236,66 +238,6 @@ struct SettingsView: View {
                     Toggle("Favorites only", isOn: $favoritesOnly)
                     Toggle("Only guide data", isOn: $onlyGuideData)
                     Toggle("Show adult playlists", isOn: $adultVisible)
-                    Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
-                }
-
-                Section("Guide defaults") {
-                    Picker("Default country", selection: $defaultGuideCountry) {
-                        Text("All countries").tag("")
-                        if defaultCountryOptions.contains("xx") {
-                            Text("Unknown").tag("xx")
-                        }
-                        if !defaultGuideCountry.isEmpty,
-                           defaultGuideCountry != "xx",
-                           !defaultCountryOptions.contains(defaultGuideCountry) {
-                            Text("\(defaultGuideCountry.uppercased()) (no longer loaded)").tag(defaultGuideCountry)
-                        }
-                        ForEach(defaultCountryOptions.filter { $0 != "xx" }, id: \.self) { code in
-                            Text(code.uppercased()).tag(code)
-                        }
-                    }
-                    Picker("Default category", selection: $defaultGuideCategory) {
-                        Text("All categories").tag("")
-                        if !defaultGuideCategory.isEmpty,
-                           !defaultCategoryOptions.contains(defaultGuideCategory) {
-                            Text("\(defaultGuideCategory) (no longer loaded)").tag(defaultGuideCategory)
-                        }
-                        ForEach(defaultCategoryOptions, id: \.self) { category in
-                            Text(category).tag(category)
-                        }
-                    }
-                    Text("The Guide opens with these filters. Change them any time from the Guide itself; the country and category lists come from your loaded channels. Favorites only, Only guide data, and Show adult playlists in the Guide section above are also the defaults the Guide opens with — they stay as you leave them.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
-                Section("Film metadata (TMDB)") {
-                    SecureField("TMDB API key", text: $tmdbKeyInput)
-                        .textContentType(.password)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                    HStack {
-                        Button("Save key") {
-                            KeychainHelper.tmdbAPIKey = tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            tmdbSavedLastFour = KeychainHelper.tmdbAPIKeyLastFour
-                            tmdbKeyInput = ""
-                        }
-                        .disabled(tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        if let lastFour = tmdbSavedLastFour {
-                            Text("Key saved ····\(lastFour)")
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if tmdbSavedLastFour != nil {
-                        Button("Remove key", role: .destructive) {
-                            KeychainHelper.tmdbAPIKey = nil
-                            tmdbSavedLastFour = nil
-                        }
-                    }
-                    Text("Get a free key at themoviedb.org → Settings → API. The key is stored in the Keychain on this device and is never put in the code.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
                 }
 
                 Section("About") {
@@ -516,5 +458,5 @@ struct AddPlaylistView: View {
 
 #Preview {
     SettingsView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, GuideChannel.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
 }
