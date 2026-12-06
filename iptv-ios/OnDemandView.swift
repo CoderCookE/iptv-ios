@@ -74,6 +74,11 @@ struct OnDemandView: View {
     @State private var searchText: String = ""
     @State private var isLoading: Bool = false
     @State private var loadError: String?
+    /// A missing-titles load is already running (see
+    /// loadMissingFilms): the tab's .task and .onAppear both call
+    /// it, and without this guard a return to the tab would
+    /// re-fetch every missing source twice.
+    @State private var isLoadingMissing: Bool = false
     @State private var selectedFilm: VodFilm?
     @State private var selectedImportedVideo: ImportedVideo?
     @State private var playingImportedVideo: ImportedVideo?
@@ -170,6 +175,32 @@ struct OnDemandView: View {
             if localOnly, !film.isPlayableInApp { return false }
             return true
         }
+    }
+
+    /// Titles that exist in a switched-on source and match the
+    /// Movies/TV mode, but are hidden by a playback toggle (Local
+    /// only / Hide WEBM-only / Hide-no-playable-source). Shown as
+    /// a plain note in the catalog, so a source that stores 918
+    /// titles but shows ~263 in the grid (biskyt is mostly WEBM)
+    /// does not read as titles missing.
+    private var filterHiddenCount: Int {
+        let slugs = enabledSourceIds
+        return films.filter { film in
+            guard film.mediaKind == moviesOrTV else { return false }
+            guard film.sources.contains(where: { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }) else { return false }
+            if !adultVisible, film.group == "Adult" { return false }
+            return (hideUnplayable && !film.isPlayable)
+                || (hideWebmOnly && film.isWebmOnly)
+                || (localOnly && !film.isPlayableInApp)
+        }.count
+    }
+
+    private var activeFilterNames: [String] {
+        var names: [String] = []
+        if hideUnplayable { names.append("Hide titles with no playable source") }
+        if hideWebmOnly { names.append("Hide WEBM-only") }
+        if localOnly { names.append("Local only") }
+        return names
     }
 
     /// The search filter, applied on top of the toggles.
@@ -274,6 +305,13 @@ struct OnDemandView: View {
             await enrichGenres()
             await loadTrending()
             await loadSuggestions()
+        }
+        .onAppear {
+            // A load that failed (or ran before a source existed)
+            // used to be stuck: .task runs once per view lifetime
+            // and TabView keeps this view alive, so revisiting the
+            // tab never retried it. Retry on every return.
+            Task { await loadMissingFilms() }
         }
         .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
             Task { await loadMissingFilms() }
@@ -443,6 +481,12 @@ struct OnDemandView: View {
                         importedVideosGrid(searchedImportedVideos)
                     }
                 } else {
+                    if filterHiddenCount > 0 {
+                        Text("\(filterHiddenCount) title\(filterHiddenCount == 1 ? "" : "s") hidden by \(activeFilterNames.joined(separator: ", ")) — turn it off in Settings to see them.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal)
+                    }
                     if genreRails.isEmpty {
                         genreRailsEmptyNote
                     } else {
@@ -808,8 +852,15 @@ struct OnDemandView: View {
     // MARK: - Loading
 
     /// Fetch any enabled VOD playlist or Archive / API source
-    /// that has no stored films yet.
+    /// that has no stored films yet. A source whose last load
+    /// failed still qualifies (its lastFetchedAt is still nil),
+    /// so a failed load is retried on the next return to the tab
+    /// instead of sitting at 0 titles forever. Guarded against
+    /// concurrent runs: .task and .onAppear both call this.
     private func loadMissingFilms() async {
+        guard !isLoadingMissing else { return }
+        isLoadingMissing = true
+        defer { isLoadingMissing = false }
         let missing = enabledVodPlaylists.filter { playlist in
             !films.contains { film in
                 film.sources.contains { $0.playlistSlug == playlist.slug }

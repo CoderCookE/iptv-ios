@@ -135,6 +135,79 @@ struct SettingsView: View {
         )
     }
 
+    /// The 10 Archive / API On Demand sources from the web app's
+    /// frozen config v2 (see KnownOnDemandSources) that have never
+    /// been imported as rows — they only ever existed once a
+    /// version-2 config file was imported, so a user who imported
+    /// an older file saw only the 3 M3U sources and nothing
+    /// anywhere said the other 10 were missing. Restored here
+    /// (the Free/Rental/Buy sectioning commit rewrote this list
+    /// and dropped the Add buttons the earlier fix had added):
+    /// each gets an Add button that creates the row from the
+    /// definition, no config file needed.
+    private var missingKnownSources: [KnownOnDemandSources.Entry] {
+        KnownOnDemandSources.all.filter { entry in
+            !archiveSources.contains { $0.id == entry.id }
+        }
+    }
+
+    /// Sources switched on that have no stored titles yet — the
+    /// ones "Load missing titles" loads. Profile-aware, like the
+    /// On Demand tab's own missing-titles load.
+    private var unloadedEnabledSources: [OnDemandSource] {
+        archiveSources.filter { source in
+            ProfileStore.isSourceEnabled(id: source.id, fallback: source.isEnabled, profile: activeProfile)
+                && (vodTitleCounts[source.id] ?? 0) == 0
+        }
+    }
+
+    private var unloadedEnabledVodPlaylists: [UserPlaylist] {
+        vodPlaylists.filter { playlist in
+            ProfileStore.isPlaylistEnabled(playlist, profile: activeProfile)
+                && (vodTitleCounts[playlist.slug] ?? 0) == 0
+        }
+    }
+
+    @State private var isLoadingMissingTitles: Bool = false
+    @State private var loadMissingMessage: String?
+
+    /// Load every switched-on On Demand source that has no stored
+    /// titles, and say what loaded and what failed — the same load
+    /// the On Demand tab does on open, available from Settings so
+    /// a 0-titles row can be fixed without guessing. Failures are
+    /// recorded on each source and shown in its subtitle.
+    private func loadMissingTitles() async {
+        guard !isLoadingMissingTitles else { return }
+        isLoadingMissingTitles = true
+        defer { isLoadingMissingTitles = false }
+        var loaded = 0
+        var failed: [String] = []
+        for playlist in unloadedEnabledVodPlaylists {
+            do {
+                loaded += try await PlaylistLoader.refreshVod(playlist, context: modelContext)
+            } catch {
+                playlist.lastFetchError = error.localizedDescription
+                failed.append("\(playlist.name): \(error.localizedDescription)")
+            }
+        }
+        for source in unloadedEnabledSources {
+            do {
+                loaded += try await OnDemandSourceLoader.refresh(source, context: modelContext)
+            } catch {
+                source.lastFetchError = error.localizedDescription
+                failed.append("\(source.name): \(error.localizedDescription)")
+            }
+        }
+        try? modelContext.save()
+        if failed.isEmpty {
+            loadMissingMessage = loaded > 0
+                ? "Loaded \(loaded) title\(loaded == 1 ? "" : "s")."
+                : "Nothing to load — every switched-on source already has titles."
+        } else {
+            loadMissingMessage = "Loaded \(loaded) title\(loaded == 1 ? "" : "s"). Failed: \(failed.joined(separator: "; "))"
+        }
+    }
+
     /// Live TV playlists — including `both` playlists, whose
     /// channels feed the Guide (their films feed On Demand). The
     /// On Demand (VOD) ones live in the On Demand sources section
@@ -195,7 +268,7 @@ struct SettingsView: View {
         let count = archiveTitleCount(for: source)
         let titles = "\(count) title\(count == 1 ? "" : "s")"
         if source.lastFetchedAt == nil {
-            return "\(source.kindLabel) · Not loaded yet — open the On Demand tab to load it"
+            return "\(source.kindLabel) · Not loaded yet — tap “Load missing titles” below or open the On Demand tab"
         }
         if let error = source.lastFetchError {
             return "\(source.kindLabel) · \(titles) · last load failed: \(error)"
@@ -294,7 +367,7 @@ struct SettingsView: View {
         let titles = "\(count) title\(count == 1 ? "" : "s")"
         let base: String
         if playlist.lastFetchedAt == nil {
-            base = "Not loaded yet — open the On Demand tab to load it"
+            base = "Not loaded yet — tap “Load missing titles” below or open the On Demand tab"
         } else if let error = playlist.lastFetchError {
             base = "\(titles) · last load failed: \(error)"
         } else {
@@ -477,6 +550,49 @@ struct SettingsView: View {
                                 Text("Other sources")
                             }
                         }
+                    }
+                }
+
+                // Sources from the web app's config that were never
+                // imported: Add creates the row, no config file
+                // needed. "Load missing titles" loads every
+                // switched-on source that still shows 0 titles and
+                // reports what loaded and what failed.
+                if !missingKnownSources.isEmpty || !unloadedEnabledSources.isEmpty || !unloadedEnabledVodPlaylists.isEmpty {
+                    Section {
+                        ForEach(missingKnownSources) { entry in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(entry.name)
+                                    Text("\(entry.kindLabel) · Not imported yet")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button("Add") {
+                                    modelContext.insert(entry.makeSource())
+                                    try? modelContext.save()
+                                }
+                            }
+                        }
+                        if !unloadedEnabledSources.isEmpty || !unloadedEnabledVodPlaylists.isEmpty {
+                            Button("Load missing titles") {
+                                Task { await loadMissingTitles() }
+                            }
+                            .disabled(isLoadingMissingTitles)
+                            if isLoadingMissingTitles {
+                                ProgressView("Loading missing titles…")
+                            }
+                            if let loadMissingMessage {
+                                Text(loadMissingMessage)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } header: {
+                        Text(missingKnownSources.isEmpty ? "Missing titles" : "Not imported yet")
+                    } footer: {
+                        Text("These are the web app's On Demand sources that this phone has never imported. Adding one switches it on; tap Load missing titles to fetch its titles. A source that still shows 0 titles after loading says why in its subtitle.")
                     }
                 }
 
@@ -1209,6 +1325,10 @@ struct SettingsView: View {
             importMessage = parts.isEmpty
                 ? "Nothing new to import — those playlists are already added."
                 : "Imported \(parts.joined(separator: ", "))."
+            if (config.onDemandSources ?? []).isEmpty {
+                importMessage = (importMessage ?? "")
+                    + " This config file has no On Demand sources in it — the web app's Archive and NASA sources are listed under “Not imported yet” below, with Add buttons."
+            }
         } catch {
             importMessage = "Couldn't import that file: \(error.localizedDescription)"
         }

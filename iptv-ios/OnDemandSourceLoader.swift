@@ -71,11 +71,14 @@ enum OnDemandSourceError: LocalizedError {
 
 enum OnDemandSourceLoader {
 
-    /// One Archive search hit: identifier, title, year.
+    /// One Archive search hit: identifier, title, year, download
+    /// count (for merging the two halves of a
+    /// publicdomain-or-unlicensed source, most-downloaded first).
     struct IaSearchItem {
         var identifier: String
         var title: String
         var year: Int
+        var downloads: Int = 0
     }
 
     /// One NASA search hit: asset id, title, year, poster.
@@ -134,7 +137,19 @@ enum OnDemandSourceLoader {
     private static func refreshArchiveCollection(
         _ source: OnDemandSource, context: ModelContext
     ) async throws -> Int {
-        let items = try await fetchIAItems(source: source, page: 0, rows: archiveRowsPerLoad)
+        // A/V Geeks ("publicdomain-or-unlicensed") cannot be one
+        // query: archive.org's Solr answers 0 to
+        // `(licenseurl:*publicdomain* OR -licenseurl:[* TO *])`
+        // (verified live Dec 6, 2026 — the two halves alone return
+        // 411 and 1,936), so the web app's identical clause returns
+        // 0 there too. Run the two halves as separate searches and
+        // merge them most-downloaded first instead.
+        let items: [IaSearchItem]
+        if source.licenseFilter == "publicdomain-or-unlicensed" {
+            items = try await fetchIAItemsPDOrUnlicensed(source: source, rows: archiveRowsPerLoad)
+        } else {
+            items = try await fetchIAItems(source: source, page: 0, rows: archiveRowsPerLoad)
+        }
         guard !items.isEmpty else { throw OnDemandSourceError.emptySource }
         let storedByKey = storedFilmsByKey(context: context)
         let sourceId = source.id
@@ -285,14 +300,17 @@ enum OnDemandSourceLoader {
     /// web app's playable-format ingest rule. Docs whose own
     /// format list names no playable video format are dropped,
     /// exactly as the web app post-filters them.
+    /// `licenseOverride` replaces the source's license clause for
+    /// one call (see fetchIAItemsPDOrUnlicensed).
     static func fetchIAItems(
-        source: OnDemandSource, page: Int, rows: Int
+        source: OnDemandSource, page: Int, rows: Int,
+        licenseOverride: String? = nil
     ) async throws -> [IaSearchItem] {
         guard let collection = source.collection, !collection.isEmpty else {
             throw OnDemandSourceError.missingField("collection")
         }
         var q = "collection:\(collection) AND mediatype:\(source.mediaType)"
-        if let clause = source.licenseFilterQuery, !clause.isEmpty {
+        if let clause = licenseOverride ?? source.licenseFilterQuery, !clause.isEmpty {
             q += " AND \(clause)"
         }
         q += " AND format:(\"MPEG4\" OR \"WebM\" OR \"Ogg Video\" OR \"h.264\" OR \"h.264 IA\")"
@@ -304,6 +322,7 @@ enum OnDemandSourceLoader {
             URLQueryItem(name: "fl[]", value: "year"),
             URLQueryItem(name: "fl[]", value: "collection"),
             URLQueryItem(name: "fl[]", value: "format"),
+            URLQueryItem(name: "fl[]", value: "downloads"),
             URLQueryItem(name: "rows", value: String(rows)),
             URLQueryItem(name: "start", value: String(page * rows)),
             URLQueryItem(name: "sort[]", value: "downloads desc"),
@@ -321,8 +340,37 @@ enum OnDemandSourceLoader {
                   playableIAFormat(doc["format"] as? [String])
             else { return nil }
             let title = (doc["title"] as? String) ?? identifier
-            return IaSearchItem(identifier: identifier, title: title, year: iaYear(doc["year"]))
+            return IaSearchItem(identifier: identifier, title: title, year: iaYear(doc["year"]), downloads: iaDownloads(doc["downloads"]))
         }
+    }
+
+    /// The two halves of a "publicdomain-or-unlicensed" source
+    /// (A/V Geeks): public-domain-marked items plus items with no
+    /// licence claim at all. Each half is one search; the merged
+    /// list is most-downloaded first and capped at `rows`, so the
+    /// per-load bound is unchanged.
+    static func fetchIAItemsPDOrUnlicensed(
+        source: OnDemandSource, rows: Int
+    ) async throws -> [IaSearchItem] {
+        let pd = try await fetchIAItems(
+            source: source, page: 0, rows: rows,
+            licenseOverride: "licenseurl:*publicdomain*")
+        let unlicensed = try await fetchIAItems(
+            source: source, page: 0, rows: rows,
+            licenseOverride: "-licenseurl:[* TO *]")
+        var seen: Set<String> = []
+        var merged: [IaSearchItem] = []
+        for item in (pd + unlicensed).sorted(by: { $0.downloads > $1.downloads }) {
+            guard seen.insert(item.identifier).inserted else { continue }
+            merged.append(item)
+        }
+        return Array(merged.prefix(rows))
+    }
+
+    private static func iaDownloads(_ raw: Any?) -> Int {
+        if let number = raw as? NSNumber { return number.intValue }
+        if let text = raw as? String { return Int(text) ?? 0 }
+        return 0
     }
 
     /// The web app's ingest check on a doc's own format list:
