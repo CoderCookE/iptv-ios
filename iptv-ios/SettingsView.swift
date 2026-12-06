@@ -42,12 +42,6 @@ struct SettingsView: View {
             .sorted { (order.firstIndex(of: $0.category) ?? 99) < (order.firstIndex(of: $1.category) ?? 99) }
     }
 
-    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
-    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
-    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
-    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
-    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
-
     @State private var tmdbKeyInput: String = ""
     @State private var tmdbSavedLastFour: String? = KeychainHelper.tmdbAPIKeyLastFour
 
