@@ -347,7 +347,11 @@ final class VpnMonitor: ObservableObject {
     }
 
     /// What the current network path reports, in plain words.
-    private func updatePath(_ path: NWPath) {
+    /// `Network.NWPath`, fully qualified: the bare `NWPath`
+    /// is ambiguous — both `Network` and `SystemConfiguration`
+    /// vend a type of that name in this SDK — and the path a
+    /// `NWPathMonitor` hands over is the Network one.
+    private func updatePath(_ path: Network.NWPath) {
         var types: [String] = []
         // Fully qualified: the bare `.cellular` member could not
         // be inferred from context, so every interface type here
