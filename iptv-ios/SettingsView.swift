@@ -368,7 +368,7 @@ struct SettingsView: View {
                     Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself. A config file can carry an \"auth\" block per playlist (username + password, or a bearer token): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing.")
                 }
 
-                Section("Live TV playlists") {
+                Section {
                     if livePlaylists.isEmpty {
                         Text("No live playlists yet. This app ships with none — add your own below.")
                             .foregroundStyle(.secondary)
@@ -402,6 +402,8 @@ struct SettingsView: View {
                         addPlaylistKind = .live
                         showingAddPlaylist = true
                     }
+                } header: {
+                    Text("Live TV playlists")
                 } footer: {
                     Text("A playlist marked Live + On Demand also appears under On Demand sources, with one shared switch — turning it off here hides it from On Demand too. Tap the info button on a row to manage it — on/off, sign-in, VPN-only, or delete. Sign-in shows only that credentials are saved, never the secret itself.")
                 }
