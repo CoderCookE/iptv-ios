@@ -1558,10 +1558,12 @@ struct PlaylistDetailView: View {
     /// Save the sign-in form. Saving “No sign-in” removes the saved
     /// secret. A new kind, or a kind with no secret saved yet, needs
     /// a secret typed in; leaving the field blank keeps the saved
-    /// one. Changing sign-in does not re-fetch the playlist — the
-    /// next refresh (Guide pull-to-refresh, or reopening the tab)
-    /// picks the new credentials up, and a 401 then is recorded as
-    /// the playlist's last fetch error.
+    /// one. Saving re-fetches the playlist immediately: the stored
+    /// channels/films carry the Authorization header baked in at
+    /// parse time, so without a re-fetch they would keep playing
+    /// with the old (or no) password and answer 403 until the next
+    /// Guide refresh. A failed re-fetch is reported plainly — the
+    /// sign-in itself is still saved.
     private func saveAuth() {
         let username = editAuthUsername.trimmingCharacters(in: .whitespaces)
         let secret = editAuthSecret.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1571,7 +1573,8 @@ struct PlaylistDetailView: View {
             playlist.authUsername = ""
             try? modelContext.save()
             authIsError = false
-            authMessage = "Sign-in removed."
+            authMessage = "Sign-in removed — refreshing playlist…"
+            refreshPlaylistAfterAuthChange()
             return
         }
         let keepingSecret = secret.isEmpty && playlist.hasAuthSecret && editAuthKind == playlist.authKind
@@ -1590,7 +1593,30 @@ struct PlaylistDetailView: View {
         editAuthSecret = ""
         try? modelContext.save()
         authIsError = false
-        authMessage = "Sign-in saved."
+        authMessage = "Sign-in saved — refreshing playlist…"
+        refreshPlaylistAfterAuthChange()
+    }
+
+    /// Re-fetch the playlist now that its sign-in changed, so the
+    /// stored channels/films are re-baked with the new credentials
+    /// instead of playing with the old ones until the next refresh.
+    private func refreshPlaylistAfterAuthChange() {
+        let playlist = playlist
+        let context = modelContext
+        Task {
+            do {
+                let count = try await PlaylistLoader.refresh(playlist, context: context)
+                await MainActor.run {
+                    authIsError = false
+                    authMessage = "Sign-in saved — playlist refreshed (\(count) channels/films)."
+                }
+            } catch {
+                await MainActor.run {
+                    authIsError = true
+                    authMessage = "Sign-in saved, but the playlist could not be refreshed: \(error.localizedDescription)"
+                }
+            }
+        }
     }
 }
 

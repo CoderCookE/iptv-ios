@@ -244,7 +244,10 @@ enum PlaylistLoader {
         }
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // AuthenticatedFetch, not URLSession.shared: its delegate
+            // re-adds Authorization on a same-host redirect, which
+            // URLSession.shared strips (see AuthenticatedFetch.swift).
+            (data, response) = try await AuthenticatedFetch.data(for: request)
         } catch {
             throw PlaylistValidationError.requestFailed(underlying: error)
         }

@@ -88,6 +88,9 @@ enum LocalProxyError: LocalizedError {
         case .noSession:
             return "That play session has ended — open the channel again."
         case .upstream(let host, let status):
+            if status == 403 {
+                return "The stream host (\(host)) answered HTTP 403 — the username/password were rejected, or were not sent (the host may have redirected to a different address, where the sign-in is not forwarded). Check the sign-in in Settings for that playlist."
+            }
             return "The stream host (\(host)) answered HTTP \(status)."
         case .notAPlaylist(let host, let contentType):
             return "The stream host (\(host)) answered with \(contentType.isEmpty ? "something that isn't a playlist" : contentType) instead of an HLS playlist — the channel is likely offline, geo-blocked, or its address has changed."
@@ -512,7 +515,12 @@ final class LocalProxyServer {
         }
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // AuthenticatedFetch, not URLSession.shared: its
+            // delegate re-adds the Authorization header on a
+            // same-host redirect, which URLSession.shared strips
+            // (see AuthenticatedFetch.swift) — a stripped header
+            // is exactly how a correct password comes back 403.
+            (data, response) = try await AuthenticatedFetch.data(for: request)
         } catch {
             ProxyLog.shared.appendUpstream(url: url, status: nil, bytes: 0,
                                            note: "could not be reached: \(error.localizedDescription)")
@@ -521,9 +529,20 @@ final class LocalProxyServer {
         guard let http = response as? HTTPURLResponse else {
             throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: 0)
         }
-        // Diagnostic log: host + path only, never the full URL or query.
+        // Diagnostic log: host + path only, never the full URL or query,
+        // and never the header value — only whether auth was sent, and
+        // whether the request was redirected to a different host (in
+        // which case auth was deliberately not forwarded, so a 403
+        // from that host is not a wrong password).
         let rangeNote = range == nil ? "" : "Range: \(range!)"
-        let note = [browserHeadersNote, rangeNote].filter { !$0.isEmpty }.joined(separator: "; ")
+        let authNote = origin.authorization.isEmpty ? "auth: none" : "auth: sent"
+        let redirectNote: String
+        if let finalHost = AuthenticatedFetch.redirectedCrossHost(request: request, response: response) {
+            redirectNote = "redirected to \(finalHost) — auth not forwarded to a different host"
+        } else {
+            redirectNote = ""
+        }
+        let note = [browserHeadersNote, rangeNote, authNote, redirectNote].filter { !$0.isEmpty }.joined(separator: "; ")
         ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: data.count,
                                        note: note)
         return (http.statusCode, http.value(forHTTPHeaderField: "Content-Type") ?? "",

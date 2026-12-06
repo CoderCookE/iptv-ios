@@ -46,7 +46,13 @@ enum EpgLoader {
            Date().timeIntervalSince(last) < autoRefreshInterval {
             return 0
         }
-        let entries = try await fetchProgrammes(urlString: playlist.epgURL)
+        let entries = try await fetchProgrammes(
+            urlString: playlist.epgURL,
+            // The guide URL belongs to this playlist, so it gets
+            // the playlist's sign-in too — a guide behind the same
+            // Basic auth used to fetch with no Authorization at
+            // all and answer 403.
+            authorization: KeychainHelper.authorizationHeader(for: playlist))
         // Only this playlist's channels lose their old programmes:
         // another playlist's guide may list the same channel id.
         let slug = playlist.slug
@@ -118,19 +124,19 @@ enum EpgLoader {
     /// Download and parse one guide. A ".gz" URL that will not
     /// gunzip is retried with ".gz" stripped — some guides serve
     /// plain XML at that address.
-    static func fetchProgrammes(urlString: String) async throws -> [EpgProgrammeEntry] {
-        let data = try await fetchData(urlString: urlString)
+    static func fetchProgrammes(urlString: String, authorization: String? = nil) async throws -> [EpgProgrammeEntry] {
+        let data = try await fetchData(urlString: urlString, authorization: authorization)
         let parsed = EpgParser.parse(data: data)
         if !parsed.isEmpty { return parsed }
         if urlString.hasSuffix(".gz") {
             let plainURL = String(urlString.dropLast(".gz".count))
-            let plainData = try await fetchData(urlString: plainURL)
+            let plainData = try await fetchData(urlString: plainURL, authorization: authorization)
             return EpgParser.parse(data: plainData)
         }
         return parsed
     }
 
-    private static func fetchData(urlString: String) async throws -> Data {
+    private static func fetchData(urlString: String, authorization: String? = nil) async throws -> Data {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else {
@@ -139,9 +145,15 @@ enum EpgLoader {
         var request = URLRequest(url: url, timeoutInterval: 60)
         request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
+        if let authorization, !authorization.isEmpty {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await URLSession.shared.data(for: request)
+            // AuthenticatedFetch, not URLSession.shared: its delegate
+            // re-adds Authorization on a same-host redirect, which
+            // URLSession.shared strips (see AuthenticatedFetch.swift).
+            (data, response) = try await AuthenticatedFetch.data(for: request)
         } catch {
             throw EpgError.requestFailed(underlying: error)
         }
