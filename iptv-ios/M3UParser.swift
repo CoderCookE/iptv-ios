@@ -21,16 +21,20 @@
 //   header-gated streams can be played through the local proxy in
 //   Checkpoint 3.
 //
-// One deliberate difference from the web app: the web app merges several
-// origins (stream URLs) for the same channel into one entry. Here the
-// first URL seen for a channel is kept and later duplicates are dropped;
-// origin merging arrives with playback in Checkpoint 3.
+// One deliberate difference from the web app: the web app merges
+// several origins (stream URLs) for the same channel into one entry.
+// Here that merge happens too, from Checkpoint 3: a channel seen
+// again under the same merge key (playlist + tvg-id, else name)
+// adds its URL as another origin instead of being dropped.
 
 import Foundation
 
 enum M3UParser {
 
     /// One parsed channel, ready to store as a GuideChannel.
+    /// `origins` holds every stream URL seen for this channel, in
+    /// playlist order — the first is the primary, the rest are the
+    /// fall-through origins the player tries in Checkpoint 3.
     struct ParsedChannel {
         var key: String
         var name: String
@@ -43,13 +47,14 @@ enum M3UParser {
         var streamURL: String
         var referer: String
         var userAgent: String
+        var origins: [StreamOrigin]
     }
 
     /// Parse playlist text into channels. Returns an empty array (never
     /// throws) when the text has no usable entries.
     static func parse(text: String, playlist: UserPlaylist) -> [ParsedChannel] {
         var out: [ParsedChannel] = []
-        var seenKeys = Set<String>()
+        var indexByKey: [String: Int] = [:]
 
         struct Pending {
             var name: String
@@ -106,22 +111,32 @@ enum M3UParser {
                 let categories = categories(forGroup: p.group, playlistCategory: playlist.category)
                 let country = resolveCountry(
                     group: p.group, tvgId: p.tvgId, playlistCountry: playlist.country)
-                let key = "\(playlist.slug)|\(p.tvgId.isEmpty ? "\(p.name.lowercased())|\(streamURL)" : p.tvgId)"
-                if !p.name.isEmpty, !seenKeys.contains(key) {
-                    seenKeys.insert(key)
-                    out.append(ParsedChannel(
-                        key: key,
-                        name: p.name,
-                        rawName: p.rawName,
-                        tvgId: p.tvgId,
-                        logoURL: p.logoURL,
-                        categories: categories,
-                        country: country,
-                        quality: p.quality,
-                        streamURL: streamURL,
-                        referer: p.referer,
-                        userAgent: p.userAgent
-                    ))
+                let key = ChannelMerge.key(playlistSlug: playlist.slug, tvgId: p.tvgId, name: p.name)
+                if !p.name.isEmpty {
+                    let origin = StreamOrigin(url: streamURL, referer: p.referer, userAgent: p.userAgent)
+                    if let existingIndex = indexByKey[key] {
+                        // Same channel again: another origin, not a
+                        // new channel. Identical URLs are not added twice.
+                        if !out[existingIndex].origins.contains(origin) {
+                            out[existingIndex].origins.append(origin)
+                        }
+                    } else {
+                        indexByKey[key] = out.count
+                        out.append(ParsedChannel(
+                            key: key,
+                            name: p.name,
+                            rawName: p.rawName,
+                            tvgId: p.tvgId,
+                            logoURL: p.logoURL,
+                            categories: categories,
+                            country: country,
+                            quality: p.quality,
+                            streamURL: streamURL,
+                            referer: p.referer,
+                            userAgent: p.userAgent,
+                            origins: [origin]
+                        ))
+                    }
                 }
                 pending = nil
             }

@@ -1,15 +1,13 @@
 // GuideView.swift
 //
 // The Guide — the one place to watch, as in the web app.
-// Checkpoint 2: parsed channels loaded from the user's playlists,
-// with the pinned channel column, a horizontal time ruler, a red
-// now-line, and a Now button.
+// Checkpoint 3: tapping a channel opens its details, and Play opens
+// the native player, which streams through the local proxy on the
+// device (header-gated channels, origin fall-through, AirPlay).
 //
 // No guide data yet: every channel shows "No guide data" in its
 // programme slot, and "Only guide data" hides every channel until the
 // EPG checkpoint lands — that is stated in the UI, never faked.
-// Playback arrives in Checkpoint 3; tapping a channel opens its
-// details and says so plainly.
 
 import SwiftUI
 import SwiftData
@@ -328,13 +326,16 @@ struct GuideView: View {
     }
 }
 
-/// Channel details. Playback arrives in Checkpoint 3, so this says so
-/// instead of offering a Play button that does nothing.
+/// Channel details, with a Play button that opens the native player
+/// (Checkpoint 3). The stream plays through the local proxy on the
+/// device, with the headers the channel's playlist declared.
 struct ChannelDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let channel: GuideChannel
     let isFavorite: Bool
     let onToggleFavorite: () -> Void
+
+    @State private var showPlayer = false
 
     var body: some View {
         NavigationStack {
@@ -361,9 +362,23 @@ struct ChannelDetailView: View {
                             }
                         }
                     }
-                    Text("Playback arrives in Checkpoint 3 — this channel's stream will play in the native player then.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                    Button {
+                        showPlayer = true
+                    } label: {
+                        Label("Play", systemImage: "play.fill")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(channel.origins.isEmpty)
+                    if channel.origins.count > 1 {
+                        Text("\(channel.origins.count) sources — the player tries them in order if one fails.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else if channel.origins.isEmpty {
+                        Text("This channel has no stream address saved.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Section("Stream") {
                     Text(channel.streamURL)
@@ -388,6 +403,9 @@ struct ChannelDetailView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
                 }
+            }
+            .fullScreenCover(isPresented: $showPlayer) {
+                PlayerView(channel: channel)
             }
         }
     }

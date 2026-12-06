@@ -31,6 +31,11 @@ struct iptv_iosApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
+                .task {
+                    // Start the local proxy at launch so the player
+                    // never waits on it for a first play.
+                    _ = await LocalProxyServer.shared.start()
+                }
         }
         .modelContainer(sharedModelContainer)
     }

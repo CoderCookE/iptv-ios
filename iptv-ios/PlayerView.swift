@@ -1,0 +1,147 @@
+// PlayerView.swift
+//
+// The native player — Checkpoint 3.
+//
+// AVKit's VideoPlayer over AVPlayer, fed only by the local proxy.
+// AirPlay is offered two ways: the player's own controls (external
+// playback is on) and an explicit route picker in the toolbar.
+// Stop ends playback and the proxy session; the sheet stays open
+// with a Play again button so a stop is never a dead end.
+
+import SwiftUI
+import SwiftData
+import AVKit
+
+struct PlayerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    let channel: GuideChannel
+
+    @StateObject private var viewModel = PlayerViewModel()
+    @State private var stopped = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                playerArea
+                statusArea
+            }
+            .navigationTitle(channel.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    AirPlayButton()
+                }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        viewModel.stop()
+                        dismiss()
+                    }
+                }
+            }
+            .task {
+                await viewModel.play(
+                    channelName: channel.name,
+                    channelKey: channel.key,
+                    origins: channel.origins,
+                    context: modelContext)
+            }
+            .onDisappear {
+                viewModel.stop()
+            }
+        }
+    }
+
+    // MARK: - Player
+
+    @ViewBuilder
+    private var playerArea: some View {
+        if stopped {
+            ContentUnavailableView {
+                Label("Stopped", systemImage: "stop.circle")
+            } description: {
+                Text("Playback is stopped. The stream is no longer relayed.")
+            } actions: {
+                Button("Play again") {
+                    stopped = false
+                    Task {
+                        await viewModel.play(
+                            channelName: channel.name,
+                            channelKey: channel.key,
+                            origins: channel.origins,
+                            context: modelContext)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+        } else if let player = viewModel.player {
+            VideoPlayer(player: player)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+        } else {
+            ProgressView("Starting stream…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black)
+                .foregroundStyle(.white)
+        }
+    }
+
+    // MARK: - Status / controls
+
+    private var statusArea: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let status = viewModel.statusMessage {
+                Label(status, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if let error = viewModel.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+            }
+            if viewModel.originCount > 1 {
+                Text("Source \(viewModel.currentOriginNumber) of \(viewModel.originCount) — tried \(viewModel.triedOrigins)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if viewModel.isPlaying, !stopped {
+                Button(role: .destructive) {
+                    viewModel.stop()
+                    stopped = true
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+            if viewModel.isLoading, !stopped {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding()
+    }
+}
+
+/// The system AirPlay / output route picker, as a SwiftUI view.
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        AVRoutePickerView()
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+#Preview {
+    PlayerView(channel: GuideChannel(
+        key: "preview|abc",
+        playlistSlug: "preview",
+        name: "Preview Channel",
+        streamURL: "https://example.com/stream.m3u8"
+    ))
+    .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self], inMemory: true)
+}

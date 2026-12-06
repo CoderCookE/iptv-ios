@@ -67,7 +67,16 @@ visible:
   says so, and "Only guide data" hides everything until the EPG
   checkpoint. No playback yet.
 - **Checkpoint 3** — native AVPlayer playback with the local proxy
-  (header-gated streams, origin retry).
+  (header-gated streams, origin retry). The player talks only to a
+  small HTTP server on the device (loopback, ephemeral port), which
+  relays the stream with each origin's Referer / User-Agent, rewrites
+  HLS playlists through the proxy, keeps a master playlist's separate
+  audio rendition instead of flattening it (flattening is what made
+  the web proxy's 90's Kids stream fail with media error 4), and
+  tail-trims live DVR windows. Duplicate listings of a channel merge
+  into one channel with several origins; a failed origin falls
+  through to the next and the player says so. AirPlay is on, with an
+  in-player Stop. No bundled playlists, no YouTube extraction.
 - **Checkpoint 4** — On Demand rails, search, and resume.
 - **Checkpoint 5** — TMDB metadata, watch providers, and settings
   polish.

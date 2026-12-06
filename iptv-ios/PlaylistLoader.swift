@@ -39,7 +39,8 @@ enum PlaylistLoader {
                 quality: entry.quality,
                 streamURL: entry.streamURL,
                 referer: entry.referer,
-                userAgent: entry.userAgent
+                userAgent: entry.userAgent,
+                origins: entry.origins
             ))
         }
         playlist.lastFetchedAt = Date()

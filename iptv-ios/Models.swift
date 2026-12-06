@@ -95,8 +95,22 @@ final class GuideChannel {
     var streamURL: String
     var referer: String
     var userAgent: String
+    /// Every origin for this channel, JSON-encoded (see
+    /// StreamOriginCoding). Added in Checkpoint 3: earlier rows have
+    /// "" here and fall back to the single streamURL below, so no
+    /// stored channel is lost by the new field.
+    var originsJSON: String = ""
     var hasGuideData: Bool
     var fetchedAt: Date
+
+    /// All origins, best first. Falls back to the single stored
+    /// streamURL for rows written before Checkpoint 3.
+    var origins: [StreamOrigin] {
+        let decoded = StreamOriginCoding.decode(originsJSON)
+        if !decoded.isEmpty { return decoded }
+        guard !streamURL.isEmpty else { return [] }
+        return [StreamOrigin(url: streamURL, referer: referer, userAgent: userAgent)]
+    }
 
     var categories: [String] {
         categoriesJoined.split(separator: ";").map { String($0) }
@@ -115,6 +129,7 @@ final class GuideChannel {
         streamURL: String,
         referer: String = "",
         userAgent: String = "",
+        origins: [StreamOrigin] = [],
         hasGuideData: Bool = false,
         fetchedAt: Date = Date()
     ) {
@@ -130,6 +145,10 @@ final class GuideChannel {
         self.streamURL = streamURL
         self.referer = referer
         self.userAgent = userAgent
+        self.originsJSON = StreamOriginCoding.encode(
+            origins.isEmpty && !streamURL.isEmpty
+                ? [StreamOrigin(url: streamURL, referer: referer, userAgent: userAgent)]
+                : origins)
         self.hasGuideData = hasGuideData
         self.fetchedAt = fetchedAt
     }
