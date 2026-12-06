@@ -1,0 +1,233 @@
+// M3UParser.swift
+//
+// Parses a user's M3U / #EXTM3U playlist into GuideChannel records —
+// Checkpoint 2.
+//
+// Mirrors the web app's server-side parseGuidePlaylist
+// (server/src/actions.ts in CoderCookE/iptv), including the quirks that
+// used to hide channels in the web Guide:
+//
+// - A playlist's own country wins over the tvg-id suffix: TDTChannels'
+//   tvg-ids end in ".TV" (a brand suffix, not Tuvalu), and trusting the
+//   suffix filed every Spanish channel under a bogus "tv" country.
+// - A group label that is a country name ("United States", "USA", "Spain")
+//   resolves to that country, so playlists that put a country where
+//   others put a category still show their channels.
+// - Bare numeric tvg-ids (e.g. m3u.cl Adult) carry no country at all,
+//   so the playlist's own country fallback is what keeps them visible.
+// - Adult labels (XXX / NSFW / Adult / …) are normalized to "Adult".
+// - #EXTVLCOPT http-referrer / http-user-agent lines, and the same
+//   attributes inline on the #EXTINF line, are kept per channel so
+//   header-gated streams can be played through the local proxy in
+//   Checkpoint 3.
+//
+// One deliberate difference from the web app: the web app merges several
+// origins (stream URLs) for the same channel into one entry. Here the
+// first URL seen for a channel is kept and later duplicates are dropped;
+// origin merging arrives with playback in Checkpoint 3.
+
+import Foundation
+
+enum M3UParser {
+
+    /// One parsed channel, ready to store as a GuideChannel.
+    struct ParsedChannel {
+        var key: String
+        var name: String
+        var rawName: String
+        var tvgId: String
+        var logoURL: String
+        var categories: [String]
+        var country: String
+        var quality: String
+        var streamURL: String
+        var referer: String
+        var userAgent: String
+    }
+
+    /// Parse playlist text into channels. Returns an empty array (never
+    /// throws) when the text has no usable entries.
+    static func parse(text: String, playlist: UserPlaylist) -> [ParsedChannel] {
+        var out: [ParsedChannel] = []
+        var seenKeys = Set<String>()
+
+        struct Pending {
+            var name: String
+            var rawName: String
+            var tvgId: String
+            var logoURL: String
+            var group: String
+            var quality: String
+            var referer: String
+            var userAgent: String
+        }
+        var pending: Pending?
+        var pendingGroup = ""
+
+        for rawLine in text.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXTINF:") {
+                // Display name is everything after the last comma; an
+                // #EXTINF line with no comma has no display name.
+                let rawName: String
+                if let comma = line.lastIndex(of: ",") {
+                    rawName = String(line[line.index(after: comma)...])
+                        .trimmingCharacters(in: .whitespaces)
+                } else {
+                    rawName = ""
+                }
+                let tvgId = attribute(line, named: "tvg-id") ?? ""
+                let logoURL = attribute(line, named: "tvg-logo") ?? ""
+                let group = attribute(line, named: "group-title") ?? pendingGroup
+                pending = Pending(
+                    name: cleanName(rawName),
+                    rawName: rawName,
+                    tvgId: tvgId,
+                    logoURL: logoURL,
+                    group: group,
+                    quality: qualitySuffix(rawName),
+                    referer: attribute(line, named: "http-referrer") ?? "",
+                    userAgent: attribute(line, named: "http-user-agent") ?? ""
+                )
+                pendingGroup = ""
+            } else if line.hasPrefix("#EXTGRP:") {
+                pendingGroup = String(line.dropFirst("#EXTGRP:".count))
+                    .trimmingCharacters(in: .whitespaces)
+            } else if line.hasPrefix("#EXTVLCOPT:"), var p = pending {
+                let opt = String(line.dropFirst("#EXTVLCOPT:".count))
+                if opt.hasPrefix("http-user-agent=") {
+                    p.userAgent = String(opt.dropFirst("http-user-agent=".count))
+                } else if opt.hasPrefix("http-referrer=") {
+                    p.referer = String(opt.dropFirst("http-referrer=".count))
+                }
+                pending = p
+            } else if !line.isEmpty, !line.hasPrefix("#"), let p = pending {
+                let streamURL = line
+                let categories = categories(forGroup: p.group, playlistCategory: playlist.category)
+                let country = resolveCountry(
+                    group: p.group, tvgId: p.tvgId, playlistCountry: playlist.country)
+                let key = "\(playlist.slug)|\(p.tvgId.isEmpty ? "\(p.name.lowercased())|\(streamURL)" : p.tvgId)"
+                if !p.name.isEmpty, !seenKeys.contains(key) {
+                    seenKeys.insert(key)
+                    out.append(ParsedChannel(
+                        key: key,
+                        name: p.name,
+                        rawName: p.rawName,
+                        tvgId: p.tvgId,
+                        logoURL: p.logoURL,
+                        categories: categories,
+                        country: country,
+                        quality: p.quality,
+                        streamURL: streamURL,
+                        referer: p.referer,
+                        userAgent: p.userAgent
+                    ))
+                }
+                pending = nil
+            }
+        }
+        return out
+    }
+
+    // MARK: - Attribute helpers
+
+    /// Value of `name="…"` in an #EXTINF line, or nil when absent.
+    private static func attribute(_ line: String, named name: String) -> String? {
+        let needle = name + "=\""
+        guard let start = line.range(of: needle) else { return nil }
+        let rest = line[start.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        return String(rest[..<end])
+    }
+
+    /// "1080p" / "720p" in the display name, else "".
+    private static func qualitySuffix(_ rawName: String) -> String {
+        guard let range = rawName.range(of: "\\((\\d{3,4}p)\\)", options: .regularExpression),
+              let inner = rawName[range].range(of: "\\d{3,4}p", options: .regularExpression)
+        else { return "" }
+        return String(rawName[range][inner])
+    }
+
+    /// Display name with the quality suffix and "[…]" tags stripped,
+    /// matching the web app's cleanName.
+    private static func cleanName(_ rawName: String) -> String {
+        var name = rawName
+        while let range = name.range(of: "\\s*\\(\\d{3,4}p\\)\\s*", options: .regularExpression) {
+            name.replaceSubrange(range, with: " ")
+        }
+        while let range = name.range(of: "\\s*\\[[^\\]]*\\]\\s*", options: .regularExpression) {
+            name.replaceSubrange(range, with: " ")
+        }
+        return name
+            .components(separatedBy: .whitespaces)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    // MARK: - Category / country resolution
+
+    private static let adultLabels: Set<String> = [
+        "xxx", "nsfw", "adult", "porn", "porno", "erotic", "18+", "x-rated", "adults only",
+    ]
+
+    private static func categories(forGroup group: String, playlistCategory: String) -> [String] {
+        var cats = group
+            .split(separator: ";")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .map { adultLabels.contains($0.lowercased()) ? "Adult" : $0 }
+        if !playlistCategory.isEmpty, !cats.contains(playlistCategory) {
+            cats.append(playlistCategory)
+        }
+        // De-duplicate, preserving order.
+        var seen = Set<String>()
+        cats = cats.filter { seen.insert($0).inserted }
+        return cats.isEmpty ? ["Uncategorised"] : cats
+    }
+
+    /// Country names (lowercased) → two-letter code, matching the web
+    /// app's country filter. "uk" (not "gb") matches iptv-org's code.
+    private static let countryNames: [String: String] = [
+        "united states": "us", "usa": "us", "us": "us", "america": "us",
+        "united kingdom": "uk", "uk": "uk", "great britain": "uk", "england": "uk",
+        "spain": "es", "españa": "es", "espana": "es",
+        "canada": "ca", "australia": "au", "germany": "de", "deutschland": "de",
+        "france": "fr", "italy": "it", "italia": "it", "portugal": "pt",
+        "netherlands": "nl", "holland": "nl", "mexico": "mx", "brazil": "br",
+        "brasil": "br", "argentina": "ar", "japan": "jp", "china": "cn",
+        "india": "in", "russia": "ru", "poland": "pl", "turkey": "tr",
+        "greece": "gr", "sweden": "se", "norway": "no", "denmark": "dk",
+        "finland": "fi", "ireland": "ie", "belgium": "be", "switzerland": "ch",
+        "austria": "at", "ukraine": "ua", "romania": "ro", "chile": "cl",
+        "colombia": "co", "peru": "pe", "venezuela": "ve", "ecuador": "ec",
+        "uruguay": "uy", "paraguay": "py", "bolivia": "bo", "costa rica": "cr",
+        "panama": "pa", "cuba": "cu", "puerto rico": "pr",
+        "dominican republic": "do", "philippines": "ph", "indonesia": "id",
+        "vietnam": "vn", "thailand": "th", "malaysia": "my", "singapore": "sg",
+        "south korea": "kr", "korea": "kr", "taiwan": "tw", "hong kong": "hk",
+        "new zealand": "nz", "south africa": "za", "egypt": "eg",
+        "morocco": "ma", "israel": "il", "saudi arabia": "sa",
+        "united arab emirates": "ae", "uae": "ae",
+    ]
+
+    /// Country for one entry: the playlist's own country wins, then a
+    /// country name in the group label, then the tvg-id suffix — except
+    /// ".tv", which is a brand suffix (TDTChannels), not Tuvalu.
+    private static func resolveCountry(group: String, tvgId: String, playlistCountry: String) -> String {
+        let fallback = playlistCountry.trimmingCharacters(in: .whitespaces).lowercased()
+        if !fallback.isEmpty { return fallback }
+
+        for segment in group.split(whereSeparator: { ";|,".contains($0) }) {
+            let name = segment.trimmingCharacters(in: .whitespaces).lowercased()
+            if let code = countryNames[name] { return code }
+        }
+
+        let baseId = tvgId.split(separator: "@").first.map(String.init) ?? ""
+        if let dot = baseId.lastIndex(of: ".") {
+            let suffix = baseId[baseId.index(after: dot)...].lowercased()
+            if suffix.count == 2, suffix != "tv" { return suffix }
+        }
+        return ""
+    }
+}

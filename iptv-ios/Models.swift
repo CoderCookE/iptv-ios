@@ -37,6 +37,10 @@ final class UserPlaylist {
     var epgURL: String
     var epgLabel: String
     var createdAt: Date
+    /// When this playlist's channels were last fetched, and the last
+    /// fetch error, if any. Nil until the first fetch (Checkpoint 2).
+    var lastFetchedAt: Date?
+    var lastFetchError: String?
 
     var kind: PlaylistKind {
         get { PlaylistKind(rawValue: kindRaw) ?? .live }
@@ -65,6 +69,69 @@ final class UserPlaylist {
         self.epgURL = epgURL
         self.epgLabel = epgLabel
         self.createdAt = createdAt
+        self.lastFetchedAt = nil
+        self.lastFetchError = nil
+    }
+}
+
+/// One parsed channel from a user's playlist. Mirrors one entry of the
+/// web app's parsed guide (a row of its `parseGuidePlaylist` output).
+/// Stored locally so the Guide loads without re-downloading on every
+/// launch; re-fetched when the user pulls to refresh or re-enables the
+/// playlist. `hasGuideData` is false for every channel until the EPG
+/// checkpoint lands — it is never faked.
+@Model
+final class GuideChannel {
+    @Attribute(.unique) var key: String
+    var playlistSlug: String
+    var name: String
+    var rawName: String
+    var tvgId: String
+    var logoURL: String
+    /// Categories joined with ";", as the web app stores them.
+    var categoriesJoined: String
+    var country: String
+    var quality: String
+    var streamURL: String
+    var referer: String
+    var userAgent: String
+    var hasGuideData: Bool
+    var fetchedAt: Date
+
+    var categories: [String] {
+        categoriesJoined.split(separator: ";").map { String($0) }
+    }
+
+    init(
+        key: String,
+        playlistSlug: String,
+        name: String,
+        rawName: String = "",
+        tvgId: String = "",
+        logoURL: String = "",
+        categories: [String] = [],
+        country: String = "",
+        quality: String = "",
+        streamURL: String,
+        referer: String = "",
+        userAgent: String = "",
+        hasGuideData: Bool = false,
+        fetchedAt: Date = Date()
+    ) {
+        self.key = key
+        self.playlistSlug = playlistSlug
+        self.name = name
+        self.rawName = rawName
+        self.tvgId = tvgId
+        self.logoURL = logoURL
+        self.categoriesJoined = categories.joined(separator: ";")
+        self.country = country
+        self.quality = quality
+        self.streamURL = streamURL
+        self.referer = referer
+        self.userAgent = userAgent
+        self.hasGuideData = hasGuideData
+        self.fetchedAt = fetchedAt
     }
 }
 

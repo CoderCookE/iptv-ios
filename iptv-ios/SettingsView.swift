@@ -122,7 +122,10 @@ struct SettingsView: View {
 
     private func deletePlaylists(at offsets: IndexSet) {
         for index in offsets {
-            modelContext.delete(playlists[index])
+            let playlist = playlists[index]
+            // Checkpoint 2: drop the playlist's stored channels with it.
+            PlaylistLoader.deleteChannels(for: playlist.slug, context: modelContext)
+            modelContext.delete(playlist)
         }
     }
 

@@ -59,7 +59,13 @@ visible:
   with `#EXTM3U` validation, config-file import, TMDB key in the
   Keychain. No playback yet.
 - **Checkpoint 2** — M3U parsing and Guide channel loading, with the
-  pinned channel column and time ruler.
+  pinned channel column and time ruler. Channels are parsed from the
+  user's own playlists (name, tvg-id, logo, group, country resolved
+  from the playlist / group label / tvg-id suffix, per-channel
+  #EXTVLCOPT headers) and stored in SwiftData, so the Guide loads
+  without re-downloading. No guide data yet — every programme slot
+  says so, and "Only guide data" hides everything until the EPG
+  checkpoint. No playback yet.
 - **Checkpoint 3** — native AVPlayer playback with the local proxy
   (header-gated streams, origin retry).
 - **Checkpoint 4** — On Demand rails, search, and resume.

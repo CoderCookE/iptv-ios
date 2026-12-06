@@ -1,7 +1,7 @@
 // OnDemandView.swift
 //
 // On Demand — Checkpoint 1: the Movies/TV switch, the Local only toggle,
-// and the empty state. Rails, search, and playback arrive in Checkpoint 2.
+// and the empty state. Rails, search, and playback arrive in Checkpoint 4.
 
 import SwiftUI
 import SwiftData
@@ -41,7 +41,7 @@ struct OnDemandView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(playlist.name)
                                 .font(.headline)
-                            Text("Titles and rails arrive in Checkpoint 2.")
+                            Text("Titles and rails arrive in Checkpoint 4.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                         }
