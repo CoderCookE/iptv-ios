@@ -70,6 +70,14 @@ struct GuideView: View {
         guard let playlist = playlists.first(where: { $0.slug == channel.playlistSlug }) else { return false }
         return playlist.vpnOnly && !vpnMonitor.isVpnDetected
     }
+    /// Slugs of playlists that are VPN-only with no VPN detected
+    /// right now. Passed to GuideGridView so it can show the lock
+    /// without reaching into this view's instance members — a nested
+    /// type can't use an outer view's instance member.
+    private var vpnLockedSlugs: Set<String> {
+        guard !vpnMonitor.isVpnDetected else { return [] }
+        return Set(playlists.filter { $0.vpnOnly }.map(\.slug))
+    }
     /// Slugs of the playlists whose guide is still downloading, so
     /// the grid can say "Loading…" for their channels without
     /// re-checking every playlist per row. Rebuilt per render from
@@ -283,6 +291,7 @@ struct GuideView: View {
                             channels: visibleChannels,
                             programmesByChannel: programmesByChannel,
                             epgLoadingSlugs: epgLoadingSlugs,
+                            vpnLockedSlugs: vpnLockedSlugs,
                             now: timeline.date,
                             topRowID: $topRowID,
                             resetRequest: gridResetRequest,
@@ -460,6 +469,10 @@ private struct GuideGridView: View {
     let programmesByChannel: [String: [EpgProgramme]]
     /// Playlist slugs whose guide is still downloading.
     let epgLoadingSlugs: Set<String>
+    /// Playlist slugs that are VPN-only with no VPN detected right
+    /// now — their rows show a lock, so the row itself says why
+    /// Play will be disabled.
+    let vpnLockedSlugs: Set<String>
     let now: Date
     @Binding var topRowID: String?
     /// Bumped by the parent on every filter change: reset time.
@@ -681,7 +694,7 @@ private struct GuideGridView: View {
                     Spacer(minLength: 0)
                     // VPN-only and no VPN detected: a lock, so the
                     // row itself says why Play will be disabled.
-                    if isVpnLocked(channel) {
+                    if vpnLockedSlugs.contains(channel.playlistSlug) {
                         Image(systemName: "lock.fill")
                             .font(.caption)
                             .foregroundStyle(.secondary)
