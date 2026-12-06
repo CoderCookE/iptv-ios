@@ -54,12 +54,20 @@ final class VodPlayerViewModel: ObservableObject {
     /// Start playing a film's sources, in order. The first source
     /// the player accepts wins; failures fall through. Pass a saved
     /// position to resume from it, or nil to start from the beginning.
-    func play(film: VodFilm, resumeFrom: Double?, context: ModelContext) async {
+    /// Pass `enabledPlaylistSlugs` (the switched-on On Demand
+    /// sources) and only those sources are tried: a source the user
+    /// switched off in Settings → On Demand sources is never played,
+    /// even when it is the film's best-ranked source. Nil tries
+    /// every source.
+    func play(film: VodFilm, resumeFrom: Double?, context: ModelContext, enabledPlaylistSlugs: Set<String>? = nil) async {
         stop()
         self.film = film
         self.filmKey = film.key
         self.resumeFrom = resumeFrom
-        self.origins = film.sources.map {
+        let sources = enabledPlaylistSlugs.map { slugs in
+            film.sources.filter { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }
+        } ?? film.sources
+        self.origins = sources.map {
             StreamOrigin(url: $0.url, referer: $0.referer, userAgent: $0.userAgent)
         }
         self.modelContext = context
@@ -69,7 +77,9 @@ final class VodPlayerViewModel: ObservableObject {
         errorMessage = nil
         statusMessage = nil
         guard !origins.isEmpty else {
-            errorMessage = "This title has no playable file saved."
+            errorMessage = enabledPlaylistSlugs == nil
+                ? "This title has no playable file saved."
+                : "This title's sources are all switched off in Settings → On Demand sources."
             return
         }
         isLoading = true

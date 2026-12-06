@@ -24,6 +24,13 @@
 // instead of silently showing nothing.
 //
 // Toggles, all persisted in Settings and honoured here:
+// - On Demand sources (Settings → On Demand sources): a film
+//   counts only while at least one of its sources belongs to a
+//   switched-on VOD playlist — the same rule the Guide applies to
+//   live channels. A source switched off drops its titles from the
+//   grid, rails, search, Continue Watching, and counts, and the
+//   player no longer tries its files; switching it back on restores
+//   them, because the stored films are kept while it is off.
 // - Local only: only titles the native player can decode (MP4 /
 //   HLS / MOV) — WEBM/OGV need a transcode this build doesn't do.
 // - Hide WEBM-only: hide titles whose only source is WEBM/OGV.
@@ -74,14 +81,31 @@ struct OnDemandView: View {
         playlists.filter { $0.isEnabled && $0.kind == .vod }
     }
 
+    /// Every VOD playlist added, on or off — for telling "none
+    /// added yet" apart from "all switched off".
+    private var vodPlaylists: [UserPlaylist] {
+        playlists.filter { $0.kind == .vod }
+    }
+
+    /// Slugs of the On Demand sources switched on. A film counts
+    /// only while at least one of its sources belongs to one of
+    /// these. Sources with no slug are rows stored before per-source
+    /// slugs existed; there is no source to check them against, so
+    /// they stay visible.
+    private var enabledVodSlugs: Set<String> {
+        Set(enabledVodPlaylists.map(\.slug))
+    }
+
     private var filmByKey: [String: VodFilm] {
         Dictionary(uniqueKeysWithValues: films.map { ($0.key, $0) })
     }
 
     /// Films that survive the mode and the toggles, before search.
     private var visibleFilms: [VodFilm] {
-        films.filter { film in
+        let slugs = enabledVodSlugs
+        return films.filter { film in
             guard film.mediaKind == moviesOrTV else { return false }
+            guard film.sources.contains(where: { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }) else { return false }
             if !adultVisible, film.group == "Adult" { return false }
             if hideUnplayable, !film.isPlayable { return false }
             if hideWebmOnly, film.isWebmOnly { return false }
@@ -177,11 +201,17 @@ struct OnDemandView: View {
                     .padding(.horizontal)
                     .padding(.bottom, 8)
 
-                if enabledVodPlaylists.isEmpty {
+                if vodPlaylists.isEmpty {
                     ContentUnavailableView {
                         Label("No films yet", systemImage: "film")
                     } description: {
-                        Text("This app ships with no films. Add an On Demand playlist in Settings to see its titles here.")
+                        Text("This app ships with no films. Add an On Demand source in Settings → On Demand sources to see its titles here.")
+                    }
+                } else if enabledVodPlaylists.isEmpty {
+                    ContentUnavailableView {
+                        Label("On Demand sources are off", systemImage: "film.slash")
+                    } description: {
+                        Text("Every On Demand source is switched off. Turn one back on in Settings → On Demand sources to see its titles again.")
                     }
                 } else if isLoading, films.isEmpty, loadError == nil {
                     ProgressView("Loading films…")
@@ -646,6 +676,7 @@ struct FilmDetailView: View {
     @Environment(\.modelContext) private var modelContext
     @Query private var resumes: [VodResume]
     @Query private var libraryFilms: [VodFilm]
+    @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
 
     let film: VodFilm
 
@@ -679,10 +710,24 @@ struct FilmDetailView: View {
         return film.posterURL
     }
 
+    /// Slugs of the On Demand sources switched on — the same rule
+    /// as the catalog: a related title whose only sources are
+    /// switched off is not offered here, and the player never tries
+    /// those files.
+    private var enabledVodSlugs: Set<String> {
+        Set(playlists.filter { $0.isEnabled && $0.kind == .vod }.map(\.slug))
+    }
+
+    /// Library titles from a switched-on source.
+    private var visibleLibraryFilms: [VodFilm] {
+        let slugs = enabledVodSlugs
+        return libraryFilms.filter { $0.sources.contains { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty } }
+    }
+
     /// Library titles related to this one: same genre group, or a
     /// neighbouring decade, excluding this film itself.
     private var relatedLibraryFilms: [VodFilm] {
-        libraryFilms.filter { other in
+        visibleLibraryFilms.filter { other in
             guard other.key != film.key, other.mediaKind == film.mediaKind else { return false }
             if other.group == film.group { return true }
             if film.year > 0, other.year > 0, abs(other.year - film.year) <= 10 { return true }
@@ -864,7 +909,7 @@ struct FilmDetailView: View {
                 FilmDetailView(film: related)
             }
             .fullScreenCover(isPresented: $showPlayer) {
-                VodPlayerView(film: film, resumeFrom: playFrom)
+                VodPlayerView(film: film, resumeFrom: playFrom, enabledPlaylistSlugs: enabledVodSlugs)
             }
         }
     }
@@ -957,7 +1002,7 @@ struct FilmDetailView: View {
         var seenKeys: Set<String> = [film.key]
         for title in relatedTitles.prefix(8) {
             let key = VodParser.mergeKey(title: title.displayTitle, year: title.year)
-            if let library = libraryFilms.first(where: { $0.key == key }) {
+            if let library = visibleLibraryFilms.first(where: { $0.key == key }) {
                 guard !seenKeys.contains(library.key) else { continue }
                 seenKeys.insert(library.key)
                 out.append(RelatedItem(title: library.title, year: library.year, posterURL: library.posterURL, subtitle: library.group, libraryFilm: library))

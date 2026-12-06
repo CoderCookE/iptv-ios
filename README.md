@@ -23,10 +23,23 @@ empty. You add your own playlists in Settings:
 - **Add Playlist** — paste a name and a `.m3u` / `.m3u8` URL. The app
   fetches it and only saves it if it answers HTTP 200 with a real
   `#EXTM3U` playlist.
-- **Import config file…** — import a `.json` file in the web app's
-  `config/playlists.json` format (`{ "playlists": [{ "id", "name",
-  "url", "kind", "enabled", … }] }`). Imported entries are your own
-  playlists; nothing is bundled in the app itself.
+- **On Demand sources** — Settings → On Demand sources lists every
+  On Demand (VOD) playlist you have added, one toggle per source
+  with a combined All on/off and its title count. A source switched
+  off drops its titles from the On Demand grid, rails, search,
+  Continue Watching, and counts, and its files are no longer tried
+  at play time; switching it back on restores them without
+  re-downloading. Add one with **Add VOD playlist** (same
+  validation, kind preset to On Demand), or import the whole list
+  at once:
+- **Import config file (playlists.json)…** — in Settings → On Demand
+  sources. Copy `config/playlists.json` from the
+  [IPTV web app repo](https://github.com/CoderCookE/iptv) to the
+  phone and import it here. It holds the web app's playlists,
+  including the On Demand sources — Free Movies (biskyt), Public
+  Domain Movies, and Public Domain Series — plus the live playlists.
+  Imported entries are your own playlists; nothing is bundled in
+  the app itself.
 
 ## TMDB key
 
@@ -150,6 +163,17 @@ visible:
   Player approach — a youtube-nocookie WKWebView), the UI says
   plainly that the embed is being used and why, and Retry always
   re-resolves through the proxy first. Vimeo has no embed fallback.
+- **On Demand sources** — Settings gains an "On Demand sources"
+  section at the top: every VOD playlist with its own toggle, a
+  combined All on/off, its title count, Add VOD playlist (kind preset
+  to On Demand), and Import config file (playlists.json)… for copying
+  the web app's `config/playlists.json` in. The On Demand catalog now
+  honours the toggles — a switched-off source's titles leave the grid,
+  rails, search, Continue Watching, and counts, "You might also like"
+  stops offering them, and the player no longer tries their files;
+  switching a source back on restores its titles without
+  re-downloading. Still no bundled playlists and no bundled config:
+  the app ships empty and the config file stays user-imported.
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.

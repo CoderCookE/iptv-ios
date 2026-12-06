@@ -7,7 +7,9 @@
 // controls and an explicit route picker in the toolbar. Stop ends
 // playback and the proxy session, after the view model has saved
 // the resume position; the sheet stays open with a Play again
-// button so a stop is never a dead end.
+// button so a stop is never a dead end. When the film comes from
+// the On Demand catalog, only sources from switched-on On Demand
+// sources are tried (see VodPlayerViewModel.play).
 
 import SwiftUI
 import SwiftData
@@ -20,6 +22,10 @@ struct VodPlayerView: View {
     let film: VodFilm
     /// Saved position to resume from, or nil to start from the beginning.
     let resumeFrom: Double?
+    /// Slugs of the switched-on On Demand sources, when the film
+    /// comes from the On Demand catalog: only those sources are
+    /// tried at play time. Nil tries every source.
+    let enabledPlaylistSlugs: Set<String>? = nil
 
     @StateObject private var viewModel = VodPlayerViewModel()
     @State private var stopped = false
@@ -44,7 +50,7 @@ struct VodPlayerView: View {
                 }
             }
             .task {
-                await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext)
+                await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext, enabledPlaylistSlugs: enabledPlaylistSlugs)
             }
             .onDisappear {
                 viewModel.stop()
@@ -65,7 +71,7 @@ struct VodPlayerView: View {
                 Button("Play again") {
                     stopped = false
                     Task {
-                        await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext)
+                        await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext, enabledPlaylistSlugs: enabledPlaylistSlugs)
                     }
                 }
                 .buttonStyle(.borderedProminent)

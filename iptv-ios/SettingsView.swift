@@ -3,6 +3,13 @@
 // Settings — Checkpoint 1: playlist management (list, enable/disable,
 // delete, Add Playlist with #EXTM3U validation, config-file import),
 // the On Demand and Guide toggles, and the TMDB key field.
+//
+// The On Demand sources section (added later) lists every VOD
+// playlist on its own — name, title count, enable toggle, remove —
+// with a combined All on/off, an Add VOD playlist sheet (kind
+// preset to On Demand), and the config-file import that loads the
+// web app's config/playlists.json, which is where the On Demand
+// sources live. The app itself still ships with no playlists.
 // The TMDB key is typed in by the user and stored in the Keychain;
 // the app only ever shows that a key is present and its last 4 characters.
 
@@ -15,7 +22,11 @@ struct SettingsView: View {
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
+    @Query(sort: \VodFilm.title) private var films: [VodFilm]
     @State private var showingAddPlaylist = false
+    /// Kind the Add Playlist sheet opens with: .live from the Live
+    /// TV playlists section, .vod from On Demand sources.
+    @State private var addPlaylistKind: PlaylistKind = .live
     @State private var showingImporter = false
     @State private var importMessage: String?
 
@@ -55,15 +66,103 @@ struct SettingsView: View {
     @State private var tmdbKeyValid: Bool?
     @State private var isVerifyingKey = false
 
+    /// Live TV playlists only — the On Demand (VOD) ones live in
+    /// the On Demand sources section below, not mixed in here.
+    private var livePlaylists: [UserPlaylist] {
+        playlists.filter { $0.kind == .live }
+    }
+
+    /// Every On Demand (VOD) playlist the user has added, in the
+    /// order it was added. These are the On Demand sources.
+    private var vodPlaylists: [UserPlaylist] {
+        playlists.filter { $0.kind == .vod }
+    }
+
+    /// Titles stored from one On Demand source: films with at least
+    /// one source from this playlist. A film merged from several
+    /// sources counts for each of them.
+    private func vodTitleCount(for playlist: UserPlaylist) -> Int {
+        films.filter { $0.sources.contains { $0.playlistSlug == playlist.slug } }.count
+    }
+
+    /// Second line under an On Demand source's name: its title
+    /// count, or why it has none yet. A load failure is shown
+    /// plainly instead of a bare zero.
+    private func vodSubtitle(for playlist: UserPlaylist) -> String {
+        let count = vodTitleCount(for: playlist)
+        let titles = "\(count) title\(count == 1 ? "" : "s")"
+        if playlist.lastFetchedAt == nil {
+            return "Not loaded yet — open the On Demand tab to load it"
+        }
+        if let error = playlist.lastFetchError {
+            return "\(titles) · last load failed: \(error)"
+        }
+        return titles
+    }
+
     var body: some View {
         NavigationStack {
             List {
-                Section("Playlists") {
-                    if playlists.isEmpty {
-                        Text("No playlists yet. This app ships with none — add your own below.")
+                Section("On Demand sources") {
+                    Text("The On Demand playlists behind the On Demand tab — one toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. The app ships with none.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                    if vodPlaylists.isEmpty {
+                        Text("No On Demand sources yet. Import the config file below, or add one by URL.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        HStack {
+                            Text("\(vodPlaylists.filter(\.isEnabled).count) of \(vodPlaylists.count) on")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(vodPlaylists.allSatisfy(\.isEnabled) ? "All off" : "All on") {
+                                let turnOn = !vodPlaylists.allSatisfy(\.isEnabled)
+                                for playlist in vodPlaylists { playlist.isEnabled = turnOn }
+                                try? modelContext.save()
+                            }
+                            .font(.subheadline)
+                        }
+                        ForEach(vodPlaylists) { playlist in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(playlist.name)
+                                    Text(vodSubtitle(for: playlist))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Toggle("", isOn: Binding(
+                                    get: { playlist.isEnabled },
+                                    set: { playlist.isEnabled = $0; try? modelContext.save() }
+                                ))
+                                .labelsHidden()
+                            }
+                        }
+                        .onDelete(perform: deleteVodPlaylists)
+                    }
+                    Button("Add VOD playlist") {
+                        addPlaylistKind = .vod
+                        showingAddPlaylist = true
+                    }
+                    Button("Import config file (playlists.json)…") { showingImporter = true }
+                    Text("Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here. It holds the web app's playlists, including the On Demand sources — Free Movies (biskyt), Public Domain Movies, and Public Domain Series — plus the live playlists. Nothing is bundled in the app itself.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    if let importMessage {
+                        Text(importMessage)
+                            .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(playlists) { playlist in
+                }
+
+                Section("Live TV playlists") {
+                    if livePlaylists.isEmpty {
+                        Text("No live playlists yet. This app ships with none — add your own below.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(livePlaylists) { playlist in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(playlist.name)
@@ -74,18 +173,15 @@ struct SettingsView: View {
                             Spacer()
                             Toggle("", isOn: Binding(
                                 get: { playlist.isEnabled },
-                                set: { playlist.isEnabled = $0 }
+                                set: { playlist.isEnabled = $0; try? modelContext.save() }
                             ))
                             .labelsHidden()
                         }
                     }
-                    .onDelete(perform: deletePlaylists)
-                    Button("Add Playlist") { showingAddPlaylist = true }
-                    Button("Import config file…") { showingImporter = true }
-                    if let importMessage {
-                        Text(importMessage)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    .onDelete(perform: deleteLivePlaylists)
+                    Button("Add Playlist") {
+                        addPlaylistKind = .live
+                        showingAddPlaylist = true
                     }
                 }
 
@@ -264,7 +360,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .task { await loadProviders() }
             .sheet(isPresented: $showingAddPlaylist) {
-                AddPlaylistView()
+                AddPlaylistView(initialKind: addPlaylistKind)
             }
             .fileImporter(
                 isPresented: $showingImporter,
@@ -372,9 +468,11 @@ struct SettingsView: View {
         try? modelContext.save()
     }
 
-    private func deletePlaylists(at offsets: IndexSet) {
-        for index in offsets {
-            let playlist = playlists[index]
+    /// Drop the given playlists and their stored channels / film
+    /// sources with them. A film that keeps a source from another
+    /// playlist survives.
+    private func deletePlaylists(_ playlistsToDelete: [UserPlaylist]) {
+        for playlist in playlistsToDelete {
             // Checkpoint 2: drop the playlist's stored channels with it.
             PlaylistLoader.deleteChannels(for: playlist.slug, context: modelContext)
             // Checkpoint 4: drop the playlist's film sources with it.
@@ -383,6 +481,18 @@ struct SettingsView: View {
             modelContext.delete(playlist)
         }
         try? modelContext.save()
+    }
+
+    /// Swipe-to-delete in the Live TV playlists section: the offsets
+    /// are into livePlaylists, not the full list.
+    private func deleteLivePlaylists(at offsets: IndexSet) {
+        deletePlaylists(offsets.map { livePlaylists[$0] })
+    }
+
+    /// Swipe-to-delete in the On Demand sources section: the offsets
+    /// are into vodPlaylists, not the full list.
+    private func deleteVodPlaylists(at offsets: IndexSet) {
+        deletePlaylists(offsets.map { vodPlaylists[$0] })
     }
 
     private func importConfig(result: Result<[URL], Error>) {
@@ -426,15 +536,21 @@ struct SettingsView: View {
 /// Add Playlist sheet: paste a name and a URL. The URL is validated —
 /// it must answer HTTP 200 with a real #EXTM3U playlist — before the
 /// playlist is saved, the same rule the web app's Add Playlist uses.
+/// Opened with `initialKind` preset: .vod from Settings → On Demand
+/// sources ("Add VOD playlist"), .live from the live list.
 struct AddPlaylistView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
     @State private var name: String = ""
     @State private var urlString: String = ""
-    @State private var kind: PlaylistKind = .live
+    @State private var kind: PlaylistKind
     @State private var isValidating: Bool = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
+
+    init(initialKind: PlaylistKind = .live) {
+        _kind = State(initialValue: initialKind)
+    }
 
     var body: some View {
         NavigationStack {
@@ -456,7 +572,7 @@ struct AddPlaylistView: View {
                     Text(successMessage).foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("Add Playlist")
+            .navigationTitle(kind == .vod ? "Add On Demand playlist" : "Add Playlist")
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
