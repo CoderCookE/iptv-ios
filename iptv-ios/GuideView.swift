@@ -724,7 +724,7 @@ private struct GuideGridView: View {
                     Text("\(programme.minutesLeft(from: now)) min")
                         .font(.caption2)
                         .fontWeight(.semibold)
-                        .foregroundStyle(.accentColor)
+                        .foregroundStyle(Color.accentColor)
                 }
             }
             if isCurrent {
