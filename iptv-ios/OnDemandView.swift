@@ -494,6 +494,14 @@ struct FilmDetailView: View {
     @State private var watchProviders: [WatchProviderEntry] = []
     @State private var relatedTitles: [TmdbTitle] = []
     @State private var tmdbLoaded = false
+    /// Last 4 of the key the TMDB load above ran with. The load
+    /// re-runs when the key changes, so saving a key after opening
+    /// a film still takes effect without reopening the film.
+    @State private var tmdbLoadedForKey: String?
+    /// Why TMDB gave nothing back, when a key is saved — e.g. the
+    /// saved key is rejected (401). Shown plainly; nil means no
+    /// failure was found. Never contains the key itself.
+    @State private var tmdbError: String?
     @State private var selectedRelatedFilm: VodFilm?
 
     private var resume: VodResume? {
@@ -571,6 +579,18 @@ struct FilmDetailView: View {
                         Text("Add a TMDB API key in Settings → TMDB API key for a synopsis, cast, and where to watch.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                    }
+                    if showTmdbDetails, let tmdbError {
+                        Text(tmdbError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                        Button("Try again") {
+                            Task {
+                                tmdbLoaded = false
+                                await loadTmdb()
+                            }
+                        }
+                        .font(.caption)
                     }
                     if film.isWebmOnly {
                         Label("WEBM · MAY NOT PLAY ON iPHONE — this title is only available as WEBM, which the iPhone can't play natively, and this app doesn't convert it on-device.", systemImage: "exclamationmark.triangle")
@@ -698,6 +718,10 @@ struct FilmDetailView: View {
                 Text("Add a TMDB API key in Settings → TMDB API key to see where this title streams, rents, or is free.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            } else if let tmdbError {
+                Text(tmdbError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
             } else if tmdbLoaded, watchProviders.isEmpty {
                 Text("TMDB has no streaming, rental, or purchase listing for this title.")
                     .font(.caption)
@@ -790,14 +814,29 @@ struct FilmDetailView: View {
     // MARK: - Loading
 
     private func loadTmdb() async {
-        guard !tmdbLoaded else { return }
+        // Reload when the saved key changes: a film opened before
+        // the key was saved must not stay empty for this view's
+        // lifetime, and a failed attempt must not poison a later
+        // attempt with a different key.
+        let keyNow = KeychainHelper.tmdbAPIKeyLastFour
+        guard !(tmdbLoaded && tmdbLoadedForKey == keyNow) else { return }
         tmdbLoaded = true
+        tmdbLoadedForKey = keyNow
+        tmdbError = nil
         async let details = TmdbService.details(for: film, context: modelContext)
         async let providers = TmdbService.watchProviders(for: film, context: modelContext)
         async let recommendations = TmdbService.recommendations(for: film, context: modelContext)
         tmdbDetails = await details
         watchProviders = await providers
         relatedTitles = await recommendations
+        // A key is saved but nothing came back at all: find out why
+        // instead of silently showing playlist data alone. The
+        // usual cause is a rejected key (401) — e.g. the v4 read
+        // token pasted instead of the v3 API key.
+        if hasTmdbKey, tmdbDetails == nil, watchProviders.isEmpty, relatedTitles.isEmpty,
+           let error = await TmdbService.checkKey() {
+            tmdbError = error.localizedDescription
+        }
     }
 }
 

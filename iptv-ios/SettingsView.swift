@@ -49,6 +49,11 @@ struct SettingsView: View {
 
     @State private var tmdbKeyInput: String = ""
     @State private var tmdbSavedLastFour: String? = KeychainHelper.tmdbAPIKeyLastFour
+    /// Result of asking TMDB whether the saved key is accepted,
+    /// shown under the Save button. Never contains the key itself.
+    @State private var tmdbKeyStatus: String?
+    @State private var tmdbKeyValid: Bool?
+    @State private var isVerifyingKey = false
 
     var body: some View {
         NavigationStack {
@@ -99,18 +104,28 @@ struct SettingsView: View {
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
                     HStack {
-                        Button("Save key") {
-                            KeychainHelper.tmdbAPIKey = tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                            tmdbSavedLastFour = KeychainHelper.tmdbAPIKeyLastFour
-                            tmdbKeyInput = ""
-                        }
-                        .disabled(tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        Button("Save key") { saveTmdbKey() }
+                        .disabled(tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isVerifyingKey)
                         if tmdbSavedLastFour != nil {
                             Button("Remove key", role: .destructive) {
                                 KeychainHelper.tmdbAPIKey = nil
                                 tmdbSavedLastFour = nil
+                                tmdbKeyStatus = nil
+                                tmdbKeyValid = nil
+                                directoryProviders = []
+                                directoryError = nil
+                                directoryLoaded = false
                             }
                         }
+                    }
+                    if isVerifyingKey {
+                        Text("Checking key with TMDB…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if let tmdbKeyStatus {
+                        Text(tmdbKeyStatus)
+                            .font(.subheadline)
+                            .foregroundStyle(tmdbKeyValid == true ? .secondary : .red)
                     }
                     Text("Get a free key at themoviedb.org → Settings → API. The key is stored in the Keychain on this device and is never put in the code. Only the last 4 characters are ever shown.")
                         .font(.caption)
@@ -262,6 +277,36 @@ struct SettingsView: View {
     }
 
     private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
+
+    /// Save the pasted key to the Keychain, then ask TMDB whether
+    /// it is accepted — a saved key is not proof of a working one
+    /// (a pasted v4 read token, for example, saves fine and is
+    /// then rejected with 401 on every request, which used to fail
+    /// silently). On success the provider directory is reloaded,
+    /// so saving a key after Settings first appeared still loads
+    /// the providers without reopening Settings.
+    private func saveTmdbKey() {
+        KeychainHelper.tmdbAPIKey = tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        tmdbSavedLastFour = KeychainHelper.tmdbAPIKeyLastFour
+        tmdbKeyInput = ""
+        tmdbKeyValid = nil
+        isVerifyingKey = true
+        tmdbKeyStatus = "Checking key with TMDB…"
+        Task {
+            let error = await TmdbService.checkKey()
+            isVerifyingKey = false
+            if let error {
+                tmdbKeyValid = false
+                tmdbKeyStatus = error.localizedDescription
+            } else {
+                tmdbKeyValid = true
+                tmdbKeyStatus = "TMDB accepted this key."
+                directoryLoaded = false
+                directoryError = nil
+                await loadProviders()
+            }
+        }
+    }
 
     /// Load the TMDB provider directory (cached 7 days) and make sure
     /// every provider has a preference row, defaulting to on.

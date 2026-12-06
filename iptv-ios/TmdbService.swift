@@ -26,6 +26,7 @@ import SwiftData
 
 enum TmdbError: LocalizedError {
     case noAPIKey
+    case invalidKey
     case rateLimited
     case notFound
     case requestFailed(underlying: Error)
@@ -35,6 +36,8 @@ enum TmdbError: LocalizedError {
         switch self {
         case .noAPIKey:
             return "Add a TMDB API key in Settings → TMDB API key to see details and where to watch."
+        case .invalidKey:
+            return "TMDB rejected this key (401). Use the API Key (v3 auth) — the 32-character key from themoviedb.org → Settings → API — not the Read Access Token (v4), which is a long token starting with “eyJ”."
         case .rateLimited:
             return "TMDB is rate-limiting requests right now. Showing saved details — try again in a bit."
         case .notFound:
@@ -132,6 +135,26 @@ enum TmdbService {
             return decoded.results
         } catch {
             return []
+        }
+    }
+
+    /// Check whether the saved key is accepted by TMDB, with one
+    /// cheap call (GET /configuration). Returns nil when the key
+    /// works, otherwise the error — most usefully `.invalidKey`
+    /// (401) when the saved value is not a v3 API key. Used by
+    /// Settings right after Save, and by a film detail view when a
+    /// key is saved but nothing came back at all, so a wrong key
+    /// is reported plainly instead of silently showing playlist
+    /// data alone. Never returns or logs the key itself.
+    @MainActor
+    static func checkKey() async -> TmdbError? {
+        do {
+            _ = try await get(path: "/configuration", query: [:])
+            return nil
+        } catch let error as TmdbError {
+            return error
+        } catch {
+            return .requestFailed(underlying: error)
         }
     }
 
@@ -407,6 +430,7 @@ enum TmdbService {
         }
         if http.statusCode == 429 { throw TmdbError.rateLimited }
         guard (200..<300).contains(http.statusCode) else {
+            if http.statusCode == 401 { throw TmdbError.invalidKey }
             if http.statusCode == 404 { throw TmdbError.notFound }
             throw TmdbError.badStatus(http.statusCode)
         }
