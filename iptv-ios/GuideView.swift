@@ -474,7 +474,8 @@ struct GuideView: View {
                         .offset(x: channelColumnWidth + dividerWidth + nowX - offset, y: rulerHeight)
                         .opacity(nowLineVisible ? 1 : 0)
                 }
-                .frame(width: rowWidth, maxHeight: .infinity, alignment: .topLeading)
+                .frame(width: rowWidth)
+                .frame(maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
             }
         }
