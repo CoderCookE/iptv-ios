@@ -86,6 +86,12 @@ struct OnDemandView: View {
     /// re-fetched on every appearance.
     @State private var isEnrichingGenres = false
     @State private var genreAttempts: Set<String> = []
+    /// Provider-category priming (TMDB) in progress, and the film
+    /// keys already attempted this session — same pattern as genre
+    /// enrichment, so a no-match film is not re-fetched on every
+    /// appearance.
+    @State private var isPrimingProviders = false
+    @State private var providerAttempts: Set<String> = []
     @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
     @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
     /// TMDB trending for the week, for the Movies/TV mode in force.
@@ -859,6 +865,9 @@ struct OnDemandView: View {
     /// still have no genre, throttled by TmdbService. A film with
     /// no TMDB match keeps no genre and stays in All titles only.
     /// Runs in the background; the rails populate as genres arrive.
+    /// Ends by priming provider categories (see
+    /// primeProviderCategories), so the same pass also teaches
+    /// Settings which providers are free.
     private func enrichGenres() async {
         guard !isEnrichingGenres else { return }
         guard hasTmdbKey else { return }
@@ -890,6 +899,46 @@ struct OnDemandView: View {
         // re-rendered the whole tab and rebuilt every genre rail —
         // up to 30 full re-renders per enrichment pass.
         if fetched > 0 { try? modelContext.save() }
+        await primeProviderCategories()
+    }
+
+    /// Learn provider categories in the background, so Settings →
+    /// Watch providers can group providers by type (Free, Ads,
+    /// Subscription, Rent, Buy) even for providers the user has
+    /// never opened a title on. TMDB's provider directory carries
+    /// no category — the only place a category is learned is a
+    /// title's watch-providers response, and until now that only
+    /// happened when the user opened a film. So a free provider
+    /// like Hoopla (TMDB provider 212, in the US Free list for
+    /// e.g. Barton Fink and Night of the Living Dead) sat under
+    /// "Other" in Settings until a Hoopla title was opened, and
+    /// looked absent as a free source.
+    /// This pass fetches watch providers for up to 30 films per
+    /// pass (same cap as genre enrichment) and throws the entries
+    /// away — the point is the side effect: TmdbService records
+    /// each provider's category (noteProviderSeen), which is what
+    /// Settings groups by. Cache-first (search 30 days, providers
+    /// 7 days) and throttled by TmdbService, so repeat passes cost
+    /// no network; a film is tried once per app run. No category
+    /// is ever invented — only what TMDB returns for that title.
+    /// Hoopla itself is not an in-app playable source (library
+    /// card + DRM, its own app only) — this only makes it show up
+    /// under Free in Where to watch and Settings, linking out to
+    /// Hoopla's own title search.
+    private func primeProviderCategories() async {
+        guard !isPrimingProviders else { return }
+        guard hasTmdbKey else { return }
+        isPrimingProviders = true
+        defer { isPrimingProviders = false }
+        var fetched = 0
+        for film in films {
+            guard fetched < 30 else { break }
+            if Task.isCancelled { break }
+            guard !providerAttempts.contains(film.key) else { continue }
+            providerAttempts.insert(film.key)
+            _ = await TmdbService.watchProviders(for: film, context: modelContext)
+            fetched += 1
+        }
     }
 
     // MARK: - Resume helpers
