@@ -1,8 +1,8 @@
 // SettingsView.swift
 //
 // Settings — Checkpoint 1: playlist management (list, enable/disable,
-// delete, Add Playlist with #EXTM3U validation, config-file import),
-// the On Demand and Guide toggles, and the TMDB key field.
+// delete, Add Playlist with #EXTM3U validation, config-file import
+// and export), the On Demand and Guide toggles, and the TMDB key field.
 //
 // The On Demand sources section (added later) lists every VOD
 // playlist on its own — name, title count, enable toggle, remove —
@@ -34,6 +34,12 @@ struct SettingsView: View {
     @State private var addPlaylistKind: PlaylistKind = .live
     @State private var showingImporter = false
     @State private var importMessage: String?
+    /// Exported config file waiting in the share sheet, if any,
+    /// and the plain confirmation of what the export held and what
+    /// it deliberately left out.
+    @State private var exportShareURL: URL?
+    @State private var showingExporter = false
+    @State private var exportMessage: String?
     /// Live VPN state, for the VPN section below.
     @StateObject private var vpnMonitor = VpnMonitor.shared
     /// Time-only formatter for the VPN section's "Last checked".
@@ -522,6 +528,12 @@ struct SettingsView: View {
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
+                            Button("Export config…") { exportConfig() }
+                            if let exportMessage {
+                                Text(exportMessage)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         } header: {
                             Text("On Demand sources")
                         } footer: {
@@ -556,6 +568,12 @@ struct SettingsView: View {
                             Button("Import config file (playlists.json)…") { showingImporter = true }
                             if let importMessage {
                                 Text(importMessage)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Button("Export config…") { exportConfig() }
+                            if let exportMessage {
+                                Text(exportMessage)
                                     .font(.subheadline)
                                     .foregroundStyle(.secondary)
                             }
@@ -1169,6 +1187,11 @@ struct SettingsView: View {
             ) { result in
                 importConfig(result: result)
             }
+            .sheet(isPresented: $showingExporter) {
+                if let exportShareURL {
+                    ActivityView(activityItems: [exportShareURL])
+                }
+            }
         }
     }
 
@@ -1496,6 +1519,40 @@ struct SettingsView: View {
         } catch {
             importMessage = "Couldn't import that file: \(error.localizedDescription)"
         }
+    }
+
+    /// Build the config file and open the share sheet for it (see
+    /// ConfigExporter). The message says plainly what went into
+    /// the file and what was deliberately left out, so the export
+    /// never looks like a backup that restores everything: a
+    /// re-import restores the playlists and source toggles, but
+    /// sign-ins must be typed again, and the TMDB key, favourites
+    /// and resume positions stay on this phone.
+    private func exportConfig() {
+        let result = ConfigExporter.build(
+            playlists: playlists, sources: archiveSources, profile: activeProfile)
+        guard result.playlistCount > 0 || result.sourceCount > 0 else {
+            exportMessage = "Nothing to export yet — add a playlist or import a config file first."
+            return
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("playlists.json")
+        do {
+            try result.data.write(to: url, options: .atomic)
+        } catch {
+            exportMessage = "Couldn't write the export file: \(error.localizedDescription)"
+            return
+        }
+        exportShareURL = url
+        var message = "Exported \(result.playlistCount) playlist\(result.playlistCount == 1 ? "" : "s")"
+        message += " and \(result.sourceCount) On Demand source\(result.sourceCount == 1 ? "" : "s")"
+        message += " to playlists.json — save it to Files or copy it, then import it on a clean install to restore them."
+        if result.authFlaggedCount > 0 {
+            message += " \(result.authFlaggedCount) playlist\(result.authFlaggedCount == 1 ? "" : "s") need\(result.authFlaggedCount == 1 ? "s" : "") a sign-in re-entered after re-importing."
+        }
+        message += " Left out on purpose: sign-in passwords and tokens, the TMDB key, favourites, and resume positions."
+        exportMessage = message
+        showingExporter = true
     }
 }
 
