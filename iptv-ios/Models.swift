@@ -819,6 +819,14 @@ enum AppSettingsKey {
     static let showWhereToWatch = "showWhereToWatch"
     static let showTrending = "showTrending"
     static let showSuggestions = "showSuggestions"
+    static let showFeatured = "showFeatured"
+    static let showCuratedRails = "showCuratedRails"
+    static let showDecadeRails = "showDecadeRails"
+    /// Featured today snapshot (see OnDemandView.FeaturedSnapshot),
+    /// JSON-encoded: "<date>|<pick>" — the pick is chosen once per
+    /// day and survives reloads, so the hero never churns while
+    /// its pool is still loading.
+    static let featuredToday = "featuredToday"
     /// Default filters the Guide opens with (Checkpoint 8). "" means
     /// no default (all countries / all categories); "xx" as a default
     /// country means channels with no country stored, the web app's

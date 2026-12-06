@@ -99,6 +99,21 @@ struct OnDemandView: View {
     @State private var providerAttempts: Set<String> = []
     @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
     @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
+    @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
+    @AppStorage(AppSettingsKey.showCuratedRails) private var showCuratedRails: Bool = true
+    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
+    /// One shuffle seed per visit: rails mix library and TMDB
+    /// titles in an order that is stable within a visit and
+    /// different on the next visit. Sorting by a hash of
+    /// (seed, rail, title key) makes the order depend only on the
+    /// seed and the set of titles, so it cannot churn while data
+    /// is still arriving (the web app's SESSION_SEED).
+    @State private var railShuffleSeed: Int = Int.random(in: 0...Int.max)
+    /// TMDB curated lists for the Movies/TV mode in force, keyed
+    /// by list raw value (see TmdbService.TmdbCuratedList).
+    @State private var curatedTitles: [String: [TmdbTitle]] = [:]
+    @State private var isLoadingCurated = false
+    @State private var curatedError: String?
     /// TMDB trending for the week, for the Movies/TV mode in force.
     @State private var trendingTitles: [TmdbTitle] = []
     @State private var isLoadingTrending = false
@@ -309,6 +324,7 @@ struct OnDemandView: View {
             await loadMissingFilms()
             await enrichGenres()
             await loadTrending()
+            await loadCurated()
             await loadSuggestions()
         }
         .onAppear {
@@ -345,11 +361,15 @@ struct OnDemandView: View {
         .onChange(of: moviesOrTV) { _, _ in
             Task {
                 await loadTrending()
+                await loadCurated()
                 await loadSuggestions()
             }
         }
         .onChange(of: showTrending) { _, _ in
             Task { await loadTrending() }
+        }
+        .onChange(of: showCuratedRails) { _, _ in
+            Task { await loadCurated() }
         }
         .onChange(of: showSuggestions) { _, _ in
             Task { await loadSuggestions() }
@@ -492,6 +512,9 @@ struct OnDemandView: View {
                         trendingRail
                     }
                 }
+                if !isSearching, showCuratedRails {
+                    curatedRails
+                }
                 if isSearching {
                     Text("Results (\(searchedFilms.count))")
                         .font(.headline)
@@ -602,6 +625,25 @@ struct OnDemandView: View {
     private var trendingHiddenByFilter: Int {
         guard hideUnplayable else { return 0 }
         return trendingTitles.count - trendingItems.count
+    }
+
+    /// Seed-driven shuffle: the same items in a different order
+    /// on each visit, stable within a visit. A hash of
+    /// (seed, rail, key) orders the items, so the order cannot
+    /// churn while data is still arriving.
+    private func shuffledSeeded<T>(_ items: [T], salt: String, keyOf: (T) -> String) -> [T] {
+        let seed = railShuffleSeed
+        func hash(_ s: String) -> UInt32 {
+            var x: UInt32 = 2_166_136_261
+            for byte in s.utf8 {
+                x ^= UInt32(byte)
+                x = x &* 1_677_761_9
+            }
+            return x
+        }
+        return items.sorted {
+            hash("\(seed)|\(salt)|\(keyOf($0))") < hash("\(seed)|\(salt)|\(keyOf($1))")
+        }
     }
 
     /// One TMDB title as a rail item, matched against the library
@@ -757,6 +799,136 @@ struct OnDemandView: View {
             }
         } else {
             trendingError = nil
+        }
+    }
+
+    // MARK: - TMDB curated rails
+
+    /// The curated lists for the Movies/TV mode in force.
+    private var curatedLists: [TmdbService.TmdbCuratedList] {
+        TmdbService.TmdbCuratedList.forMode(moviesOrTV)
+    }
+
+    /// One curated list's titles as rail items, with the same
+    /// Hide-no-playable-source rule as Trending: with the toggle
+    /// on, a TMDB-only title has no playable source in the app,
+    /// so it is filtered out instead of sticking around.
+    private func curatedItems(for list: TmdbService.TmdbCuratedList) -> [TmdbRailItem] {
+        let visible = visibleFilms
+        let items = (curatedTitles[list.rawValue] ?? []).map {
+            railItem(for: $0, mediaKind: list.mediaKind, visibleFilms: visible)
+        }
+        guard hideUnplayable else { return items }
+        return items.filter { $0.libraryFilm != nil }
+    }
+
+    /// Whether any curated rail has titles to show.
+    private var hasCuratedItems: Bool {
+        curatedLists.contains { !curatedItems(for: $0).isEmpty }
+    }
+
+    /// The curated rails for the mode in force, in the web app's
+    /// order (Popular, Top rated, Now playing, Upcoming / Popular,
+    /// Top rated, Airing today, On the air). Each rail has a View
+    /// all; a list that comes back empty renders no rail, and
+    /// when every list is empty the section says why plainly
+    /// instead of silently missing. The rail cards are shuffled
+    /// with the visit's seed (see shuffledSeeded), so library
+    /// matches mix among the TMDB titles and change places on
+    /// the next visit; View all keeps the TMDB order.
+    private var curatedRails: some View {
+        Group {
+            if !hasTmdbKey {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Popular & Top rated")
+                        .font(.headline)
+                    Text("TMDB's Popular, Top rated, Now playing, and Upcoming lists need a TMDB API key — add one in Settings → TMDB API key to see them here.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+            } else if isLoadingCurated, !hasCuratedItems {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Popular & Top rated")
+                        .font(.headline)
+                    Text("Loading curated lists from TMDB…")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+            } else if !hasCuratedItems {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Popular & Top rated")
+                        .font(.headline)
+                    if hideUnplayable {
+                        Text("The curated lists are hidden because “Hide titles with no playable source” is on and none of their titles are in a switched-on source — they are TMDB-only titles with nothing to play in the app. Turn it off in Settings → On Demand to see them.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if let curatedError {
+                        Text(curatedError)
+                            .font(.subheadline)
+                            .foregroundStyle(.red)
+                        Button("Try again") { Task { await loadCurated() } }
+                            .font(.subheadline)
+                    } else {
+                        Text("TMDB returned no titles for these lists.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button("Try again") { Task { await loadCurated() } }
+                            .font(.subheadline)
+                    }
+                }
+                .padding(.horizontal)
+            } else {
+                ForEach(curatedLists, id: \.rawValue) { list in
+                    let items = curatedItems(for: list)
+                    if !items.isEmpty {
+                        VStack(alignment: .leading, spacing: 8) {
+                            RailHeader(title: list.label, count: items.count) {
+                                selectedTmdbRail = TmdbRail(title: list.label, items: items)
+                            }
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                LazyHStack(spacing: 12) {
+                                    ForEach(shuffledSeeded(items, salt: "curated:\(list.rawValue)", keyOf: \.id)) { item in
+                                        TmdbRailCard(item: item) { openRailItem(item) }
+                                    }
+                                }
+                                .padding(.horizontal)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Load the curated lists for the Movies/TV mode in force.
+    /// Never runs when the rails are turned off or no key is
+    /// saved, so a hidden section fetches nothing. Each list is
+    /// cached 24 hours by TmdbService, so a repeat visit costs
+    /// no network.
+    private func loadCurated() async {
+        guard showCuratedRails, hasTmdbKey else {
+            curatedTitles = [:]
+            curatedError = nil
+            return
+        }
+        guard !isLoadingCurated else { return }
+        isLoadingCurated = true
+        defer { isLoadingCurated = false }
+        var loaded: [String: [TmdbTitle]] = [:]
+        for list in TmdbService.TmdbCuratedList.forMode(moviesOrTV) {
+            loaded[list.rawValue] = await TmdbService.curatedList(list, context: modelContext)
+        }
+        curatedTitles = loaded
+        if loaded.values.allSatisfy(\.isEmpty) {
+            if let error = await TmdbService.checkKey() {
+                curatedError = error.localizedDescription
+            } else {
+                curatedError = "TMDB returned no titles for these lists."
+            }
+        } else {
+            curatedError = nil
         }
     }
 
@@ -970,6 +1142,7 @@ struct OnDemandView: View {
         }
         await enrichGenres()
         await loadTrending()
+        await loadCurated()
         await loadSuggestions()
     }
 

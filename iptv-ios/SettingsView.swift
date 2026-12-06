@@ -68,6 +68,9 @@ struct SettingsView: View {
     @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
     @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
     @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
+    @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
+    @AppStorage(AppSettingsKey.showCuratedRails) private var showCuratedRails: Bool = true
+    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
 
     @State private var directoryProviders: [TmdbProvider] = []
     @State private var directoryLoaded = false
@@ -954,8 +957,11 @@ struct SettingsView: View {
                 Section("On Demand") {
                     Toggle("Hide titles with no playable source", isOn: $hideUnplayable)
                     Toggle("Hide WEBM-only titles", isOn: $hideWebmOnly)
+                    Toggle("Show Featured today", isOn: $showFeatured)
                     Toggle("Show Trending rail", isOn: $showTrending)
                     Toggle("Show For you (suggestions) rail", isOn: $showSuggestions)
+                    Toggle("Show TMDB curated rails (Popular, Top rated…)", isOn: $showCuratedRails)
+                    Toggle("Show decade rails", isOn: $showDecadeRails)
                 }
 
                 Section("Film details") {
