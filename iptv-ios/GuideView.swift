@@ -4,10 +4,13 @@
 // Checkpoint 3: tapping a channel opens its details, and Play opens
 // the native player, which streams through the local proxy on the
 // device (header-gated channels, origin fall-through, AirPlay).
-//
-// No guide data yet: every channel shows "No guide data" in its
-// programme slot, and "Only guide data" hides every channel until the
-// EPG checkpoint lands — that is stated in the UI, never faked.
+// Checkpoint 6: each playlist's XMLTV guide is loaded into
+// SwiftData, and a channel's programme slot shows the programme
+// playing now — title, progress bar, minutes left — or the next
+// programme, "Loading…" while its guide is still downloading, or
+// "Unknown" when its playlist declares no guide. Nothing is faked:
+// a channel with no programme data says so, and "Only guide data"
+// hides exactly those channels.
 
 import SwiftUI
 import SwiftData
@@ -17,6 +20,7 @@ struct GuideView: View {
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \GuideChannel.name) private var channels: [GuideChannel]
     @Query(sort: \Favorite.createdAt) private var favorites: [Favorite]
+    @Query(sort: \EpgProgramme.start) private var programmes: [EpgProgramme]
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
@@ -24,6 +28,7 @@ struct GuideView: View {
 
     @State private var searchText: String = ""
     @State private var isLoading: Bool = false
+    @State private var isEpgLoading: Bool = false
     @State private var loadError: String?
     @State private var selectedChannel: GuideChannel?
     /// Row id shared by the pinned channel column and the programme
@@ -114,14 +119,21 @@ struct GuideView: View {
                         .disabled(isLoading)
                     }
                 }
-                .task { await loadMissingChannels() }
+                .task {
+                    await loadMissingChannels()
+                    await loadMissingEpg()
+                }
                 .onChange(of: livePlaylists.map(\.slug)) { _, _ in
-                    Task { await loadMissingChannels() }
+                    Task {
+                        await loadMissingChannels()
+                        await loadMissingEpg()
+                    }
                 }
                 .sheet(item: $selectedChannel) { channel in
                     ChannelDetailView(
                         channel: channel,
-                        isFavorite: favoriteKeys.contains(channel.key)
+                        isFavorite: favoriteKeys.contains(channel.key),
+                        nowPlaying: currentProgramme(for: channel, now: Date())
                     ) {
                         toggleFavorite(channel)
                     }
@@ -135,7 +147,7 @@ struct GuideView: View {
             return loadError
         }
         if onlyGuideData {
-            return "Only guide data is on, and no programme guide has been loaded yet — EPG arrives in a later checkpoint, so every channel is hidden for now. Turn the toggle off to see channels."
+            return "Only guide data is on, and no channels have programme data yet. Add a playlist that declares a guide, or pull to refresh — channels without guide data are hidden while this is on."
         }
         if favoritesOnly {
             return "No favorite channels match. Open a channel's details and add it to Favorites to see it here."
@@ -207,7 +219,7 @@ struct GuideView: View {
                         ScrollView(.vertical, showsIndicators: false) {
                             LazyVStack(spacing: 0) {
                                 ForEach(visibleChannels) { channel in
-                                    programmeRow(channel, width: totalWidth)
+                                    programmeRow(channel, width: totalWidth, now: now)
                                         .id(channel.key)
                                 }
                             }
@@ -259,11 +271,64 @@ struct GuideView: View {
         }
     }
 
-    private func programmeRow(_ channel: GuideChannel, width: CGFloat) -> some View {
+    private func programmeRow(_ channel: GuideChannel, width: CGFloat, now: Date) -> some View {
         VStack(spacing: 0) {
             Button { selectedChannel = channel } label: {
+                programmeCell(channel, width: width, now: now)
+            }
+            .buttonStyle(.plain)
+            Divider()
+        }
+    }
+
+    /// The programme slot for one channel: the programme playing now
+    /// with its progress bar and minutes left, the next programme
+    /// when nothing is on yet, "Loading…" while its playlist's guide
+    /// is still downloading, or "Unknown" when its playlist declares
+    /// no guide at all.
+    private func programmeCell(_ channel: GuideChannel, width: CGFloat, now: Date) -> some View {
+        Group {
+            if let current = currentProgramme(for: channel, now: now) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(current.title)
+                            .font(.subheadline)
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text("\(current.minutesLeft(from: now)) min left")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: current.progress(at: now))
+                        .progressViewStyle(.linear)
+                }
+                .padding(.horizontal, 8)
+                .frame(width: width, height: rowHeight, alignment: .leading)
+                .background(Color.accentColor.opacity(0.08))
+            } else if let next = nextProgramme(for: channel, now: now) {
                 HStack(spacing: 0) {
-                    Text("No guide data")
+                    Text("Next: \(next.title) · \(hourLabel(for: next.start))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.leading, 8)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: width, height: rowHeight, alignment: .leading)
+                .background(Color.secondary.opacity(0.06))
+            } else if isEpgLoading(for: channel) {
+                HStack(spacing: 0) {
+                    Text("Loading…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 8)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: width, height: rowHeight, alignment: .leading)
+                .background(Color.secondary.opacity(0.06))
+            } else {
+                HStack(spacing: 0) {
+                    Text("Unknown")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.leading, 8)
@@ -272,9 +337,42 @@ struct GuideView: View {
                 .frame(width: width, height: rowHeight, alignment: .leading)
                 .background(Color.secondary.opacity(0.06))
             }
-            .buttonStyle(.plain)
-            Divider()
         }
+    }
+
+    // MARK: - Programme lookup
+
+    /// Stored programmes grouped by normalised channel id, so a
+    /// guide's "ABC.us@SD" finds a channel whose tvg-id is "ABC.us".
+    private var programmesByChannel: [String: [EpgProgramme]] {
+        Dictionary(grouping: programmes, by: \.channelId)
+    }
+
+    private func programmes(for channel: GuideChannel) -> [EpgProgramme] {
+        programmesByChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []
+    }
+
+    private func currentProgramme(for channel: GuideChannel, now: Date) -> EpgProgramme? {
+        programmes(for: channel).first { $0.start <= now && now < $0.end }
+    }
+
+    private func nextProgramme(for channel: GuideChannel, now: Date) -> EpgProgramme? {
+        programmes(for: channel)
+            .filter { $0.start > now }
+            .min(by: { $0.start < $1.start })
+    }
+
+    /// True when this channel's playlist declares a guide that has
+    /// never loaded and is not known to have failed — i.e. its
+    /// programmes are genuinely still on their way, not absent.
+    private func isEpgLoading(for channel: GuideChannel) -> Bool {
+        guard isEpgLoading,
+              let playlist = livePlaylists.first(where: { $0.slug == channel.playlistSlug }),
+              !playlist.epgURL.isEmpty,
+              playlist.epgLastFetchedAt == nil,
+              playlist.epgLastFetchError == nil
+        else { return false }
+        return true
     }
 
     // MARK: - Loading
@@ -307,6 +405,19 @@ struct GuideView: View {
         if let failed = livePlaylists.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         }
+        // Pull-to-refresh also forces a fresh guide download.
+        isEpgLoading = true
+        defer { isEpgLoading = false }
+        await EpgLoader.refreshAll(livePlaylists, context: modelContext, force: true)
+    }
+
+    /// Fetch the guides of playlists that have never loaded one.
+    /// Throttled inside EpgLoader, so opening the Guide does not
+    /// re-download a guide on every launch.
+    private func loadMissingEpg() async {
+        isEpgLoading = true
+        defer { isEpgLoading = false }
+        await EpgLoader.refreshMissing(livePlaylists, context: modelContext)
     }
 
     // MARK: - Favorites
@@ -333,6 +444,7 @@ struct ChannelDetailView: View {
     @Environment(\.dismiss) private var dismiss
     let channel: GuideChannel
     let isFavorite: Bool
+    let nowPlaying: EpgProgramme?
     let onToggleFavorite: () -> Void
 
     @State private var showPlayer = false
@@ -396,6 +508,20 @@ struct ChannelDetailView: View {
                         onToggleFavorite()
                     }
                 }
+                if let nowPlaying {
+                    Section("Now playing") {
+                        Text(nowPlaying.title)
+                            .font(.subheadline)
+                        if !nowPlaying.desc.isEmpty {
+                            Text(nowPlaying.desc)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("\(nowPlaying.minutesLeft()) min left")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             .navigationTitle(channel.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -413,5 +539,5 @@ struct ChannelDetailView: View {
 
 #Preview {
     GuideView()
-        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self], inMemory: true)
+        .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self], inMemory: true)
 }

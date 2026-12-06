@@ -110,6 +110,22 @@ visible:
   In-app Play is always first. Settings also gains Show TMDB details
   and Show Where to watch toggles; Hide titles with no playable
   source stays on by default. No bundled playlists, no key in the code.
+- **Checkpoint 6** — EPG guide data. Each playlist's own XMLTV guide
+  URL (declared by the playlist itself, never bundled) is downloaded
+  and parsed into SwiftData programmes — channel id, title, start,
+  end, description — with gzip decompressed via the system zlib and
+  a plain-XML retry for ".gz" URLs that serve one. Only programmes
+  in the useful window are kept (started within the last hour,
+  starting within the next 12 hours), auto-refresh is throttled to
+  once per 30 minutes per playlist, pull-to-refresh forces a fresh
+  download, and a failed fetch never wipes stored programmes. The
+  Guide grid shows the programme playing now with a progress bar
+  and minutes left, the next programme when nothing is on yet,
+  "Loading…" while a guide is still downloading, and "Unknown" when
+  a playlist declares no guide; "Only guide data" now hides exactly
+  the channels with no programme data. If Xcode reports it cannot
+  find the zlib module, add libz.tbd under the target's "Link Binary
+  With Libraries" build phase.
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.

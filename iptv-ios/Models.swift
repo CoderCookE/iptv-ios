@@ -41,6 +41,11 @@ final class UserPlaylist {
     /// fetch error, if any. Nil until the first fetch (Checkpoint 2).
     var lastFetchedAt: Date?
     var lastFetchError: String?
+    /// When this playlist's XMLTV guide was last fetched, and the
+    /// last guide error, if any. Nil until the first guide fetch
+    /// (Checkpoint 6). A playlist with no EPG URL leaves both nil.
+    var epgLastFetchedAt: Date?
+    var epgLastFetchError: String?
 
     var kind: PlaylistKind {
         get { PlaylistKind(rawValue: kindRaw) ?? .live }
@@ -78,8 +83,8 @@ final class UserPlaylist {
 /// web app's parsed guide (a row of its `parseGuidePlaylist` output).
 /// Stored locally so the Guide loads without re-downloading on every
 /// launch; re-fetched when the user pulls to refresh or re-enables the
-/// playlist. `hasGuideData` is false for every channel until the EPG
-/// checkpoint lands — it is never faked.
+/// playlist. `hasGuideData` is set by EpgLoader (Checkpoint 6) when a
+/// programme is stored for this channel's tvg-id — it is never faked.
 @Model
 final class GuideChannel {
     @Attribute(.unique) var key: String
@@ -151,6 +156,53 @@ final class GuideChannel {
                 : origins)
         self.hasGuideData = hasGuideData
         self.fetchedAt = fetchedAt
+    }
+}
+
+/// One programme from an XMLTV guide, stored locally — Checkpoint 6.
+/// `key` is channel id + start time, so a re-fetch replaces a
+/// programme instead of duplicating it. `channelId` is the guide's
+/// channel id with any "@…" suffix stripped (see EpgParser), so it
+/// matches a GuideChannel's tvg-id the same way. Only programmes in
+/// the useful window (started within the last hour, starting within
+/// the next 12 hours) are stored; stale ones are pruned on refresh.
+@Model
+final class EpgProgramme {
+    @Attribute(.unique) var key: String
+    var channelId: String
+    var title: String
+    var desc: String
+    var start: Date
+    var end: Date
+    var fetchedAt: Date
+
+    init(
+        channelId: String,
+        title: String,
+        desc: String = "",
+        start: Date,
+        end: Date,
+        fetchedAt: Date = Date()
+    ) {
+        self.key = "\(channelId)|\(Int(start.timeIntervalSince1970))"
+        self.channelId = channelId
+        self.title = title
+        self.desc = desc
+        self.start = start
+        self.end = end
+        self.fetchedAt = fetchedAt
+    }
+
+    /// Minutes from `now` until this programme ends, rounded up.
+    func minutesLeft(from now: Date = Date()) -> Int {
+        max(0, Int(ceil(end.timeIntervalSince(now) / 60)))
+    }
+
+    /// Fraction of this programme already played at `now`.
+    func progress(at now: Date = Date()) -> Double {
+        let total = end.timeIntervalSince(start)
+        guard total > 0 else { return 0 }
+        return min(1, max(0, now.timeIntervalSince(start) / total))
     }
 }
 
