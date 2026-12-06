@@ -56,6 +56,19 @@ struct GuideView: View {
     @State private var isEpgLoading: Bool = false
     @State private var loadError: String?
     @State private var selectedChannel: GuideChannel?
+    /// Live VPN state, for the lock shown on VPN-only channels.
+    /// Observed so a VPN connecting while the Guide is open unlocks
+    /// the rows without reopening anything.
+    @StateObject private var vpnMonitor = VpnMonitor.shared
+    /// True when this channel's playlist is VPN-only and no VPN is
+    /// detected right now: the channel is shown locked and its Play
+    /// button is disabled, with a plain message instead of a silent
+    /// failure. Channels are never hidden for this — the lock is
+    /// the explanation.
+    private func isVpnLocked(_ channel: GuideChannel) -> Bool {
+        guard let playlist = playlists.first(where: { $0.slug == channel.playlistSlug }) else { return false }
+        return playlist.vpnOnly && !vpnMonitor.isVpnDetected
+    }
     /// Slugs of the playlists whose guide is still downloading, so
     /// the grid can say "Loading…" for their channels without
     /// re-checking every playlist per row. Rebuilt per render from
@@ -323,7 +336,8 @@ struct GuideView: View {
                 ChannelDetailView(
                     channel: channel,
                     isFavorite: favoriteKeys.contains(channel.key),
-                    nowPlaying: currentProgramme(for: channel, now: Date())
+                    nowPlaying: currentProgramme(for: channel, now: Date()),
+                    vpnOnly: playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false
                 ) {
                     toggleFavorite(channel)
                 }
@@ -661,6 +675,13 @@ private struct GuideGridView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    // VPN-only and no VPN detected: a lock, so the
+                    // row itself says why Play will be disabled.
+                    if isVpnLocked(channel) {
+                        Image(systemName: "lock.fill")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 .padding(.horizontal, 8)
                 .frame(height: rowHeight, alignment: .leading)
@@ -863,9 +884,21 @@ struct ChannelDetailView: View {
     let channel: GuideChannel
     let isFavorite: Bool
     let nowPlaying: EpgProgramme?
+    /// Whether this channel's playlist is VPN-only. The detail
+    /// view doesn't fetch the playlist itself — the Guide passes
+    /// it in, so the sheet stays a plain value view.
+    let vpnOnly: Bool
     let onToggleFavorite: () -> Void
 
+    @StateObject private var vpnMonitor = VpnMonitor.shared
     @State private var showPlayer = false
+
+    /// True when the playlist is VPN-only and no VPN is detected
+    /// right now: Play is disabled and the reason is shown, instead
+    /// of opening a player that would fail silently.
+    private var isVpnLocked: Bool {
+        vpnOnly && !vpnMonitor.isVpnDetected
+    }
 
     var body: some View {
         NavigationStack {
@@ -893,11 +926,20 @@ struct ChannelDetailView: View {
                     Button {
                         showPlayer = true
                     } label: {
-                        Label("Play", systemImage: "play.fill")
+                        Label(isVpnLocked ? "Locked — VPN required" : "Play", systemImage: isVpnLocked ? "lock.fill" : "play.fill")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(channel.origins.isEmpty)
+                    .disabled(channel.origins.isEmpty || isVpnLocked)
+                    if isVpnLocked {
+                        Label(VpnMonitor.vpnRestrictedMessage, systemImage: "lock.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if vpnOnly {
+                        Text("Restricted to VPN — a VPN is connected, so this channel can play.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     if channel.origins.count > 1 {
                         Text("\(channel.origins.count) sources — the player tries them in order if one fails.")
                             .font(.caption)

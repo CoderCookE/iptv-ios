@@ -67,9 +67,16 @@ final class VodPlayerViewModel: ObservableObject {
         self.filmKey = film.key
         self.resumeFrom = resumeFrom
         let enabledSlugs = enabledVodSlugs(from: context)
-        let sources = enabledSlugs.map { slugs in
+        let lockedSlugs = vpnLockedVodSlugs(from: context)
+        let sources = (enabledSlugs.map { slugs in
             film.sources.filter { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }
-        } ?? film.sources
+        } ?? film.sources)
+        // VPN-only sources with no VPN detected are not tried at
+        // all — a locked film is refused with a plain message below,
+        // not played until a source fails. Sources with no slug are
+        // rows stored before per-source slugs existed; there is no
+        // playlist to check them against, so they are always tried.
+        .filter { !lockedSlugs.contains($0.playlistSlug) }
         self.origins = sources.map {
             StreamOrigin(url: $0.url, referer: $0.referer, userAgent: $0.userAgent, authorization: $0.authorization)
         }
@@ -80,9 +87,16 @@ final class VodPlayerViewModel: ObservableObject {
         errorMessage = nil
         statusMessage = nil
         guard !origins.isEmpty else {
-            errorMessage = enabledSlugs != nil && !film.sources.isEmpty
-                ? "This title's sources are all switched off in Settings → On Demand sources."
-                : "This title has no playable file saved."
+            // Every source is VPN-locked: say so plainly, instead
+            // of the switched-off message.
+            let allLocked = !film.sources.isEmpty && film.sources.allSatisfy { source in
+                !source.playlistSlug.isEmpty && lockedSlugs.contains(source.playlistSlug)
+            }
+            errorMessage = allLocked
+                ? VpnMonitor.vpnRestrictedMessage
+                : (enabledSlugs != nil && !film.sources.isEmpty
+                    ? "This title's sources are all switched off in Settings → On Demand sources."
+                    : "This title has no playable file saved.")
             return
         }
         isLoading = true
@@ -105,6 +119,18 @@ final class VodPlayerViewModel: ObservableObject {
         let archiveIds = (try? context.fetch(FetchDescriptor<OnDemandSource>())) ?? []
         return Set(playlists.filter { $0.isEnabled && $0.kind == .vod }.map(\.slug))
             .union(archiveIds.filter(\.isEnabled).map(\.id))
+    }
+
+    /// Slugs of the VOD playlists that are VPN-only while no VPN is
+    /// detected. Empty when a VPN is detected, or when the store
+    /// can't be read — then no source is locked out for a store
+    /// error. Archive / API sources have no VPN-only flag, so their
+    /// ids never appear here.
+    private func vpnLockedVodSlugs(from context: ModelContext) -> Set<String> {
+        guard !VpnMonitor.shared.isVpnDetected,
+              let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>())
+        else { return [] }
+        return Set(playlists.filter { $0.vpnOnly && $0.kind == .vod }.map(\.slug))
     }
 
     private func tryOrigin(at index: Int) async {

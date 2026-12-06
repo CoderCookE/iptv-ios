@@ -215,6 +215,27 @@ visible:
   most-downloaded titles per Archive collection, first 50 per NASA
   seed query — and a refresh only resolves titles not already
   stored. No playlist URLs are invented for Archive sources.
+- **Authenticated endpoints** — a playlist can carry sign-in:
+  username + password (HTTP Basic auth) or a bearer token, entered
+  in Add Playlist or in a config file's `auth` block. The secret is
+  saved in the Keychain on the device — never in SwiftData, never
+  logged, never shown — and the local proxy sends it when fetching
+  that playlist and its streams and segments. Deleting the playlist
+  deletes its secret. The config file itself is plain text, so
+  delete it from the phone after importing.
+- **VPN-only sources** — a playlist can be restricted to "Only when
+  VPN is connected" (Add Playlist, or its detail sheet in Settings).
+  While no VPN is detected its channels show a lock in the Guide
+  and its films show as locked in On Demand, and Play is disabled
+  with the plain message "This source is restricted to VPN —
+  connect to a VPN to play it" instead of failing silently. Settings
+  → VPN shows the current detection state. Detection is a heuristic,
+  not a guarantee: iOS has no API that reports whether any VPN is
+  connected, so the app looks for the tunnel interfaces a VPN brings
+  up (utun / tun / ppp / ipsec), with the system proxy settings as a
+  secondary signal. NEVPNManager only reports the app's own VPN
+  profiles, and this app has none — no Network Extension
+  entitlement, no VPN of its own.
 - **UI polish + performance** — one shared `DesignSystem.swift`:
   posters/logos load through a memory-cached `CachedPosterImage`
   instead of bare `AsyncImage`, so scrolling never re-downloads or

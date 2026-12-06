@@ -18,11 +18,19 @@ import AVKit
 struct PlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
 
     let channel: GuideChannel
 
     @StateObject private var viewModel = PlayerViewModel()
     @State private var stopped = false
+
+    /// Whether this channel's playlist is VPN-only — looked up
+    /// here so the view model can refuse the play with a plain
+    /// message when no VPN is detected.
+    private var vpnOnly: Bool {
+        playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false
+    }
 
     var body: some View {
         NavigationStack {
@@ -49,7 +57,8 @@ struct PlayerView: View {
                     channelName: channel.name,
                     channelKey: channel.key,
                     origins: channel.origins,
-                    context: modelContext)
+                    context: modelContext,
+                    vpnOnly: vpnOnly)
             }
             .onDisappear {
                 viewModel.stop()
@@ -74,7 +83,8 @@ struct PlayerView: View {
                             channelName: channel.name,
                             channelKey: channel.key,
                             origins: channel.origins,
-                            context: modelContext)
+                            context: modelContext,
+                            vpnOnly: vpnOnly)
                     }
                 }
                 .buttonStyle(.borderedProminent)

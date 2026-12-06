@@ -43,6 +43,11 @@ final class PlayerViewModel: ObservableObject {
     @Published private(set) var diagnostic: PlayDiagnostic?
     private var currentDiagnostic: PlayDiagnostic?
     private var currentPlayURL: URL?
+    /// Whether this channel's playlist is VPN-only, passed in by
+    /// PlayerView. Stored so Retry re-checks it: a VPN that is
+    /// still off reports the plain VPN message instead of starting
+    /// a proxy session that would fail.
+    private var vpnOnly = false
 
     private var origins: [StreamOrigin] = []
     private var originIndex = 0
@@ -64,17 +69,26 @@ final class PlayerViewModel: ObservableObject {
 
     /// Start playing a channel's origins, in order. The first origin
     /// that the player accepts wins; failures fall through.
+    /// A VPN-only channel with no VPN detected is refused here with
+    /// a plain message — this is the backstop behind the disabled
+    /// Play button in the channel details, so no path into the
+    /// player can fail silently.
     func play(channelName: String, channelKey: String, origins: [StreamOrigin],
-              context: ModelContext) async {
+              context: ModelContext, vpnOnly: Bool = false) async {
         stop()
         self.channelName = channelName
         self.channelKey = channelKey
         self.origins = origins
         self.modelContext = context
+        self.vpnOnly = vpnOnly
         originIndex = 0
         triedOrigins = 0
         errorMessage = nil
         statusMessage = nil
+        if vpnOnly, !VpnMonitor.shared.isVpnDetected {
+            errorMessage = VpnMonitor.vpnRestrictedMessage
+            return
+        }
         guard !origins.isEmpty else {
             errorMessage = "This channel has no stream address saved."
             return
@@ -100,7 +114,7 @@ final class PlayerViewModel: ObservableObject {
     func retry() async {
         guard !channelName.isEmpty, !origins.isEmpty, let context = modelContext else { return }
         await play(channelName: channelName, channelKey: channelKey,
-                   origins: origins, context: context)
+                   origins: origins, context: context, vpnOnly: vpnOnly)
     }
 
     private func tryOrigin(at index: Int, attempt: Int) async {

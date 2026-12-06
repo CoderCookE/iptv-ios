@@ -1321,6 +1321,25 @@ struct FilmDetailView: View {
     @State private var tmdbError: String?
     @State private var selectedRelatedFilm: VodFilm?
 
+    /// Live VPN state, for the lock shown when every source of
+    /// this film is VPN-only and no VPN is detected.
+    @StateObject private var vpnMonitor = VpnMonitor.shared
+
+    /// True when every source of this film comes from a VPN-only
+    /// playlist and no VPN is detected: the film is shown locked
+    /// and its Play buttons are replaced by a plain message. A film
+    /// with any unlocked source (another playlist, an Archive /
+    /// API source, or a legacy source with no playlist) is not
+    /// locked — the player tries the unlocked sources.
+    private var isVpnLocked: Bool {
+        !film.sources.isEmpty && film.sources.allSatisfy { source in
+            guard !source.playlistSlug.isEmpty,
+                  let playlist = playlists.first(where: { $0.slug == source.playlistSlug })
+            else { return false }
+            return playlist.vpnOnly && !vpnMonitor.isVpnDetected
+        }
+    }
+
     private var resume: VodResume? {
         let key = film.key
         return resumes.first { $0.key == key }
@@ -1482,7 +1501,11 @@ struct FilmDetailView: View {
                 .font(.subheadline)
                 .foregroundStyle(.red)
         }
-        if film.isPlayableInApp {
+        if isVpnLocked {
+            Label(VpnMonitor.vpnRestrictedMessage, systemImage: "lock.fill")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        } else if film.isPlayableInApp {
             if let resume {
                 Button {
                     playFrom = resume.positionSeconds

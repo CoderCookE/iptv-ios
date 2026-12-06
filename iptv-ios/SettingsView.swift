@@ -33,6 +33,12 @@ struct SettingsView: View {
     @State private var addPlaylistKind: PlaylistKind = .live
     @State private var showingImporter = false
     @State private var importMessage: String?
+    /// Live VPN state, for the VPN section below.
+    @StateObject private var vpnMonitor = VpnMonitor.shared
+    /// Slug of the playlist whose detail sheet is open, if any.
+    /// A slug, not the row, because the sheet must survive the
+    /// list re-rendering under it.
+    @State private var detailPlaylistSlug: String?
 
     @State private var videoImportURL: String = ""
     @State private var isImportingVideo: Bool = false
@@ -197,6 +203,12 @@ struct SettingsView: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                Button {
+                                    detailPlaylistSlug = playlist.slug
+                                } label: {
+                                    Image(systemName: "info.circle")
+                                }
+                                .buttonStyle(.borderless)
                                 Toggle("", isOn: Binding(
                                     get: { playlist.isEnabled },
                                     set: { playlist.isEnabled = $0; try? modelContext.save() }
@@ -253,6 +265,12 @@ struct SettingsView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
+                            Button {
+                                detailPlaylistSlug = playlist.slug
+                            } label: {
+                                Image(systemName: "info.circle")
+                            }
+                            .buttonStyle(.borderless)
                             Toggle("", isOn: Binding(
                                 get: { playlist.isEnabled },
                                 set: { playlist.isEnabled = $0; try? modelContext.save() }
@@ -265,6 +283,23 @@ struct SettingsView: View {
                         addPlaylistKind = .live
                         showingAddPlaylist = true
                     }
+                }
+
+                Section("VPN") {
+                    HStack {
+                        Text(vpnMonitor.isVpnDetected ? "VPN detected" : "No VPN detected")
+                        Spacer()
+                        if vpnMonitor.isVpnDetected {
+                            Text(vpnMonitor.detectedInterfaces.joined(separator: ", "))
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Text("Detection is a heuristic, not a guarantee: iOS has no API that reports whether any VPN is connected — the app looks for the tunnel interfaces a VPN brings up (utun / tun / ppp / ipsec). A VPN-only playlist is shown locked and cannot play while no VPN is detected. No VPN of the app's own is ever created.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Button("Check again") { vpnMonitor.refresh() }
+                        .font(.subheadline)
                 }
 
                 Section("TMDB API key") {
@@ -440,6 +475,17 @@ struct SettingsView: View {
             .task { await loadProviders() }
             .sheet(isPresented: $showingAddPlaylist) {
                 AddPlaylistView(initialKind: addPlaylistKind)
+            }
+            .sheet(isPresented: Binding(
+                get: { detailPlaylistSlug != nil },
+                set: { if !$0 { detailPlaylistSlug = nil } }
+            )) {
+                if let slug = detailPlaylistSlug,
+                   let playlist = playlists.first(where: { $0.slug == slug }) {
+                    PlaylistDetailView(playlist: playlist) {
+                        detailPlaylistSlug = nil
+                    }
+                }
             }
             .fileImporter(
                 isPresented: $showingImporter,
@@ -701,6 +747,98 @@ struct SettingsView: View {
     }
 }
 
+/// One playlist's details: on/off, sign-in state, and the VPN-only
+/// toggle. Opened from the info button on a playlist row in
+/// Settings. Auth editing lives here in the next milestone (the
+/// endpoints list); this sheet shows the saved state and lets the
+/// user remove it.
+struct PlaylistDetailView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    let playlist: UserPlaylist
+    /// Called after a delete, so Settings closes the sheet.
+    let onDeleted: () -> Void
+
+    @StateObject private var vpnMonitor = VpnMonitor.shared
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    LabeledContent("Type", value: playlist.kind.label)
+                    Toggle("Enabled", isOn: Binding(
+                        get: { playlist.isEnabled },
+                        set: { playlist.isEnabled = $0; try? modelContext.save() }
+                    ))
+                    if let error = playlist.lastFetchError {
+                        Text("Last load failed: \(error)")
+                            .font(.subheadline)
+                            .foregroundStyle(.red)
+                    } else if let fetched = playlist.lastFetchedAt {
+                        Text("Last loaded \(fetched, style: .relative) ago")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section("Sign-in") {
+                    if playlist.authKind == .none {
+                        Text("No sign-in — this playlist is public.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Sign-in saved: \(playlist.authKind.label)\(playlist.authUsername.isEmpty ? "" : " as \(playlist.authUsername)")")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        if !playlist.hasAuthSecret {
+                            Text("The secret for this sign-in is missing — remove it below and add it again.")
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                        }
+                        Button("Remove sign-in", role: .destructive) {
+                            KeychainHelper.deletePlaylistSecret(forSlug: playlist.slug)
+                            playlist.authKind = .none
+                            playlist.authUsername = ""
+                            try? modelContext.save()
+                        }
+                    }
+                    Text("The password or token is in the Keychain on this device — it is never shown, never stored with the playlist, and never synced.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section("VPN") {
+                    Toggle("Only when VPN is connected", isOn: Binding(
+                        get: { playlist.vpnOnly },
+                        set: { playlist.vpnOnly = $0; try? modelContext.save() }
+                    ))
+                    Text(vpnMonitor.isVpnDetected
+                         ? "A VPN is detected (\(vpnMonitor.detectedInterfaces.joined(separator: ", "))), so this source can play while the toggle is on."
+                         : "No VPN is detected right now, so while this is on the source is shown locked and cannot play. Detection is a heuristic — iOS has no API that reports whether any VPN is connected.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section {
+                    Button("Delete playlist", role: .destructive) {
+                        PlaylistLoader.deleteChannels(for: playlist.slug, context: modelContext)
+                        PlaylistLoader.deleteFilms(for: playlist.slug, context: modelContext)
+                        KeychainHelper.deletePlaylistSecret(forSlug: playlist.slug)
+                        modelContext.delete(playlist)
+                        try? modelContext.save()
+                        onDeleted()
+                        dismiss()
+                    }
+                }
+            }
+            .navigationTitle(playlist.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+}
+
 /// Add Playlist sheet: paste a name and a URL. The URL is validated —
 /// it must answer HTTP 200 with a real #EXTM3U playlist — before the
 /// playlist is saved, the same rule the web app's Add Playlist uses.
@@ -718,6 +856,8 @@ struct AddPlaylistView: View {
     @State private var authKind: PlaylistAuthKind = .none
     @State private var authUsername: String = ""
     @State private var authSecret: String = ""
+    /// "Only when VPN is connected" for this playlist (default off).
+    @State private var vpnOnly: Bool = false
     @State private var isValidating: Bool = false
     @State private var errorMessage: String?
     @State private var successMessage: String?
@@ -758,6 +898,12 @@ struct AddPlaylistView: View {
                             .textInputAutocapitalization(.never)
                     }
                     Text("The password or token is saved in the Keychain on this device — never in the playlist, never shown again. The local proxy sends it when fetching this playlist and its streams.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Section("VPN") {
+                    Toggle("Only when VPN is connected", isOn: $vpnOnly)
+                    Text("When on, this source is shown locked and cannot play unless a VPN is detected. Detection is a heuristic — iOS has no API that reports whether any VPN is connected.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -812,7 +958,8 @@ struct AddPlaylistView: View {
                     url: trimmedURL,
                     kind: kind,
                     authKind: authKind,
-                    authUsername: trimmedUsername
+                    authUsername: trimmedUsername,
+                    vpnOnly: vpnOnly
                 )
                 modelContext.insert(playlist)
                 try modelContext.save()

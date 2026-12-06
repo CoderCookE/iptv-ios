@@ -71,6 +71,11 @@ final class UserPlaylist {
     var hasAuthSecret: Bool {
         authKind != .none && KeychainHelper.hasPlaylistSecret(forSlug: slug)
     }
+    /// "Only when VPN is connected": when true, this playlist's
+    /// channels / films are shown locked and cannot play unless a
+    /// VPN is detected (see VpnMonitor — detection is a heuristic,
+    /// not a guarantee). Default off.
+    var vpnOnly: Bool = false
 
     var authKind: PlaylistAuthKind {
         get { PlaylistAuthKind(rawValue: authKindRaw) ?? .none }
@@ -103,6 +108,7 @@ final class UserPlaylist {
         epgLabel: String = "",
         authKind: PlaylistAuthKind = .none,
         authUsername: String = "",
+        vpnOnly: Bool = false,
         createdAt: Date = Date()
     ) {
         self.slug = slug
@@ -116,6 +122,7 @@ final class UserPlaylist {
         self.epgLabel = epgLabel
         self.authKindRaw = authKind.rawValue
         self.authUsername = authUsername
+        self.vpnOnly = vpnOnly
         self.createdAt = createdAt
         self.lastFetchedAt = nil
         self.lastFetchError = nil
