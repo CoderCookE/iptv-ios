@@ -108,6 +108,11 @@ struct OnDemandView: View {
     /// loadSuggestions). Empty until the first load runs.
     @State private var suggestionItems: [TmdbRailItem] = []
     @State private var isLoadingSuggestions = false
+    /// TMDB recommendations skipped while building For you because
+    /// "Hide titles with no playable source" is on and they have
+    /// no library film — so the empty note can say the toggle is
+    /// the reason, instead of "nothing to suggest yet".
+    @State private var suggestionsHiddenByFilter = 0
     /// The Trending / For you rail whose View all sheet is open.
     @State private var selectedTmdbRail: TmdbRail?
     /// A TMDB title with no library match, whose details sheet
@@ -314,10 +319,28 @@ struct OnDemandView: View {
             Task { await loadMissingFilms() }
         }
         .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
-            Task { await loadMissingFilms() }
+            Task {
+                await loadMissingFilms()
+                // A source change rebuilds the TMDB rails against
+                // the new source set (see invalidateForSourceChange).
+                _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                await loadTrending()
+                await loadSuggestions()
+            }
         }
         .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
-            Task { await loadMissingFilms() }
+            Task {
+                await loadMissingFilms()
+                _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                await loadTrending()
+                await loadSuggestions()
+            }
+        }
+        .onChange(of: hideUnplayable) { _, _ in
+            // Trending is filtered at display, but For you is
+            // built once in loadSuggestions, so rebuild it when
+            // the toggle changes.
+            Task { await loadSuggestions() }
         }
         .onChange(of: moviesOrTV) { _, _ in
             Task {
@@ -463,7 +486,7 @@ struct OnDemandView: View {
                     }
                 }
                 if !isSearching, showTrending {
-                    if trendingTitles.isEmpty {
+                    if trendingItems.isEmpty {
                         trendingEmptyNote
                     } else {
                         trendingRail
@@ -556,11 +579,29 @@ struct OnDemandView: View {
     /// Trending titles as rail items: a title already in the
     /// library is shown once, as the library film, so it can be
     /// played in-app; the rest open their TMDB details sheet.
+    /// When "Hide titles with no playable source" is on, a
+    /// trending title with no library film has no playable source
+    /// in the app — it is a TMDB-only title — so it is filtered
+    /// out here instead of sticking around as if it could play.
+    /// (The old code mapped every trending title, so the rail
+    /// never respected the toggle.) When the toggle is off, TMDB-only
+    /// titles show as before, opening their details sheet.
     private var trendingItems: [TmdbRailItem] {
         // Capture the visible list once: the old code re-ran the
         // whole visible-films filter for every trending title.
         let visible = visibleFilms
-        return trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie", visibleFilms: visible) }
+        let items = trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie", visibleFilms: visible) }
+        guard hideUnplayable else { return items }
+        return items.filter { $0.libraryFilm != nil }
+    }
+
+    /// How many trending titles the "Hide titles with no playable
+    /// source" toggle is hiding — for the empty note, so it can
+    /// say the toggle is the reason instead of "TMDB returned no
+    /// trending titles".
+    private var trendingHiddenByFilter: Int {
+        guard hideUnplayable else { return 0 }
+        return trendingTitles.count - trendingItems.count
     }
 
     /// One TMDB title as a rail item, matched against the library
@@ -595,7 +636,7 @@ struct OnDemandView: View {
 
     private var trendingRail: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RailHeader(title: "Trending", count: trendingTitles.count) {
+            RailHeader(title: "Trending", count: trendingItems.count) {
                 selectedTmdbRail = TmdbRail(title: "Trending", items: trendingItems)
             }
             ScrollView(.horizontal, showsIndicators: false) {
@@ -639,6 +680,10 @@ struct OnDemandView: View {
                 Text("Loading trending titles from TMDB…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+            } else if trendingHiddenByFilter > 0 {
+                Text("Trending is hidden because “Hide titles with no playable source” is on and none of this week's trending titles are in a switched-on source — they are TMDB-only titles with nothing to play in the app. Turn it off in Settings → On Demand to see them, or switch on a source that carries them.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
             } else if let trendingError {
                 Text(trendingError)
                     .font(.subheadline)
@@ -671,6 +716,10 @@ struct OnDemandView: View {
                     .foregroundStyle(.secondary)
             } else if continueWatching.isEmpty {
                 Text("For you is built from what you have been watching. Watch a film first — it will show up in Continue Watching, and suggestions will follow.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if suggestionsHiddenByFilter > 0 {
+                Text("For you is hidden because “Hide titles with no playable source” is on and the suggested titles are not in a switched-on source — they are TMDB-only titles with nothing to play in the app. Turn it off in Settings → On Demand to see them.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             } else {
@@ -722,16 +771,19 @@ struct OnDemandView: View {
     private func loadSuggestions() async {
         guard showSuggestions, hasTmdbKey else {
             suggestionItems = []
+            suggestionsHiddenByFilter = 0
             return
         }
         guard !isLoadingSuggestions else { return }
         let seeds = Array(continueWatching.prefix(3).map(\.film))
         guard !seeds.isEmpty else {
             suggestionItems = []
+            suggestionsHiddenByFilter = 0
             return
         }
         isLoadingSuggestions = true
         defer { isLoadingSuggestions = false }
+        suggestionsHiddenByFilter = 0
         // Capture once: the old code re-ran the visible-films
         // filter for every seed and every recommendation.
         let visible = visibleFilms
@@ -765,6 +817,17 @@ struct OnDemandView: View {
             for title in recs {
                 let item = railItem(for: title, mediaKind: seed.mediaKind == "tv" ? "tv" : "movie", visibleFilms: visible)
                 guard !seenItemIds.contains(item.id) else { continue }
+                // Same rule as Trending: with "Hide titles with no
+                // playable source" on, a TMDB-only recommendation
+                // has no playable source in the app, so it is
+                // skipped (and counted, so the empty note can say
+                // the toggle is the reason) instead of sticking
+                // around. Library-derived items above already come
+                // from visibleFilms, so they always have one.
+                if hideUnplayable, item.libraryFilm == nil {
+                    suggestionsHiddenByFilter += 1
+                    continue
+                }
                 if let library = item.libraryFilm {
                     guard !seenLibraryKeys.contains(library.key) else { continue }
                     seenLibraryKeys.insert(library.key)

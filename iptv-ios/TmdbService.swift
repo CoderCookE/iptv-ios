@@ -493,6 +493,46 @@ enum TmdbService {
         try? context.save()
     }
 
+    /// Delete cached TMDB responses, optionally only of the given
+    /// kinds ("metadata", "providers", "recommendations",
+    /// "trending", "search", "directory"). Returns how many rows
+    /// were deleted. Only TmdbCacheEntry rows are touched — never
+    /// the Keychain (the API key), favourites, playlists, or
+    /// resume positions. The next read for a deleted row fetches
+    /// fresh from TMDB, cache-first as usual.
+    @MainActor
+    static func clearCache(kinds: [String]? = nil, context: ModelContext) -> Int {
+        let all = (try? context.fetch(FetchDescriptor<TmdbCacheEntry>())) ?? []
+        let doomed = kinds == nil ? all : all.filter { kinds!.contains($0.kind) }
+        for entry in doomed { context.delete(entry) }
+        try? context.save()
+        return doomed.count
+    }
+
+    /// Invalidate the TMDB cache affected by a watch-provider
+    /// change: per-title watch-provider rows, which list the
+    /// providers for a title. Details, search, trending,
+    /// recommendations, and the directory are provider-independent
+    /// and stay. (The Where to watch read path also re-filters
+    /// cached providers against the live toggle on every read, so
+    /// a switched-off provider never shows even before this runs —
+    /// this clears the stale rows themselves.)
+    @MainActor
+    static func invalidateForProviderChange(context: ModelContext) -> Int {
+        clearCache(kinds: ["providers"], context: context)
+    }
+
+    /// Invalidate the TMDB cache affected by an On Demand source
+    /// change: Trending and recommendations are built from the
+    /// library / visible films, so they are rebuilt against the
+    /// new source set instead of showing titles from a switched-off
+    /// source. Details, search, providers, and the directory are
+    /// title / provider data and stay.
+    @MainActor
+    static func invalidateForSourceChange(context: ModelContext) -> Int {
+        clearCache(kinds: ["trending", "recommendations"], context: context)
+    }
+
     // MARK: - Network (throttled, deduped, 429-aware)
 
     /// GET one TMDB path. Throttles to one request per 250 ms,

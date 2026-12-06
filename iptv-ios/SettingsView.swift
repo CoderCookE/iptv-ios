@@ -94,6 +94,12 @@ struct SettingsView: View {
     @State private var tmdbKeyValid: Bool?
     @State private var isVerifyingKey = false
 
+    /// Clear-TMDB-cache confirmation and result. Clearing deletes
+    /// only TmdbCacheEntry rows — never the API key, favourites,
+    /// playlists, or resume positions.
+    @State private var showingClearCacheConfirm = false
+    @State private var cacheClearMessage: String?
+
     /// The active viewing profile: profiles share the playlists,
     /// a profile only decides which sources are switched on for it
     /// and which toggles are on. Nil before the Default profile is
@@ -115,6 +121,10 @@ struct SettingsView: View {
                     playlist.isEnabled = newValue
                     try? self.modelContext.save()
                 }
+                // A source change rebuilds Trending / recommendations
+                // against the new source set, so stale rail titles
+                // from a switched-off source do not keep showing.
+                Task { _ = await TmdbService.invalidateForSourceChange(context: self.modelContext) }
             }
         )
     }
@@ -131,6 +141,7 @@ struct SettingsView: View {
                     source.isEnabled = newValue
                     try? self.modelContext.save()
                 }
+                Task { _ = await TmdbService.invalidateForSourceChange(context: self.modelContext) }
             }
         )
     }
@@ -492,6 +503,7 @@ struct SettingsView: View {
                                         for source in archiveSources { source.isEnabled = turnOn }
                                         try? modelContext.save()
                                     }
+                                    Task { _ = await TmdbService.invalidateForSourceChange(context: modelContext) }
                                 }
                                 .font(.subheadline)
                             }
@@ -862,6 +874,19 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    Button("Clear TMDB cache") { showingClearCacheConfirm = true }
+                    if let cacheClearMessage {
+                        Text(cacheClearMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("TMDB cache")
+                } footer: {
+                    Text("Deletes the saved TMDB details, Where to watch, recommendations, trending, search results, and provider list. The next time a film is opened the app fetches them again. The TMDB API key, favourites, playlists, and resume positions are not touched.")
+                }
+
+                Section {
                     TextField("https://www.youtube.com/watch?v=…", text: $videoImportURL)
                         .keyboardType(.URL)
                         .autocorrectionDisabled()
@@ -967,7 +992,13 @@ struct SettingsView: View {
                                 ForEach(group.prefs) { pref in
                                     Toggle(pref.name, isOn: Binding(
                                         get: { pref.isEnabled },
-                                        set: { pref.isEnabled = $0; try? modelContext.save() }
+                                        set: { pref.isEnabled = $0; try? modelContext.save()
+                                            // A provider change clears the cached
+                                            // per-title Where to watch rows, so a
+                                            // switched-off provider's stale entries
+                                            // do not keep showing.
+                                            Task { _ = await TmdbService.invalidateForProviderChange(context: modelContext) }
+                                        }
                                     ))
                                 }
                             } header: {
@@ -978,6 +1009,7 @@ struct SettingsView: View {
                                         let turnOn = !group.prefs.allSatisfy(\.isEnabled)
                                         for pref in group.prefs { pref.isEnabled = turnOn }
                                         try? modelContext.save()
+                                        Task { _ = await TmdbService.invalidateForProviderChange(context: modelContext) }
                                     }
                                     .font(.subheadline)
                                 }
@@ -1000,6 +1032,12 @@ struct SettingsView: View {
             }
             .navigationTitle("Settings")
             .task { await loadProviders() }
+            .confirmationDialog("Clear TMDB cache?", isPresented: $showingClearCacheConfirm, titleVisibility: .visible) {
+                Button("Clear cache", role: .destructive) { Task { await clearTmdbCache() } }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Deletes the saved TMDB details, Where to watch, recommendations, trending, search results, and provider list. The TMDB API key, favourites, playlists, and resume positions are not touched.")
+            }
             .sheet(isPresented: $showingAddPlaylist) {
                 AddPlaylistView(initialKind: addPlaylistKind)
             }
@@ -1054,6 +1092,22 @@ struct SettingsView: View {
                 await loadProviders()
             }
         }
+    }
+
+    /// Clear the TMDB cache and say how many rows went. Only
+    /// TmdbCacheEntry rows are deleted — the API key (Keychain),
+    /// favourites, playlists, and resume positions are untouched.
+    /// The provider directory was part of the cache, so it is
+    /// reloaded afterwards instead of sitting on a stale in-memory
+    /// copy; the next film opened fetches its details fresh.
+    private func clearTmdbCache() async {
+        let count = await TmdbService.clearCache(context: modelContext)
+        cacheClearMessage = count == 0
+            ? "TMDB cache was already empty — nothing to clear."
+            : "Cleared \(count) cached TMDB response\(count == 1 ? "" : "s"). Details and Where to watch will load fresh next time a film is opened."
+        directoryLoaded = false
+        directoryError = nil
+        await loadProviders()
     }
 
     /// Load the TMDB provider directory (cached 7 days) and make sure
@@ -1380,6 +1434,7 @@ struct PlaylistDetailView: View {
                                 playlist.isEnabled = newValue
                                 try? modelContext.save()
                             }
+                            Task { _ = await TmdbService.invalidateForSourceChange(context: modelContext) }
                         }
                     ))
                     if let error = playlist.lastFetchError {
