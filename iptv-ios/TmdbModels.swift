@@ -124,7 +124,7 @@ struct TmdbCrewMember: Codable, Equatable, Hashable {
     var job: String?
 }
 
-struct TmdbCredits: Codable {
+struct TmdbCredits: Codable, Equatable, Hashable {
     var cast: [TmdbCastMember]
     var crew: [TmdbCrewMember]
 }
