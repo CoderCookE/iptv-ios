@@ -42,7 +42,11 @@ enum VodParser {
 
     /// Parse playlist text into films. Returns an empty array (never
     /// throws) when the text has no usable entries.
-    static func parse(text: String, playlist: UserPlaylist) -> [ParsedFilm] {
+    /// `excludeHls` is for a `both` playlist (see PlaylistKind):
+    /// .m3u8 entries are live channels there, never films — a VOD
+    /// HLS file belongs in a pure `vod` playlist, where it is still
+    /// parsed as a film source.
+    static func parse(text: String, playlist: UserPlaylist, excludeHls: Bool = false) -> [ParsedFilm] {
         // The playlist's Authorization header value, if it has auth
         // saved — attached to every source, so the local proxy sends
         // it when fetching that film's file.
@@ -103,7 +107,9 @@ enum VodParser {
             } else if !line.isEmpty, !line.hasPrefix("#"), let p = pending {
                 let fileURL = line
                 // No playable video file: never shown as playable.
-                if !p.title.isEmpty, VodFilmCoding.isVideoFile(fileURL) {
+                // In a `both` playlist, .m3u8 is a live channel, not a film.
+                if !p.title.isEmpty, VodFilmCoding.isVideoFile(fileURL),
+                   !(excludeHls && VodFilmCoding.format(of: fileURL) == "m3u8") {
                     let format = VodFilmCoding.format(of: fileURL)
                     let source = VodFilmSource(
                         url: fileURL, format: format, playlistSlug: playlist.slug,

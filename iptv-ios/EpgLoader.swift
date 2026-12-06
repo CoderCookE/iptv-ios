@@ -87,7 +87,7 @@ enum EpgLoader {
         // Callers pass the already-filtered list (the Guide's live
         // playlists for the active profile) — no isEnabled re-check
         // here, for the same reason as PlaylistLoader.refreshAll.
-        for playlist in playlists where playlist.kind == .live {
+        for playlist in playlists where playlist.kind.isLive {
             do {
                 _ = try await refresh(playlist, context: context, force: force)
             } catch {
@@ -106,7 +106,7 @@ enum EpgLoader {
         context: ModelContext
     ) async {
         let missing = playlists.filter {
-            $0.kind == .live
+            $0.kind.isLive
                 && !$0.epgURL.isEmpty && $0.epgLastFetchedAt == nil
         }
         guard !missing.isEmpty else { return }

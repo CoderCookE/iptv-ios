@@ -103,7 +103,7 @@ struct GuideView: View {
         // Profiles share the playlists: a profile only decides
         // which of them are switched on for it.
         let profile = ProfileStore.activeProfile(profiles: profiles)
-        return playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind == .live }
+        return playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind.isLive }
     }
 
     private var favoriteKeys: Set<String> {

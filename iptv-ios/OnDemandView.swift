@@ -110,7 +110,7 @@ struct OnDemandView: View {
     }
 
     private var enabledVodPlaylists: [UserPlaylist] {
-        playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) && $0.kind == .vod }
+        playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) && $0.kind.isVod }
     }
 
     /// Archive / API On Demand sources switched on for the active
@@ -124,7 +124,7 @@ struct OnDemandView: View {
     /// Every VOD playlist added, on or off — for telling "none
     /// added yet" apart from "all switched off".
     private var vodPlaylists: [UserPlaylist] {
-        playlists.filter { $0.kind == .vod }
+        playlists.filter { $0.kind.isVod }
     }
 
     /// Whether any On Demand source exists at all, M3U playlist
@@ -1374,7 +1374,7 @@ struct FilmDetailView: View {
     /// off is not offered here, and the player never tries those
     /// files. Profile-aware: the active profile's map wins.
     private var enabledSourceIds: Set<String> {
-        Set(playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) && $0.kind == .vod }.map(\.slug))
+        Set(playlists.filter { ProfileStore.isPlaylistEnabled($0, profile: activeProfile) && $0.kind.isVod }.map(\.slug))
             .union(archiveSources.filter {
                 ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: activeProfile)
             }.map(\.id))

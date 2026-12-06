@@ -127,16 +127,26 @@ struct SettingsView: View {
         )
     }
 
-    /// Live TV playlists only — the On Demand (VOD) ones live in
-    /// the On Demand sources section below, not mixed in here.
+    /// Live TV playlists — including `both` playlists, whose
+    /// channels feed the Guide (their films feed On Demand). The
+    /// On Demand (VOD) ones live in the On Demand sources section
+    /// below, not mixed in here — except `both` playlists, which
+    /// appear in both sections with ONE shared switch (see
+    /// PlaylistKind): turning one off here hides it from On Demand
+    /// too, and the section footer says so.
     private var livePlaylists: [UserPlaylist] {
-        playlists.filter { $0.kind == .live }
+        playlists.filter { $0.kind.isLive }
     }
 
     /// Every On Demand (VOD) playlist the user has added, in the
-    /// order it was added. These are the On Demand sources.
+    /// order it was added — including `both` playlists, whose films
+    /// feed On Demand (their channels feed the Guide). These are
+    /// the On Demand sources. A `both` playlist appears here and
+    /// in Live TV playlists with ONE shared switch: turning it off
+    /// here hides it from the Guide too, and the section footer
+    /// says so.
     private var vodPlaylists: [UserPlaylist] {
-        playlists.filter { $0.kind == .vod }
+        playlists.filter { $0.kind.isVod }
     }
 
     /// Titles stored per On Demand source, computed ONCE per render.
@@ -369,7 +379,7 @@ struct SettingsView: View {
                 } header: {
                     Text("On Demand sources")
                 } footer: {
-                    Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself. A config file can carry an \"auth\" block per playlist (username + password, or a bearer token): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing.")
+                    Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself. A config file can carry an \"auth\" block per playlist (username + password, or a bearer token): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing.")
                 }
 
                 Section("Live TV playlists") {
@@ -401,6 +411,8 @@ struct SettingsView: View {
                         addPlaylistKind = .live
                         showingAddPlaylist = true
                     }
+                } footer: {
+                    Text("A playlist marked Live + On Demand also appears under On Demand sources, with one shared switch — turning it off here hides it from On Demand too.")
                 }
 
                 Section("Profile") {
@@ -1188,6 +1200,11 @@ struct AddPlaylistView: View {
                     ForEach(PlaylistKind.allCases, id: \.self) { kind in
                         Text(kind.label).tag(kind)
                     }
+                }
+                if kind == .both {
+                    Text("Live + On Demand: direct video files in this playlist become films; HLS streams and other entries become channels. .m3u8 entries are always channels — put a VOD HLS file in a pure On Demand playlist instead.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
                 Section("Sign-in (optional)") {
                     Picker("Sign-in", selection: $authKind) {

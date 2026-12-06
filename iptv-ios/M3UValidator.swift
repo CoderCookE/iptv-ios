@@ -75,6 +75,12 @@ enum M3UValidator {
 /// config/playlists.json shape. Imported entries are the *user's own*
 /// playlists — the iOS app ships with no config file of its own.
 ///
+/// `kind` is "live" (HLS channels for the Guide), "vod" (direct
+/// film files for On Demand), or "both" (a playlist holding both:
+/// entries are split at import/load time — direct video files
+/// become films, HLS streams and other entries become channels;
+/// .m3u8 entries are always channels in a `both` playlist).
+/// Unknown kinds fall back to "live" on import.
 /// `auth` is optional: when present, its credentials are moved to
 /// the Keychain on import and never stored in SwiftData. The config
 /// file itself is plain text the user copies onto the phone, so

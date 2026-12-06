@@ -121,7 +121,7 @@ final class VodPlayerViewModel: ObservableObject {
         let profiles = (try? context.fetch(FetchDescriptor<ViewingProfile>())) ?? []
         let profile = ProfileStore.activeProfile(profiles: profiles)
         return Set(playlists.filter {
-            ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind == .vod
+            ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind.isVod
         }.map(\.slug))
             .union(archiveIds.filter {
                 ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: profile)
@@ -137,7 +137,7 @@ final class VodPlayerViewModel: ObservableObject {
         guard !VpnMonitor.shared.isVpnDetected,
               let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>())
         else { return [] }
-        return Set(playlists.filter { $0.vpnOnly && $0.kind == .vod }.map(\.slug))
+        return Set(playlists.filter { $0.vpnOnly && $0.kind.isVod }.map(\.slug))
     }
 
     private func tryOrigin(at index: Int) async {

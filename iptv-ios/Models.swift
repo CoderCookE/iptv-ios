@@ -9,17 +9,50 @@
 import Foundation
 import SwiftData
 
-/// live = HLS channels for the Guide, vod = direct film files for On Demand.
-/// Matches the web app's playlist `kind` values.
+/// live = HLS channels for the Guide, vod = direct film files for On Demand,
+/// both = a playlist that holds both: its entries are split at parse time
+/// (see PlaylistEntryClassifier) — HLS streams and other non-file entries
+/// become channels, direct video files become films. Matches the web
+/// app's playlist `kind` values, plus 'both', which the iOS app
+/// understands; the web app's config file documents it too.
+/// A `both` playlist has ONE switch, shared by the Guide and On Demand:
+/// the profile's per-source map is keyed by playlist slug (see
+/// Profiles.swift), so turning a `both` playlist off in either place
+/// hides it from both — the Settings sections say so plainly.
 enum PlaylistKind: String, Codable, CaseIterable {
     case live
     case vod
+    case both
 
     var label: String {
         switch self {
         case .live: return "Live TV"
         case .vod: return "On Demand"
+        case .both: return "Live + On Demand"
         }
+    }
+
+    /// Whether this kind feeds the Guide.
+    var isLive: Bool { self == .live || self == .both }
+    /// Whether this kind feeds On Demand.
+    var isVod: Bool { self == .vod || self == .both }
+}
+
+/// Splits one playlist's entries between the Guide and On Demand when
+/// the playlist's kind is `both` (see PlaylistKind). The split is by
+/// URL, not by guessing from the name or group:
+/// - a direct video file (mp4, m4v, mov, webm, ogv, mkv, mpg, mpeg,
+///   avi) is a film;
+/// - anything else — an HLS .m3u8 playlist, a stream URL with no file
+///   extension, any other URL — is a live channel.
+/// That means in a `both` playlist an .m3u8 entry is ALWAYS a live
+/// channel, even if it points at a VOD HLS file: a VOD HLS file
+/// belongs in a pure `vod` playlist, where VodParser still treats
+/// .m3u8 as a film source. A live entry never appears as a film and
+/// a film never appears as a channel.
+enum PlaylistEntryClassifier {
+    static func isFilm(urlString: String) -> Bool {
+        VodFilmCoding.isVideoFile(urlString) && VodFilmCoding.format(of: urlString) != "m3u8"
     }
 }
 

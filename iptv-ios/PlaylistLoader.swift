@@ -15,40 +15,62 @@ import SwiftData
 
 enum PlaylistLoader {
 
-    /// Fetch one playlist's channels and replace its stored rows.
-    /// Returns the number of channels stored. Throws on a network or
-    /// parse failure, leaving the previously stored channels untouched.
+    /// Fetch one playlist and store what it holds, by kind: live
+    /// playlists store channels, VOD playlists store films, and a
+    /// `both` playlist stores both — one download, split at parse
+    /// time (see PlaylistEntryClassifier), so a live entry never
+    /// appears as a film and a film never appears as a channel.
+    /// Returns the number of channels + films stored. Throws on a
+    /// network or parse failure, leaving the previously stored rows
+    /// untouched; a playlist whose entries are all on the other
+    /// side (a `both` playlist with only films) stores an empty
+    /// channel list, not an error.
     @MainActor
     static func refresh(_ playlist: UserPlaylist, context: ModelContext) async throws -> Int {
         let text = try await fetchText(
             urlString: playlist.url,
             authorization: KeychainHelper.authorizationHeader(for: playlist))
-        let parsed = M3UParser.parse(text: text, playlist: playlist)
-        guard !parsed.isEmpty else {
+        let isBoth = playlist.kind == .both
+        let channels = playlist.kind.isLive
+            ? M3UParser.parse(text: text, playlist: playlist, liveOnly: isBoth)
+            : []
+        let films = playlist.kind.isVod
+            ? VodParser.parse(text: text, playlist: playlist, excludeHls: isBoth)
+            : []
+        guard !channels.isEmpty || !films.isEmpty else {
             throw PlaylistValidationError.emptyPlaylist
         }
-        deleteChannels(for: playlist.slug, context: context)
-        for entry in parsed {
-            context.insert(GuideChannel(
-                key: entry.key,
-                playlistSlug: playlist.slug,
-                name: entry.name,
-                rawName: entry.rawName,
-                tvgId: entry.tvgId,
-                logoURL: entry.logoURL,
-                categories: entry.categories,
-                country: entry.country,
-                quality: entry.quality,
-                streamURL: entry.streamURL,
-                referer: entry.referer,
-                userAgent: entry.userAgent,
-                origins: entry.origins
-            ))
+        if playlist.kind.isLive {
+            deleteChannels(for: playlist.slug, context: context)
+            for entry in channels {
+                context.insert(GuideChannel(
+                    key: entry.key,
+                    playlistSlug: playlist.slug,
+                    name: entry.name,
+                    rawName: entry.rawName,
+                    tvgId: entry.tvgId,
+                    logoURL: entry.logoURL,
+                    categories: entry.categories,
+                    country: entry.country,
+                    quality: entry.quality,
+                    streamURL: entry.streamURL,
+                    referer: entry.referer,
+                    userAgent: entry.userAgent,
+                    origins: entry.origins
+                ))
+            }
+        }
+        if playlist.kind.isVod {
+            // Drop this playlist's sources first, so a re-fetch
+            // never duplicates them; films that keep another source
+            // survive.
+            deleteFilms(for: playlist.slug, context: context)
+            mergeParsedFilms(films, context: context)
         }
         playlist.lastFetchedAt = Date()
         playlist.lastFetchError = nil
         try context.save()
-        return parsed.count
+        return channels.count + films.count
     }
 
     /// Re-fetch every enabled live playlist. One playlist failing does
@@ -57,9 +79,14 @@ enum PlaylistLoader {
     /// playlists for the active profile) — this does not re-check
     /// isEnabled here, because a profile can switch a playlist on
     /// whose row is off, and re-checking would silently skip it.
+    /// A `both` playlist refreshed here also stores its films, and
+    /// one refreshed from On Demand also stores its channels — a
+    /// playlist refreshed from both tabs in one session is fetched
+    /// twice, once per tab, which is the same as any playlist
+    /// refreshed from two places today.
     @MainActor
     static func refreshAll(_ playlists: [UserPlaylist], context: ModelContext) async {
-        for playlist in playlists where playlist.kind == .live {
+        for playlist in playlists where playlist.kind.isLive {
             do {
                 _ = try await refresh(playlist, context: context)
             } catch {
@@ -89,6 +116,12 @@ enum PlaylistLoader {
     /// parse failure, leaving the previously stored films untouched.
     @MainActor
     static func refreshVod(_ playlist: UserPlaylist, context: ModelContext) async throws -> Int {
+        if playlist.kind == .both {
+            // One fetch, both sides: refresh() stores the channels
+            // too, so the Guide picks them up without a second
+            // download when On Demand loads first.
+            return try await refresh(playlist, context: context)
+        }
         let text = try await fetchText(
             urlString: playlist.url,
             authorization: KeychainHelper.authorizationHeader(for: playlist))
@@ -159,7 +192,7 @@ enum PlaylistLoader {
     /// Callers pass the already-filtered list (see refreshAll).
     @MainActor
     static func refreshAllVod(_ playlists: [UserPlaylist], context: ModelContext) async {
-        for playlist in playlists where playlist.kind == .vod {
+        for playlist in playlists where playlist.kind.isVod {
             do {
                 _ = try await refreshVod(playlist, context: context)
             } catch {

@@ -52,7 +52,10 @@ enum M3UParser {
 
     /// Parse playlist text into channels. Returns an empty array (never
     /// throws) when the text has no usable entries.
-    static func parse(text: String, playlist: UserPlaylist) -> [ParsedChannel] {
+    /// `liveOnly` is for a `both` playlist (see PlaylistKind): only
+    /// entries that are NOT films are kept as channels — a direct
+    /// video file in a `both` playlist is a film, never a channel.
+    static func parse(text: String, playlist: UserPlaylist, liveOnly: Bool = false) -> [ParsedChannel] {
         // The playlist's Authorization header value, if it has auth
         // saved — attached to every origin, so the local proxy sends
         // it when fetching that channel's streams and segments.
@@ -112,6 +115,13 @@ enum M3UParser {
                 pending = p
             } else if !line.isEmpty, !line.hasPrefix("#"), let p = pending {
                 let streamURL = line
+                // A `both` playlist splits here: direct video files
+                // are films (see PlaylistEntryClassifier), never
+                // channels — they are parsed by VodParser instead.
+                if liveOnly, PlaylistEntryClassifier.isFilm(urlString: streamURL) {
+                    pending = nil
+                    continue
+                }
                 let categories = categories(forGroup: p.group, playlistCategory: playlist.category)
                 let country = resolveCountry(
                     group: p.group, tvgId: p.tvgId, playlistCountry: playlist.country)
