@@ -493,4 +493,10 @@ enum AppSettingsKey {
     static let moviesOrTV = "vodMode" // "movies" or "tv"
     static let showTmdbDetails = "showTmdbDetails"
     static let showWhereToWatch = "showWhereToWatch"
+    /// Default filters the Guide opens with (Checkpoint 8). "" means
+    /// no default (all countries / all categories); "xx" as a default
+    /// country means channels with no country stored, the web app's
+    /// convention for unknown country.
+    static let defaultGuideCountry = "defaultGuideCountry"
+    static let defaultGuideCategory = "defaultGuideCategory"
 }

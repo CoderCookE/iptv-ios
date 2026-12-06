@@ -11,6 +11,14 @@
 // "Unknown" when its playlist declares no guide. Nothing is faked:
 // a channel with no programme data says so, and "Only guide data"
 // hides exactly those channels.
+// Checkpoint 8: the Guide's filtering is complete — country and
+// category chips derived from the loaded channels (with counts,
+// tap again to clear), search over channel names and programme
+// titles, and the four toggles (Favorites only, Only guide data,
+// Show adult channels, Hide channels with no playable source) all
+// persisted and all applied together. The Guide opens with the
+// default country/category from Settings; an empty result names
+// every active filter and offers a one-tap "Show everything".
 
 import SwiftUI
 import SwiftData
@@ -25,8 +33,20 @@ struct GuideView: View {
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
+    /// Defaults the Guide opens with, set in Settings (Checkpoint 8).
+    /// "" means no default; "xx" means channels with no country.
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry: String = ""
+    @AppStorage(AppSettingsKey.defaultGuideCategory) private var defaultGuideCategory: String = ""
 
     @State private var searchText: String = ""
+    /// The active country/category filters. nil means all; "" as a
+    /// country means channels with no country stored ("Unknown").
+    /// Session state, seeded once from the Settings defaults — the
+    /// user can change them freely from the Guide itself.
+    @State private var selectedCountry: String?
+    @State private var selectedCategory: String?
+    @State private var didSeedDefaultFilters = false
     @State private var isLoading: Bool = false
     @State private var isEpgLoading: Bool = false
     @State private var loadError: String?
@@ -51,17 +71,139 @@ struct GuideView: View {
         Set(favorites.map(\.key))
     }
 
-    private var visibleChannels: [GuideChannel] {
+    /// Channels in enabled live playlists, before any filter.
+    private var liveChannels: [GuideChannel] {
         let slugs = Set(livePlaylists.map(\.slug))
-        return channels.filter { channel in
-            guard slugs.contains(channel.playlistSlug) else { return false }
+        return channels.filter { slugs.contains($0.playlistSlug) }
+    }
+
+    /// The channels the filter chips draw from: enabled live
+    /// playlists with the adult rule applied — an Adult chip is
+    /// meaningless while adult channels are hidden. Chip counts are
+    /// the loaded counts, like the web app's country/category lists.
+    private var filterBaseChannels: [GuideChannel] {
+        liveChannels.filter { adultVisible || !$0.categories.contains("Adult") }
+    }
+
+    /// Countries present in the loaded channels, with counts —
+    /// derived, never hard-coded. "" is channels with no country.
+    /// "Unknown" sorts last.
+    private var availableCountries: [(code: String, count: Int)] {
+        let counts = Dictionary(grouping: filterBaseChannels, by: \.country)
+            .mapValues(\.count)
+        return counts.keys.sorted { a, b in
+            if a.isEmpty { return false }
+            if b.isEmpty { return true }
+            return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
+        }.map { (code: $0, count: counts[$0] ?? 0) }
+    }
+
+    /// Categories present in the loaded channels, with counts —
+    /// derived from the channel groups, never hard-coded.
+    private var availableCategories: [(name: String, count: Int)] {
+        var counts: [String: Int] = [:]
+        for channel in filterBaseChannels {
+            for category in channel.categories { counts[category, default: 0] += 1 }
+        }
+        return counts.keys
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            .map { (name: $0, count: counts[$0] ?? 0) }
+    }
+
+    private func countryLabel(for code: String) -> String {
+        code.isEmpty ? "Unknown" : code.uppercased()
+    }
+
+    /// All filters apply together — country + category + search +
+    /// every toggle — none overrides another. Search matches channel
+    /// names and programme titles (where guide data exists), and
+    /// collapses the Guide to the matching channels.
+    private var visibleChannels: [GuideChannel] {
+        liveChannels.filter { channel in
             if !adultVisible, channel.categories.contains("Adult") { return false }
             if favoritesOnly, !favoriteKeys.contains(channel.key) { return false }
             if onlyGuideData, !channel.hasGuideData { return false }
-            if !searchText.isEmpty,
-               !channel.name.localizedCaseInsensitiveContains(searchText) { return false }
+            if hideUnplayable, channel.origins.isEmpty { return false }
+            if let country = selectedCountry, channel.country != country { return false }
+            if let category = selectedCategory, !channel.categories.contains(category) { return false }
+            let query = searchText.trimmingCharacters(in: .whitespaces)
+            if !query.isEmpty {
+                let nameMatch = channel.name.localizedCaseInsensitiveContains(query)
+                let programmeMatch = programmes(for: channel).contains {
+                    $0.title.localizedCaseInsensitiveContains(query)
+                }
+                if !nameMatch && !programmeMatch { return false }
+            }
             return true
         }
+    }
+
+    /// Every filter currently narrowing the Guide, in plain words,
+    /// for the empty state. The adult and no-playable-source toggles
+    /// are only named when they actually hide loaded channels.
+    private var activeFilterDescriptions: [String] {
+        var parts: [String] = []
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        if !query.isEmpty { parts.append("search “\(query)”") }
+        if let country = selectedCountry { parts.append("country \(countryLabel(for: country))") }
+        if let category = selectedCategory { parts.append("category \(category)") }
+        if favoritesOnly { parts.append("Favorites only") }
+        if onlyGuideData { parts.append("Only guide data") }
+        if !adultVisible, liveChannels.contains(where: { $0.categories.contains("Adult") }) {
+            parts.append("adult channels hidden")
+        }
+        if hideUnplayable, liveChannels.contains(where: { $0.origins.isEmpty }) {
+            parts.append("channels with no playable source hidden")
+        }
+        return parts
+    }
+
+    private var hasActiveFilters: Bool { !activeFilterDescriptions.isEmpty }
+
+    /// One tap restores the whole Guide, like the web app's "Show
+    /// everything": search, country and category cleared, the Guide
+    /// toggles off, adult channels shown again. Hide-no-playable is
+    /// the same shared setting as in Settings / On Demand, so it is
+    /// turned off here too and can be re-enabled there.
+    private func clearAllFilters() {
+        searchText = ""
+        selectedCountry = nil
+        selectedCategory = nil
+        favoritesOnly = false
+        onlyGuideData = false
+        adultVisible = true
+        hideUnplayable = false
+    }
+
+    /// Seed the session filters from the Settings defaults, once.
+    /// A default naming a country/category that hasn't loaded yet is
+    /// retried when channels arrive; once applied (or when there is
+    /// no default) the user's own picks are never overridden.
+    private func seedDefaultFilters() {
+        if !defaultGuideCountry.isEmpty {
+            if defaultGuideCountry == "xx" {
+                if selectedCountry == nil { selectedCountry = "" }
+            } else if availableCountries.contains(where: { $0.code == defaultGuideCountry }) {
+                if selectedCountry == nil { selectedCountry = defaultGuideCountry }
+            } else {
+                return // Not loaded yet — try again when channels change.
+            }
+        }
+        if !defaultGuideCategory.isEmpty {
+            if availableCategories.contains(where: { $0.name == defaultGuideCategory }) {
+                if selectedCategory == nil { selectedCategory = defaultGuideCategory }
+            } else {
+                return // Not loaded yet — try again when channels change.
+            }
+        }
+        didSeedDefaultFilters = true
+    }
+
+    /// A change to any filter restarts the Guide at its first row,
+    /// like the web app resetting its page on a filter change.
+    private var filterSignature: String {
+        "\(selectedCountry ?? "-")|\(selectedCategory ?? "-")|\(searchText)"
+            + "|\(favoritesOnly)|\(onlyGuideData)|\(adultVisible)|\(hideUnplayable)"
     }
 
     var body: some View {
@@ -84,25 +226,31 @@ struct GuideView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else if visibleChannels.isEmpty {
                         ContentUnavailableView {
-                            Label("No channels to show", systemImage: "tv.slash")
+                            Label(emptyTitle, systemImage: "tv.slash")
                         } description: {
                             Text(emptyReason)
                         } actions: {
+                            if hasActiveFilters, loadError == nil {
+                                Button("Show everything") { clearAllFilters() }
+                            }
                             if loadError != nil {
                                 Button("Try again") { Task { await refreshAll() } }
                             }
                         }
                     } else {
+                        filterBar
                         guideGrid(now: now)
                     }
                 }
                 .navigationTitle("Guide")
-                .searchable(text: $searchText, prompt: "Search channels")
+                .searchable(text: $searchText, prompt: "Search channels and programmes")
                 .toolbar {
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Menu {
                             Toggle("Favorites only", isOn: $favoritesOnly)
                             Toggle("Only guide data", isOn: $onlyGuideData)
+                            Toggle("Show adult channels", isOn: $adultVisible)
+                            Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
                         } label: {
                             Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
                         }
@@ -120,8 +268,16 @@ struct GuideView: View {
                     }
                 }
                 .task {
+                    seedDefaultFilters()
                     await loadMissingChannels()
                     await loadMissingEpg()
+                }
+                .onChange(of: channels.count) { _, _ in
+                    if !didSeedDefaultFilters { seedDefaultFilters() }
+                }
+                .onChange(of: filterSignature) { _, _ in
+                    rowScrollID = visibleChannels.first?.key
+                    hourScrollID = "hour-1"
                 }
                 .onChange(of: livePlaylists.map(\.slug)) { _, _ in
                     Task {
@@ -142,20 +298,73 @@ struct GuideView: View {
         }
     }
 
+    private var emptyTitle: String {
+        if loadError != nil { return "Couldn't load channels" }
+        if hasActiveFilters { return "No channels match" }
+        return "No channels to show"
+    }
+
     private var emptyReason: String {
         if let loadError {
             return loadError
         }
-        if onlyGuideData {
-            return "Only guide data is on, and no channels have programme data yet. Add a playlist that declares a guide, or pull to refresh — channels without guide data are hidden while this is on."
-        }
-        if favoritesOnly {
-            return "No favorite channels match. Open a channel's details and add it to Favorites to see it here."
-        }
-        if !searchText.isEmpty {
-            return "No channel matches “\(searchText)”."
+        if hasActiveFilters {
+            let loaded = liveChannels.count
+            return "No channels match the current filters: \(activeFilterDescriptions.joined(separator: ", ")). \(loaded) channel\(loaded == 1 ? "" : "s") loaded."
         }
         return "This playlist loaded but has no channels stored yet. Pull to refresh to try again."
+    }
+
+    // MARK: - Filter bar
+
+    /// Country and category chips, derived from the loaded channels
+    /// (never hard-coded), with loaded counts — like the web app's
+    /// filter panel. Tapping a selected chip clears it; "Show
+    /// everything" clears every filter at once.
+    private var filterBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if !availableCountries.isEmpty {
+                chipRow(title: "Country") {
+                    ForEach(availableCountries, id: \.code) { country in
+                        FilterChip(
+                            label: "\(countryLabel(for: country.code)) · \(country.count)",
+                            isSelected: selectedCountry == country.code
+                        ) {
+                            selectedCountry = selectedCountry == country.code ? nil : country.code
+                        }
+                    }
+                }
+            }
+            if !availableCategories.isEmpty {
+                chipRow(title: "Category") {
+                    ForEach(availableCategories, id: \.name) { category in
+                        FilterChip(
+                            label: "\(category.name) · \(category.count)",
+                            isSelected: selectedCategory == category.name
+                        ) {
+                            selectedCategory = selectedCategory == category.name ? nil : category.name
+                        }
+                    }
+                }
+            }
+            if hasActiveFilters {
+                Button("Show everything") { clearAllFilters() }
+                    .font(.subheadline)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+    }
+
+    private func chipRow<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) { content() }
+            }
+        }
     }
 
     // MARK: - The grid
@@ -434,6 +643,27 @@ struct GuideView: View {
             ))
         }
         try? modelContext.save()
+    }
+}
+
+/// One filter chip: accent-filled while its filter is on, plain
+/// otherwise. Tapping a selected chip clears that filter.
+private struct FilterChip: View {
+    let label: String
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.subheadline)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15))
+                .foregroundStyle(isSelected ? Color.white : Color.primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
     }
 }
 
