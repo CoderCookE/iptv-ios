@@ -160,7 +160,7 @@ enum XtreamURL {
             return error.localizedDescription
         }
         switch code {
-        case .appTransportSecurity:
+        case .appTransportSecurityRequiresSecureConnection:
             return "iOS blocked the cleartext http:// connection to \(host): the app has no cleartext exception, so this panel needs its https:// address. Try the same URL with https:// — if the panel only serves http, it cannot be fetched on iOS as the app stands."
         case .secureConnectionFailed:
             return "The secure connection to \(host) failed (TLS error). The panel may serve a self-signed or expired certificate, or an old TLS version iOS no longer accepts. Check the panel's certificate in a browser — the app will not accept an invalid certificate."
