@@ -448,8 +448,25 @@ struct GuideView: View {
                         HStack(spacing: 0) {
                             channelCell(channel)
                                 .frame(width: channelColumnWidth)
-                            programmeRow(channel, width: totalGridWidth, now: now)
-                                .offset(x: -offset)
+                                .clipped()
+                            // Programme viewport: the programme row is
+                            // totalGridWidth wide and shifted left by the
+                            // time offset, but it is drawn INSIDE this
+                            // clipped viewport, whose left edge is the
+                            // right edge of the channel column. Before,
+                            // the offset was applied to the programme
+                            // row itself in the row HStack, so it started
+                            // at x = channelColumnWidth - offset and
+                            // drew over the channel column (programme
+                            // titles and progress bars on top of the
+                            // channel logos/names). The viewport clips
+                            // the scrolled-off hours instead.
+                            ZStack(alignment: .topLeading) {
+                                programmeRow(channel, width: totalGridWidth, now: now)
+                                    .offset(x: -offset)
+                            }
+                            .frame(width: programmeVisibleWidth, alignment: .topLeading)
+                            .clipped()
                         }
                         .frame(width: rowWidth, alignment: .leading)
                         .clipped()
@@ -490,23 +507,33 @@ struct GuideView: View {
     private func rulerHeader(start: Date, offset: CGFloat, width: CGFloat) -> some View {
         HStack(spacing: 0) {
             Color.clear.frame(width: channelColumnWidth + dividerWidth)
-            HStack(spacing: 0) {
-                ForEach(0..<hoursShown, id: \.self) { hour in
-                    let hourDate = Calendar.current.date(
-                        byAdding: .hour, value: hour, to: start) ?? start
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(hourLabel(for: hourDate))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Rectangle()
-                            .fill(Color.secondary.opacity(0.4))
-                            .frame(height: 1)
+            // Same clipped programme viewport as the rows: the hour
+            // labels are shifted left by the time offset INSIDE this
+            // viewport, so the first hour is hidden behind the channel
+            // column instead of drawing over it (the old layout
+            // offset the whole hour strip, so "2 PM" started at the
+            // left edge of the screen).
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    ForEach(0..<hoursShown, id: \.self) { hour in
+                        let hourDate = Calendar.current.date(
+                            byAdding: .hour, value: hour, to: start) ?? start
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(hourLabel(for: hourDate))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Rectangle()
+                                .fill(Color.secondary.opacity(0.4))
+                                .frame(height: 1)
+                        }
+                        .frame(width: hourWidth, height: rulerHeight, alignment: .bottomLeading)
                     }
-                    .frame(width: hourWidth, height: rulerHeight, alignment: .bottomLeading)
                 }
+                .frame(width: totalGridWidth, alignment: .leading)
+                .offset(x: -offset)
             }
-            .frame(width: totalGridWidth, alignment: .leading)
-            .offset(x: -offset)
+            .frame(width: programmeVisibleWidth, height: rulerHeight, alignment: .topLeading)
+            .clipped()
         }
         .frame(width: width, height: rulerHeight, alignment: .leading)
         .clipped()
