@@ -696,7 +696,11 @@ final class LocalProxyServer {
         // Backstop: never leave a connection open if the peer
         // doesn't close it.
         queue.asyncAfter(deadline: .now() + 10) { close() }
-        connection.send(content: payload, completion: .idempotent { _ in
+        // `.contentProcessed` is the SendCompletion case that takes a
+        // closure (`.idempotent` takes no associated values — it only
+        // marks content as safely re-sendable). The closure only arms
+        // the wait for the peer to close; it does not cancel.
+        connection.send(content: payload, completion: .contentProcessed { _ in
             // Fully sent: wait for the peer to close, then cancel.
             connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, _, _ in
                 close()
