@@ -125,7 +125,7 @@ struct SettingsView: View {
                     } else if let tmdbKeyStatus {
                         Text(tmdbKeyStatus)
                             .font(.subheadline)
-                            .foregroundStyle(tmdbKeyValid == true ? .secondary : .red)
+                            .foregroundStyle(tmdbKeyValid == true ? Color.secondary : Color.red)
                     }
                     Text("Get a free key at themoviedb.org → Settings → API. The key is stored in the Keychain on this device and is never put in the code. Only the last 4 characters are ever shown.")
                         .font(.caption)

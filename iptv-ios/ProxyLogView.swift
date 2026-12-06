@@ -38,7 +38,7 @@ struct ProxyLogView: View {
                                 Text(entry.statusText)
                                     .font(.system(.caption, design: .monospaced))
                                     .bold(entry.status != nil && !(200..<300).contains(entry.status!))
-                                    .foregroundStyle(entry.status != nil && !(200..<300).contains(entry.status!) ? .red : .secondary)
+                                    .foregroundStyle(entry.status != nil && !(200..<300).contains(entry.status!) ? Color.red : Color.secondary)
                             }
                             if entry.bytes > 0 || !entry.note.isEmpty {
                                 Text([entry.bytes > 0 ? "\(entry.bytes) bytes" : nil, entry.note.isEmpty ? nil : entry.note]
