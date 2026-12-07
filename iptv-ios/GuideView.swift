@@ -242,6 +242,13 @@ struct GuideView: View {
     /// already off the main thread. The cache rebuilds once per
     /// data change instead.
     @State private var derivedVisibleChannels: [GuideChannel] = []
+    /// Bumped in the same rebuildDerived pass that assigns a new
+    /// derivedVisibleChannels. The grid's Equatable gate compares
+    /// this instead of the array itself (see GuideGridView's
+    /// Equatable conformance): equal version ⟺ same array, by
+    /// construction — rebuildDerived is the only place either is
+    /// written.
+    @State private var derivedVersion = 0
     @State private var derivedCountries: [(code: String, count: Int)] = []
     @State private var derivedCategories: [(name: String, count: Int)] = []
     /// Normalised channel ids whose programme titles match the
@@ -329,6 +336,7 @@ struct GuideView: View {
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             .map { (name: $0, count: categoryCounts[$0] ?? 0) }
         derivedVisibleChannels = visible
+        derivedVersion += 1
         // A rebuild triggered by a filter change restarts the
         // Guide at its first row, like the web app resetting its
         // page on a filter change. (The filterSignature onChange
@@ -480,8 +488,18 @@ struct GuideView: View {
                             .padding(.vertical, 4)
                     }
                     TimelineView(.periodic(from: Date(), by: 60)) { timeline in
-                        GuideGridView(
+                        // EquatableView: the grid's body is only
+                        // re-run when one of its compared inputs
+                        // actually changes (see GuideGridView's
+                        // Equatable conformance). Without the
+                        // gate, every GuideView body pass — scroll
+                        // position write-backs, singleton
+                        // republications, keystrokes — re-ran the
+                        // grid body and made SwiftUI diff the
+                        // LazyVStack over the full channel array.
+                        EquatableView(content: GuideGridView(
                             channels: derivedVisibleChannels,
+                            channelsVersion: derivedVersion,
                             epgLoadingSlugs: epgLoadingSlugs,
                             vpnLockedSlugs: vpnLockedSlugs,
                             now: timeline.date,
@@ -493,7 +511,7 @@ struct GuideView: View {
                             onSelect: { selectedChannel = $0 },
                             onRefresh: { await refreshAll() },
                             miniPlayerCollapsed: $miniPlayerCollapsed
-                        )
+                        ))
                     }
                 }
                 miniPlayerSlot
@@ -819,6 +837,11 @@ private final class ScrollOffsetBox {
 
 private struct GuideGridView: View {
     let channels: [GuideChannel]
+    /// Version of the channels array, bumped by GuideView in the
+    /// same rebuildDerived pass that assigns a new array — the
+    /// Equatable gate below compares this instead of 103k
+    /// elements.
+    let channelsVersion: Int
     /// Playlist slugs whose guide is still downloading.
     let epgLoadingSlugs: Set<String>
     /// Playlist slugs that are VPN-only with no VPN detected right
@@ -1155,6 +1178,48 @@ private struct GuideGridView: View {
             .buttonStyle(.plain)
             Divider()
         }
+    }
+}
+
+/// The grid's equality gate (used via EquatableView at the call
+/// site): the body re-runs only when a compared input changes.
+///
+/// Why: GuideView's body re-evaluates for many reasons that have
+/// nothing to do with the grid's content — the scroll view
+/// writing the top-row id back into topRowID, the mini-player
+/// collapse binding, singleton republications, search
+/// keystrokes. Each such pass used to re-run this body too, and
+/// SwiftUI then diffed the LazyVStack's ForEach over the full
+/// channel array (~103k row identities) per pass. That diff —
+/// not any single piece of work — is what kept the main thread
+/// busy between the real updates in Eric's Instruments profile.
+///
+/// Compared: the channels VERSION (GuideView bumps it in the
+/// same rebuildDerived pass that assigns a new array, and that
+/// is the only writer of either — so equal versions guarantee
+/// the same array, without an O(n) element comparison), the
+/// clock (the TimelineView's minute tick must still re-render
+/// progress/minutes), the two slug sets, the reset/now request
+/// counters, and the favourite keys.
+///
+/// Deliberately NOT compared: the bindings and closures.
+/// topRowID is write-through — the scroll view reports the top
+/// row OUT through it, and GuideView's own writes to it happen
+/// inside rebuildDerived, which always bumps the version in the
+/// same pass, so the body re-runs and re-reads the binding then.
+/// miniPlayerCollapsed is only written by the grid, never read
+/// for its rendering. The closures call back into GuideView's
+/// live state at tap time, and any favourites change refreshes
+/// them via favoriteKeys above.
+extension GuideGridView: Equatable {
+    static func == (lhs: GuideGridView, rhs: GuideGridView) -> Bool {
+        lhs.channelsVersion == rhs.channelsVersion
+            && lhs.now == rhs.now
+            && lhs.epgLoadingSlugs == rhs.epgLoadingSlugs
+            && lhs.vpnLockedSlugs == rhs.vpnLockedSlugs
+            && lhs.resetRequest == rhs.resetRequest
+            && lhs.nowRequest == rhs.nowRequest
+            && lhs.favoriteKeys == rhs.favoriteKeys
     }
 }
 
