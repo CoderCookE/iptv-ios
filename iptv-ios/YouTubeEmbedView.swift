@@ -50,8 +50,18 @@ import WebKit
 /// A YouTube privacy-enhanced embed for one video id. Autoplays
 /// inline; the video id is validated to YouTube's own alphabet
 /// ([A-Za-z0-9_-]) before it is ever put in a URL.
+///
+/// `startAt` is a best-effort resume position, in seconds: it is
+/// passed to the embed as its documented `start` parameter, so
+/// the embed is asked to begin there — but YouTube may still
+/// start from the beginning, and position is NOT saved while the
+/// embed is playing (there is no time source the app polls). The
+/// caller says that plainly instead of pretending the embed
+/// resumes exactly; the native player is the one that resumes
+/// and saves position.
 struct YouTubeEmbedView: View {
     let videoId: String
+    var startAt: Double? = nil
 
     @State private var playerError: Int?
 
@@ -89,7 +99,7 @@ struct YouTubeEmbedView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
         } else {
-            EmbedWebView(videoId: videoId) { code in
+            EmbedWebView(videoId: videoId, startAt: startAt) { code in
                 playerError = code
             }
             .background(Color.black)
@@ -140,6 +150,7 @@ struct YouTubeEmbedView: View {
 /// kind.
 private struct EmbedWebView: UIViewRepresentable {
     let videoId: String
+    let startAt: Double?
     let onPlayerError: (Int) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -148,6 +159,7 @@ private struct EmbedWebView: UIViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var loadedVideoId: String?
+        var loadedStartAt: Double?
         let onPlayerError: (Int) -> Void
 
         init(onPlayerError: @escaping (Int) -> Void) {
@@ -181,14 +193,20 @@ private struct EmbedWebView: UIViewRepresentable {
         webView.backgroundColor = .black
         webView.loadHTMLString(wrapperHTML, baseURL: URL(string: YouTubeEmbedView.embedOrigin))
         context.coordinator.loadedVideoId = videoId
+        context.coordinator.loadedStartAt = startAt
         return webView
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
         // Load once; SwiftUI re-renders must not restart the video.
-        if context.coordinator.loadedVideoId != videoId {
+        // A different video, or a different requested start
+        // position, does reload — Play again after Stop resumes
+        // from the newer saved position.
+        if context.coordinator.loadedVideoId != videoId
+            || context.coordinator.loadedStartAt != startAt {
             webView.loadHTMLString(wrapperHTML, baseURL: URL(string: YouTubeEmbedView.embedOrigin))
             context.coordinator.loadedVideoId = videoId
+            context.coordinator.loadedStartAt = startAt
         }
     }
 
@@ -197,9 +215,13 @@ private struct EmbedWebView: UIViewRepresentable {
     /// is this app's bundle id. The iframe's `origin` parameter
     /// matches that base URL, the player `host` stays the
     /// nocookie domain, and the IFrame Player API reports
-    /// errors back to the app.
+    /// errors back to the app. `startAt` (when past 5 seconds)
+    /// becomes the embed's `start` player parameter, asking it
+    /// to begin at the saved position — best-effort only, per
+    /// YouTubeEmbedView's note above.
     private var wrapperHTML: String {
         let origin = YouTubeEmbedView.embedOrigin
+        let startParam = (startAt ?? 0) > 5 ? ", start: \(Int(startAt ?? 0))" : ""
         return """
         <!DOCTYPE html>
         <html><head><meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
@@ -213,7 +235,7 @@ private struct EmbedWebView: UIViewRepresentable {
           player = new YT.Player('player', {
             host: 'https://www.youtube-nocookie.com',
             videoId: '\(videoId)',
-            playerVars: { autoplay: 1, rel: 0, playsinline: 1, modestbranding: 1, origin: '\(origin)' },
+            playerVars: { autoplay: 1, rel: 0, playsinline: 1, modestbranding: 1, origin: '\(origin)'\(startParam) },
             events: {
               onReady: function(e) { e.target.playVideo(); },
               onError: function(e) {

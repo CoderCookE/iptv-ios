@@ -48,6 +48,15 @@ final class PlayerViewModel: ObservableObject {
     /// still off reports the plain VPN message instead of starting
     /// a proxy session that would fail.
     private var vpnOnly = false
+    /// Opt-in resume (imported YouTube / Vimeo videos only — see
+    /// play's resume parameters). Nil for live channels, which
+    /// never get a resume row. Stored so Retry resumes too.
+    private var resumeKey: String?
+    private var resumeItemJSON: String?
+    private var resumeDurationSec: Double = 0
+    private var resumeFrom: Double?
+    private var didSeekToResume = false
+    private var timeObserver: Any?
 
     private var origins: [StreamOrigin] = []
     private var originIndex = 0
@@ -73,14 +82,28 @@ final class PlayerViewModel: ObservableObject {
     /// a plain message — this is the backstop behind the disabled
     /// Play button in the channel details, so no path into the
     /// player can fail silently.
+    /// Resume is opt-in, for imported videos only (see
+    /// ImportedVideoPlayerView): pass the video's key as
+    /// `resumeKey` and the position is saved about once a second
+    /// as a VodResume row — the same row shape, cadence, and
+    /// within-10-seconds-of-the-end deletion as library films
+    /// (VodPlayerViewModel) — and playback seeks to `resumeFrom`
+    /// when ready. Live channels pass nothing and never get a row.
     func play(channelName: String, channelKey: String, origins: [StreamOrigin],
-              context: ModelContext, vpnOnly: Bool = false) async {
+              context: ModelContext, vpnOnly: Bool = false,
+              resumeKey: String? = nil, resumeFrom: Double? = nil,
+              resumeItemJSON: String? = nil, resumeDurationSec: Double = 0) async {
         stop()
         self.channelName = channelName
         self.channelKey = channelKey
         self.origins = origins
         self.modelContext = context
         self.vpnOnly = vpnOnly
+        self.resumeKey = resumeKey
+        self.resumeFrom = resumeFrom
+        self.resumeItemJSON = resumeItemJSON
+        self.resumeDurationSec = resumeDurationSec
+        didSeekToResume = false
         originIndex = 0
         triedOrigins = 0
         errorMessage = nil
@@ -114,7 +137,9 @@ final class PlayerViewModel: ObservableObject {
     func retry() async {
         guard !channelName.isEmpty, !origins.isEmpty, let context = modelContext else { return }
         await play(channelName: channelName, channelKey: channelKey,
-                   origins: origins, context: context, vpnOnly: vpnOnly)
+                   origins: origins, context: context, vpnOnly: vpnOnly,
+                   resumeKey: resumeKey, resumeFrom: resumeFrom,
+                   resumeItemJSON: resumeItemJSON, resumeDurationSec: resumeDurationSec)
     }
 
     private func tryOrigin(at index: Int, attempt: Int) async {
@@ -181,6 +206,8 @@ final class PlayerViewModel: ObservableObject {
                             self.statusMessage = nil
                         }
                         self.recordRecentlyWatched()
+                        self.seekToResumeIfNeeded()
+                        self.startTimeObserver()
                     case .failed:
                         self.handleFailure(item.error, attempt: attempt, item: item)
                     case .unknown:
@@ -353,11 +380,18 @@ final class PlayerViewModel: ObservableObject {
     }
 
     /// Stop playback and end the proxy session. Called when the
-    /// player closes and from the in-player Stop button.
+    /// player closes and from the in-player Stop button. Saves the
+    /// final position first, so closing the player keeps the
+    /// resume point (imported videos only — see saveResume).
     func stop() {
         // Abandon the attempt: any failure still in flight for it
         // must be ignored, not acted on.
         attemptId += 1
+        saveResume()
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
         if let failureObserver {
             NotificationCenter.default.removeObserver(failureObserver)
             self.failureObserver = nil
@@ -371,6 +405,73 @@ final class PlayerViewModel: ObservableObject {
             LocalProxyServer.shared.endSession(sessionId)
             self.sessionId = nil
         }
+    }
+
+    // MARK: - Resume (imported videos only)
+
+    /// Seek once, to the saved position, when playback is ready.
+    /// A position within 10 seconds of the end is treated as
+    /// finished and starts from the beginning instead. No-op
+    /// unless a resume was passed to play (live channels).
+    private func seekToResumeIfNeeded() {
+        guard !didSeekToResume, let player, let resumeFrom,
+              resumeFrom > 5 else { return }
+        didSeekToResume = true
+        let duration = player.currentItem?.duration.seconds ?? 0
+        guard duration.isFinite, duration > 0, resumeFrom < duration - 10 else { return }
+        player.seek(to: CMTime(seconds: resumeFrom, preferredTimescale: 600))
+    }
+
+    /// Save the position about once a second while playing.
+    private func startTimeObserver() {
+        guard resumeKey != nil, let player, timeObserver == nil else { return }
+        let interval = CMTime(seconds: 1, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.saveResume() }
+        }
+    }
+
+    /// Save the current position as a VodResume row — the same
+    /// row shape library films use, keyed by the video's key, so
+    /// Continue Watching renders it the same way. A position
+    /// within 10 seconds of the end deletes the row: the video is
+    /// finished. Nothing is saved before playback has really
+    /// started, and no stream URL is stored — only the video's
+    /// key, title, and position (the item JSON is display data).
+    private func saveResume() {
+        guard let context = modelContext, let resumeKey, let player,
+              let item = player.currentItem, isPlaying
+        else { return }
+        let position = player.currentTime().seconds
+        let duration = item.duration.seconds
+        guard position.isFinite, position > 5 else { return }
+        if duration.isFinite, duration > 0, position >= duration - 10 {
+            if let existing = try? context.fetch(FetchDescriptor<VodResume>(
+                predicate: #Predicate { $0.key == resumeKey }
+            )).first {
+                context.delete(existing)
+                try? context.save()
+            }
+            return
+        }
+        let durationSeconds = duration.isFinite && duration > 0 ? duration : resumeDurationSec
+        if let existing = try? context.fetch(FetchDescriptor<VodResume>(
+            predicate: #Predicate { $0.key == resumeKey }
+        )).first {
+            existing.positionSeconds = position
+            existing.durationSeconds = durationSeconds
+            existing.itemJSON = resumeItemJSON ?? ""
+            existing.updatedAt = Date()
+        } else {
+            context.insert(VodResume(
+                key: resumeKey,
+                positionSeconds: position,
+                durationSeconds: durationSeconds,
+                itemJSON: resumeItemJSON ?? ""
+            ))
+        }
+        try? context.save()
     }
 
     // MARK: - Recently watched

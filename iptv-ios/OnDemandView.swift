@@ -213,6 +213,10 @@ struct OnDemandView: View {
         Dictionary(uniqueKeysWithValues: films.map { ($0.key, $0) })
     }
 
+    private var videoByKey: [String: ImportedVideo] {
+        Dictionary(uniqueKeysWithValues: importedVideos.map { ($0.key, $0) })
+    }
+
     /// Films that survive the mode and the toggles, before search.
     private var visibleFilms: [VodFilm] {
         let slugs = enabledSourceIds
@@ -262,23 +266,37 @@ struct OnDemandView: View {
     }
 
     /// Continue Watching: resume rows whose film still exists and
-    /// still passes the toggles, newest first.
+    /// still passes the toggles, or whose imported video still
+    /// exists, newest first. Imported videos share the films'
+    /// VodResume rows (their keys are "yt|…" / "vimeo|…", films
+    /// are "vod|…", so the two never collide) and the same rail —
+    /// a video stopped halfway shows up here next to films, with
+    /// the same progress and Resume. A row whose film was removed
+    /// or whose video was removed is skipped, so a stale row never
+    /// renders a dead card.
     private var continueWatching: [ContinueWatchingEntry] {
         let visibleKeys = Set(visibleFilms.map(\.key))
         let byKey = filmByKey
+        let videos = videoByKey
         return resumes.compactMap { resume in
-            guard visibleKeys.contains(resume.key),
-                  let film = byKey[resume.key]
-            else { return nil }
-            return ContinueWatchingEntry(film: film, resume: resume)
+            if visibleKeys.contains(resume.key), let film = byKey[resume.key] {
+                return ContinueWatchingEntry(key: resume.key, film: film, video: nil, resume: resume)
+            }
+            if let video = videos[resume.key] {
+                return ContinueWatchingEntry(key: resume.key, film: nil, video: video, resume: resume)
+            }
+            return nil
         }
     }
 
-    /// One Continue Watching row. A struct (not a tuple) so the
-    /// rail's ForEach has a stable, simple identity.
+    /// One Continue Watching row: a library film or an imported
+    /// video, never both. A struct (not a tuple) so the rail's
+    /// ForEach has a stable, simple identity.
     private struct ContinueWatchingEntry: Identifiable {
-        var id: String { film.key }
-        let film: VodFilm
+        var id: String { key }
+        let key: String
+        let film: VodFilm?
+        let video: ImportedVideo?
         let resume: VodResume
     }
 
@@ -507,7 +525,9 @@ struct OnDemandView: View {
     private var bodyWithSheets: some View {
         bodyWithFilmSheets
             .sheet(isPresented: $showAllContinueWatching) {
-                FilmGridSheet(title: "Continue Watching", films: continueWatching.map(\.film))
+                ContinueWatchingGridSheet(entries: continueWatching) { video in
+                    playingImportedVideo = video
+                }
             }
             .sheet(item: $selectedImportedVideo) { video in
                 ImportedVideoDetailView(video: video) { playingImportedVideo = $0 }
@@ -696,27 +716,56 @@ struct OnDemandView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: 12) {
                     ForEach(continueWatching) { entry in
-                        Button { selectedFilm = entry.film } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                FilmPoster(film: entry.film, width: 120, height: 180)
-                                Text(entry.film.title)
-                                    .font(.subheadline)
-                                    .lineLimit(2)
-                                    .multilineTextAlignment(.leading)
-                                Text(resumeLabel(for: entry.resume))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                ProgressView(value: resumeProgress(for: entry.resume))
-                                    .progressViewStyle(.linear)
-                                    .tint(.accentColor)
-                            }
-                            .frame(width: 120, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
+                        continueWatchingCard(entry)
                     }
                 }
                 .padding(.horizontal)
             }
+        }
+    }
+
+    /// One Continue Watching card: a film opens its details, an
+    /// imported video opens its details — both show the same
+    /// progress bar and time-left line. Split out of the rail so
+    /// the type checker sees each card on its own.
+    @ViewBuilder
+    private func continueWatchingCard(_ entry: ContinueWatchingEntry) -> some View {
+        if let film = entry.film {
+            Button { selectedFilm = film } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    FilmPoster(film: film, width: 120, height: 180)
+                    Text(film.title)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(resumeLabel(for: entry.resume))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ProgressView(value: resumeProgress(for: entry.resume))
+                        .progressViewStyle(.linear)
+                        .tint(.accentColor)
+                }
+                .frame(width: 120, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        } else if let video = entry.video {
+            Button { selectedImportedVideo = video } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    FilmPosterURL(urlString: video.posterURL, width: 120, height: 68)
+                    Text(video.title)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(resumeLabel(for: entry.resume))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    ProgressView(value: resumeProgress(for: entry.resume))
+                        .progressViewStyle(.linear)
+                        .tint(.accentColor)
+                }
+                .frame(width: 120, alignment: .leading)
+            }
+            .buttonStyle(.plain)
         }
     }
 
@@ -1351,7 +1400,7 @@ struct OnDemandView: View {
             return
         }
         guard !isLoadingSuggestions else { return }
-        let seeds = Array(continueWatching.prefix(3).map(\.film))
+        let seeds = Array(continueWatching.prefix(3).compactMap(\.film))
         guard !seeds.isEmpty else {
             suggestionItems = []
             suggestionsHiddenByFilter = 0
@@ -1652,6 +1701,51 @@ struct OnDemandView: View {
             return "\(formatDuration(Int(remaining))) left"
         }
         return "Started"
+    }
+
+    /// The full Continue Watching list, opened by its "View all".
+    /// Films and imported videos share the grid, in the same
+    /// newest-first order as the rail; tapping one opens its
+    /// details from inside the sheet. Nested (not file-scope)
+    /// because it reads OnDemandView's private
+    /// ContinueWatchingEntry.
+    private struct ContinueWatchingGridSheet: View {
+        let entries: [ContinueWatchingEntry]
+        /// Called with the video when the viewer taps Play in an
+        /// imported video's details — the caller presents the
+        /// player.
+        let onPlayVideo: (ImportedVideo) -> Void
+
+        @State private var selectedFilm: VodFilm?
+        @State private var selectedVideo: ImportedVideo?
+
+        var body: some View {
+            NavigationStack {
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVGrid(
+                        columns: [GridItem(.flexible()), GridItem(.flexible())],
+                        spacing: 16
+                    ) {
+                        ForEach(entries) { entry in
+                            if let film = entry.film {
+                                FilmCard(film: film, fixedWidth: nil) { selectedFilm = film }
+                            } else if let video = entry.video {
+                                ImportedVideoCard(video: video, fixedWidth: nil) { selectedVideo = video }
+                            }
+                        }
+                    }
+                    .padding()
+                }
+                .navigationTitle("Continue Watching (\(entries.count))")
+                .navigationBarTitleDisplayMode(.inline)
+                .sheet(item: $selectedFilm) { film in
+                    FilmDetailView(film: film)
+                }
+                .sheet(item: $selectedVideo) { video in
+                    ImportedVideoDetailView(video: video) { onPlayVideo($0) }
+                }
+            }
+        }
     }
 }
 
@@ -2594,14 +2688,39 @@ struct ImportedVideoCard: View {
 /// An imported video's details: Play in the native player (the
 /// stream is resolved fresh at play time), or Remove it from the
 /// library. The stream itself is never stored — only the video's
-/// metadata — because direct stream links expire.
+/// metadata — because direct stream links expire. When the video
+/// was stopped part-way through, the viewer picks Resume (from
+/// the saved position) or From start (which clears the saved
+/// position), the same choice a library film offers.
 struct ImportedVideoDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
+    @Query private var resumes: [VodResume]
 
     let video: ImportedVideo
     /// Called with the video when the viewer taps Play.
     let onPlay: (ImportedVideo) -> Void
+
+    /// This video's saved position, if it was stopped part-way
+    /// through — the VodResume row for the video's key.
+    private var resume: VodResume? {
+        let key = video.key
+        return resumes.first { $0.key == key }
+    }
+
+    /// Delete this video's resume row, if any. "From start"
+    /// clears it, and removing the video takes its row with it —
+    /// a row for a deleted video would otherwise sit in the
+    /// store, invisible but never cleaned up.
+    private func deleteResumeRow() {
+        let key = video.key
+        if let existing = try? modelContext.fetch(FetchDescriptor<VodResume>(
+            predicate: #Predicate { $0.key == key }
+        )).first {
+            modelContext.delete(existing)
+            try? modelContext.save()
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -2645,15 +2764,8 @@ struct ImportedVideoDetailView: View {
                     }
                 }
             }
-            Button {
-                dismiss()
-                onPlay(video)
-            } label: {
-                Label("Play", systemImage: "play.fill")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            Text("Plays in the native player, through the local proxy on this device. The stream is resolved fresh each time you press Play. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
+            playActionsView
+            Text("Plays in the native player, through the local proxy on this device. The stream is resolved fresh each time you press Play. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead. Where you left off is saved about once a second while the native player is playing, so a video stopped halfway shows up in Continue Watching.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let url = URL(string: video.watchURL) {
@@ -2663,9 +2775,47 @@ struct ImportedVideoDetailView: View {
         }
     }
 
+    /// Play, or Resume / From start when a saved position
+    /// exists. Resume plays from the saved position (the player
+    /// reads the row itself); From start deletes the row first,
+    /// so the video starts at the beginning and the old position
+    /// is gone.
+    @ViewBuilder
+    private var playActionsView: some View {
+        if let resume {
+            Button {
+                dismiss()
+                onPlay(video)
+            } label: {
+                Label("Resume — \(formatDuration(Int(resume.durationSeconds - resume.positionSeconds))) left", systemImage: "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            Button {
+                deleteResumeRow()
+                dismiss()
+                onPlay(video)
+            } label: {
+                Label("From start", systemImage: "arrow.counterclockwise")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.bordered)
+        } else {
+            Button {
+                dismiss()
+                onPlay(video)
+            } label: {
+                Label("Play", systemImage: "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+        }
+    }
+
     private var removeSection: some View {
         Section {
             Button(role: .destructive) {
+                deleteResumeRow()
                 modelContext.delete(video)
                 try? modelContext.save()
                 dismiss()

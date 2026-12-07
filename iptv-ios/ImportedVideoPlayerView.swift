@@ -26,6 +26,19 @@
 // fallback (Vimeo), the resolving step fails first and the error
 // is shown plainly, with a Retry button — the player is never
 // handed a watch page to choke on.
+//
+// Resume: an imported video stopped part-way through is saved the
+// same way a library film is — a VodResume row for the video's
+// key, written about once a second while the native player is
+// playing (PlayerViewModel's opt-in resume) and deleted when the
+// video is watched to within 10 seconds of the end. The row is
+// read fresh on every Play, so Stop → Play again resumes from
+// where playback stopped. The embed fallback (below) is
+// best-effort only: it gets the saved position as the embed's
+// `start` parameter, and the UI says plainly that the embed may
+// still start from the beginning and that position isn't saved
+// while the embed is playing. Only the video's id, title, and
+// position are stored — never a resolved stream URL.
 
 import SwiftUI
 import SwiftData
@@ -46,6 +59,11 @@ struct ImportedVideoPlayerView: View {
     /// the native player. Only ever set for YouTube, only after a
     /// resolve failure — never for Vimeo.
     @State private var useEmbedFallback = false
+    /// Saved position this play started from, if any — read from
+    /// the video's VodResume row in startPlay. Passed to the
+    /// embed as its best-effort start position when the native
+    /// player can't be used.
+    @State private var resumeFrom: Double?
 
     var body: some View {
         NavigationStack {
@@ -80,10 +98,14 @@ struct ImportedVideoPlayerView: View {
     /// is always tried first, and Retry re-resolves first too.
     /// Vimeo has no embed fallback: a resolve failure there is
     /// shown plainly and never reaches the player.
+    /// The saved position (if any) is read from the video's
+    /// VodResume row here, so Resume, Stop → Play again, and
+    /// Retry all start from where playback last stopped.
     private func startPlay() async {
         stopped = false
         resolveError = nil
         useEmbedFallback = false
+        resumeFrom = savedResumePosition()
         isResolving = true
         defer { isResolving = false }
         let streamURL: URL
@@ -106,7 +128,38 @@ struct ImportedVideoPlayerView: View {
             channelName: video.title,
             channelKey: video.key,
             origins: [StreamOrigin(url: streamURL.absoluteString)],
-            context: modelContext)
+            context: modelContext,
+            resumeKey: video.key,
+            resumeFrom: resumeFrom,
+            resumeItemJSON: resumeItemJSON(for: video),
+            resumeDurationSec: Double(video.durationSec))
+    }
+
+    /// The saved position for this video, if it was stopped
+    /// part-way through: the VodResume row for the video's key.
+    /// Nil before 5 seconds in (too early to be a resume point)
+    /// and nil when the video was watched to the end (the row is
+    /// deleted then, so there is nothing to resume).
+    private func savedResumePosition() -> Double? {
+        let key = video.key
+        guard let row = try? modelContext.fetch(FetchDescriptor<VodResume>(
+            predicate: #Predicate { $0.key == key }
+        )).first else { return nil }
+        guard row.positionSeconds > 5 else { return nil }
+        if row.durationSeconds > 0, row.positionSeconds >= row.durationSeconds - 10 { return nil }
+        return row.positionSeconds
+    }
+
+    /// The display record for this video's resume row — title,
+    /// poster, duration, platform — so Continue Watching can
+    /// render it. Never a stream URL: streams are resolved fresh
+    /// at play time and expire.
+    private func resumeItemJSON(for video: ImportedVideo) -> String {
+        let item = VodResumeItem(
+            title: video.title, posterURL: video.posterURL,
+            durationSec: video.durationSec, group: video.platform.label)
+        guard let data = try? JSONEncoder().encode(item) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
     }
 
     // MARK: - Player
@@ -114,7 +167,7 @@ struct ImportedVideoPlayerView: View {
     @ViewBuilder
     private var playerArea: some View {
         if useEmbedFallback {
-            YouTubeEmbedView(videoId: video.videoId)
+            YouTubeEmbedView(videoId: video.videoId, startAt: resumeFrom)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black)
         } else if stopped {
@@ -150,6 +203,11 @@ struct ImportedVideoPlayerView: View {
                 Label("Playing via YouTube embed — the native player couldn't get a stream for this video.", systemImage: "play.rectangle")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
+                if let resumeFrom {
+                    Text("Resume in the embed is best-effort: the saved position (\(formatDuration(Int(resumeFrom)))) was requested, but the embed may still start from the beginning — and position isn't saved while playing in the embed, so the native player resumes from here next time.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Button {
                     if let url = URL(string: video.watchURL) {
                         UIApplication.shared.open(url)
