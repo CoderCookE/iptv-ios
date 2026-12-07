@@ -835,7 +835,7 @@ private final class ScrollOffsetBox {
     var lastOffset: CGFloat = 0
 }
 
-private struct GuideGridView: View {
+struct GuideGridView: View {
     let channels: [GuideChannel]
     /// Version of the channels array, bumped by GuideView in the
     /// same rebuildDerived pass that assigns a new array — the
