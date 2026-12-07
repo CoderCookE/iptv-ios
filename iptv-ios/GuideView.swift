@@ -227,14 +227,6 @@ struct GuideView: View {
         return channels.filter { slugs.contains($0.playlistSlug) }
     }
 
-    /// The channels the filter chips draw from: enabled live
-    /// playlists with the adult rule applied — an Adult chip is
-    /// meaningless while adult channels are hidden. Chip counts are
-    /// the loaded counts, like the web app's country/category lists.
-    private var filterBaseChannels: [GuideChannel] {
-        liveChannels.filter { adultVisible || !$0.categories.contains("Adult") }
-    }
-
     /// Derived Guide lists, cached in @State and rebuilt only when
     /// the data or the filters change (see derivedKey /
     /// rebuildDerived) — NOT on every body evaluation.
@@ -283,44 +275,60 @@ struct GuideView: View {
     /// Runs on the main actor (via .task(id: derivedKey)), but
     /// once per change instead of once per progress tick.
     private func rebuildDerived() {
-        let counts = Dictionary(grouping: filterBaseChannels, by: \.country)
-            .mapValues(\.count)
-        derivedCountries = counts.keys.sorted { a, b in
-            if a.isEmpty { return false }
-            if b.isEmpty { return true }
-            return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
-        }.map { (code: $0, count: counts[$0] ?? 0) }
-        var categoryCounts: [String: Int] = [:]
-        for channel in filterBaseChannels {
-            for category in channel.categories { categoryCounts[category, default: 0] += 1 }
-        }
-        derivedCategories = categoryCounts.keys
-            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-            .map { (name: $0, count: categoryCounts[$0] ?? 0) }
-        // All filters apply together — country + category + search +
-        // every toggle — none overrides another. Search matches
-        // channel names and programme titles (where guide data
-        // exists), and collapses the Guide to the matching channels.
-        // Programme-title matches come from the bounded fetch in
-        // updateSearchProgrammeMatches (a set of normalised channel
-        // ids), NOT from a grouping of every programme in the
-        // window — that grouping was the cold-launch CPU spike.
+        // ONE pass over the live channels, with every computed
+        // property hoisted into a local first. The old version
+        // re-evaluated them per use: filterBaseChannels was read
+        // twice (each read re-filtered all channels AND re-split
+        // every channel's categories string), liveChannels was
+        // filtered again for the visible list, and favoriteKeys —
+        // a computed Set(favorites.map) — was evaluated INSIDE
+        // the visible filter's closure, i.e. rebuilt once per
+        // channel. At ~103k channels that was several full passes
+        // plus ~103k Set rebuilds per rebuild, on the main actor,
+        // including at first open. The outputs are identical:
+        // country/category counts over the adult-filtered base,
+        // and the visible list with every filter applied together.
+        let base = liveChannels
+        let favoritesSet = favoriteKeys
         let query = searchText.trimmingCharacters(in: .whitespaces)
-        derivedVisibleChannels = liveChannels.filter { channel in
-            if !adultVisible, channel.categories.contains("Adult") { return false }
-            if favoritesOnly, !favoriteKeys.contains(channel.key) { return false }
-            if onlyGuideData, !channel.hasGuideData { return false }
-            if hideUnplayable, !channel.hasPlayableOrigin { return false }
-            if let country = selectedCountry, channel.country != country { return false }
-            if let category = selectedCategory, !channel.categories.contains(category) { return false }
+        var countryCounts: [String: Int] = [:]
+        var categoryCounts: [String: Int] = [:]
+        var visible: [GuideChannel] = []
+        visible.reserveCapacity(base.count)
+        for channel in base {
+            let cats = channel.categories
+            let isAdult = cats.contains("Adult")
+            if adultVisible || !isAdult {
+                countryCounts[channel.country, default: 0] += 1
+                for category in cats { categoryCounts[category, default: 0] += 1 }
+            }
+            // All filters apply together — country + category +
+            // search + every toggle — none overrides another.
+            // Search matches channel names and programme titles
+            // (from updateSearchProgrammeMatches' id set).
+            if !adultVisible, isAdult { continue }
+            if favoritesOnly, !favoritesSet.contains(channel.key) { continue }
+            if onlyGuideData, !channel.hasGuideData { continue }
+            if hideUnplayable, !channel.hasPlayableOrigin { continue }
+            if let country = selectedCountry, channel.country != country { continue }
+            if let category = selectedCategory, !cats.contains(category) { continue }
             if !query.isEmpty {
                 let nameMatch = channel.name.localizedCaseInsensitiveContains(query)
                 let programmeMatch = searchProgrammeChannelIds.contains(
                     EpgParser.normalizeChannelId(channel.tvgId))
-                if !nameMatch && !programmeMatch { return false }
+                if !nameMatch && !programmeMatch { continue }
             }
-            return true
+            visible.append(channel)
         }
+        derivedCountries = countryCounts.keys.sorted { a, b in
+            if a.isEmpty { return false }
+            if b.isEmpty { return true }
+            return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
+        }.map { (code: $0, count: countryCounts[$0] ?? 0) }
+        derivedCategories = categoryCounts.keys
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            .map { (name: $0, count: categoryCounts[$0] ?? 0) }
+        derivedVisibleChannels = visible
         // A rebuild triggered by a filter change restarts the
         // Guide at its first row, like the web app resetting its
         // page on a filter change. (The filterSignature onChange
