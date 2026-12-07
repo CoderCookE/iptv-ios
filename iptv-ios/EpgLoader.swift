@@ -202,16 +202,21 @@ enum EpgLoader {
         )) else { return }
         let now = Date()
         let windowEnd = now.addingTimeInterval(12 * 3600)
-        // Only programmes in the useful window: fetching every
-        // stored programme to build this set was a second full
-        // scan of the guide store on every EPG refresh.
-        let withData: Set<String>
-        if let stored = try? context.fetch(FetchDescriptor<EpgProgramme>(
-            predicate: #Predicate { $0.end > now && $0.start < windowEnd }
-        )) {
-            withData = Set(stored.map(\.channelId))
-        } else {
-            withData = []
+        // Only programmes in the useful window AND for this
+        // playlist's own channel ids: the window-only fetch built
+        // the set from every playlist's programmes in the window —
+        // with several guides stored, most of that set could never
+        // match a channel here. The id set is fetched in chunks
+        // (see idChunks): one IN list for a very large playlist
+        // can exceed SQLite's variable limit and fail the fetch.
+        let channelIds = Set(channels.map { EpgParser.normalizeChannelId($0.tvgId) })
+        var withData = Set<String>()
+        for chunk in idChunks(channelIds) {
+            if let stored = try? context.fetch(FetchDescriptor<EpgProgramme>(
+                predicate: #Predicate { $0.end > now && $0.start < windowEnd && chunk.contains($0.channelId) }
+            )) {
+                withData.formUnion(stored.map(\.channelId))
+            }
         }
         for channel in channels {
             // Only touch rows whose value actually changes:
@@ -226,14 +231,32 @@ enum EpgLoader {
         }
     }
 
+    /// A channel-id set split into chunks small enough for one
+    /// predicate IN list each (SQLite caps the number of variables
+    /// per query, and a large playlist's id set can exceed it).
+    private static func idChunks(_ ids: Set<String>) -> [Set<String>] {
+        guard ids.count > 5000 else { return ids.isEmpty ? [] : [ids] }
+        let list = Array(ids)
+        return stride(from: 0, to: list.count, by: 5000).map {
+            Set(list[$0..<min($0 + 5000, list.count)])
+        }
+    }
+
     /// Delete stored programmes for a set of channel ids.
+    /// The fetch is predicate-bounded to those ids, in chunks:
+    /// the old version fetched EVERY stored programme (the whole
+    /// guide store, however many playlists contributed to it) and
+    /// filtered in memory on the main actor, on every playlist's
+    /// EPG refresh.
     @MainActor
     static func deleteProgrammes(forChannelIds ids: Set<String>, context: ModelContext) {
-        guard !ids.isEmpty,
-              let stored = try? context.fetch(FetchDescriptor<EpgProgramme>())
-        else { return }
-        for programme in stored where ids.contains(programme.channelId) {
-            context.delete(programme)
+        for chunk in idChunks(ids) {
+            guard let stored = try? context.fetch(FetchDescriptor<EpgProgramme>(
+                predicate: #Predicate { chunk.contains($0.channelId) }
+            )) else { continue }
+            for programme in stored {
+                context.delete(programme)
+            }
         }
     }
 
