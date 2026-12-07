@@ -634,6 +634,48 @@ final class VodFilm {
         return decoded
     }
 
+    /// Whether any source belongs to this playlist slug, answered
+    /// from the stored sourcesJSON string only — no JSON decode.
+    /// `sources` above creates a fresh JSONDecoder on EVERY
+    /// access, and the hot paths that only need this one fact —
+    /// the On Demand filter (per film, per body evaluation), the
+    /// diff session's stored-row scan (per film, per refresh),
+    /// loadMissingFilms (per film, per tab return) — were paying
+    /// tens of thousands of decodes per pass for it, the same bug
+    /// 32f4dc3a fixed for channels with hasPlayableOrigin. The
+    /// stored JSON is written by VodFilmCoding.encode (a stock
+    /// JSONEncoder, no spaces), so the slug appears verbatim as
+    /// `"playlistSlug":"<slug>"`. Rows stored before sourcesJSON
+    /// existed ("") fall back to a single fileURL source whose
+    /// slug is "" (see `sources`), and this answers the same way.
+    func hasSource(fromSlug slug: String) -> Bool {
+        if sourcesJSON.isEmpty { return slug.isEmpty && !fileURL.isEmpty }
+        return sourcesJSON.contains("\"playlistSlug\":\"\(slug)\"")
+    }
+
+    /// Whether any source belongs to one of these slugs, or has
+    /// no slug at all (a source stored before per-source slugs
+    /// existed — there is no source to check it against, so it
+    /// stays visible, as in the decoded check this replaces).
+    /// Stored-string only, like hasSource(fromSlug:).
+    func hasSourceFromAnySlug(_ slugs: Set<String>) -> Bool {
+        if sourcesJSON.isEmpty { return !fileURL.isEmpty }
+        if sourcesJSON.contains("\"playlistSlug\":\"\"") { return true }
+        return slugs.contains { sourcesJSON.contains("\"playlistSlug\":\"\($0)\"") }
+    }
+
+    /// `isPlayable` answered from the stored strings only, for
+    /// the hot filter paths (see hasSource(fromSlug:) for why).
+    /// The one case it over-reports is a corrupt sourcesJSON that
+    /// will not decode, with no fileURL — that row is then shown,
+    /// and Play fails with its plain error, instead of every
+    /// filter pass paying for a decode (the same trade
+    /// GuideChannel.hasPlayableOrigin makes).
+    var hasStoredPlayableSource: Bool {
+        if sourcesJSON == "[]" { return false }
+        return !sourcesJSON.isEmpty || !fileURL.isEmpty
+    }
+
     /// True when every source is WEBM/OGV — nothing the native
     /// player can decode. Honoured by the Hide WEBM-only toggle.
     var isWebmOnly: Bool {

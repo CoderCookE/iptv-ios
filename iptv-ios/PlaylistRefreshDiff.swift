@@ -336,8 +336,14 @@ enum PlaylistRefreshDiff {
             }
             self.byKey = byKey
             let slug = slug
+            // Stored-string check only (see
+            // VodFilm.hasSource(fromSlug:)): this scan runs over
+            // every stored film on every refresh, and
+            // `film.sources` decodes the film's sources JSON with
+            // a fresh JSONDecoder per access — tens of thousands
+            // of decodes per large refresh for one boolean.
             self.wasIncremental = stored.contains { film in
-                film.sources.contains { $0.playlistSlug == slug }
+                film.hasSource(fromSlug: slug)
             }
         }
 
@@ -392,8 +398,12 @@ enum PlaylistRefreshDiff {
         /// survives, with its primary re-picked. Call only after
         /// every chunk has been applied (see ChannelDiffSession).
         func finish() async throws -> DiffResult {
+            // Stored-string check only, like init's
+            // wasIncremental scan (see VodFilm.hasSource(fromSlug:)):
+            // only the stale films this filter selects go on to
+            // decode their sources below, to drop this playlist's.
             let stale = stored.filter { film in
-                film.sources.contains { $0.playlistSlug == slug } && !seen.contains(film.key)
+                film.hasSource(fromSlug: slug) && !seen.contains(film.key)
             }
             for start in stride(from: 0, to: stale.count, by: PlaylistLoader.ingestBatchSize) {
                 try Task.checkCancellation()

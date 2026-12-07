@@ -58,7 +58,33 @@ struct GuideView: View {
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
     @Query(sort: \GuideChannel.name) private var channels: [GuideChannel]
     @Query(sort: \Favorite.createdAt) private var favorites: [Favorite]
-    @Query(sort: \EpgProgramme.start) private var programmes: [EpgProgramme]
+    /// Programmes in the guide window only — NOT every stored
+    /// programme. This query used to be unbounded: it loaded the
+    /// whole programme store (an XMLTV guide can hold days of
+    /// programmes for thousands of channels), sorted, and every
+    /// SwiftData save during a playlist ingest — one per
+    /// 5,000-row batch — invalidated it, so the main context
+    /// re-fetched and re-sorted all programmes AND all channels,
+    /// then rebuildDerived() re-grouped all of them, per batch,
+    /// over a growing dataset: O(n²) over a large load, main
+    /// thread at 100% for the whole of it. The grid only ever
+    /// shows 12 hours from an hour before now (see windowStart),
+    /// and rebuildDerived's search matching only needs the same
+    /// window, so the fetch is bounded to it, with a couple of
+    /// hours of padding on each side so the window does not run
+    /// out while the view stays open — the grid still applies
+    /// its exact window per row. Set in init(), because the
+    /// bounds are dates taken when the view is created.
+    @Query private var programmes: [EpgProgramme]
+
+    init() {
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-2 * 3600)
+        let horizon = now.addingTimeInterval(14 * 3600)
+        _programmes = Query(
+            filter: #Predicate<EpgProgramme> { $0.end > cutoff && $0.start < horizon },
+            sort: \.start)
+    }
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
@@ -503,6 +529,30 @@ struct GuideView: View {
                 // during a large first load: progress ticks and
                 // ingest saves no longer re-run the whole filter
                 // + grouping over every loaded channel.
+                //
+                // Debounced while a load is running: derivedKey
+                // changes on every ingest save (channels.count)
+                // and every EPG batch (programmes.count), so an
+                // undebounced rebuild still ran the full filter +
+                // grouping once per 5,000-row batch, over a
+                // growing dataset — the main thread stayed at
+                // 100% CPU for the whole load even with the cache.
+                // While a refresh or an EPG load is in flight,
+                // wait 2 seconds first: this task is cancelled and
+                // restarted by the next key change, so rebuilds
+                // happen at most about once per 2 seconds during
+                // a load, channels still pop in as chunks land,
+                // and the refreshEpoch bump when the load ends
+                // (see loadMissingChannels / refreshAll /
+                // loadMissingEpg) rebuilds once more with the
+                // final data. A cancelled wait rebuilds nothing.
+                if refreshProgress != nil || isLoading || isEpgLoading {
+                    do {
+                        try await Task.sleep(nanoseconds: 2_000_000_000)
+                    } catch {
+                        return
+                    }
+                }
                 rebuildDerived()
             }
             .onChange(of: channels.count) { _, _ in

@@ -271,15 +271,32 @@ struct OnDemandView: View {
     }
 
     /// Films that survive the mode and the toggles, before search.
+    /// The source/playable checks are answered from the stored
+    /// sourcesJSON string where they can be (see
+    /// VodFilm.hasSourceFromAnySlug / hasStoredPlayableSource):
+    /// this filter is a computed property, re-run on every body
+    /// evaluation, and the old version decoded every film's
+    /// sources JSON several times per film per evaluation —
+    /// `sources` creates a fresh JSONDecoder per access, and
+    /// isPlayable / isWebmOnly / isPlayableInApp each access it
+    /// again — so a large VOD catalog paid tens of thousands of
+    /// decodes per render, and per ingest save during a load.
+    /// The two checks that genuinely need the decoded sources
+    /// (WEBM-only, Local only) decode at most once per film per
+    /// pass, and only when their toggle is on.
     private var visibleFilms: [VodFilm] {
         let slugs = enabledSourceIds
         return films.filter { film in
             guard film.mediaKind == moviesOrTV else { return false }
-            guard film.sources.contains(where: { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }) else { return false }
+            guard film.hasSourceFromAnySlug(slugs) else { return false }
             if !adultVisible, film.group == "Adult" { return false }
-            if hideUnplayable, !film.isPlayable { return false }
-            if hideWebmOnly, film.isWebmOnly { return false }
-            if localOnly, !film.isPlayableInApp { return false }
+            if hideUnplayable, !film.hasStoredPlayableSource { return false }
+            if hideWebmOnly || localOnly {
+                let sources = film.sources
+                if hideWebmOnly, !sources.isEmpty,
+                   sources.allSatisfy({ ["webm", "ogv"].contains($0.format) }) { return false }
+                if localOnly, !sources.contains(where: { $0.isNativelyPlayable }) { return false }
+            }
             return true
         }
     }
@@ -294,11 +311,17 @@ struct OnDemandView: View {
         let slugs = enabledSourceIds
         return films.filter { film in
             guard film.mediaKind == moviesOrTV else { return false }
-            guard film.sources.contains(where: { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty }) else { return false }
+            guard film.hasSourceFromAnySlug(slugs) else { return false }
             if !adultVisible, film.group == "Adult" { return false }
-            return (hideUnplayable && !film.isPlayable)
-                || (hideWebmOnly && film.isWebmOnly)
-                || (localOnly && !film.isPlayableInApp)
+            // Same stored-string / decode-once rule as visibleFilms.
+            if hideUnplayable, !film.hasStoredPlayableSource { return true }
+            if hideWebmOnly || localOnly {
+                let sources = film.sources
+                if hideWebmOnly, !sources.isEmpty,
+                   sources.allSatisfy({ ["webm", "ogv"].contains($0.format) }) { return true }
+                if localOnly, !sources.contains(where: { $0.isNativelyPlayable }) { return true }
+            }
+            return false
         }.count
     }
 
