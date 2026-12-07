@@ -502,7 +502,7 @@ struct VodResumeItem: Codable {
 /// user's VOD playlists. A film merged from several playlists keeps
 /// every source, best first (see VodParser's ranking), so the player
 /// can fall through to the next one if the first won't play.
-struct VodFilmSource: Codable, Equatable, Hashable {
+struct VodFilmSource: Codable, Equatable, Hashable, Sendable {
     var url: String
     /// Lowercased file extension: "mp4", "webm", "ogv", "m3u8", "mov", "mkv", "other".
     var format: String

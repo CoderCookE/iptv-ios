@@ -30,6 +30,17 @@ enum PlaylistValidationError: LocalizedError {
     /// playlist "has no channels in it" — that sent Eric looking
     /// for a channel problem when the film list was simply empty.
     case emptyVodPlaylist
+    /// A playlist over PlaylistLoader.maxEntriesPerRefresh entries:
+    /// the refresh stopped at `count` instead of growing without
+    /// bound and freezing. The previously stored channels and
+    /// films are untouched — the parse runs before any stored row
+    /// is deleted.
+    case playlistTooLarge(count: Int, limit: Int)
+    /// A refresh the user cancelled (or that was superseded by a
+    /// newer refresh) part-way through ingest: `stored` of
+    /// `total` new entries were already saved. The list may be
+    /// incomplete until the next refresh finishes.
+    case refreshCancelled(stored: Int, total: Int)
     /// An Xtream API URL (`player_api.php`) returns JSON, not a
     /// playlist — it can never validate as #EXTM3U. Point at the
     /// `get.php` playlist URL instead of a bare "not a playlist".
@@ -56,6 +67,10 @@ enum PlaylistValidationError: LocalizedError {
             return "That playlist is valid but has no channels in it."
         case .emptyVodPlaylist:
             return "That playlist loaded but has no playable films in it."
+        case .playlistTooLarge(let count, let limit):
+            return "That playlist has more than \(limit) entries — the refresh stopped after \(count.formatted()) instead of freezing, and the channels and films already stored are untouched. Use a smaller playlist, or split it, to load it here."
+        case .refreshCancelled(let stored, let total):
+            return "Refresh stopped part-way — \(stored.formatted()) of \(total.formatted()) new entries were saved. Pull to refresh to finish; the list may be incomplete until then."
         case .notXtreamAPI:
             return "That is an Xtream API URL (player_api.php), not a playlist — it returns JSON, not #EXTM3U. Use the get.php playlist URL instead: …/get.php?username=…&password=…&type=m3u_plus&output=m3u8, with the username and password in the address."
         case .bareXtreamServerNeedsSignIn(let host, let step):

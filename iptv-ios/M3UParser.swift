@@ -35,7 +35,9 @@ enum M3UParser {
     /// `origins` holds every stream URL seen for this channel, in
     /// playlist order — the first is the primary, the rest are the
     /// fall-through origins the player tries in Checkpoint 3.
-    struct ParsedChannel {
+    /// Sendable: a refresh parses off the main thread (see
+    /// PlaylistLoader) and the parsed list crosses back.
+    struct ParsedChannel: Sendable {
         var key: String
         var name: String
         var rawName: String
@@ -56,10 +58,21 @@ enum M3UParser {
     /// entries that are NOT films are kept as channels — a direct
     /// video file in a `both` playlist is a film, never a channel.
     static func parse(text: String, playlist: UserPlaylist, liveOnly: Bool = false) -> [ParsedChannel] {
+        (try? parse(text: text, input: PlaylistParseInput(playlist: playlist), liveOnly: liveOnly)) ?? []
+    }
+
+    /// Parse playlist text into channels, from a snapshot of the
+    /// playlist (see PlaylistParseInput) instead of the @Model row,
+    /// so a refresh can parse off the main thread. Throws
+    /// `playlistTooLarge` when the `limit`th entry is reached:
+    /// a playlist that big stops with a plain error instead of
+    /// growing without bound. `limit` nil means no cap, as the
+    /// old signature behaved.
+    static func parse(text: String, input: PlaylistParseInput, liveOnly: Bool = false, limit: Int? = nil) throws -> [ParsedChannel] {
         // The playlist's Authorization header value, if it has auth
         // saved — attached to every origin, so the local proxy sends
         // it when fetching that channel's streams and segments.
-        let authorization = KeychainHelper.authorizationHeader(for: playlist) ?? ""
+        let authorization = input.authorization
         var out: [ParsedChannel] = []
         var indexByKey: [String: Int] = [:]
 
@@ -75,8 +88,16 @@ enum M3UParser {
         }
         var pending: Pending?
         var pendingGroup = ""
+        // A playlist over the limit stops parsing here, at the
+        // first entry past it — the whole file is never parsed
+        // just to report that it is too large.
+        var hitLimit = false
 
-        for rawLine in text.components(separatedBy: .newlines) {
+        // enumerateLines, not components(separatedBy: .newlines):
+        // a 30,000-entry playlist is ~60,000 lines, and the
+        // components array held every line at once before parsing
+        // even started.
+        text.enumerateLines { rawLine, stop in
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXTINF:") {
                 // Display name is everything after the last comma; an
@@ -120,12 +141,12 @@ enum M3UParser {
                 // channels — they are parsed by VodParser instead.
                 if liveOnly, PlaylistEntryClassifier.isFilm(urlString: streamURL) {
                     pending = nil
-                    continue
+                    return
                 }
-                let categories = categories(forGroup: p.group, playlistCategory: playlist.category)
+                let categories = categories(forGroup: p.group, playlistCategory: input.category)
                 let country = resolveCountry(
-                    group: p.group, tvgId: p.tvgId, playlistCountry: playlist.country)
-                let key = ChannelMerge.key(playlistSlug: playlist.slug, tvgId: p.tvgId, name: p.name)
+                    group: p.group, tvgId: p.tvgId, playlistCountry: input.country)
+                let key = ChannelMerge.key(playlistSlug: input.slug, tvgId: p.tvgId, name: p.name)
                 if !p.name.isEmpty {
                     let origin = StreamOrigin(url: streamURL, referer: p.referer, userAgent: p.userAgent, authorization: authorization)
                     if let existingIndex = indexByKey[key] {
@@ -134,6 +155,9 @@ enum M3UParser {
                         if !out[existingIndex].origins.contains(origin) {
                             out[existingIndex].origins.append(origin)
                         }
+                    } else if let limit, out.count >= limit {
+                        hitLimit = true
+                        stop = true
                     } else {
                         indexByKey[key] = out.count
                         out.append(ParsedChannel(
@@ -155,6 +179,9 @@ enum M3UParser {
                 pending = nil
             }
         }
+        if hitLimit, let limit {
+            throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)
+        }
         return out
     }
 
@@ -170,28 +197,95 @@ enum M3UParser {
     }
 
     /// "1080p" / "720p" in the display name, else "".
+    /// Plain scan, not a regex: this runs once per entry, and a
+    /// regex compile + match per entry was a visible share of a
+    /// large playlist's parse time.
     private static func qualitySuffix(_ rawName: String) -> String {
-        guard let range = rawName.range(of: "\\((\\d{3,4}p)\\)", options: .regularExpression),
-              let inner = rawName[range].range(of: "\\d{3,4}p", options: .regularExpression)
-        else { return "" }
-        return String(rawName[range][inner])
+        guard let range = qualitySuffixRange(in: rawName) else { return "" }
+        // "(1080p)" without the parentheses.
+        return String(rawName[rawName.index(after: range.lowerBound)..<rawName.index(before: range.upperBound)])
+    }
+
+    /// An ASCII digit ("0"–"9"). Character has no isASCIIDigit,
+    /// and `isNumber` is wider than the regex \d this replaces.
+    private static func isASCIIDigit(_ ch: Character) -> Bool {
+        ("0"..."9").contains(ch)
+    }
+
+    /// Range of "(NNNNp)" in `name` — 3–4 ASCII digits + "p" in
+    /// parentheses — or nil. Shared by qualitySuffix and
+    /// cleanName so the two agree on what counts as a suffix.
+    private static func qualitySuffixRange(in name: String) -> Range<String.Index>? {
+        var searchFrom = name.startIndex
+        while let open = name[searchFrom...].firstIndex(of: "(") {
+            var end = name.index(after: open)
+            var digits = 0
+            while end < name.endIndex, isASCIIDigit(name[end]), digits < 4 {
+                end = name.index(after: end)
+                digits += 1
+            }
+            if (3...4).contains(digits),
+               end < name.endIndex, name[end] == "p" {
+                let close = name.index(after: end)
+                if close < name.endIndex, name[close] == ")" {
+                    return open..<name.index(after: close)
+                }
+            }
+            searchFrom = name.index(after: open)
+        }
+        return nil
     }
 
     /// Display name with the quality suffix and "[…]" tags stripped,
-    /// matching the web app's cleanName.
+    /// matching the web app's cleanName. Plain scan, not regexes:
+    /// same reason as qualitySuffix — once per entry, tens of
+    /// thousands of entries.
     private static func cleanName(_ rawName: String) -> String {
-        var name = rawName
-        while let range = name.range(of: "\\s*\\(\\d{3,4}p\\)\\s*", options: .regularExpression) {
-            name.replaceSubrange(range, with: " ")
+        var out = ""
+        out.reserveCapacity(rawName.count)
+        var i = rawName.startIndex
+        while i < rawName.endIndex {
+            if rawName[i] == "(", let range = qualitySuffixRange(in: rawName, from: i) {
+                // A "(1080p)" suffix becomes one space, as the
+                // old regex replacement did.
+                out.append(" ")
+                i = range.upperBound
+            } else if rawName[i] == "[" {
+                // A "[…]" tag becomes one space; with no closing
+                // bracket it is not a tag and stays as-is.
+                if let close = rawName[i...].firstIndex(of: "]") {
+                    out.append(" ")
+                    i = rawName.index(after: close)
+                } else {
+                    out.append(rawName[i])
+                    i = rawName.index(after: i)
+                }
+            } else {
+                out.append(rawName[i])
+                i = rawName.index(after: i)
+            }
         }
-        while let range = name.range(of: "\\s*\\[[^\\]]*\\]\\s*", options: .regularExpression) {
-            name.replaceSubrange(range, with: " ")
-        }
-        return name
+        return out
             .components(separatedBy: .whitespaces)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
             .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// qualitySuffixRange starting at `from` (which must be "("),
+    /// or nil when the text there is not "(NNNNp)".
+    private static func qualitySuffixRange(in name: String, from: String.Index) -> Range<String.Index>? {
+        var end = name.index(after: from)
+        var digits = 0
+        while end < name.endIndex, isASCIIDigit(name[end]), digits < 4 {
+            end = name.index(after: end)
+            digits += 1
+        }
+        guard (3...4).contains(digits),
+              end < name.endIndex, name[end] == "p" else { return nil }
+        let close = name.index(after: end)
+        guard close < name.endIndex, name[close] == ")" else { return nil }
+        return from..<name.index(after: close)
     }
 
     // MARK: - Category / country resolution

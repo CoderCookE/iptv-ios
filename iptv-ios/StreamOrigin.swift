@@ -15,7 +15,7 @@
 import Foundation
 
 /// One upstream stream URL plus the headers its host demands.
-struct StreamOrigin: Codable, Equatable, Hashable {
+struct StreamOrigin: Codable, Equatable, Hashable, Sendable {
     var url: String
     var referer: String
     var userAgent: String

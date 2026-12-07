@@ -92,6 +92,18 @@ struct OnDemandView: View {
     @State private var searchText: String = ""
     @State private var isLoading: Bool = false
     @State private var loadError: String?
+    /// Progress of a playlist refresh in flight, for the banner
+    /// under the top controls: phase + counts, so a large Xtream
+    /// refresh shows it is working instead of a frozen list. Nil
+    /// when no refresh is running.
+    @State private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress?
+    /// The refresh job in flight, so the banner's Cancel button
+    /// can stop it (see refreshAll / loadMissingFilms): a refresh
+    /// that cannot be interrupted was what froze the app.
+    /// `refreshGeneration` guards the cleanup — a newer run's
+    /// handle is never cleared by an older run finishing.
+    @State private var refreshTask: Task<Void, Never>?
+    @State private var refreshGeneration = 0
     /// A missing-titles load is already running (see
     /// loadMissingFilms): the tab's .task and .onAppear both call
     /// it, and without this guard a return to the tab would
@@ -425,6 +437,7 @@ struct OnDemandView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 topControls
+                refreshProgressBar
                 catalogContent
                 miniPlayerSlot
             }
@@ -1622,6 +1635,37 @@ struct OnDemandView: View {
         .padding(.horizontal)
     }
 
+    /// A refresh in flight: phase, counts, and Cancel. Shown under
+    /// the top controls so it is visible while the catalog is still
+    /// loading — a large Xtream refresh used to show nothing but a
+    /// frozen list. Cancel stops the tracked job (see refreshAll);
+    /// the catalog keeps whatever was already stored and the
+    /// playlist says how far it got.
+    private var refreshProgressBar: some View {
+        Group {
+            if let progress = refreshProgress {
+                HStack(spacing: 12) {
+                    if progress.total > 0 {
+                        ProgressView(value: Double(progress.completed), total: Double(progress.total))
+                            .frame(width: 120)
+                    } else {
+                        ProgressView()
+                    }
+                    Text(progress.message)
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    Spacer()
+                    if refreshTask != nil {
+                        Button("Cancel") { refreshTask?.cancel() }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground))
+            }
+        }
+    }
+
     // MARK: - Loading
 
     /// Fetch any enabled VOD playlist or Archive / API source
@@ -1630,6 +1674,10 @@ struct OnDemandView: View {
     /// so a failed load is retried on the next return to the tab
     /// instead of sitting at 0 titles forever. Guarded against
     /// concurrent runs: .task and .onAppear both call this.
+    /// The playlist refreshes run as the tracked job, so the
+    /// progress bar shows them and Cancel stops them (see
+    /// refreshAll). A cancel records no error: the old films stay
+    /// and a re-visit retries.
     private func loadMissingFilms() async {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
@@ -1646,16 +1694,29 @@ struct OnDemandView: View {
         }
         guard !missing.isEmpty || !missingSources.isEmpty else { return }
         isLoading = true
-        defer { isLoading = false }
-        for playlist in missing {
-            do {
-                _ = try await PlaylistLoader.refreshVod(playlist, context: modelContext)
-            } catch {
-                playlist.lastFetchError = error.localizedDescription
-                loadError = error.localizedDescription
-                try? modelContext.save()
+        defer { isLoading = false; refreshProgress = nil }
+        refreshTask?.cancel()
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let job = Task {
+            for playlist in missing {
+                do {
+                    _ = try await PlaylistLoader.refreshVod(playlist, context: modelContext, onProgress: { progress in
+                        refreshProgress = progress
+                    })
+                } catch is CancellationError {
+                    break
+                } catch {
+                    playlist.lastFetchError = error.localizedDescription
+                    loadError = error.localizedDescription
+                    try? modelContext.save()
+                }
             }
         }
+        refreshTask = job
+        await job.value
+        if generation == refreshGeneration { refreshTask = nil }
+        refreshProgress = nil
         for source in missingSources {
             do {
                 _ = try await OnDemandSourceLoader.refresh(source, context: modelContext)
@@ -1670,12 +1731,35 @@ struct OnDemandView: View {
     private func refreshAll() async {
         isLoading = true
         loadError = nil
-        defer { isLoading = false }
-        await PlaylistLoader.refreshAllVod(enabledVodPlaylists, context: modelContext)
-        await OnDemandSourceLoader.refreshAll(enabledArchiveSources, context: modelContext)
+        defer { isLoading = false; refreshProgress = nil }
+        // The playlist refresh runs as the tracked job: the
+        // progress bar's Cancel button stops it, and a newer
+        // refresh cancels the one still running instead of
+        // ingesting two huge playlists into one context at once.
+        // The job is a child task, so a cancelled pull-to-refresh
+        // cancels it too.
+        refreshTask?.cancel()
+        refreshGeneration += 1
+        let generation = refreshGeneration
+        let job = Task {
+            await PlaylistLoader.refreshAllVod(enabledVodPlaylists, context: modelContext, onProgress: { progress in
+                refreshProgress = progress
+            })
+        }
+        refreshTask = job
+        await job.value
+        if generation == refreshGeneration { refreshTask = nil }
+        refreshProgress = nil
         if let failed = enabledVodPlaylists.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         } else if let failed = enabledArchiveSources.first(where: { $0.lastFetchError != nil }) {
+            loadError = failed.lastFetchError
+        }
+        // A cancelled playlist refresh does not start the Archive
+        // refresh and TMDB enrichment on top of it.
+        guard !job.isCancelled else { return }
+        await OnDemandSourceLoader.refreshAll(enabledArchiveSources, context: modelContext)
+        if let failed = enabledArchiveSources.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         }
         await enrichGenres()

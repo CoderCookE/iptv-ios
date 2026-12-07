@@ -22,7 +22,9 @@ enum VodParser {
     /// every file URL seen for this title, best first — the first is
     /// the primary, the rest are the fall-through sources the player
     /// tries in order.
-    struct ParsedFilm {
+    /// Sendable: a refresh parses off the main thread (see
+    /// PlaylistLoader) and the parsed list crosses back.
+    struct ParsedFilm: Sendable {
         var key: String
         var title: String
         var year: Int
@@ -47,10 +49,19 @@ enum VodParser {
     /// HLS file belongs in a pure `vod` playlist, where it is still
     /// parsed as a film source.
     static func parse(text: String, playlist: UserPlaylist, excludeHls: Bool = false) -> [ParsedFilm] {
+        (try? parse(text: text, input: PlaylistParseInput(playlist: playlist), excludeHls: excludeHls)) ?? []
+    }
+
+    /// Parse playlist text into films, from a snapshot of the
+    /// playlist (see PlaylistParseInput) instead of the @Model row,
+    /// so a refresh can parse off the main thread. Throws
+    /// `playlistTooLarge` when the `limit`th film is reached.
+    /// `limit` nil means no cap, as the old signature behaved.
+    static func parse(text: String, input: PlaylistParseInput, excludeHls: Bool = false, limit: Int? = nil) throws -> [ParsedFilm] {
         // The playlist's Authorization header value, if it has auth
         // saved — attached to every source, so the local proxy sends
         // it when fetching that film's file.
-        let authorization = KeychainHelper.authorizationHeader(for: playlist) ?? ""
+        let authorization = input.authorization
         var out: [ParsedFilm] = []
         var indexByKey: [String: Int] = [:]
 
@@ -65,8 +76,14 @@ enum VodParser {
             var referer: String
         }
         var pending: Pending?
+        // A playlist over the limit stops parsing here, at the
+        // first film past it (see M3UParser).
+        var hitLimit = false
 
-        for rawLine in text.components(separatedBy: .newlines) {
+        // enumerateLines, not components(separatedBy: .newlines):
+        // a large VOD playlist holds every line at once before
+        // parsing even started (see M3UParser).
+        text.enumerateLines { rawLine, stop in
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXTINF:") {
                 let rest = String(line.dropFirst("#EXTINF:".count))
@@ -112,7 +129,7 @@ enum VodParser {
                    !(excludeHls && VodFilmCoding.format(of: fileURL) == "m3u8") {
                     let format = VodFilmCoding.format(of: fileURL)
                     let source = VodFilmSource(
-                        url: fileURL, format: format, playlistSlug: playlist.slug,
+                        url: fileURL, format: format, playlistSlug: input.slug,
                         posterURL: p.posterURL, durationSec: p.durationSec,
                         userAgent: p.userAgent, referer: p.referer,
                         authorization: authorization)
@@ -136,6 +153,9 @@ enum VodParser {
                                 out[existingIndex].durationSec = best.durationSec
                             }
                         }
+                    } else if let limit, out.count >= limit {
+                        hitLimit = true
+                        stop = true
                     } else {
                         indexByKey[key] = out.count
                         out.append(ParsedFilm(
@@ -157,6 +177,9 @@ enum VodParser {
                 pending = nil
             }
         }
+        if hitLimit, let limit {
+            throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)
+        }
         return out
     }
 
@@ -168,13 +191,48 @@ enum VodParser {
     /// are not merged into one card.
     static func mergeKey(title: String, year: Int) -> String {
         let lower = title.lowercased()
-        let episode: String
-        if let range = lower.range(of: "s\\d{1,2}e\\d{1,2}", options: .regularExpression) {
-            episode = "|" + String(lower[range])
-        } else {
-            episode = ""
-        }
+        // "s01e01" — plain scan, not a regex: this runs once per
+        // film, and the regex match per film added up on a large
+        // VOD playlist. Mirrors s\d{1,2}e\d{1,2}: 1–2 ASCII digits
+        // each side, with the regex's backtracking — "s123e01"
+        // matches nothing, because s\d{1,2} can take "12" or "1"
+        // and neither is followed by "e".
+        let episode = episodeMarker(in: lower).map { "|" + $0 } ?? ""
         return "vod|\(lower)|\(year)\(episode)"
+    }
+
+    /// The first "s01e01"-style marker in `lower`, or nil.
+    private static func episodeMarker(in lower: String) -> String? {
+        var i = lower.startIndex
+        while i < lower.endIndex {
+            if lower[i] == "s" {
+                var j = lower.index(after: i)
+                var seasonDigits = 0
+                while j < lower.endIndex, isASCIIDigit(lower[j]), seasonDigits < 2 {
+                    j = lower.index(after: j)
+                    seasonDigits += 1
+                }
+                if seasonDigits >= 1, j < lower.endIndex, lower[j] == "e" {
+                    var k = lower.index(after: j)
+                    var episodeDigits = 0
+                    while k < lower.endIndex, isASCIIDigit(lower[k]), episodeDigits < 2 {
+                        k = lower.index(after: k)
+                        episodeDigits += 1
+                    }
+                    if episodeDigits >= 1 {
+                        return String(lower[i..<k])
+                    }
+                }
+            }
+            i = lower.index(after: i)
+        }
+        return nil
+    }
+
+    /// An ASCII digit ("0"–"9"). Character has no isASCIIDigit,
+    /// and `isNumber` is wider than the regex \\d this replaces.
+    private static func isASCIIDigit(_ ch: Character) -> Bool {
+        ("0"..."9").contains(ch)
     }
 
     // MARK: - Attribute / title helpers
@@ -189,18 +247,29 @@ enum VodParser {
     }
 
     /// Year from a trailing "(YYYY)" in the title, else 0.
+    /// Plain scan, not a regex (see mergeKey): the last six
+    /// characters must be "(" + four ASCII digits + ")".
     private static func yearFromTrailingParentheses(_ title: String) -> Int {
-        guard let range = title.range(of: "\\(\\d{4}\\)\\s*$", options: .regularExpression),
-              let inner = title[range].range(of: "\\d{4}", options: .regularExpression)
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 6,
+              trimmed.hasSuffix(")"),
+              let start = trimmed.index(trimmed.endIndex, offsetBy: -6, limitedBy: trimmed.startIndex),
+              trimmed[start] == "("
         else { return 0 }
-        return Int(title[range][inner]) ?? 0
+        let digits = trimmed[trimmed.index(after: start)..<trimmed.index(before: trimmed.endIndex)]
+        guard digits.count == 4, digits.allSatisfy(isASCIIDigit) else { return 0 }
+        return Int(String(digits)) ?? 0
     }
 
     /// Title with a trailing "(YYYY)" stripped, as in the web app.
+    /// Plain scan: drop the trailing "(YYYY)" and the whitespace
+    /// before it, as the old regex `\s*\(\d{4}\)\s*$` did.
     private static func stripTrailingYear(_ title: String) -> String {
-        guard let range = title.range(of: "\\s*\\(\\d{4}\\)\\s*$", options: .regularExpression) else {
+        guard yearFromTrailingParentheses(title) != 0 else {
             return title.trimmingCharacters(in: .whitespaces)
         }
-        return String(title[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
+        let trimmed = title.trimmingCharacters(in: .whitespaces)
+        let start = trimmed.index(trimmed.endIndex, offsetBy: -6)
+        return String(trimmed[..<start]).trimmingCharacters(in: .whitespaces)
     }
 }
