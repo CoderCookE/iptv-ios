@@ -376,25 +376,40 @@ struct OnDemandView: View {
         let resume: VodResume
     }
 
-    /// A film's genres: TMDB genres stored on the film when it has
-    /// been enriched, else its playlist group label when the label
-    /// literally names a genre. Films stored before genres existed
-    /// fall back to the group label the same way, so no re-import
-    /// is needed for old rows.
-    private func filmGenres(_ film: VodFilm) -> [String] {
-        if !film.genres.isEmpty { return film.genres }
-        return VodFilmGenres.genres(forGroup: film.group)
-    }
-
     /// Genre rails: the web app's twelve genres in fixed order,
     /// each holding the visible films whose own genre data includes
     /// it. A film with several genres appears in several rails, as
     /// in the web app. Built from visibleFilms (mode + toggles
     /// applied, search not applied) so the rails show the full set.
+    ///
+    /// A film's genres are the TMDB genres stored on it when it
+    /// has been enriched, else its playlist group label when the
+    /// label literally names a genre (films stored before genres
+    /// existed fall back the same way, so no re-import is needed).
+    /// Two costs are paid once per film / once per group here, not
+    /// repeatedly: `film.genres` decodes the stored genresJSON, so
+    /// it is read into a local exactly once per film (the old
+    /// helper read it twice — the isEmpty check and the return);
+    /// and the group-label fallback runs a dozen-plus substring
+    /// scans, so it is memoized per distinct label for this pass —
+    /// labels repeat across the catalog, and this builder runs on
+    /// every body evaluation.
     private var genreRails: [GenreRail] {
         var buckets: [String: [VodFilm]] = [:]
+        var groupGenres: [String: [String]] = [:]
         for film in visibleFilms {
-            for genre in filmGenres(film) {
+            let stored = film.genres
+            let genres: [String]
+            if !stored.isEmpty {
+                genres = stored
+            } else if let cached = groupGenres[film.group] {
+                genres = cached
+            } else {
+                let mapped = VodFilmGenres.genres(forGroup: film.group)
+                groupGenres[film.group] = mapped
+                genres = mapped
+            }
+            for genre in genres {
                 buckets[genre, default: []].append(film)
             }
         }
