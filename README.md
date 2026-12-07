@@ -316,7 +316,9 @@ visible:
   a profile applies its settings; playlists, films, and favourites
   stay the same for every profile. Add, rename, and delete profiles
   there — the last profile can't be deleted, and deleting the active
-  one falls back to the oldest remaining profile.
+  one falls back to the oldest remaining profile. On first launch the
+  app asks which profile to use before showing the Guide; once
+  picked it opens straight into the app on later launches.
 - **iCloud settings sync** — Settings → Sync. Toggles and defaults,
   the active profile and every profile's settings, and each
   playlist's VPN-only flag sync through Apple's iCloud Key-Value

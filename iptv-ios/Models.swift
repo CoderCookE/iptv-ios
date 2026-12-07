@@ -853,6 +853,12 @@ enum AppSettingsKey {
     /// Id of the active viewing profile (see Profiles.swift).
     /// Stored in UserDefaults so it can sync via iCloud.
     static let activeProfileId = "activeProfileId"
+    /// Whether the user has picked a profile on the first-launch
+    /// picker (see ProfileGateView). Local-only, deliberately NOT
+    /// synced: a fresh install on another device asks again, and an
+    /// upgrade — where a profile was already active — sets it
+    /// silently instead of prompting.
+    static let profileChosen = "profileChosen"
 }
 
 /// A hidden-rail set: the ids of the On Demand rails the user
