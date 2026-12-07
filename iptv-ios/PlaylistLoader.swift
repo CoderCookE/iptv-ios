@@ -32,6 +32,14 @@
 // the end, same toggles and filters. A playlist over
 // `maxEntriesPerRefresh` entries stops with a plain error naming
 // the count it reached, instead of freezing.
+//
+// Incremental refresh (see PlaylistRefreshDiff): the first refresh
+// of a playlist is a full load, and every refresh after that diffs
+// the parsed entries against the rows already stored — only new
+// entries are inserted, changed ones updated in place, and entries
+// the playlist no longer carries deleted. An unchanged row is never
+// deleted and re-created, so favourites, resume positions and
+// Recently Watched entries for it survive a refresh.
 
 import Foundation
 import SwiftData
@@ -128,15 +136,39 @@ enum PlaylistLoader {
     /// Cancelling the calling task stops the refresh between
     /// batches and throws `refreshCancelled`, naming how many new
     /// entries were already stored.
+    /// The stored rows are diffed, not replaced (see
+    /// PlaylistRefreshDiff): the first refresh of a playlist is a
+    /// full load, later ones only add, update and remove what
+    /// changed. Use `refreshReporting` when the caller wants the
+    /// added / updated / removed counts.
     @MainActor
     static func refresh(
         _ playlist: UserPlaylist,
         context: ModelContext,
         onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
     ) async throws -> Int {
+        try await refreshReporting(playlist, context: context, onProgress: onProgress).total
+    }
+
+    /// As `refresh`, but returns the full report — how many entries
+    /// were added, updated and removed, and whether this was an
+    /// incremental refresh or the playlist's first load.
+    @MainActor
+    static func refreshReporting(
+        _ playlist: UserPlaylist,
+        context: ModelContext,
+        onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
+    ) async throws -> PlaylistRefreshReport {
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
+        // Rows written so far, for the cancel message: the diff
+        // reports its batch counts through this closure, so a
+        // refresh cancelled mid-diff still says how far it got.
+        var writtenSoFar = 0
         let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
+            if phase == .storingChannels || phase == .storingFilms {
+                writtenSoFar = completed
+            }
             onProgress?(PlaylistRefreshProgress(playlistName: name, phase: phase, completed: completed, total: total))
         }
         report(.downloading, 0, 0)
@@ -179,26 +211,41 @@ enum PlaylistLoader {
                 : PlaylistValidationError.emptyPlaylist
         }
         let total = channels.count + films.count
-        var stored = 0
+        var added = 0
+        var updated = 0
+        var removed = 0
+        var wasIncremental = false
         do {
             if isLive {
-                try await deleteChannelsBatched(for: playlist.slug, context: context, report: report)
-                stored += try await insertChannelsBatched(channels, slug: playlist.slug, context: context, report: report)
+                let result = try await PlaylistRefreshDiff.applyChannels(
+                    channels, slug: playlist.slug, context: context, report: report)
+                added += result.added
+                updated += result.updated
+                removed += result.removed
+                wasIncremental = wasIncremental || result.wasIncremental
             }
             if isVod {
-                // Drop this playlist's sources first, so a re-fetch
-                // never duplicates them; films that keep another source
-                // survive.
-                try await deleteFilmsBatched(for: playlist.slug, context: context, report: report)
-                stored += try await mergeParsedFilmsBatched(films, context: context, report: report)
+                let result = try await PlaylistRefreshDiff.applyFilms(
+                    films, slug: playlist.slug, context: context, report: report)
+                added += result.added
+                updated += result.updated
+                removed += result.removed
+                wasIncremental = wasIncremental || result.wasIncremental
             }
         } catch is CancellationError {
-            throw PlaylistValidationError.refreshCancelled(stored: stored, total: total)
+            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: total)
         }
         playlist.lastFetchedAt = Date()
         playlist.lastFetchError = nil
         try context.save()
-        return total
+        return PlaylistRefreshReport(
+            playlistName: name,
+            added: added,
+            updated: updated,
+            removed: removed,
+            total: total,
+            wasIncremental: wasIncremental
+        )
     }
 
     /// Re-fetch every enabled live playlist. One playlist failing does
@@ -221,9 +268,26 @@ enum PlaylistLoader {
         context: ModelContext,
         onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
     ) async {
+        _ = await refreshAllReporting(playlists, context: context, onProgress: onProgress)
+    }
+
+    /// As `refreshAll`, but returns one report per playlist that
+    /// refreshed successfully, and calls `onReport` with each
+    /// report as it finishes, so the Guide can say how many
+    /// entries were added, updated and removed.
+    @MainActor
+    static func refreshAllReporting(
+        _ playlists: [UserPlaylist],
+        context: ModelContext,
+        onProgress: ((PlaylistRefreshProgress) -> Void)? = nil,
+        onReport: ((PlaylistRefreshReport) -> Void)? = nil
+    ) async -> [PlaylistRefreshReport] {
+        var reports: [PlaylistRefreshReport] = []
         for playlist in playlists where playlist.kind.isLive {
             do {
-                _ = try await refresh(playlist, context: context, onProgress: onProgress)
+                let report = try await refreshReporting(playlist, context: context, onProgress: onProgress)
+                reports.append(report)
+                onReport?(report)
             } catch let error as PlaylistValidationError {
                 playlist.lastFetchError = error.localizedDescription
                 try? context.save()
@@ -237,12 +301,12 @@ enum PlaylistLoader {
                 try? context.save()
             }
         }
+        return reports
     }
 
     /// Delete every stored channel belonging to one playlist.
     /// Kept for Settings (delete playlist), where the list is
-    /// dropped wholesale and there is no progress to show — the
-    /// refresh path uses `deleteChannelsBatched` instead.
+    /// dropped wholesale and there is no progress to show.
     @MainActor
     static func deleteChannels(for slug: String, context: ModelContext) {
         let slug = slug
@@ -254,97 +318,49 @@ enum PlaylistLoader {
         }
     }
 
-    /// Delete one playlist's stored channels in batches, saving
-    /// and yielding between them so a 30,000-row playlist does
-    /// not delete in one main-thread transaction. Returns how
-    /// many rows were deleted. The refresh parses first, so a
-    /// failed download or parse never reaches this — a failure
-    /// before it leaves the old rows untouched, as before.
-    @MainActor
-    private static func deleteChannelsBatched(
-        for slug: String,
-        context: ModelContext,
-        report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void
-    ) async throws -> Int {
-        guard let stored = try? context.fetch(FetchDescriptor<GuideChannel>(
-            predicate: #Predicate { $0.playlistSlug == slug }
-        )) else { return 0 }
-        guard !stored.isEmpty else { return 0 }
-        var deleted = 0
-        for start in stride(from: 0, to: stored.count, by: ingestBatchSize) {
-            try Task.checkCancellation()
-            let end = min(start + ingestBatchSize, stored.count)
-            for channel in stored[start..<end] {
-                context.delete(channel)
-            }
-            try context.save()
-            deleted = end
-            report(.clearing, deleted, stored.count)
-            await Task.yield()
-        }
-        return deleted
-    }
-
-    /// Insert parsed channels in batches, saving and yielding
-    /// between them. Returns how many were inserted.
-    @MainActor
-    private static func insertChannelsBatched(
-        _ entries: [M3UParser.ParsedChannel],
-        slug: String,
-        context: ModelContext,
-        report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void
-    ) async throws -> Int {
-        var done = 0
-        for start in stride(from: 0, to: entries.count, by: ingestBatchSize) {
-            try Task.checkCancellation()
-            let end = min(start + ingestBatchSize, entries.count)
-            for entry in entries[start..<end] {
-                context.insert(GuideChannel(
-                    key: entry.key,
-                    playlistSlug: slug,
-                    name: entry.name,
-                    rawName: entry.rawName,
-                    tvgId: entry.tvgId,
-                    logoURL: entry.logoURL,
-                    categories: entry.categories,
-                    country: entry.country,
-                    quality: entry.quality,
-                    streamURL: entry.streamURL,
-                    referer: entry.referer,
-                    userAgent: entry.userAgent,
-                    origins: entry.origins
-                ))
-            }
-            try context.save()
-            done = end
-            report(.storingChannels, done, entries.count)
-            await Task.yield()
-        }
-        return done
-    }
-
     // MARK: - On Demand (Checkpoint 4)
 
     /// Fetch one VOD playlist's films and store them, merging with
     /// films already stored from other playlists. Returns the number
     /// of films parsed from this playlist. Throws on a network or
     /// parse failure, leaving the previously stored films untouched.
-    /// `onProgress` and cancellation behave as in `refresh`.
+    /// `onProgress` and cancellation behave as in `refresh`. The
+    /// stored films are diffed, not dropped and re-merged (see
+    /// PlaylistRefreshDiff): the first refresh of a playlist is a
+    /// full load, later ones only add, update and remove what
+    /// changed. Use `refreshVodReporting` when the caller wants
+    /// the added / updated / removed counts.
     @MainActor
     static func refreshVod(
         _ playlist: UserPlaylist,
         context: ModelContext,
         onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
     ) async throws -> Int {
+        try await refreshVodReporting(playlist, context: context, onProgress: onProgress).total
+    }
+
+    /// As `refreshVod`, but returns the full report — how many
+    /// films were added, updated and removed, and whether this was
+    /// an incremental refresh or the playlist's first load.
+    @MainActor
+    static func refreshVodReporting(
+        _ playlist: UserPlaylist,
+        context: ModelContext,
+        onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
+    ) async throws -> PlaylistRefreshReport {
         if playlist.kind == .both {
             // One fetch, both sides: refresh() stores the channels
             // too, so the Guide picks them up without a second
             // download when On Demand loads first.
-            return try await refresh(playlist, context: context, onProgress: onProgress)
+            return try await refreshReporting(playlist, context: context, onProgress: onProgress)
         }
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
+        var writtenSoFar = 0
         let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
+            if phase == .storingFilms {
+                writtenSoFar = completed
+            }
             onProgress?(PlaylistRefreshProgress(playlistName: name, phase: phase, completed: completed, total: total))
         }
         report(.downloading, 0, 0)
@@ -362,19 +378,24 @@ enum PlaylistLoader {
             throw PlaylistValidationError.emptyVodPlaylist
         }
         let total = parsed.count
-        var stored = 0
+        let diff: PlaylistRefreshDiff.DiffResult
         do {
-            // Drop this playlist's sources first, so a re-fetch never
-            // duplicates them; films that keep another source survive.
-            try await deleteFilmsBatched(for: playlist.slug, context: context, report: report)
-            stored += try await mergeParsedFilmsBatched(parsed, context: context, report: report)
+            diff = try await PlaylistRefreshDiff.applyFilms(
+                parsed, slug: playlist.slug, context: context, report: report)
         } catch is CancellationError {
-            throw PlaylistValidationError.refreshCancelled(stored: stored, total: total)
+            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: total)
         }
         playlist.lastFetchedAt = Date()
         playlist.lastFetchError = nil
         try context.save()
-        return total
+        return PlaylistRefreshReport(
+            playlistName: name,
+            added: diff.added,
+            updated: diff.updated,
+            removed: diff.removed,
+            total: total,
+            wasIncremental: diff.wasIncremental
+        )
     }
 
     /// Merge parsed films into the stored catalog: a film already
@@ -455,30 +476,6 @@ enum PlaylistLoader {
         }
     }
 
-    /// Merge parsed films in batches, saving and yielding between
-    /// them. Returns how many parsed films were processed.
-    @MainActor
-    private static func mergeParsedFilmsBatched(
-        _ parsed: [VodParser.ParsedFilm],
-        context: ModelContext,
-        report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void
-    ) async throws -> Int {
-        var byKey = storedFilmsByKey(context: context)
-        var done = 0
-        for start in stride(from: 0, to: parsed.count, by: ingestBatchSize) {
-            try Task.checkCancellation()
-            let end = min(start + ingestBatchSize, parsed.count)
-            for entry in parsed[start..<end] {
-                mergeOneParsedFilm(entry, byKey: &byKey, context: context)
-            }
-            try context.save()
-            done = end
-            report(.storingFilms, done, parsed.count)
-            await Task.yield()
-        }
-        return done
-    }
-
     /// Re-fetch every enabled VOD playlist. One playlist failing does
     /// not stop the others; failures are recorded on each playlist.
     /// Callers pass the already-filtered list (see refreshAll).
@@ -489,9 +486,26 @@ enum PlaylistLoader {
         context: ModelContext,
         onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
     ) async {
+        _ = await refreshAllVodReporting(playlists, context: context, onProgress: onProgress)
+    }
+
+    /// As `refreshAllVod`, but returns one report per playlist
+    /// that refreshed successfully, and calls `onReport` with
+    /// each report as it finishes, so On Demand can say how many
+    /// titles were added, updated and removed.
+    @MainActor
+    static func refreshAllVodReporting(
+        _ playlists: [UserPlaylist],
+        context: ModelContext,
+        onProgress: ((PlaylistRefreshProgress) -> Void)? = nil,
+        onReport: ((PlaylistRefreshReport) -> Void)? = nil
+    ) async -> [PlaylistRefreshReport] {
+        var reports: [PlaylistRefreshReport] = []
         for playlist in playlists where playlist.kind.isVod {
             do {
-                _ = try await refreshVod(playlist, context: context, onProgress: onProgress)
+                let report = try await refreshVodReporting(playlist, context: context, onProgress: onProgress)
+                reports.append(report)
+                onReport?(report)
             } catch let error as PlaylistValidationError {
                 playlist.lastFetchError = error.localizedDescription
                 try? context.save()
@@ -505,14 +519,14 @@ enum PlaylistLoader {
                 try? context.save()
             }
         }
+        return reports
     }
 
     /// Drop one playlist's sources from every stored film. A film
     /// that keeps a source from another playlist survives, with its
     /// primary re-picked; a film with no sources left is deleted.
     /// Call `save()` after this when it is not followed by a refresh.
-    /// Kept for Settings (delete playlist / source) — the refresh
-    /// path uses `deleteFilmsBatched` instead.
+    /// Kept for Settings (delete playlist / source).
     @MainActor
     static func deleteFilms(for slug: String, context: ModelContext) {
         guard let stored = try? context.fetch(FetchDescriptor<VodFilm>()) else { return }
@@ -525,38 +539,6 @@ enum PlaylistLoader {
                 film.repickPrimary()
             }
         }
-    }
-
-    /// Drop one playlist's sources from every stored film, in
-    /// batches with a save and a yield between them. Returns how
-    /// many stored films were visited.
-    @MainActor
-    private static func deleteFilmsBatched(
-        for slug: String,
-        context: ModelContext,
-        report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void
-    ) async throws -> Int {
-        guard let stored = try? context.fetch(FetchDescriptor<VodFilm>()) else { return 0 }
-        guard !stored.isEmpty else { return 0 }
-        var done = 0
-        for start in stride(from: 0, to: stored.count, by: ingestBatchSize) {
-            try Task.checkCancellation()
-            let end = min(start + ingestBatchSize, stored.count)
-            for film in stored[start..<end] {
-                let remaining = film.sources.filter { $0.playlistSlug != slug }
-                if remaining.isEmpty {
-                    context.delete(film)
-                } else if remaining.count != film.sources.count {
-                    film.sourcesJSON = VodFilmCoding.encode(remaining)
-                    film.repickPrimary()
-                }
-            }
-            try context.save()
-            done = end
-            report(.clearing, done, stored.count)
-            await Task.yield()
-        }
-        return done
     }
 
     /// Download a playlist and check it is a real #EXTM3U file, using

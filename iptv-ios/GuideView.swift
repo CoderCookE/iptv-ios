@@ -99,6 +99,15 @@ struct GuideView: View {
     /// reopens. Set from the playing session's key, so tapping
     /// the bar reopens the same channel without restarting it.
     @State private var reopenPlayerChannel: GuideChannel?
+    /// The result of the last pull-to-refresh, e.g. "Riverman:
+    /// 12 added, 3 updated, 1 removed" — or "12,431 loaded" on a
+    /// playlist's first load. Shown under the filter bar, like the
+    /// guide-export message, until the next refresh. An
+    /// incremental refresh that changed nothing still says so
+    /// ("0 added, 0 updated, 0 removed"), so a fast second
+    /// refresh reads as a refresh that ran, not one that did
+    /// nothing.
+    @State private var refreshMessage: String?
     /// Guide export (see GuideM3UExport.swift): the share-sheet
     /// file URL, and the confirmation shown under the filter bar
     /// saying which channels went into it. Nil until an export
@@ -344,6 +353,14 @@ struct GuideView: View {
                     filterBar
                     if let guideExportMessage {
                         Text(guideExportMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    }
+                    if let refreshMessage {
+                        Text(refreshMessage)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1056,6 +1073,7 @@ private struct GuideGridView: View {
     private func refreshAll() async {
         isLoading = true
         loadError = nil
+        refreshMessage = nil
         defer { isLoading = false; refreshProgress = nil }
         // The playlist refresh runs as the tracked job: the
         // progress bar's Cancel button stops it, and a newer
@@ -1067,8 +1085,11 @@ private struct GuideGridView: View {
         refreshGeneration += 1
         let generation = refreshGeneration
         let job = Task {
-            await PlaylistLoader.refreshAll(livePlaylists, context: modelContext, onProgress: { progress in
+            await PlaylistLoader.refreshAllReporting(livePlaylists, context: modelContext, onProgress: { progress in
                 refreshProgress = progress
+            }, onReport: { report in
+                let line = "\(report.playlistName): \(report.summary)"
+                refreshMessage = refreshMessage.map { $0 + " · " + line } ?? line
             })
         }
         refreshTask = job

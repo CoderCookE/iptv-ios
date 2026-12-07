@@ -92,6 +92,11 @@ struct OnDemandView: View {
     @State private var searchText: String = ""
     @State private var isLoading: Bool = false
     @State private var loadError: String?
+    /// The result of the last pull-to-refresh, e.g. "Free Movies:
+    /// 4 added, 1 updated, 0 removed" — or "918 loaded" on a
+    /// source's first load. Shown under the progress banner until
+    /// the next refresh.
+    @State private var refreshMessage: String?
     /// Progress of a playlist refresh in flight, for the banner
     /// under the top controls: phase + counts, so a large Xtream
     /// refresh shows it is working instead of a frozen list. Nil
@@ -438,6 +443,14 @@ struct OnDemandView: View {
             VStack(spacing: 0) {
                 topControls
                 refreshProgressBar
+                if let refreshMessage {
+                    Text(refreshMessage)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 4)
+                }
                 catalogContent
                 miniPlayerSlot
             }
@@ -1731,6 +1744,7 @@ struct OnDemandView: View {
     private func refreshAll() async {
         isLoading = true
         loadError = nil
+        refreshMessage = nil
         defer { isLoading = false; refreshProgress = nil }
         // The playlist refresh runs as the tracked job: the
         // progress bar's Cancel button stops it, and a newer
@@ -1742,8 +1756,11 @@ struct OnDemandView: View {
         refreshGeneration += 1
         let generation = refreshGeneration
         let job = Task {
-            await PlaylistLoader.refreshAllVod(enabledVodPlaylists, context: modelContext, onProgress: { progress in
+            await PlaylistLoader.refreshAllVodReporting(enabledVodPlaylists, context: modelContext, onProgress: { progress in
                 refreshProgress = progress
+            }, onReport: { report in
+                let line = "\(report.playlistName): \(report.summary)"
+                refreshMessage = refreshMessage.map { $0 + " · " + line } ?? line
             })
         }
         refreshTask = job

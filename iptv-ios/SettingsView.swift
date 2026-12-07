@@ -1828,10 +1828,10 @@ struct PlaylistDetailView: View {
         let context = modelContext
         Task {
             do {
-                let count = try await PlaylistLoader.refresh(playlist, context: context)
+                let report = try await PlaylistLoader.refreshReporting(playlist, context: context)
                 await MainActor.run {
                     authIsError = false
-                    authMessage = "Sign-in saved — playlist refreshed (\(count) channels/films)."
+                    authMessage = "Sign-in saved — playlist refreshed (\(report.summary))."
                 }
             } catch {
                 await MainActor.run {
