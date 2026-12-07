@@ -53,6 +53,7 @@ struct ImportedVideoPlayerView: View {
 
     @StateObject private var viewModel = PlayerViewModel()
     @State private var stopped = false
+    @State private var diagnosticsCopied = false
     @State private var isResolving = false
     @State private var resolveError: String?
     /// True when the YouTube embed fallback is showing instead of
@@ -237,17 +238,29 @@ struct ImportedVideoPlayerView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            if let diagnostic = viewModel.diagnostic, viewModel.errorMessage != nil {
+            // Same per-play diagnostic record as live playback and
+            // library films: steps, the origin tried, the error
+            // chain, and the proxy log for this attempt. Shown
+            // whenever a record exists (not only on failure), in
+            // the same shape as PlayerView / VodPlayerView.
+            if let diagnostic = viewModel.diagnostic {
                 DisclosureGroup("Details — what happened") {
-                    Text(diagnostic.text)
-                        .font(.caption)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Copy diagnostics") {
-                        UIPasteboard.general.string = diagnostic.text
+                    ScrollView {
+                        Text(diagnostic.text)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
                     }
-                    .font(.subheadline)
+                    .frame(maxHeight: 220)
+                    Button {
+                        UIPasteboard.general.string = diagnostic.text
+                        diagnosticsCopied = true
+                    } label: {
+                        Label(diagnosticsCopied ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
                 }
+                .font(.subheadline)
             }
             if (viewModel.isPlaying || useEmbedFallback), !stopped {
                 Button(role: .destructive) {

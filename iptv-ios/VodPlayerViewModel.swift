@@ -18,6 +18,13 @@
 // else and fail there honestly: the native player cannot decode
 // them, and this build does not transcode on-device. The detail
 // view badges those titles before anyone taps Play.
+//
+// Diagnostics: the same per-play record as live playback
+// (PlayDiagnostics) — steps, sources tried, error chain, failing
+// URL, proxy log for the attempt — published for the Details
+// section in VodPlayerView, with a Copy diagnostics button.
+// Only hosts and paths are ever logged, never a full upstream
+// URL or a credential.
 
 import AVFoundation
 import Combine
@@ -33,6 +40,14 @@ final class VodPlayerViewModel: ObservableObject {
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var triedOrigins: Int = 0
+    /// The diagnostic record for the current / last play attempt —
+    /// title, session, steps, sources tried, error chain, failing
+    /// URL, and the proxy log for the attempt. Same shape as live
+    /// playback (PlayerViewModel), shown in VodPlayerView under
+    /// Details, with a Copy diagnostics button.
+    @Published private(set) var diagnostic: PlayDiagnostic?
+    private var currentDiagnostic: PlayDiagnostic?
+    private var currentPlayURL: URL?
 
     private var origins: [StreamOrigin] = []
     private var originIndex = 0
@@ -97,14 +112,25 @@ final class VodPlayerViewModel: ObservableObject {
                 : (enabledSlugs != nil && !film.sources.isEmpty
                     ? "This title's sources are all switched off in Settings → On Demand sources."
                     : "This title has no playable file saved.")
+            currentDiagnostic = PlayDiagnostic(channelName: film.title, sessionId: "",
+                                               startedAt: Date())
+            recordStep("Play refused — no source to try", errorMessage ?? "")
+            finishDiagnostic(errorChain: errorMessage ?? "", failingURL: "")
             return
         }
         isLoading = true
+        // Start a fresh diagnostic record for this attempt.
+        currentDiagnostic = PlayDiagnostic(channelName: film.title, sessionId: "",
+                                           startedAt: Date())
+        recordStep("Play started", "\(sources.count) source\(sources.count == 1 ? "" : "s")")
         guard await LocalProxyServer.shared.start() != nil else {
             isLoading = false
+            recordStep("Local proxy failed to start", "")
+            finishDiagnostic(errorChain: "Local proxy couldn't start", failingURL: "")
             errorMessage = "The local proxy couldn't start, so the film can't be relayed."
             return
         }
+        recordStep("Local proxy running", "")
         await tryOrigin(at: 0)
     }
 
@@ -160,11 +186,16 @@ final class VodPlayerViewModel: ObservableObject {
         }
         let session = proxy.createSession(origins: Array(origins[index...]))
         sessionId = session
+        currentDiagnostic?.sessionId = session
+        recordStep("Trying source \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
         guard let url = proxy.playURL(sessionId: session) else {
             isLoading = false
+            recordStep("Local proxy has no URL", "")
+            finishDiagnostic(errorChain: "Local proxy isn't running", failingURL: "")
             errorMessage = "The local proxy isn't running, so the film can't be relayed."
             return
         }
+        currentPlayURL = url
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
         player.allowsExternalPlayback = true
@@ -188,6 +219,8 @@ final class VodPlayerViewModel: ObservableObject {
                     case .readyToPlay:
                         self.isLoading = false
                         self.isPlaying = true
+                        self.recordStep("Player ready — playing", "source \(self.originIndex + 1) of \(self.origins.count)")
+                        self.finishDiagnostic(errorChain: "", failingURL: "")
                         if self.originIndex > 0 {
                             self.statusMessage = "Playing from an alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
                         } else {
@@ -239,6 +272,11 @@ final class VodPlayerViewModel: ObservableObject {
 
     private func handleFailure(_ error: Error?) {
         guard player != nil else { return }
+        let (chain, failingURL) = errorChainText(error)
+        let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
+        recordStep("Source \(originIndex + 1) failed", "\(failedHost) — \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)")
+        currentDiagnostic?.originAttempts.append(
+            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)"))
         if originIndex + 1 < origins.count {
             let failed = origins[originIndex]
             statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failed.host)) didn't play — trying the next one…"
@@ -247,7 +285,16 @@ final class VodPlayerViewModel: ObservableObject {
         }
         isLoading = false
         isPlaying = false
-        let detail = error?.localizedDescription ?? "The player rejected the stream."
+        finishDiagnostic(errorChain: chain, failingURL: failingURL)
+        var detail = describeFailure(error, failedHost: failedHost)
+        // Surface a 414 plainly, as live playback does: the proxy
+        // log for this attempt shows the host answering 414 URI
+        // Too Long, but the player only ever reports -1008 →
+        // -16848, so without this the 414 is invisible in the
+        // error line itself.
+        if (currentDiagnostic?.proxyLog ?? []).contains(where: { $0.status == 414 }) {
+            detail += " The stream host answered 414 URI Too Long for the variant/audio playlist — its address was too long for the host to accept."
+        }
         if origins.count > 1 {
             errorMessage = "None of this title's \(origins.count) sources played. Last error: \(detail)"
         } else if let film, film.isWebmOnly {
@@ -255,6 +302,94 @@ final class VodPlayerViewModel: ObservableObject {
         } else {
             errorMessage = "This title couldn't play. \(detail)"
         }
+    }
+
+    // MARK: - Diagnostics
+
+    private func recordStep(_ label: String, _ detail: String) {
+        currentDiagnostic?.steps.append(DiagnosticStep(time: Date(), label: label, detail: detail))
+        diagnostic = currentDiagnostic
+    }
+
+    /// Freeze the current diagnostic record with the proxy log for
+    /// this attempt, and publish it for the Details view.
+    private func finishDiagnostic(errorChain: String, failingURL: String) {
+        guard var record = currentDiagnostic else { return }
+        record.errorChain = errorChain
+        record.failingURL = failingURL
+        record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
+        currentDiagnostic = record
+        diagnostic = record
+    }
+
+    /// The full error chain as one string ("NSURLErrorDomain -1008 →
+    /// NSOSStatusErrorDomain -16848"), plus the URL the player was
+    /// loading when it failed (a local proxy URL, never upstream).
+    /// Same as PlayerViewModel: the second domain arrives as
+    /// NSOSStatusErrorDomain, not CoreMediaErrorDomain.
+    private func errorChainText(_ error: Error?) -> (chain: String, failingURL: String) {
+        var chain: [(domain: String, code: Int)] = []
+        var current: Error? = error
+        while let nsError = current as NSError?, chain.count < 6 {
+            chain.append((nsError.domain, nsError.code))
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        let chainText = chain.map { "\($0.domain) \($0.code)" }.joined(separator: " → ")
+        var failing = ""
+        if let nsError = error as NSError? {
+            if let url = nsError.userInfo[NSURLErrorFailingURLStringErrorKey] as? String {
+                failing = url
+            } else if let url = nsError.userInfo["NSErrorFailingURLStringKey"] as? String {
+                failing = url
+            }
+        }
+        if failing.isEmpty, let url = currentPlayURL {
+            failing = url.absoluteString
+        }
+        return (chainText, failing)
+    }
+
+    /// Plain-language failure, with the cause distinguished —
+    /// same branches as PlayerViewModel (live playback): the
+    /// local proxy answering 502, the player unable to load the
+    /// stream through the proxy, no connection to the proxy, or
+    /// the file host timing out. The underlying error codes are
+    /// appended so a repeat can be diagnosed instead of guessed
+    /// at. `failedHost` is the host of the source that just
+    /// failed, so the message names it.
+    private func describeFailure(_ error: Error?, failedHost: String? = nil) -> String {
+        var chain: [(domain: String, code: Int)] = []
+        var current: Error? = error
+        while let nsError = current as NSError?, chain.count < 5 {
+            chain.append((nsError.domain, nsError.code))
+            current = nsError.userInfo[NSUnderlyingErrorKey] as? Error
+        }
+        let codes = chain.map { "\($0.domain) \($0.code)" }.joined(separator: " → ")
+        let suffix = codes.isEmpty ? "" : " (\(codes))"
+        if chain.contains(where: { ($0.domain == "NSOSStatusErrorDomain" || $0.domain == "CoreMediaErrorDomain") && $0.code == -16848 }) {
+            // -16848 is a server error: HTTP 502 Bad Gateway. In
+            // this app that means the local proxy answered 502 for
+            // the file or a segment — the file host didn't give it
+            // something playable — and AVPlayer surfaces that as
+            // -1008 chained to -16848. It is a proxy/upstream
+            // failure, not a decode failure.
+            let hostText = failedHost.map { " for \($0)" } ?? ""
+            return "The local proxy answered with a server error (HTTP 502)\(hostText) — the file host didn't give it a playable file or segment. Check the proxy log in Settings → Tools for what the host answered.\(suffix)"
+        }
+        if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorResourceUnavailable }) {
+            // -1008 means the player couldn't load the resource
+            // through the proxy — it does NOT by itself mean the
+            // play session had ended.
+            return "The player couldn't load this film through the local proxy — the file or its first segments couldn't be read. Retry starts a fresh session.\(suffix)"
+        }
+        if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorCannotConnectToHost }) {
+            return "The player couldn't connect to the local proxy on this device. Retry starts a fresh session.\(suffix)"
+        }
+        if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorTimedOut }) {
+            return "The file host took too long to answer.\(suffix)"
+        }
+        let detail = error?.localizedDescription ?? "The player rejected the stream."
+        return "\(detail)\(suffix)"
     }
 
     /// Stop playback and end the proxy session. Saves the final

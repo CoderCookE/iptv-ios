@@ -15,6 +15,7 @@
 
 import SwiftUI
 import SwiftData
+import UIKit
 import AVKit
 
 struct VodPlayerView: View {
@@ -27,6 +28,7 @@ struct VodPlayerView: View {
 
     @StateObject private var viewModel = VodPlayerViewModel()
     @State private var stopped = false
+    @State private var diagnosticsCopied = false
 
     var body: some View {
         NavigationStack {
@@ -103,6 +105,30 @@ struct VodPlayerView: View {
                 Label(error, systemImage: "exclamationmark.triangle")
                     .font(.subheadline)
                     .foregroundStyle(.red)
+            }
+            // The per-play diagnostic record — title, steps, each
+            // source tried with its result, the error chain, and the
+            // proxy log for this attempt. Same shape as live
+            // playback (PlayerView): the record is here, copyable,
+            // instead of only in the proxy log in Settings.
+            if let diagnostic = viewModel.diagnostic {
+                DisclosureGroup("Details — what happened") {
+                    ScrollView {
+                        Text(diagnostic.text)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 220)
+                    Button {
+                        UIPasteboard.general.string = diagnostic.text
+                        diagnosticsCopied = true
+                    } label: {
+                        Label(diagnosticsCopied ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.subheadline)
             }
             if viewModel.originCount > 1 {
                 Text("Source \(viewModel.currentOriginNumber) of \(viewModel.originCount) — tried \(viewModel.triedOrigins)")
