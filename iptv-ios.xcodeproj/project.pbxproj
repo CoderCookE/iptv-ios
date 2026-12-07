@@ -102,9 +102,9 @@
 				E8C90B7A30C5E01200515C6B /* iptv-ios.app */,
 				E8C90B8930C5E01300515C6B /* iptv-iosTests.xctest */,
 				E8C90B9330C5E01300515C6B /* iptv-iosUITests.xctest */,
+				E8C90C0130C5E01300515C6B /* iptv-tv.app */,
 			);
 			name = Products;
-				E8C90C0130C5E01300515C6B /* iptv-tv.app */,
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
