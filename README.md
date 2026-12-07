@@ -184,7 +184,14 @@ visible:
   flat grid of matches. Films play in the native player through the
   same local proxy, with Resume / From start and the position saved
   about once a second (a film watched to within 10 seconds of the
-  end leaves Continue Watching). No on-device transcode: Local only
+  end leaves Continue Watching). Removing from Recently Watched:
+  swipe left on a film or video in Continue Watching's View all
+  (long-press a rail card, or use Remove from Continue Watching in
+  its details — the title stays in the library); live channels are
+  listed in Settings → Recently Watched, with the same
+  swipe-to-delete and a Clear all that asks first. Removing only
+  deletes the history / resume row — never the title, channel,
+  favourite, or playlist. No on-device transcode: Local only
   filters to titles the native player can decode, Hide WEBM-only
   hides WEBM-only titles, and WEBM-only titles are badged
   "WEBM · MAY NOT PLAY ON iPHONE" before anyone taps Play.

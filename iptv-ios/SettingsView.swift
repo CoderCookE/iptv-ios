@@ -27,6 +27,11 @@ struct SettingsView: View {
     @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
     @Query(sort: \VodFilm.title) private var films: [VodFilm]
+    /// Live channels played most recently, newest first — the
+    /// Recently Watched list below (see RecentlyWatchedStore).
+    /// Films and imported videos are not here: their history is
+    /// the VodResume rows in On Demand → Continue Watching.
+    @Query(sort: \RecentlyWatched.watchedAt, order: .reverse) private var recentlyWatched: [RecentlyWatched]
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
     @State private var showingAddPlaylist = false
     /// Kind the Add Playlist sheet opens with: .live from the Live
@@ -55,6 +60,9 @@ struct SettingsView: View {
     /// A slug, not the row, because the sheet must survive the
     /// list re-rendering under it.
     @State private var detailPlaylistSlug: String?
+    /// Whether the Recently Watched "Clear all" confirmation
+    /// is showing.
+    @State private var showingClearRecentlyWatched = false
     @State private var showingAddProfile = false
     @State private var newProfileName = ""
     @State private var showingRenameProfile = false
@@ -1135,6 +1143,55 @@ struct SettingsView: View {
                     Toggle("Show adult playlists", isOn: $adultVisible)
                 }
 
+                // Recently Watched — the live channels played most
+                // recently, newest first. It had no list anywhere:
+                // the rows were written on play but never shown, so
+                // there was no way to remove one. Swipe left on a
+                // row (or long-press it) to remove just that
+                // channel; Clear all asks first. Removing only
+                // deletes the history row — the channel, its
+                // playlist, and any favourite stay.
+                Section {
+                    if recentlyWatched.isEmpty {
+                        Text("Nothing watched yet — channels you play will show up here, newest first.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(recentlyWatched) { row in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(row.name)
+                                    Text(row.watchedAt.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .contextMenu {
+                                Button("Remove", systemImage: "trash", role: .destructive) {
+                                    RecentlyWatchedStore.remove(key: row.key, from: modelContext)
+                                }
+                            }
+                        }
+                        .onDelete(perform: deleteRecentlyWatched)
+                        Button("Clear all", role: .destructive) {
+                            showingClearRecentlyWatched = true
+                        }
+                    }
+                } header: {
+                    Text("Recently Watched")
+                } footer: {
+                    Text("Swipe left on a channel to remove it, or clear the whole list. Removing one only removes it from this list — the channel, its playlist, and your favourites stay.")
+                }
+                .confirmationDialog("Clear Recently Watched?", isPresented: $showingClearRecentlyWatched) {
+                    Button("Clear all", role: .destructive) {
+                        RecentlyWatchedStore.clearRecentlyWatched(from: modelContext)
+                    }
+                    Button("Cancel", role: .cancel) { }
+                } message: {
+                    Text("Removes every channel from Recently Watched. The channels, their playlists, and your favourites stay.")
+                }
+
                 // Tools — the proxy log lives here. It was written
                 // (ProxyLogView) but unreachable: Settings had no
                 // Tools section and no link to it, while the player
@@ -1357,6 +1414,17 @@ struct SettingsView: View {
             modelContext.delete(playlist)
         }
         try? modelContext.save()
+    }
+
+    /// Swipe-to-delete in the Recently Watched section: the
+    /// offsets are into recentlyWatched, not the full list.
+    /// Only the history row (and a resume row with the same key,
+    /// if one ever exists) is deleted — never the channel, its
+    /// playlist, or a favourite.
+    private func deleteRecentlyWatched(at offsets: IndexSet) {
+        for index in offsets {
+            RecentlyWatchedStore.remove(key: recentlyWatched[index].key, from: modelContext)
+        }
     }
 
     /// Swipe-to-delete in the Live TV playlists section: the offsets

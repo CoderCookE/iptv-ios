@@ -440,7 +440,10 @@ final class Favorite {
 }
 
 /// A channel the user played most recently, newest first.
-/// Mirrors the web app's `recently_watched` table.
+/// Mirrors the web app's `recently_watched` table. Listed in
+/// Settings → Recently Watched; removal lives in
+/// RecentlyWatchedStore — deleting a row never touches the
+/// channel, its playlist, or a favourite.
 @Model
 final class RecentlyWatched {
     @Attribute(.unique) var key: String

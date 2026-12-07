@@ -748,6 +748,11 @@ struct OnDemandView: View {
                 .frame(width: 120, alignment: .leading)
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button("Remove from Continue Watching", systemImage: "trash", role: .destructive) {
+                    RecentlyWatchedStore.remove(key: entry.key, from: modelContext)
+                }
+            }
         } else if let video = entry.video {
             Button { selectedImportedVideo = video } label: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -766,6 +771,11 @@ struct OnDemandView: View {
                 .frame(width: 120, alignment: .leading)
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                Button("Remove from Continue Watching", systemImage: "trash", role: .destructive) {
+                    RecentlyWatchedStore.remove(key: entry.key, from: modelContext)
+                }
+            }
         }
     }
 
@@ -1716,34 +1726,118 @@ struct OnDemandView: View {
         /// player.
         let onPlayVideo: (ImportedVideo) -> Void
 
+        @Environment(\.modelContext) private var modelContext
         @State private var selectedFilm: VodFilm?
         @State private var selectedVideo: ImportedVideo?
+        @State private var showingClearAll = false
 
         var body: some View {
             NavigationStack {
-                ScrollView(.vertical, showsIndicators: true) {
-                    LazyVGrid(
-                        columns: [GridItem(.flexible()), GridItem(.flexible())],
-                        spacing: 16
-                    ) {
+                List {
+                    if entries.isEmpty {
+                        Text("Nothing in Continue Watching — films and videos you stop part-way through will show up here.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
                         ForEach(entries) { entry in
-                            if let film = entry.film {
-                                FilmCard(film: film, fixedWidth: nil) { selectedFilm = film }
-                            } else if let video = entry.video {
-                                ImportedVideoCard(video: video, fixedWidth: nil) { selectedVideo = video }
-                            }
+                            continueWatchingRow(entry)
                         }
+                        .onDelete(perform: deleteEntries)
                     }
-                    .padding()
                 }
                 .navigationTitle("Continue Watching (\(entries.count))")
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    if !entries.isEmpty {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Clear all", role: .destructive) {
+                                showingClearAll = true
+                            }
+                        }
+                    }
+                }
+                .confirmationDialog("Clear Continue Watching?", isPresented: $showingClearAll) {
+                    Button("Clear all", role: .destructive) {
+                        RecentlyWatchedStore.clearContinueWatching(from: modelContext)
+                    }
+                    Button("Cancel", role: .cancel) { }
+                } message: {
+                    Text("Removes every film and video from Continue Watching. The titles stay in the library.")
+                }
                 .sheet(item: $selectedFilm) { film in
                     FilmDetailView(film: film)
                 }
                 .sheet(item: $selectedVideo) { video in
                     ImportedVideoDetailView(video: video) { onPlayVideo($0) }
                 }
+            }
+        }
+
+        /// One Continue Watching row: poster, title, time left,
+        /// and progress. A List (not the grid the other View-all
+        /// sheets use) so a row can be swiped left to delete it.
+        /// Tapping a row opens its details, as the grid did.
+        private func continueWatchingRow(_ entry: ContinueWatchingEntry) -> some View {
+            Button {
+                if let film = entry.film {
+                    selectedFilm = film
+                } else if let video = entry.video {
+                    selectedVideo = video
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    if let film = entry.film {
+                        FilmPoster(film: film, width: 60, height: 90)
+                    } else if let video = entry.video {
+                        FilmPosterURL(urlString: video.posterURL, width: 90, height: 68)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(entry.film?.title ?? entry.video?.title ?? "")
+                            .font(.subheadline)
+                            .lineLimit(2)
+                        Text(continueWatchingRowLabel(for: entry.resume))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        ProgressView(value: continueWatchingRowProgress(for: entry.resume))
+                            .progressViewStyle(.linear)
+                            .tint(.accentColor)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("Remove from Continue Watching", systemImage: "trash", role: .destructive) {
+                    RecentlyWatchedStore.remove(key: entry.key, from: modelContext)
+                }
+            }
+        }
+
+        /// "1h 23m left" / "Started", from the resume row alone
+        /// (OnDemandView's resumeLabel is private to the outer
+        /// view, so this sheet computes the same line itself).
+        private func continueWatchingRowLabel(for resume: VodResume) -> String {
+            let remaining = resume.durationSeconds - resume.positionSeconds
+            if remaining > 0 {
+                return "\(formatDuration(Int(remaining))) left"
+            }
+            return "Started"
+        }
+
+        private func continueWatchingRowProgress(for resume: VodResume) -> Double {
+            guard resume.durationSeconds > 0 else { return 0 }
+            return min(1, max(0, resume.positionSeconds / resume.durationSeconds))
+        }
+
+        /// Swipe-to-delete: only the entry's resume row (and any
+        /// Recently Watched row for the same key) is deleted — the
+        /// film / video itself stays in the library.
+        private func deleteEntries(at offsets: IndexSet) {
+            for index in offsets {
+                RecentlyWatchedStore.remove(key: entries[index].key, from: modelContext)
             }
         }
     }
@@ -2278,6 +2372,9 @@ struct FilmDetailView: View {
         NavigationStack {
             List {
                 detailSection
+                if resume != nil {
+                    removeFromContinueWatchingSection
+                }
                 if showWhereToWatch {
                     whereToWatchSection
                 }
@@ -2313,6 +2410,23 @@ struct FilmDetailView: View {
             filmHeaderView
             tmdbDetailsView
             playActionsView
+        }
+    }
+
+    /// Remove this film from Continue Watching, without
+    /// removing the film from the library: only its resume row
+    /// (and any Recently Watched row for the same key) is
+    /// deleted, so the film stays in All titles and the rails.
+    private var removeFromContinueWatchingSection: some View {
+        Section {
+            Button(role: .destructive) {
+                RecentlyWatchedStore.remove(key: film.key, from: modelContext)
+                dismiss()
+            } label: {
+                Label("Remove from Continue Watching", systemImage: "trash")
+            }
+        } footer: {
+            Text("Removes this film from Continue Watching. The film stays in the library.")
         }
     }
 
@@ -2726,6 +2840,9 @@ struct ImportedVideoDetailView: View {
         NavigationStack {
             List {
                 headerSection
+                if resume != nil {
+                    removeFromContinueWatchingSection
+                }
                 removeSection
             }
             .navigationTitle(video.title)
@@ -2809,6 +2926,24 @@ struct ImportedVideoDetailView: View {
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)
+        }
+    }
+
+    /// Remove this video from Continue Watching, without
+    /// removing the video from the library: only its resume row
+    /// (and any Recently Watched row for the same key) is
+    /// deleted. Distinct from "Remove this video" below, which
+    /// deletes the video itself.
+    private var removeFromContinueWatchingSection: some View {
+        Section {
+            Button(role: .destructive) {
+                RecentlyWatchedStore.remove(key: video.key, from: modelContext)
+                dismiss()
+            } label: {
+                Label("Remove from Continue Watching", systemImage: "trash")
+            }
+        } footer: {
+            Text("Removes this video from Continue Watching. The video stays in your library.")
         }
     }
 
