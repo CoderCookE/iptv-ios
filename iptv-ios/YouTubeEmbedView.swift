@@ -1,3 +1,9 @@
+// tvOS: iPhone / iPad-only for now — compiled out on tvOS (see
+// iptv-tv/ and the "Apple TV" section of README.md). The tvOS
+// target shares this folder's sources, so this file must not pull
+// iOS-only UI into it: share sheet, WKWebView, UIKit-only calls.
+// Apple TV gets its own UI in iptv-tv/ instead.
+#if os(iOS)
 // YouTubeEmbedView.swift
 //
 // Duck Player embed fallback for YouTube — the fallback Eric agreed
@@ -252,3 +258,5 @@ private struct EmbedWebView: UIViewRepresentable {
 #Preview {
     YouTubeEmbedView(videoId: "dQw4w9WgXcQ")
 }
+
+#endif // os(iOS)

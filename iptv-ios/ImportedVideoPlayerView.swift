@@ -1,3 +1,9 @@
+// tvOS: iPhone / iPad-only for now — compiled out on tvOS (see
+// iptv-tv/ and the "Apple TV" section of README.md). The tvOS
+// target shares this folder's sources, so this file must not pull
+// iOS-only UI into it: share sheet, WKWebView, UIKit-only calls.
+// Apple TV gets its own UI in iptv-tv/ instead.
+#if os(iOS)
 // ImportedVideoPlayerView.swift
 //
 // Playback for an imported YouTube / Vimeo video — Checkpoint 7.
@@ -291,3 +297,5 @@ struct ImportedVideoPlayerView: View {
         watchURL: "https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
     .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self], inMemory: true)
 }
+
+#endif // os(iOS)
