@@ -70,6 +70,12 @@ enum VodParser {
         let authorization = input.authorization
         var out: [ParsedFilm] = []
         var indexByKey: [String: Int] = [:]
+        // Genres per group label, memoized for this parse: the
+        // mapping is a pure function of the label, labels repeat
+        // across a playlist's entries, and genres(forGroup:) runs
+        // a dozen-plus substring scans per call — the old code paid
+        // that for every entry instead of once per distinct label.
+        var genresByGroup: [String: [String]] = [:]
 
         struct Pending {
             var title: String
@@ -112,20 +118,32 @@ enum VodParser {
                     // No comma: the whole rest is the display name.
                     displayName = rest.trimmingCharacters(in: .whitespaces)
                 }
-                let rawTitle = attribute(String(attrs), named: "tvg-name") ?? displayName
-                let yearAttr = Int(attribute(String(attrs), named: "year") ?? "") ?? 0
+                // One String copy of the attribute block, shared
+                // by every attribute() call below: each call used
+                // to copy it again (five copies per entry).
+                let attrsString = String(attrs)
+                let rawTitle = attribute(attrsString, named: "tvg-name") ?? displayName
+                let yearAttr = Int(attribute(attrsString, named: "year") ?? "") ?? 0
                 let yearInName = yearFromTrailingParentheses(rawTitle)
                 let title = stripTrailingYear(rawTitle)
-                let group = attribute(String(attrs), named: "group-title") ?? "Movies"
+                let group = attribute(attrsString, named: "group-title") ?? "Movies"
+                let genres: [String]
+                if let cached = genresByGroup[group] {
+                    genres = cached
+                } else {
+                    let mapped = VodFilmGenres.genres(forGroup: group)
+                    genresByGroup[group] = mapped
+                    genres = mapped
+                }
                 pending = Pending(
                     title: title,
                     year: yearAttr != 0 ? yearAttr : yearInName,
                     group: group,
-                    genres: VodFilmGenres.genres(forGroup: group),
+                    genres: genres,
                     durationSec: duration > 0 ? duration : 0,
-                    posterURL: attribute(String(attrs), named: "tvg-logo") ?? "",
-                    userAgent: attribute(String(attrs), named: "http-user-agent") ?? "",
-                    referer: attribute(String(attrs), named: "http-referrer") ?? ""
+                    posterURL: attribute(attrsString, named: "tvg-logo") ?? "",
+                    userAgent: attribute(attrsString, named: "http-user-agent") ?? "",
+                    referer: attribute(attrsString, named: "http-referrer") ?? ""
                 )
             } else if line.hasPrefix("#EXTVLCOPT:"), var p = pending {
                 let opt = String(line.dropFirst("#EXTVLCOPT:".count))

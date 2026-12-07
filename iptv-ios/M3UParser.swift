@@ -83,6 +83,18 @@ enum M3UParser {
         let authorization = input.authorization
         var out: [ParsedChannel] = []
         var indexByKey: [String: Int] = [:]
+        // Per-group results, memoized for this parse: categories
+        // and the group-derived country are pure functions of the
+        // group label (plus the playlist's own category/country,
+        // constant for the whole parse), and a playlist's entries
+        // overwhelmingly repeat a small set of group labels — the
+        // old code re-split, re-trimmed, re-lowercased and
+        // re-deduplicated the group for every single entry. The
+        // tvg-id suffix part of country resolution is per-entry
+        // and stays per-entry (see countryFromTvgId).
+        var groupCache: [String: (categories: [String], groupCountry: String?)] = [:]
+        let playlistCountryCode = input.country
+            .trimmingCharacters(in: .whitespaces).lowercased()
 
         struct Pending {
             var name: String
@@ -161,9 +173,21 @@ enum M3UParser {
                     pending = nil
                     return
                 }
-                let categories = categories(forGroup: p.group, playlistCategory: input.category)
-                let country = resolveCountry(
-                    group: p.group, tvgId: p.tvgId, playlistCountry: input.country)
+                let groupInfo: (categories: [String], groupCountry: String?)
+                if let cached = groupCache[p.group] {
+                    groupInfo = cached
+                } else {
+                    let computed = (
+                        categories: categories(forGroup: p.group, playlistCategory: input.category),
+                        groupCountry: countryFromGroup(p.group)
+                    )
+                    groupCache[p.group] = computed
+                    groupInfo = computed
+                }
+                let categories = groupInfo.categories
+                let country = !playlistCountryCode.isEmpty
+                    ? playlistCountryCode
+                    : (groupInfo.groupCountry ?? countryFromTvgId(p.tvgId))
                 let key = ChannelMerge.key(playlistSlug: input.slug, tvgId: p.tvgId, name: p.name)
                 if !p.name.isEmpty {
                     let origin = StreamOrigin(url: streamURL, referer: p.referer, userAgent: p.userAgent, authorization: authorization)
@@ -355,18 +379,23 @@ enum M3UParser {
         "united arab emirates": "ae", "uae": "ae",
     ]
 
-    /// Country for one entry: the playlist's own country wins, then a
-    /// country name in the group label, then the tvg-id suffix — except
-    /// ".tv", which is a brand suffix (TDTChannels), not Tuvalu.
-    private static func resolveCountry(group: String, tvgId: String, playlistCountry: String) -> String {
-        let fallback = playlistCountry.trimmingCharacters(in: .whitespaces).lowercased()
-        if !fallback.isEmpty { return fallback }
-
+    /// Country named by the group label's segments ("United
+    /// States", "Spain", …), or nil when the label names none.
+    /// Split out of the old resolveCountry so the parse can
+    /// memoize it per group label (see groupCache in parse): the
+    /// resolution order is unchanged — the playlist's own country
+    /// wins, then this, then the tvg-id suffix.
+    private static func countryFromGroup(_ group: String) -> String? {
         for segment in group.split(whereSeparator: { ";|,".contains($0) }) {
             let name = segment.trimmingCharacters(in: .whitespaces).lowercased()
             if let code = countryNames[name] { return code }
         }
+        return nil
+    }
 
+    /// Country from a tvg-id's two-letter suffix — except ".tv",
+    /// which is a brand suffix (TDTChannels), not Tuvalu.
+    private static func countryFromTvgId(_ tvgId: String) -> String {
         let baseId = tvgId.split(separator: "@").first.map(String.init) ?? ""
         if let dot = baseId.lastIndex(of: ".") {
             let suffix = baseId[baseId.index(after: dot)...].lowercased()
