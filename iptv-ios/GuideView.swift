@@ -1085,7 +1085,7 @@ private struct GuideGridView: View {
         refreshGeneration += 1
         let generation = refreshGeneration
         let job = Task {
-            await PlaylistLoader.refreshAllReporting(livePlaylists, context: modelContext, onProgress: { progress in
+            _ = await PlaylistLoader.refreshAllReporting(livePlaylists, context: modelContext, onProgress: { progress in
                 refreshProgress = progress
             }, onReport: { report in
                 let line = "\(report.playlistName): \(report.summary)"
