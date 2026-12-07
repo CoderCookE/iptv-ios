@@ -27,6 +27,7 @@
 		E8C90B7A30C5E01200515C6B /* iptv-ios.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "iptv-ios.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E8C90B8930C5E01300515C6B /* iptv-iosTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "iptv-iosTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E8C90B9330C5E01300515C6B /* iptv-iosUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "iptv-iosUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
+		E8C90C0130C5E01300515C6B /* iptv-tv.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "iptv-tv.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -43,6 +44,11 @@
 		E8C90B9630C5E01300515C6B /* iptv-iosUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = "iptv-iosUITests";
+			sourceTree = "<group>";
+		};
+		E8C90C0230C5E01300515C6B /* iptv-tv */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = "iptv-tv";
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -69,6 +75,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E8C90C0430C5E01300515C6B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -79,6 +92,7 @@
 				E8C90B8C30C5E01300515C6B /* iptv-iosTests */,
 				E8C90B9630C5E01300515C6B /* iptv-iosUITests */,
 				E8C90B7B30C5E01200515C6B /* Products */,
+				E8C90C0230C5E01300515C6B /* iptv-tv */,
 			);
 			sourceTree = "<group>";
 		};
@@ -90,6 +104,7 @@
 				E8C90B9330C5E01300515C6B /* iptv-iosUITests.xctest */,
 			);
 			name = Products;
+				E8C90C0130C5E01300515C6B /* iptv-tv.app */,
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -163,6 +178,29 @@
 			productReference = E8C90B9330C5E01300515C6B /* iptv-iosUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
 		};
+		E8C90C0630C5E01300515C6B /* iptv-tv */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = E8C90C0730C5E01300515C6B /* Build configuration list for PBXNativeTarget "iptv-tv" */;
+			buildPhases = (
+				E8C90C0330C5E01300515C6B /* Sources */,
+				E8C90C0430C5E01300515C6B /* Frameworks */,
+				E8C90C0530C5E01300515C6B /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				E8C90B7C30C5E01200515C6B /* iptv-ios */,
+				E8C90C0230C5E01300515C6B /* iptv-tv */,
+			);
+			name = "iptv-tv";
+			packageProductDependencies = (
+			);
+			productName = "iptv-tv";
+			productReference = E8C90C0130C5E01300515C6B /* iptv-tv.app */;
+			productType = "com.apple.product-type.application";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -184,6 +222,9 @@
 						CreatedOnToolsVersion = 26.0.1;
 						TestTargetID = E8C90B7930C5E01200515C6B;
 					};
+					E8C90C0630C5E01300515C6B = {
+						CreatedOnToolsVersion = 26.0.1;
+					};
 				};
 			};
 			buildConfigurationList = E8C90B7530C5E01200515C6B /* Build configuration list for PBXProject "iptv-ios" */;
@@ -203,6 +244,7 @@
 				E8C90B7930C5E01200515C6B /* iptv-ios */,
 				E8C90B8830C5E01300515C6B /* iptv-iosTests */,
 				E8C90B9230C5E01300515C6B /* iptv-iosUITests */,
+				E8C90C0630C5E01300515C6B /* iptv-tv */,
 			);
 		};
 /* End PBXProject section */
@@ -229,6 +271,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		E8C90C0530C5E01300515C6B /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -247,6 +296,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		E8C90B8F30C5E01300515C6B /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		E8C90C0330C5E01300515C6B /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -540,6 +596,68 @@
 			};
 			name = Release;
 		};
+		E8C90C0830C5E01300515C6B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = iptv-tv/iptv-tv.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 6M2UU4794F;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "codercooke.iptv-tv";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Debug;
+		};
+		E8C90C0930C5E01300515C6B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = iptv-tv/iptv-tv.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = 6M2UU4794F;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "codercooke.iptv-tv";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = appletvos;
+				STRING_CATALOG_GENERATE_SYMBOLS = YES;
+				SWIFT_APPROACHABLE_CONCURRENCY = YES;
+				SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_UPCOMING_FEATURE_MEMBER_IMPORT_VISIBILITY = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 26.0;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -575,6 +693,15 @@
 			buildConfigurations = (
 				E8C90BA430C5E01300515C6B /* Debug */,
 				E8C90BA530C5E01300515C6B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		E8C90C0730C5E01300515C6B /* Build configuration list for PBXNativeTarget "iptv-tv" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E8C90C0830C5E01300515C6B /* Debug */,
+				E8C90C0930C5E01300515C6B /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

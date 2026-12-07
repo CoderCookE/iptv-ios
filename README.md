@@ -329,6 +329,26 @@ visible:
   account signed in; without either, settings stay on the device
   and Settings says so. CloudKit / SwiftData CloudKit sync is the
   follow-up if key-value storage outgrows its job.
+- **Checkpoint 8 — Apple TV (tvOS)** — a second target, `iptv-tv`,
+  shares the iPhone target's sources (the `iptv-ios` synchronised
+  group is in both targets' membership) and adds a first TV UI in
+  `iptv-tv/`: a TV Guide navigable with the Siri Remote only (up /
+  down in the channel list, right onto Play, left back, Select to
+  play), with the same channels, programmes, local proxy, and
+  AVPlayer playback as the iPhone Guide, plus a minimal Add source
+  form and a Sources list so the TV — which keeps its own store,
+  the iPhone's playlists do not sync to it — can ever show a
+  channel at all. iOS-only UI (Guide / On Demand / Settings tabs,
+  player sheets, share sheet, WKWebView Duck Player embed, "open
+  in Safari") is compiled out on tvOS with `#if os(iOS)`; the TV
+  entry point is `iptv-tv/TVApp.swift` and the iPhone's `@main` is
+  compiled out there. VPN-only sources stay locked on TV: tvOS
+  has no VPN-detection API, so `VpnMonitor` is a stub there that
+  always reports no VPN. On Demand, Settings, search, and playlist
+  sign-in are iPhone / iPad-only for now, and the TV UI says so
+  where it matters. No bundled playlists on TV either — it ships
+  empty, same as the iPhone app. See "Apple TV (tvOS)" below for
+  what Eric still has to do in Xcode.
 - **UI polish + performance** — one shared `DesignSystem.swift`:
   posters/logos load through a memory-cached `CachedPosterImage`
   instead of bare `AsyncImage`, so scrolling never re-downloads or
@@ -345,6 +365,53 @@ visible:
   fill their column (they were always 120pt wide in a flexible grid),
   rails share one header style, warnings are small pills, and long
   Settings explanations live in section footers.
+
+## Apple TV (tvOS)
+
+The `iptv-tv` target builds the same app for Apple TV. It shares
+the `iptv-ios/` sources — the synchronised group is a member of
+both targets — so a new Swift file in `iptv-ios/` is picked up by
+both targets automatically. That is also the rule to remember:
+**any new iOS-only file must be wrapped in `#if os(iOS)`**
+(whole file, like the Guide / Settings / player sheets are now),
+or the tvOS target will not compile. Shared logic (models, M3U /
+EPG parsers, playlist loader, local proxy, TMDB service, auth /
+VPN logic, profiles, iCloud settings sync) compiles on both with
+no guards; `VpnMonitor` is the one split file — real detection on
+iOS, a "no VPN" stub on tvOS.
+
+What runs on Apple TV now: the TV Guide (channels, now / next
+with progress, favourites, refresh), Add source, Sources
+(remove), and full-screen playback through the local proxy. What
+is still iPhone / iPad-only: On Demand, Settings, search, the
+time-grid, playlist sign-in, the share sheet, the WKWebView
+embed, and "open in Safari". VPN-only sources stay locked on TV.
+Leaving the player stops playback — there is no mini-player on
+TV yet.
+
+To build it in Xcode (first time):
+
+- Open `iptv-ios.xcodeproj`. Xcode should offer an `iptv-tv`
+  scheme for the new target; if it does not, Product → Scheme →
+  New Scheme and pick `iptv-tv`.
+- Pick an Apple TV simulator (or a real Apple TV) as the run
+  destination and build. This repository was written on a
+  machine with no Xcode, so **it has not been compiled here** —
+  Swift syntax was checked by inspection only, and the
+  hand-edited `project.pbxproj` target is the first thing to
+  verify: check that `iptv-tv` lists both the `iptv-ios` and
+  `iptv-tv` synchronised groups under Target Membership, and
+  that the iPhone target is untouched.
+- Before any App Store submission, add a tvOS App Icon (and a
+  Top Shelf image) to the project and set the target's
+  App Icon in Signing & Capabilities — the target deliberately
+  sets no `ASSETCATALOG_COMPILER_APPICON_NAME` yet, because
+  there is no tvOS icon set in the repo, so it builds without
+  an icon for now. The bundle id is `codercooke.iptv-tv` with
+  the same team as the iPhone app; the entitlements file is
+  `iptv-tv/iptv-tv.entitlements` (iCloud Key-Value Storage
+  only, its own per-app store id).
+
 ## What NOT to do
 
 - **Do not commit a TMDB key** or any password, in any file, ever.
