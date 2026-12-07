@@ -1,9 +1,3 @@
-// tvOS: iPhone / iPad-only for now — compiled out on tvOS (see
-// iptv-tv/ and the "Apple TV" section of README.md). The tvOS
-// target shares this folder's sources, so this file must not pull
-// iOS-only UI into it: share sheet, WKWebView, UIKit-only calls.
-// Apple TV gets its own UI in iptv-tv/ instead.
-#if os(iOS)
 // GuideView.swift
 //
 // The Guide — the one place to watch, as in the web app.
@@ -92,6 +86,13 @@ struct GuideView: View {
     /// handle is never cleared by an older run finishing.
     @State private var refreshTask: Task<Void, Never>?
     @State private var refreshGeneration = 0
+    /// Guards loadMissingChannels against concurrent runs: the
+    /// Guide's .task and its .onChange(of: livePlaylists) both call
+    /// it, and without this the second call cancelled the first
+    /// job mid-parse — the parse reported itself cancelled while
+    /// its detached parser kept running. On Demand already had
+    /// this guard; the Guide did not.
+    @State private var isLoadingMissing: Bool = false
     @State private var selectedChannel: GuideChannel?
     /// The shared live player (ContentView owns it): the Guide's
     /// mini-player reads this same view model, so the bar and the
@@ -1029,7 +1030,10 @@ private struct GuideGridView: View {
                         .lineLimit(2)
                     Spacer()
                     if refreshTask != nil {
-                        Button("Cancel") { refreshTask?.cancel() }
+                        Button("Cancel") {
+                            refreshTask?.cancel()
+                            PlaylistLoader.cancelRefreshes(for: livePlaylists)
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1046,6 +1050,9 @@ private struct GuideGridView: View {
     /// shows it and Cancel stops it (see refreshAll). A cancel
     /// records no error: the old rows stay and a re-visit retries.
     private func loadMissingChannels() async {
+        guard !isLoadingMissing else { return }
+        isLoadingMissing = true
+        defer { isLoadingMissing = false }
         let missing = livePlaylists.filter { playlist in
             !channels.contains { $0.playlistSlug == playlist.slug }
                 && playlist.lastFetchedAt == nil
@@ -1082,11 +1089,12 @@ private struct GuideGridView: View {
         refreshMessage = nil
         defer { isLoading = false; refreshProgress = nil }
         // The playlist refresh runs as the tracked job: the
-        // progress bar's Cancel button stops it, and a newer
-        // refresh cancels the one still running instead of
-        // ingesting two huge playlists into one context at once.
-        // The job is a child task, so a cancelled pull-to-refresh
-        // cancels it too.
+        // progress bar's Cancel button stops it (see cancelRefresh),
+        // and a newer refresh joins the one still running instead
+        // of starting — and cancelling — a second parse of the
+        // same huge playlist (see runOncePerSlug). Cancelling the
+        // view's job alone only stops waiting for the refresh;
+        // the refresh itself keeps going in the background.
         refreshTask?.cancel()
         refreshGeneration += 1
         let generation = refreshGeneration
@@ -1349,5 +1357,3 @@ struct ChannelDetailView: View {
         .environmentObject(VodPlayerViewModel())
         .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ViewingProfile.self], inMemory: true)
 }
-
-#endif // os(iOS)

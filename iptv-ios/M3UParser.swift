@@ -92,12 +92,26 @@ enum M3UParser {
         // first entry past it — the whole file is never parsed
         // just to report that it is too large.
         var hitLimit = false
+        // A cancelled parse must actually stop: the refresh used
+        // to run this in a detached task with no cancellation
+        // check, so a refresh cancelled mid-parse kept burning a
+        // full core to completion for nothing — and every
+        // re-trigger started another one alongside it. Check
+        // every 256 lines and stop promptly instead.
+        var linesSeen = 0
+        var cancelled = false
 
         // enumerateLines, not components(separatedBy: .newlines):
         // a 30,000-entry playlist is ~60,000 lines, and the
         // components array held every line at once before parsing
         // even started.
         text.enumerateLines { rawLine, stop in
+            linesSeen += 1
+            if linesSeen % 256 == 0, Task.isCancelled {
+                cancelled = true
+                stop = true
+                return
+            }
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXTINF:") {
                 // Display name is everything after the last comma; an
@@ -178,6 +192,9 @@ enum M3UParser {
                 }
                 pending = nil
             }
+        }
+        if cancelled {
+            throw CancellationError()
         }
         if hitLimit, let limit {
             throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)

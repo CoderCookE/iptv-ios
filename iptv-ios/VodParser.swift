@@ -79,11 +79,22 @@ enum VodParser {
         // A playlist over the limit stops parsing here, at the
         // first film past it (see M3UParser).
         var hitLimit = false
+        // A cancelled parse must actually stop (see M3UParser):
+        // check every 256 lines instead of running to completion
+        // after the refresh that started it was cancelled.
+        var linesSeen = 0
+        var cancelled = false
 
         // enumerateLines, not components(separatedBy: .newlines):
         // a large VOD playlist holds every line at once before
         // parsing even started (see M3UParser).
         text.enumerateLines { rawLine, stop in
+            linesSeen += 1
+            if linesSeen % 256 == 0, Task.isCancelled {
+                cancelled = true
+                stop = true
+                return
+            }
             let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXTINF:") {
                 let rest = String(line.dropFirst("#EXTINF:".count))
@@ -176,6 +187,9 @@ enum VodParser {
                 }
                 pending = nil
             }
+        }
+        if cancelled {
+            throw CancellationError()
         }
         if hitLimit, let limit {
             throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)

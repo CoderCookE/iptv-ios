@@ -1669,7 +1669,10 @@ struct OnDemandView: View {
                         .lineLimit(2)
                     Spacer()
                     if refreshTask != nil {
-                        Button("Cancel") { refreshTask?.cancel() }
+                        Button("Cancel") {
+                            refreshTask?.cancel()
+                            PlaylistLoader.cancelRefreshes(for: enabledVodPlaylists)
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1747,11 +1750,12 @@ struct OnDemandView: View {
         refreshMessage = nil
         defer { isLoading = false; refreshProgress = nil }
         // The playlist refresh runs as the tracked job: the
-        // progress bar's Cancel button stops it, and a newer
-        // refresh cancels the one still running instead of
-        // ingesting two huge playlists into one context at once.
-        // The job is a child task, so a cancelled pull-to-refresh
-        // cancels it too.
+        // progress bar's Cancel button stops it (see cancelRefresh),
+        // and a newer refresh joins the one still running instead
+        // of starting — and cancelling — a second parse of the
+        // same huge playlist (see runOncePerSlug). Cancelling the
+        // view's job alone only stops waiting for the refresh;
+        // the refresh itself keeps going in the background.
         refreshTask?.cancel()
         refreshGeneration += 1
         let generation = refreshGeneration

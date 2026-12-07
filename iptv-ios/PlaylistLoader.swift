@@ -40,6 +40,26 @@
 // the playlist no longer carries deleted. An unchanged row is never
 // deleted and re-created, so favourites, resume positions and
 // Recently Watched entries for it survive a refresh.
+//
+// Cancelled-parse fix: the first version of this still cancelled
+// spuriously and spiked the CPU to 100%, because of three defects
+// that are fixed here (see runOncePerSlug / parsePlaylistText):
+//   - A refresh could be started twice for the same playlist —
+//     Guide's .task and its .onChange fired together, and Guide
+//     and On Demand each refreshed a `both` playlist — and the
+//     second start cancelled the first mid-parse. A refresh for a
+//     slug already in flight is now joined, not restarted.
+//   - The parse ran in a detached task that nothing ever
+//     cancelled: cancelling the refresh only stopped the code
+//     waiting for it, while the parse kept burning a core to
+//     completion — and every re-trigger stacked another one
+//     alongside it. The parse task is now cancelled explicitly
+//     and the parsers check for cancellation every 256 lines.
+//   - Cancelling the view's task (tab switch, .task re-run)
+//     used to cancel the refresh with it. It no longer does:
+//     only an explicit Cancel, or a newer refresh, stops a
+//     refresh in flight; a view going away just stops waiting
+//     for it and the refresh finishes in the background.
 
 import Foundation
 import SwiftData
@@ -81,10 +101,81 @@ enum PlaylistLoader {
     static let maxEntriesPerRefresh = 100_000
 
     /// Rows written per SwiftData save while ingesting a refresh.
-    /// One save of the whole playlist was the memory spike; 500
-    /// keeps each transaction small while keeping the number of
-    /// @Query re-renders (one per save) low enough to stay smooth.
-    static let ingestBatchSize = 500
+    /// One save of the whole playlist was the memory spike — but
+    /// 500 was too small the other way: every save re-renders the
+    /// Guide / On Demand, each recomputing its groupings over
+    /// every stored channel and programme, so a 50,000-entry
+    /// playlist paid for ~100 full re-renders on the main thread
+    /// and the CPU sat at 100% for the whole ingest. 5,000 keeps
+    /// each transaction bounded while cutting that to ~10. The
+    /// diff ingest (PlaylistRefreshDiff) batches on this too.
+    static let ingestBatchSize = 5000
+
+    /// Refreshes in flight, keyed by playlist slug. A refresh for
+    /// a slug already running is joined, not restarted (see
+    /// runOncePerSlug). The token lets the job's own cleanup tell
+    /// whether the registry still holds this job, or a newer one
+    /// that replaced it while the old one was dying.
+    @MainActor
+    private static var inFlightRefreshes: [String: (task: Task<PlaylistRefreshReport, Error>, token: UUID)] = [:]
+
+    /// Run `operation` once per playlist slug: a second caller for
+    /// the same slug awaits the first call's result instead of
+    /// starting a second parse + ingest of the same huge playlist.
+    /// That second start used to cancel the first mid-parse (the
+    /// Guide's .task and .onChange fired together; Guide and On
+    /// Demand each refreshed a `both` playlist), and each
+    /// cancelled parse kept running detached in the background —
+    /// so the parse looked "just cancelled" while the CPU sat at
+    /// 100% with several parsers stacked on top of each other.
+    /// Only the job itself clears its registry entry (in its own
+    /// defer, token-checked), so an entry never outlives the job
+    /// and a newer job is never wiped by an older one's cleanup.
+    /// A caller that stops waiting (view goes away, pull-to-refresh
+    /// task ends) only abandons the wait — the refresh keeps
+    /// going in the background. Only an explicit cancel (see
+    /// cancelRefresh) stops the job itself.
+    @MainActor
+    private static func runOncePerSlug(
+        _ slug: String,
+        operation: @escaping () async throws -> PlaylistRefreshReport
+    ) async throws -> PlaylistRefreshReport {
+        if let running = inFlightRefreshes[slug], !running.task.isCancelled {
+            // Joiner: wait for the owner's result. If this caller
+            // is cancelled, only the wait ends.
+            return try await running.task.value
+        }
+        let token = UUID()
+        let job = Task<PlaylistRefreshReport, Error> {
+            defer {
+                if inFlightRefreshes[slug]?.token == token {
+                    inFlightRefreshes[slug] = nil
+                }
+            }
+            return try await operation()
+        }
+        inFlightRefreshes[slug] = (task: job, token: token)
+        return try await job.value
+    }
+
+    /// Stop the refresh in flight for one playlist, if any. This
+    /// is what the progress banner's Cancel button calls: cancelling
+    /// the view's task alone never stopped the refresh — it only
+    /// stopped the code waiting for it, while the parse kept
+    /// running. Cancelling the job itself stops the parse (see
+    /// parsePlaylistText) and the diff at the next batch.
+    @MainActor
+    static func cancelRefresh(for slug: String) {
+        inFlightRefreshes[slug]?.task.cancel()
+    }
+
+    /// Stop the refreshes in flight for these playlists, if any.
+    @MainActor
+    static func cancelRefreshes(for playlists: [UserPlaylist]) {
+        for playlist in playlists {
+            cancelRefresh(for: playlist.slug)
+        }
+    }
 
     /// Progress of a playlist refresh, for the Guide / On Demand
     /// progress bar. `total` is 0 while it is still unknown
@@ -159,16 +250,44 @@ enum PlaylistLoader {
         context: ModelContext,
         onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
     ) async throws -> PlaylistRefreshReport {
+        // One refresh per slug at a time (see runOncePerSlug): a
+        // second caller joins the one already running instead of
+        // starting — and cancelling — a second parse of the same
+        // huge playlist.
+        try await runOncePerSlug(playlist.slug) {
+            try await performRefreshReporting(playlist, context: context, onProgress: onProgress)
+        }
+    }
+
+    /// The refresh itself; see refreshReporting() for the contract.
+    /// `onProgress` is throttled to at most one report per 0.25s
+    /// (plus every phase change and the final count): an unthrottled
+    /// report per batch re-rendered the Guide / On Demand banner
+    /// and its derived lists on the main thread for every batch.
+    @MainActor
+    private static func performRefreshReporting(
+        _ playlist: UserPlaylist,
+        context: ModelContext,
+        onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
+    ) async throws -> PlaylistRefreshReport {
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
         // Rows written so far, for the cancel message: the diff
         // reports its batch counts through this closure, so a
         // refresh cancelled mid-diff still says how far it got.
         var writtenSoFar = 0
+        var lastReportAt = Date.distantPast
+        var lastReportPhase: PlaylistRefreshProgress.Phase?
         let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
             if phase == .storingChannels || phase == .storingFilms {
                 writtenSoFar = completed
             }
+            let now = Date()
+            guard phase != lastReportPhase || completed >= total
+                    || now.timeIntervalSince(lastReportAt) >= 0.25
+            else { return }
+            lastReportPhase = phase
+            lastReportAt = now
             onProgress?(PlaylistRefreshProgress(playlistName: name, phase: phase, completed: completed, total: total))
         }
         report(.downloading, 0, 0)
@@ -182,23 +301,16 @@ enum PlaylistLoader {
         // own attribute and name work, on the thread that draws
         // the UI. Only Sendable values cross into the detached
         // task (the text, the snapshot, plain Bools) — never the
-        // @Model row. A detached task does not inherit
-        // cancellation, so a cancel during the parse only takes
-        // effect when it returns (checked below, before any
-        // stored row is touched); the parse itself never blocks
-        // the UI while it runs.
+        // @Model row. The parse itself never blocks the UI while
+        // it runs, and it is cancelled explicitly when the
+        // refresh is (see parsePlaylistText).
         let isLive = playlist.kind.isLive
         let isVod = playlist.kind.isVod
         let isBoth = playlist.kind == .both
-        let parsed = try await Task.detached(priority: .userInitiated) {
-            let channels = isLive
-                ? try M3UParser.parse(text: text, input: input, liveOnly: isBoth, limit: maxEntriesPerRefresh)
-                : []
-            let films = isVod
-                ? try VodParser.parse(text: text, input: input, excludeHls: isBoth, limit: maxEntriesPerRefresh)
-                : []
-            return (channels, films)
-        }.value
+        let parsed = try await parsePlaylistText(
+            text: text, input: input,
+            parseChannels: isLive, liveOnly: isBoth,
+            parseFilms: isVod, excludeHls: isBoth)
         try Task.checkCancellation()
         let channels = parsed.0
         let films = parsed.1
@@ -248,6 +360,45 @@ enum PlaylistLoader {
         )
     }
 
+    /// Parse playlist text off the main thread, and make the parse
+    /// actually stop when the refresh is cancelled. The old code
+    /// awaited a detached task's value and nothing ever cancelled
+    /// that task: cancelling the refresh only stopped the code
+    /// waiting for it, while the parse kept burning a full core to
+    /// completion — and every re-trigger stacked another parser
+    /// alongside it, which is how the CPU sat at 100% while the
+    /// parse reported itself "cancelled". Here the parse task is
+    /// cancelled explicitly when the waiting task is cancelled
+    /// (withTaskCancellationHandler), and both parsers check
+    /// Task.isCancelled every 256 lines, so a cancelled parse
+    /// stops within a few hundred lines instead of running out
+    /// the whole file. Only Sendable values cross into the
+    /// detached task (the text, the snapshot, plain Bools) —
+    /// never the @Model row.
+    static func parsePlaylistText(
+        text: String,
+        input: PlaylistParseInput,
+        parseChannels: Bool,
+        liveOnly: Bool,
+        parseFilms: Bool,
+        excludeHls: Bool
+    ) async throws -> ([M3UParser.ParsedChannel], [VodParser.ParsedFilm]) {
+        let parseTask = Task.detached(priority: .userInitiated) {
+            let channels = parseChannels
+                ? try M3UParser.parse(text: text, input: input, liveOnly: liveOnly, limit: maxEntriesPerRefresh)
+                : []
+            let films = parseFilms
+                ? try VodParser.parse(text: text, input: input, excludeHls: excludeHls, limit: maxEntriesPerRefresh)
+                : []
+            return (channels, films)
+        }
+        return try await withTaskCancellationHandler {
+            try await parseTask.value
+        } onCancel: {
+            parseTask.cancel()
+        }
+    }
+
     /// Re-fetch every enabled live playlist. One playlist failing does
     /// not stop the others; failures are recorded on each playlist.
     /// Callers pass the already-filtered list (the Guide's live
@@ -256,9 +407,10 @@ enum PlaylistLoader {
     /// whose row is off, and re-checking would silently skip it.
     /// A `both` playlist refreshed here also stores its films, and
     /// one refreshed from On Demand also stores its channels — a
-    /// playlist refreshed from both tabs in one session is fetched
-    /// twice, once per tab, which is the same as any playlist
-    /// refreshed from two places today.
+    /// playlist refreshed from both tabs at once is fetched once:
+    /// the second refresh joins the one already running (see
+    /// runOncePerSlug) instead of parsing the same huge playlist
+    /// a second time.
     /// A cancelled refresh stops the whole run instead of moving on
     /// to the next playlist: the user asked it to stop, and the
     /// next playlist would start the same long job again.
@@ -354,13 +506,36 @@ enum PlaylistLoader {
             // download when On Demand loads first.
             return try await refreshReporting(playlist, context: context, onProgress: onProgress)
         }
+        // One refresh per slug at a time (see runOncePerSlug).
+        try await runOncePerSlug(playlist.slug) {
+            try await performRefreshVodReporting(playlist, context: context, onProgress: onProgress)
+        }
+    }
+
+    /// The VOD refresh itself; see refreshVodReporting() for the
+    /// contract. `onProgress` is throttled as in
+    /// performRefreshReporting.
+    @MainActor
+    private static func performRefreshVodReporting(
+        _ playlist: UserPlaylist,
+        context: ModelContext,
+        onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
+    ) async throws -> PlaylistRefreshReport {
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
         var writtenSoFar = 0
+        var lastReportAt = Date.distantPast
+        var lastReportPhase: PlaylistRefreshProgress.Phase?
         let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
             if phase == .storingFilms {
                 writtenSoFar = completed
             }
+            let now = Date()
+            guard phase != lastReportPhase || completed >= total
+                    || now.timeIntervalSince(lastReportAt) >= 0.25
+            else { return }
+            lastReportPhase = phase
+            lastReportAt = now
             onProgress?(PlaylistRefreshProgress(playlistName: name, phase: phase, completed: completed, total: total))
         }
         report(.downloading, 0, 0)
@@ -370,18 +545,20 @@ enum PlaylistLoader {
         try Task.checkCancellation()
         report(.parsing, 0, 0)
         // Parse off the main thread, as in refresh().
-        let parsed = try await Task.detached(priority: .userInitiated) {
-            try VodParser.parse(text: text, input: input, limit: maxEntriesPerRefresh)
-        }.value
+        let parsed = try await parsePlaylistText(
+            text: text, input: input,
+            parseChannels: false, liveOnly: false,
+            parseFilms: true, excludeHls: false)
         try Task.checkCancellation()
-        guard !parsed.isEmpty else {
+        let films = parsed.1
+        guard !films.isEmpty else {
             throw PlaylistValidationError.emptyVodPlaylist
         }
-        let total = parsed.count
+        let total = films.count
         let diff: PlaylistRefreshDiff.DiffResult
         do {
             diff = try await PlaylistRefreshDiff.applyFilms(
-                parsed, slug: playlist.slug, context: context, report: report)
+                films, slug: playlist.slug, context: context, report: report)
         } catch is CancellationError {
             throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: total)
         }
