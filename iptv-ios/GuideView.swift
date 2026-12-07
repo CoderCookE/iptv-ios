@@ -1181,48 +1181,6 @@ private struct GuideGridView: View {
     }
 }
 
-/// The grid's equality gate (used via EquatableView at the call
-/// site): the body re-runs only when a compared input changes.
-///
-/// Why: GuideView's body re-evaluates for many reasons that have
-/// nothing to do with the grid's content — the scroll view
-/// writing the top-row id back into topRowID, the mini-player
-/// collapse binding, singleton republications, search
-/// keystrokes. Each such pass used to re-run this body too, and
-/// SwiftUI then diffed the LazyVStack's ForEach over the full
-/// channel array (~103k row identities) per pass. That diff —
-/// not any single piece of work — is what kept the main thread
-/// busy between the real updates in Eric's Instruments profile.
-///
-/// Compared: the channels VERSION (GuideView bumps it in the
-/// same rebuildDerived pass that assigns a new array, and that
-/// is the only writer of either — so equal versions guarantee
-/// the same array, without an O(n) element comparison), the
-/// clock (the TimelineView's minute tick must still re-render
-/// progress/minutes), the two slug sets, the reset/now request
-/// counters, and the favourite keys.
-///
-/// Deliberately NOT compared: the bindings and closures.
-/// topRowID is write-through — the scroll view reports the top
-/// row OUT through it, and GuideView's own writes to it happen
-/// inside rebuildDerived, which always bumps the version in the
-/// same pass, so the body re-runs and re-reads the binding then.
-/// miniPlayerCollapsed is only written by the grid, never read
-/// for its rendering. The closures call back into GuideView's
-/// live state at tap time, and any favourites change refreshes
-/// them via favoriteKeys above.
-extension GuideGridView: Equatable {
-    static func == (lhs: GuideGridView, rhs: GuideGridView) -> Bool {
-        lhs.channelsVersion == rhs.channelsVersion
-            && lhs.now == rhs.now
-            && lhs.epgLoadingSlugs == rhs.epgLoadingSlugs
-            && lhs.vpnLockedSlugs == rhs.vpnLockedSlugs
-            && lhs.resetRequest == rhs.resetRequest
-            && lhs.nowRequest == rhs.nowRequest
-            && lhs.favoriteKeys == rhs.favoriteKeys
-    }
-}
-
 /// One channel's programme row, with its OWN @Query: only this
 /// channel's programmes inside the grid's 12-hour window, sorted
 /// by start. The LazyVStack renders ~20 rows at a time, so a
@@ -1582,6 +1540,48 @@ private struct ChannelProgrammeRow: View {
             ))
         }
         try? modelContext.save()
+    }
+}
+
+/// The grid's equality gate (used via EquatableView at the call
+/// site): the body re-runs only when a compared input changes.
+///
+/// Why: GuideView's body re-evaluates for many reasons that have
+/// nothing to do with the grid's content — the scroll view
+/// writing the top-row id back into topRowID, the mini-player
+/// collapse binding, singleton republications, search
+/// keystrokes. Each such pass used to re-run this body too, and
+/// SwiftUI then diffed the LazyVStack's ForEach over the full
+/// channel array (~103k row identities) per pass. That diff —
+/// not any single piece of work — is what kept the main thread
+/// busy between the real updates in Eric's Instruments profile.
+///
+/// Compared: the channels VERSION (GuideView bumps it in the
+/// same rebuildDerived pass that assigns a new array, and that
+/// is the only writer of either — so equal versions guarantee
+/// the same array, without an O(n) element comparison), the
+/// clock (the TimelineView's minute tick must still re-render
+/// progress/minutes), the two slug sets, the reset/now request
+/// counters, and the favourite keys.
+///
+/// Deliberately NOT compared: the bindings and closures.
+/// topRowID is write-through — the scroll view reports the top
+/// row OUT through it, and GuideView's own writes to it happen
+/// inside rebuildDerived, which always bumps the version in the
+/// same pass, so the body re-runs and re-reads the binding then.
+/// miniPlayerCollapsed is only written by the grid, never read
+/// for its rendering. The closures call back into GuideView's
+/// live state at tap time, and any favourites change refreshes
+/// them via favoriteKeys above.
+extension GuideGridView: Equatable {
+    static func == (lhs: GuideGridView, rhs: GuideGridView) -> Bool {
+        lhs.channelsVersion == rhs.channelsVersion
+            && lhs.now == rhs.now
+            && lhs.epgLoadingSlugs == rhs.epgLoadingSlugs
+            && lhs.vpnLockedSlugs == rhs.vpnLockedSlugs
+            && lhs.resetRequest == rhs.resetRequest
+            && lhs.nowRequest == rhs.nowRequest
+            && lhs.favoriteKeys == rhs.favoriteKeys
     }
 }
 
