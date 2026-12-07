@@ -1573,8 +1573,8 @@ private struct ChannelProgrammeRow: View {
 /// for its rendering. The closures call back into GuideView's
 /// live state at tap time, and any favourites change refreshes
 /// them via favoriteKeys above.
-extension GuideGridView: Equatable {
-    static func == (lhs: GuideGridView, rhs: GuideGridView) -> Bool {
+extension GuideView.GuideGridView: Equatable {
+    static func == (lhs: GuideView.GuideGridView, rhs: GuideView.GuideGridView) -> Bool {
         lhs.channelsVersion == rhs.channelsVersion
             && lhs.now == rhs.now
             && lhs.epgLoadingSlugs == rhs.epgLoadingSlugs
