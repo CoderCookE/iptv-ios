@@ -119,6 +119,16 @@ struct GuideView: View {
     private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress? {
         refreshStatus.progress(for: livePlaylists.map(\.slug))
     }
+    /// True when a live playlist has never finished loading — its
+    /// first load was never run, or was interrupted (the app was
+    /// killed or crashed mid-load, so lastFetchedAt stayed nil) —
+    /// or its guide has never been fetched. Such sources are NOT
+    /// auto-loaded at launch any more; the Guide shows what is
+    /// already stored and offers the load (see missingLoadBar).
+    private var hasUnloadedSources: Bool {
+        livePlaylists.contains { $0.lastFetchedAt == nil }
+            || livePlaylists.contains { !$0.epgURL.isEmpty && $0.epgLastFetchedAt == nil }
+    }
     /// The refresh job in flight, so the banner's Cancel button
     /// can stop it (see refreshAll / loadMissingChannels): a
     /// refresh that cannot be interrupted was what froze the app.
@@ -126,13 +136,16 @@ struct GuideView: View {
     /// handle is never cleared by an older run finishing.
     @State private var refreshTask: Task<Void, Never>?
     @State private var refreshGeneration = 0
-    /// Guards loadMissingChannels against concurrent runs: the
-    /// Guide's .task and its .onChange(of: livePlaylists) both call
-    /// it, and without this the second call cancelled the first
-    /// job mid-parse — the parse reported itself cancelled while
-    /// its detached parser kept running. On Demand already had
-    /// this guard; the Guide did not.
+    /// Guards loadMissingChannels against concurrent runs: two
+    /// starts at once would cancel the first job mid-parse — the
+    /// parse reported itself cancelled while its detached parser
+    /// kept running. On Demand already had this guard; the Guide
+    /// did not.
     @State private var isLoadingMissing: Bool = false
+    /// Set when the user dismisses the "sources not loaded yet"
+    /// offer for this visit (see missingLoadBar). The offer comes
+    /// back on the next launch if the load is still missing.
+    @State private var missingLoadDismissed = false
     @State private var selectedChannel: GuideChannel?
     /// The shared live player (ContentView owns it): the Guide's
     /// mini-player reads this same view model, so the bar and the
@@ -425,6 +438,7 @@ struct GuideView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 refreshProgressBar
+                missingLoadBar
                 if livePlaylists.isEmpty {
                     ContentUnavailableView {
                         Label("No playlists yet", systemImage: "tv")
@@ -517,9 +531,17 @@ struct GuideView: View {
                 }
             }
             .task {
+                // Launch does no heavy work: seeding the filters is
+                // all that runs here. Missing channels / guides are
+                // NOT auto-loaded at open any more (see
+                // missingLoadBar): a playlist whose first load never
+                // finished (lastFetchedAt still nil) used to restart
+                // its full load — and its full XMLTV fetch — inside
+                // this task on EVERY launch, so an app killed during
+                // a 100k-entry load locked up again the moment it
+                // reopened, and kept doing so forever. The Guide now
+                // opens from the local cache and offers the load.
                 seedDefaultFilters()
-                await loadMissingChannels()
-                await loadMissingEpg()
             }
             .task(id: derivedKey) {
                 // Rebuild the cached derived lists only when the
@@ -561,12 +583,12 @@ struct GuideView: View {
             .onChange(of: filterSignature) { _, _ in
                 gridResetRequest += 1
             }
-            .onChange(of: livePlaylists.map(\.slug)) { _, _ in
-                Task {
-                    await loadMissingChannels()
-                    await loadMissingEpg()
-                }
-            }
+            // No .onChange(of: livePlaylists) auto-load: a slug
+            // change (a playlist added in Settings, a profile
+            // switch) used to start the same full load + guide
+            // fetch automatically. A never-loaded source now just
+            // makes the offer appear (see missingLoadBar) — one
+            // tap, and no heavy job ever starts unasked.
             .onChange(of: playerViewModel.isActive) { _, isActive in
                 // A new session starts expanded: a bar that was
                 // collapsed by scrolling the previous session must
@@ -1142,6 +1164,41 @@ private struct GuideGridView: View {
     /// show nothing but a frozen list. Cancel stops the tracked
     /// job (see refreshAll); the list keeps whatever was already
     /// stored and the playlist says how far it got.
+    /// The launch-load offer: shown when a source has never
+    /// finished loading (see hasUnloadedSources) and no load is
+    /// running. Opening the app never starts a load by itself —
+    /// a 100k-entry first load (plus its XMLTV guide) that was
+    /// interrupted used to restart inside the launch task on
+    /// every open and lock the app up before it could be used.
+    /// The stored channels — including a partial first load — are
+    /// already on screen; tapping Load runs the same tracked,
+    /// cancellable job the progress bar shows, and the refresh
+    /// diffs against the stored rows, so a resumed load keeps
+    /// what is already there.
+    private var missingLoadBar: some View {
+        Group {
+            if hasUnloadedSources, !missingLoadDismissed,
+               refreshProgress == nil, !isLoading, !isEpgLoading {
+                HStack(spacing: 12) {
+                    Text("Some sources haven't finished loading yet.")
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Load") {
+                        Task {
+                            await loadMissingChannels()
+                            await loadMissingEpg()
+                        }
+                    }
+                    Button("Not now") { missingLoadDismissed = true }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground))
+            }
+        }
+    }
+
     private var refreshProgressBar: some View {
         Group {
             if let progress = refreshProgress {
@@ -1170,20 +1227,30 @@ private struct GuideGridView: View {
 
     // MARK: - Loading
 
-    /// Fetch any enabled live playlist that has no stored channels yet.
+    /// Fetch any enabled live playlist whose first load never
+    /// finished. Called only when the user taps Load on the offer
+    /// bar (see missingLoadBar) — never automatically at launch.
     /// The refresh runs as the tracked job, so the progress bar
     /// shows it and Cancel stops it (see refreshAll). A cancel
-    /// records no error: the old rows stay and a re-visit retries.
+    /// records no error: the old rows stay and the offer returns.
     private func loadMissingChannels() async {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
         defer { isLoadingMissing = false }
-        let missing = livePlaylists.filter { playlist in
-            !channels.contains { $0.playlistSlug == playlist.slug }
-                && playlist.lastFetchedAt == nil
-        }
+        // "Missing" is any playlist whose first load never
+        // finished (lastFetchedAt still nil) — including one with
+        // channels already stored from an interrupted load: the
+        // refresh diffs against the stored rows, so resuming keeps
+        // them and only applies what changed (see
+        // PlaylistRefreshDiff). The old zero-stored-channels test
+        // hid exactly the interrupted case this now resumes.
+        let missing = livePlaylists.filter { $0.lastFetchedAt == nil }
         guard !missing.isEmpty else { return }
-        isLoading = true
+        // The full-screen "Loading channels…" state only when
+        // there is nothing stored to show: a resumed load keeps
+        // the stored channels on screen, with the progress bar
+        // above them, instead of blanking the Guide.
+        isLoading = channels.isEmpty
         defer { isLoading = false }
         refreshTask?.cancel()
         refreshGeneration += 1
