@@ -258,6 +258,10 @@ final class VpnMonitor: ObservableObject {
         checkGeneration += 1
         let generation = checkGeneration
         evaluate()
+        // A manual check always stamps the time — that is the
+        // feedback the button exists for — even when evaluate()
+        // found nothing new and so did not move it (see there).
+        lastChecked = Date()
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 600_000_000)
             if generation == self.checkGeneration {
@@ -286,11 +290,32 @@ final class VpnMonitor: ObservableObject {
     }
 
     private func evaluate() {
+        // Publish-on-change only. @Published fires objectWillChange
+        // on EVERY set, even an identical one, and this monitor is
+        // observed by the Guide (and Settings, and the channel
+        // detail sheet): the old unconditional sets — above all
+        // lastChecked = Date(), which differs by construction —
+        // re-ran every observing body on every NWPathMonitor
+        // update, every NEVPNStatusDidChange, and every 30-second
+        // timer tick, and each Guide body pass re-diffed its full
+        // channel list. Instruments showed that churn as a
+        // frame-rate observer-flush loop on the main thread.
+        // Detection results are unchanged; only the notifications
+        // for results that did not change are gone. lastChecked
+        // still moves whenever anything actually changed, and
+        // refresh() stamps it unconditionally (below), so the
+        // Settings "last checked" feedback is preserved.
+        let oldDetails = interfaceDetails
+        let oldNames = detectedInterfaces
+        let oldState = vpnState
         let details = vpnInterfaceDetails()
-        interfaceDetails = details
-        detectedInterfaces = details.map(\.name)
+        if interfaceDetails != details { interfaceDetails = details }
+        let names = details.map(\.name)
+        if detectedInterfaces != names { detectedInterfaces = names }
         recomputeState()
-        lastChecked = Date()
+        if interfaceDetails != oldDetails || detectedInterfaces != oldNames || vpnState != oldState {
+            lastChecked = Date()
+        }
         refreshManagedConfigs()
     }
 
@@ -300,15 +325,17 @@ final class VpnMonitor: ObservableObject {
     /// signal are Private Relay only; no interfaces at all is
     /// no VPN.
     private func recomputeState() {
+        // Same publish-on-change rule as evaluate(): assigning the
+        // state it already holds must not notify observers.
+        let newState: VpnState
         if !managedConfigNames.isEmpty {
-            vpnState = .managedVpn
-            return
+            newState = .managedVpn
+        } else if interfaceDetails.contains(where: { $0.classification == .managedVpn }) {
+            newState = .managedVpn
+        } else {
+            newState = interfaceDetails.isEmpty ? .none : .relayOnly
         }
-        if interfaceDetails.contains(where: { $0.classification == .managedVpn }) {
-            vpnState = .managedVpn
-            return
-        }
-        vpnState = interfaceDetails.isEmpty ? .none : .relayOnly
+        if vpnState != newState { vpnState = newState }
     }
 
     /// Ask NetworkExtension for the VPN configurations this app
@@ -351,7 +378,11 @@ final class VpnMonitor: ObservableObject {
     }
 
     private func mergeManagedConfigNames() {
-        managedConfigNames = Array(Set(nevpnConnectedNames + tunnelProviderConnectedNames)).sorted()
+        // Publish-on-change, like evaluate(): the two async loads
+        // land here on every evaluation, usually with the same
+        // (empty) result as last time.
+        let merged = Array(Set(nevpnConnectedNames + tunnelProviderConnectedNames)).sorted()
+        if managedConfigNames != merged { managedConfigNames = merged }
         recomputeState()
     }
 
@@ -380,8 +411,12 @@ final class VpnMonitor: ObservableObject {
         var summary = types.isEmpty ? status : "\(status) · \(types.joined(separator: ", "))"
         if path.isExpensive { summary += " · Expensive" }
         if path.isConstrained { summary += " · Low Data Mode" }
-        pathSummary = summary
-        pathInterfaceNames = path.availableInterfaces.map(\.name).sorted()
+        // Publish-on-change, like evaluate(): NWPathMonitor can
+        // deliver the same path repeatedly, and each unconditional
+        // set re-ran every observing view's body.
+        if pathSummary != summary { pathSummary = summary }
+        let names = path.availableInterfaces.map(\.name).sorted()
+        if pathInterfaceNames != names { pathInterfaceNames = names }
     }
 
     /// Detail for every tunnel interface up right now, with its

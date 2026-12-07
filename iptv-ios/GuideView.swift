@@ -809,6 +809,14 @@ struct GuideView: View {
 /// programmes scroll together by construction. Time scrolls
 /// horizontally through one shared offset used by the ruler and
 /// every row, so they can never drift apart.
+/// Reference box for the grid's last scroll offset (see
+/// GuideGridView.scrollOffsetBox): a class so that writing the
+/// offset is not a view-state write and cannot invalidate the
+/// grid's body.
+private final class ScrollOffsetBox {
+    var lastOffset: CGFloat = 0
+}
+
 private struct GuideGridView: View {
     let channels: [GuideChannel]
     /// Playlist slugs whose guide is still downloading.
@@ -839,7 +847,17 @@ private struct GuideGridView: View {
     @Binding var miniPlayerCollapsed: Bool
 
     /// Last vertical scroll offset, for the collapse direction.
-    @State private var lastScrollOffset: CGFloat = 0
+    /// Bookkeeping only — nothing renders from it — so it lives
+    /// in a reference box held by @State, NOT in a @State value:
+    /// as a plain @State CGFloat, every scroll offset change
+    /// (every frame while scrolling, and every settling tick of
+    /// scrollPosition at launch) wrote view state, re-ran this
+    /// body, and re-diffed the full channel list — one feed of
+    /// the perpetual update/render loop Instruments showed on
+    /// the main thread (observer flushes + CA commits at frame
+    /// rate, at rest, with no load running). Mutating a class
+    /// property does not invalidate the view.
+    @State private var scrollOffsetBox = ScrollOffsetBox()
 
     /// Horizontal offset of the programme grid in points. Starts
     /// one hour in, so now sits near the left edge.
@@ -948,14 +966,34 @@ private struct GuideGridView: View {
         .scrollPosition(id: $topRowID)
         .refreshable { await onRefresh() }
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, newOffset in
+            var last = scrollOffsetBox.lastOffset
             MiniPlayerScrollCollapse.update(
                 collapsed: $miniPlayerCollapsed,
-                lastOffset: &lastScrollOffset,
+                lastOffset: &last,
                 offsetY: newOffset)
+            scrollOffsetBox.lastOffset = last
         }
         .simultaneousGesture(horizontalDragGesture())
         .onGeometryChange(for: CGSize.self, of: \.size) { newSize in
-            guideSize = newSize
+            // Only a real width change is written. guideSize feeds
+            // programmeVisibleWidth, which sets every row's width —
+            // so writing it re-runs this body and re-lays-out the
+            // grid, which is measured again, which reports again.
+            // If the reported width oscillates by a fraction of a
+            // point between the two layouts the state itself
+            // produces (the zero-size fallback uses the screen
+            // width; the measured width can sit a rounding step
+            // away), write → layout → measure → write is a
+            // self-sustaining cycle — the other feed of the
+            // frame-rate observer-flush + CA-commit loop in the
+            // Instruments profile. A sub-point width difference is
+            // invisible (the fallback is the screen width, within
+            // a point of the measured one), so it never needs the
+            // write. Height is never read, so it never needs one
+            // either.
+            if abs(newSize.width - guideSize.width) > 1 {
+                guideSize = newSize
+            }
         }
         .onChange(of: resetRequest) { _, _ in
             withAnimation(.easeOut(duration: 0.3)) {

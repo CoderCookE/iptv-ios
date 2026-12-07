@@ -102,12 +102,27 @@ enum MiniPlayerScrollCollapse {
     static func update(collapsed: Binding<Bool>, lastOffset: inout CGFloat, offsetY: CGFloat) {
         let delta = offsetY - lastOffset
         lastOffset = offsetY
+        let target: Bool?
         if offsetY <= 0 {
-            collapsed.wrappedValue = false
+            target = false
         } else if delta > 8 {
-            collapsed.wrappedValue = true
+            target = true
         } else if delta < -8 {
-            collapsed.wrappedValue = false
+            target = false
+        } else {
+            target = nil
+        }
+        // Write only on an actual change. This runs from a scroll
+        // geometry callback, i.e. potentially every frame, and
+        // assigning the binding's current value again still
+        // notifies the owning view's @State — re-running the
+        // Guide / On Demand body and re-diffing its whole list on
+        // frames where the bar's state did not change at all.
+        // Instruments showed the main thread in a perpetual
+        // observer-flush + CA-commit loop at rest; unconditional
+        // state writes in scroll callbacks are one of its feeds.
+        if let target, collapsed.wrappedValue != target {
+            collapsed.wrappedValue = target
         }
     }
 }
