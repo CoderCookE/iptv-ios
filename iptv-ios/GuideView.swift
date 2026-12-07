@@ -30,6 +30,11 @@
 // favourited channel, and Favorites only filters to exactly those.
 // Tapping a programme opens its channel's detail sheet, so
 // favouriting the channel a programme is on is the same control.
+// Guide export: the toolbar menu's "Download guide as .m3u"
+// writes exactly the channels on screen (visibleChannels —
+// enabled sources for the active profile, with every Guide filter
+// in force) as a plain #EXTM3U file (see GuideM3UExport.swift),
+// shared via the iOS share sheet. No sign-in is ever written.
 
 import SwiftUI
 import SwiftData
@@ -63,6 +68,19 @@ struct GuideView: View {
     @State private var isEpgLoading: Bool = false
     @State private var loadError: String?
     @State private var selectedChannel: GuideChannel?
+    /// Guide export (see GuideM3UExport.swift): the share-sheet
+    /// file URL, and the confirmation shown under the filter bar
+    /// saying which channels went into it. Nil until an export
+    /// has run; an empty Guide shows a plain message instead of
+    /// opening the sheet with an empty file.
+    @State private var guideExportURL: URL?
+    @State private var showingGuideExporter = false
+    @State private var guideExportMessage: String?
+    /// Failure message for the export, shown as an alert — the
+    /// inline confirmation under the filter bar only exists when
+    /// channels are on screen, so a failed export from an empty
+    /// Guide would otherwise say nothing at all.
+    @State private var guideExportAlert: String?
     /// Live VPN state, for the lock shown on VPN-only channels.
     /// Observed so a VPN connecting while the Guide is open unlocks
     /// the rows without reopening anything.
@@ -292,6 +310,14 @@ struct GuideView: View {
                     }
                 } else {
                     filterBar
+                    if let guideExportMessage {
+                        Text(guideExportMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    }
                     TimelineView(.periodic(from: Date(), by: 60)) { timeline in
                         GuideGridView(
                             channels: visibleChannels,
@@ -319,6 +345,8 @@ struct GuideView: View {
                         Toggle("Only guide data", isOn: $onlyGuideData)
                         Toggle("Show adult channels", isOn: $adultVisible)
                         Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
+                        Divider()
+                        Button("Download guide as .m3u") { exportGuide() }
                     } label: {
                         Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
                     }
@@ -362,6 +390,22 @@ struct GuideView: View {
                 ) {
                     toggleFavorite(channel)
                 }
+            }
+            .sheet(isPresented: $showingGuideExporter) {
+                if let guideExportURL {
+                    ActivityView(activityItems: [guideExportURL])
+                }
+            }
+            .alert(
+                "Download guide as .m3u",
+                isPresented: Binding(
+                    get: { guideExportAlert != nil },
+                    set: { if !$0 { guideExportAlert = nil } }
+                )
+            ) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(guideExportAlert ?? "")
             }
         }
     }
@@ -889,6 +933,50 @@ private struct GuideGridView: View {
         isEpgLoading = true
         defer { isEpgLoading = false }
         await EpgLoader.refreshMissing(livePlaylists, context: modelContext)
+    }
+
+    // MARK: - Guide export
+
+    /// Write the channels currently on screen as guide.m3u and
+    /// open the share sheet for it (see GuideM3UExport.swift).
+    /// The set is visibleChannels — enabled sources for the active
+    /// profile, with every Guide filter in force — and the message
+    /// says so plainly, including how many channels had no
+    /// playable origin and were left out, and that no sign-in was
+    /// written. An empty Guide exports nothing: a plain message
+    /// instead of an empty file.
+    private func exportGuide() {
+        guard !visibleChannels.isEmpty else {
+            let loaded = liveChannels.count
+            guideExportAlert = hasActiveFilters
+                ? "Nothing to export — no channels match the current filters (\(loaded) channel\(loaded == 1 ? "" : "s") loaded). Clear a filter or tap “Show everything” first."
+                : "Nothing to export — no channels are loaded yet. Add a playlist in Settings, or pull to refresh."
+            return
+        }
+        let result = GuideM3UExporter.build(channels: visibleChannels)
+        guard result.channelCount > 0 else {
+            guideExportAlert = "Nothing to export — the \(visibleChannels.count) channel\(visibleChannels.count == 1 ? "" : "s") on screen have no playable stream address."
+            return
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("guide.m3u")
+        do {
+            try result.text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            guideExportAlert = "Couldn't write the export file: \(error.localizedDescription)"
+            return
+        }
+        guideExportURL = url
+        var message = "Exported \(result.channelCount) channel\(result.channelCount == 1 ? "" : "s") to guide.m3u — the channels currently shown in the Guide, with the filters in force. Save it to Files or copy it to open it in another player."
+        if result.skippedCount > 0 {
+            message += " \(result.skippedCount) channel\(result.skippedCount == 1 ? "" : "s") on screen had no playable stream address and were left out."
+        }
+        if hasActiveFilters {
+            message += " Filters in force: \(activeFilterDescriptions.joined(separator: ", "))."
+        }
+        message += " No sign-in was written — a channel that needs one will need it added again in the other player."
+        guideExportMessage = message
+        showingGuideExporter = true
     }
 
     // MARK: - Favorites

@@ -75,6 +75,18 @@ empty. You add your own playlists in Settings:
   `{ "kind": "bearer" }`) — the password / token is never written
   out, so re-enter the sign-in after re-importing. The TMDB key,
   favourites, and resume positions are never exported.
+- **Download guide as .m3u** — in the Guide's options menu
+  (top right). Writes the channels currently shown in the Guide —
+  enabled sources for the active profile, with the Guide's
+  country / category / search / toggle filters in force — as a
+  plain `guide.m3u` (`#EXTINF` with tvg-id, tvg-logo and
+  group-title, one entry per channel, first origin only, plus the
+  `#EXTVLCOPT` Referer / User-Agent lines a header-gated channel
+  needs) and opens the share sheet, so it can be saved to Files
+  or opened in another player like VLC. No sign-in is ever
+  written: a channel that needs one will need it added again in
+  the other player. An empty Guide says so plainly instead of
+  exporting an empty file.
 
 ## TMDB key
 
