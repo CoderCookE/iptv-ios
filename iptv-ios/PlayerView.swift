@@ -10,6 +10,11 @@
 // play shows a Retry button that starts a fresh proxy session from
 // the first origin (the old view had no way to retry without
 // closing and reopening the channel).
+// Mini-player: the view model is shared (ContentView owns it),
+// so dismissing this sheet minimizes to the mini-player in the
+// Guide instead of stopping — Close is "Minimize" now, and only
+// Stop ends the session. Reopening the sheet for the channel
+// already playing does not restart it (see .task).
 
 import SwiftUI
 import SwiftData
@@ -23,7 +28,13 @@ struct PlayerView: View {
 
     let channel: GuideChannel
 
-    @StateObject private var viewModel = PlayerViewModel()
+    /// The shared live player (ContentView owns it): the same
+    /// view model the Guide's mini-player reads, so the sheet
+    /// and the bar are two views of one player and one session.
+    @EnvironmentObject private var viewModel: PlayerViewModel
+    /// The shared film player: starting a channel ends a film
+    /// that is playing, so the two never play over each other.
+    @EnvironmentObject private var vodPlayer: VodPlayerViewModel
     @State private var stopped = false
     @State private var diagnosticsCopied = false
 
@@ -48,22 +59,30 @@ struct PlayerView: View {
                     AirPlayButton()
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        viewModel.stop()
+                    // Minimize, not stop: dismissing the sheet
+                    // leaves the stream playing under the
+                    // mini-player in the Guide. Stop (below) is
+                    // what ends the session.
+                    Button("Minimize") {
                         dismiss()
                     }
                 }
             }
             .task {
-                await viewModel.play(
-                    channelName: channel.name,
-                    channelKey: channel.key,
-                    origins: channel.origins,
-                    context: modelContext,
-                    vpnOnly: vpnOnly)
-            }
-            .onDisappear {
-                viewModel.stop()
+                // Only start playback when this is not the
+                // channel already playing: reopening the sheet
+                // from the mini-player must resume the same
+                // session, not restart the stream. Starting a
+                // different channel ends a film that is playing.
+                if viewModel.currentKey != channel.key {
+                    vodPlayer.stop()
+                    await viewModel.play(
+                        channelName: channel.name,
+                        channelKey: channel.key,
+                        origins: channel.origins,
+                        context: modelContext,
+                        vpnOnly: vpnOnly)
+                }
             }
         }
     }
@@ -193,5 +212,7 @@ struct AirPlayButton: UIViewRepresentable {
         name: "Preview Channel",
         streamURL: "https://example.com/stream.m3u8"
     ))
+    .environmentObject(PlayerViewModel())
+    .environmentObject(VodPlayerViewModel())
     .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self], inMemory: true)
 }

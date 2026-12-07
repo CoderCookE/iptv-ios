@@ -33,6 +33,18 @@ struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppSettingsKey.lastTab) private var selectedTabRaw: String = AppTab.guide.rawValue
 
+    /// The one live-channel player and the one film player for
+    /// the whole app (mini-player checkpoint). They live here, not
+    /// inside the player sheets, so the Guide / On Demand lists
+    /// can show the mini-player for the same session the full
+    /// player sheet is showing: one AVPlayer, one proxy session
+    /// each — the sheet and the bar are two views of the same
+    /// view model, never two players. Dismissing a player sheet
+    /// minimizes to the mini-player instead of stopping; Stop in
+    /// either place ends the session.
+    @StateObject private var livePlayer = PlayerViewModel()
+    @StateObject private var vodPlayer = VodPlayerViewModel()
+
     var body: some View {
         TabView(selection: Binding(
             get: { AppTab(rawValue: selectedTabRaw) ?? .guide },
@@ -48,6 +60,8 @@ struct ContentView: View {
                 .tabItem { Label(AppTab.settings.title, systemImage: AppTab.settings.systemImage) }
                 .tag(AppTab.settings)
         }
+        .environmentObject(livePlayer)
+        .environmentObject(vodPlayer)
         .task {
             // Profiles share the playlists; the Default profile must
             // exist before the Guide or On Demand read which sources

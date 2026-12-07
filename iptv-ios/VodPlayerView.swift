@@ -12,6 +12,11 @@
 // sources are tried — the view model reads the switched-on slugs
 // from SwiftData itself (see VodPlayerViewModel.play), so no
 // caller has to pass them in.
+// Mini-player: the view model is shared (ContentView owns it),
+// so dismissing this sheet minimizes to the mini-player in On
+// Demand instead of stopping — Close is "Minimize" now, and
+// only Stop ends the session. Reopening the sheet for the film
+// already playing does not restart it (see .task).
 
 import SwiftUI
 import SwiftData
@@ -26,7 +31,13 @@ struct VodPlayerView: View {
     /// Saved position to resume from, or nil to start from the beginning.
     let resumeFrom: Double?
 
-    @StateObject private var viewModel = VodPlayerViewModel()
+    /// The shared film player (ContentView owns it): the same
+    /// view model On Demand's mini-player reads, so the sheet
+    /// and the bar are two views of one player and one session.
+    @EnvironmentObject private var viewModel: VodPlayerViewModel
+    /// The shared live player: starting a film ends a channel
+    /// that is playing, so the two never play over each other.
+    @EnvironmentObject private var livePlayer: PlayerViewModel
     @State private var stopped = false
     @State private var diagnosticsCopied = false
 
@@ -44,17 +55,25 @@ struct VodPlayerView: View {
                     AirPlayButton()
                 }
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        viewModel.stop()
+                    // Minimize, not stop: dismissing the sheet
+                    // leaves the film playing under the
+                    // mini-player in On Demand. Stop (below) is
+                    // what ends the session.
+                    Button("Minimize") {
                         dismiss()
                     }
                 }
             }
             .task {
-                await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext)
-            }
-            .onDisappear {
-                viewModel.stop()
+                // Only start playback when this is not the film
+                // already playing: reopening the sheet from the
+                // mini-player must resume the same session, not
+                // restart the film. Starting a film ends a
+                // channel that is playing.
+                if viewModel.currentKey != film.key {
+                    livePlayer.stop()
+                    await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext)
+                }
             }
         }
     }
@@ -167,5 +186,7 @@ struct VodPlayerView: View {
         ),
         resumeFrom: nil
     )
+    .environmentObject(PlayerViewModel())
+    .environmentObject(VodPlayerViewModel())
     .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self], inMemory: true)
 }

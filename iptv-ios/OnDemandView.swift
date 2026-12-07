@@ -62,6 +62,14 @@
 // WEBM-only title is badged "WEBM · MAY NOT PLAY ON iPHONE" before
 // anyone taps Play, and a title with no playable source is badged
 // "No playable source" instead of getting a Play button.
+//
+// Mini-player: dismissing the full film player minimizes to a
+// slim pinned bar at the bottom of the catalog (see
+// MiniPlayerView.swift) — title, play/pause, Stop, tap to reopen
+// the sheet. It reads the shared VodPlayerViewModel, so it is the
+// same session, not a second player. The bar hides on scroll down
+// and returns on scroll up, inside a fixed-height slot so the
+// catalog never jumps (the web app's collapsing-header lesson).
 
 import SwiftUI
 import SwiftData
@@ -92,6 +100,20 @@ struct OnDemandView: View {
     @State private var selectedFilm: VodFilm?
     @State private var selectedImportedVideo: ImportedVideo?
     @State private var playingImportedVideo: ImportedVideo?
+    /// The shared film player (ContentView owns it): On Demand's
+    /// mini-player reads this same view model, so the bar and the
+    /// full player sheet are two views of one session.
+    @EnvironmentObject private var vodPlayerViewModel: VodPlayerViewModel
+    /// Whether the mini-player is collapsed (hidden) after a
+    /// scroll down; a scroll up brings it back. Written from the
+    /// catalog scroll offset (see catalogScroll).
+    @State private var miniPlayerCollapsed = false
+    /// Last vertical scroll offset, for the collapse direction.
+    @State private var lastScrollOffset: CGFloat = 0
+    /// The film whose full player sheet the mini-player reopens.
+    /// Set from the playing session's key, so tapping the bar
+    /// reopens the same film without restarting it.
+    @State private var reopenPlayerFilm: VodFilm?
     /// The genre rail whose View all sheet is open, if any.
     @State private var selectedGenreRail: GenreRail?
     /// Whether the Continue Watching View all sheet is open.
@@ -404,6 +426,7 @@ struct OnDemandView: View {
             VStack(spacing: 0) {
                 topControls
                 catalogContent
+                miniPlayerSlot
             }
         }
         .navigationTitle("On Demand")
@@ -524,6 +547,19 @@ struct OnDemandView: View {
     /// Stage 6: the remaining sheets and the player cover.
     private var bodyWithSheets: some View {
         bodyWithFilmSheets
+            .onChange(of: vodPlayerViewModel.isActive) { _, isActive in
+                // A new session starts expanded: a bar that was
+                // collapsed by scrolling the previous session must
+                // not come back hidden.
+                if isActive { miniPlayerCollapsed = false }
+            }
+            .fullScreenCover(item: $reopenPlayerFilm) { film in
+                // Reopened from the mini-player: VodPlayerView's
+                // .task sees the film is already playing and does
+                // not restart it (resumeFrom is nil here — it only
+                // matters when playback actually starts).
+                VodPlayerView(film: film, resumeFrom: nil)
+            }
             .sheet(isPresented: $showAllContinueWatching) {
                 ContinueWatchingGridSheet(entries: continueWatching) { video in
                     playingImportedVideo = video
@@ -628,6 +664,39 @@ struct OnDemandView: View {
         return "These playlists loaded but have no titles stored yet. Pull to refresh to try again."
     }
 
+    /// The mini-player's fixed-height slot at the bottom of On
+    /// Demand, above the tab bar. It only exists while a film is
+    /// playing; while it exists it is always 56pt tall, and the
+    /// bar hides inside it on scroll down (opacity + slide,
+    /// clipped) instead of by shrinking — so the catalog never
+    /// jumps while scrolling. Appearing / disappearing when
+    /// playback starts or stops is animated, so that shift is a
+    /// slide, not a jump. Tapping the bar reopens the full player
+    /// sheet for the film that is playing.
+    private var miniPlayerSlot: some View {
+        Group {
+            if vodPlayerViewModel.isActive, let title = vodPlayerViewModel.currentTitle {
+                MiniPlayerView(
+                    title: title,
+                    isPlaying: vodPlayerViewModel.isPlaying,
+                    isLoading: vodPlayerViewModel.isLoading,
+                    onTogglePlayPause: { vodPlayerViewModel.togglePlayPause() },
+                    onStop: { vodPlayerViewModel.stop() },
+                    onOpenPlayer: {
+                        reopenPlayerFilm = films.first { $0.key == vodPlayerViewModel.currentKey }
+                    }
+                )
+                .frame(height: miniPlayerHeight)
+                .opacity(miniPlayerCollapsed ? 0 : 1)
+                .offset(y: miniPlayerCollapsed ? miniPlayerHeight : 0)
+                .allowsHitTesting(!miniPlayerCollapsed)
+                .clipped()
+                .animation(.easeOut(duration: 0.2), value: miniPlayerCollapsed)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: vodPlayerViewModel.isActive)
+    }
+
     // MARK: - Catalog
 
     private var catalogScroll: some View {
@@ -708,6 +777,12 @@ struct OnDemandView: View {
             .padding(.vertical, 8)
         }
         .refreshable { await refreshAll() }
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, newOffset in
+            MiniPlayerScrollCollapse.update(
+                collapsed: $miniPlayerCollapsed,
+                lastOffset: &lastScrollOffset,
+                offsetY: newOffset)
+        }
     }
 
     private var continueWatchingRail: some View {
@@ -2304,6 +2379,8 @@ struct FilmDetailView: View {
     /// Live VPN state, for the lock shown when every source of
     /// this film is VPN-only and no VPN is detected.
     @StateObject private var vpnMonitor = VpnMonitor.shared
+    /// The shared film player, for the minimize behaviour below.
+    @EnvironmentObject private var vodPlayer: VodPlayerViewModel
 
     /// True when every source of this film comes from a VPN-only
     /// playlist and no VPN is detected: the film is shown locked
@@ -2396,6 +2473,17 @@ struct FilmDetailView: View {
             }
             .fullScreenCover(isPresented: $showPlayer) {
                 VodPlayerView(film: film, resumeFrom: playFrom)
+            }
+            .onChange(of: showPlayer) { _, isPresented in
+                // Minimized while playing: the cover went away
+                // but the session is still live, so the detail
+                // sheet goes away too and the On Demand catalog —
+                // with its mini-player — is what the user lands
+                // on. Stopped or failed: the session is over, so
+                // the detail sheet stays, with Play to start again.
+                if !isPresented, vodPlayer.isActive {
+                    dismiss()
+                }
             }
         }
     }
@@ -2975,5 +3063,7 @@ struct FilmPosterURL: View {
 
 #Preview {
     OnDemandView()
+        .environmentObject(PlayerViewModel())
+        .environmentObject(VodPlayerViewModel())
         .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, ViewingProfile.self], inMemory: true)
 }

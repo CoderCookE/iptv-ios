@@ -35,6 +35,13 @@
 // enabled sources for the active profile, with every Guide filter
 // in force) as a plain #EXTM3U file (see GuideM3UExport.swift),
 // shared via the iOS share sheet. No sign-in is ever written.
+// Mini-player: dismissing the full player sheet minimizes to a
+// slim pinned bar at the bottom of the Guide (see
+// MiniPlayerView.swift) — title, play/pause, Stop, tap to reopen
+// the sheet. It reads the shared PlayerViewModel, so it is the
+// same session, not a second player. The bar hides on scroll
+// down and returns on scroll up, inside a fixed-height slot so
+// the list never jumps (the web app's collapsing-header lesson).
 
 import SwiftUI
 import SwiftData
@@ -68,6 +75,18 @@ struct GuideView: View {
     @State private var isEpgLoading: Bool = false
     @State private var loadError: String?
     @State private var selectedChannel: GuideChannel?
+    /// The shared live player (ContentView owns it): the Guide's
+    /// mini-player reads this same view model, so the bar and the
+    /// full player sheet are two views of one session.
+    @EnvironmentObject private var playerViewModel: PlayerViewModel
+    /// Whether the mini-player is collapsed (hidden) after a
+    /// scroll down; a scroll up brings it back. The Guide grid
+    /// reports the scroll direction through its binding.
+    @State private var miniPlayerCollapsed = false
+    /// The channel whose full player sheet the mini-player
+    /// reopens. Set from the playing session's key, so tapping
+    /// the bar reopens the same channel without restarting it.
+    @State private var reopenPlayerChannel: GuideChannel?
     /// Guide export (see GuideM3UExport.swift): the share-sheet
     /// file URL, and the confirmation shown under the filter bar
     /// saying which channels went into it. Nil until an export
@@ -331,10 +350,12 @@ struct GuideView: View {
                             favoriteKeys: favoriteKeys,
                             onToggleFavorite: { toggleFavorite($0) },
                             onSelect: { selectedChannel = $0 },
-                            onRefresh: { await refreshAll() }
+                            onRefresh: { await refreshAll() },
+                            miniPlayerCollapsed: $miniPlayerCollapsed
                         )
                     }
                 }
+                miniPlayerSlot
             }
             .navigationTitle("Guide")
             .searchable(text: $searchText, prompt: "Search channels and programmes")
@@ -381,6 +402,12 @@ struct GuideView: View {
                     await loadMissingEpg()
                 }
             }
+            .onChange(of: playerViewModel.isActive) { _, isActive in
+                // A new session starts expanded: a bar that was
+                // collapsed by scrolling the previous session must
+                // not come back hidden.
+                if isActive { miniPlayerCollapsed = false }
+            }
             .sheet(item: $selectedChannel) { channel in
                 ChannelDetailView(
                     channel: channel,
@@ -390,6 +417,12 @@ struct GuideView: View {
                 ) {
                     toggleFavorite(channel)
                 }
+            }
+            .fullScreenCover(item: $reopenPlayerChannel) { channel in
+                // Reopened from the mini-player: PlayerView's
+                // .task sees the channel is already playing and
+                // does not restart it.
+                PlayerView(channel: channel)
             }
             .sheet(isPresented: $showingGuideExporter) {
                 if let guideExportURL {
@@ -408,6 +441,39 @@ struct GuideView: View {
                 Text(guideExportAlert ?? "")
             }
         }
+    }
+
+    /// The mini-player's fixed-height slot at the bottom of the
+    /// Guide, above the tab bar. It only exists while a channel
+    /// is playing; while it exists it is always 56pt tall, and
+    /// the bar hides inside it on scroll down (opacity + slide,
+    /// clipped) instead of by shrinking — so the list never jumps
+    /// while scrolling. Appearing / disappearing when playback
+    /// starts or stops is animated, so that shift is a slide,
+    /// not a jump. Tapping the bar reopens the full player sheet
+    /// for the channel that is playing.
+    private var miniPlayerSlot: some View {
+        Group {
+            if playerViewModel.isActive, let title = playerViewModel.currentTitle {
+                MiniPlayerView(
+                    title: title,
+                    isPlaying: playerViewModel.isPlaying,
+                    isLoading: playerViewModel.isLoading,
+                    onTogglePlayPause: { playerViewModel.togglePlayPause() },
+                    onStop: { playerViewModel.stop() },
+                    onOpenPlayer: {
+                        reopenPlayerChannel = channels.first { $0.key == playerViewModel.currentKey }
+                    }
+                )
+                .frame(height: miniPlayerHeight)
+                .opacity(miniPlayerCollapsed ? 0 : 1)
+                .offset(y: miniPlayerCollapsed ? miniPlayerHeight : 0)
+                .allowsHitTesting(!miniPlayerCollapsed)
+                .clipped()
+                .animation(.easeOut(duration: 0.2), value: miniPlayerCollapsed)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: playerViewModel.isActive)
     }
 
     private var emptyTitle: String {
@@ -539,6 +605,15 @@ private struct GuideGridView: View {
     let onToggleFavorite: (GuideChannel) -> Void
     let onSelect: (GuideChannel) -> Void
     let onRefresh: () async -> Void
+    /// Whether the mini-player in the parent Guide is collapsed
+    /// (hidden) after a scroll down. Written from the grid's
+    /// vertical scroll offset, so the bar hides while scrolling
+    /// down and comes back on scroll up — without changing the
+    /// slot's height (see MiniPlayerView).
+    @Binding var miniPlayerCollapsed: Bool
+
+    /// Last vertical scroll offset, for the collapse direction.
+    @State private var lastScrollOffset: CGFloat = 0
 
     /// Horizontal offset of the programme grid in points. Starts
     /// one hour in, so now sits near the left edge.
@@ -646,6 +721,12 @@ private struct GuideGridView: View {
         }
         .scrollPosition(id: $topRowID)
         .refreshable { await onRefresh() }
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, newOffset in
+            MiniPlayerScrollCollapse.update(
+                collapsed: $miniPlayerCollapsed,
+                lastOffset: &lastScrollOffset,
+                offsetY: newOffset)
+        }
         .simultaneousGesture(horizontalDragGesture())
         .onGeometryChange(for: CGSize.self, of: \.size) { newSize in
             guideSize = newSize
@@ -1032,6 +1113,8 @@ struct ChannelDetailView: View {
     let onToggleFavorite: () -> Void
 
     @StateObject private var vpnMonitor = VpnMonitor.shared
+    /// The shared live player, for the minimize behaviour below.
+    @EnvironmentObject private var playerViewModel: PlayerViewModel
     @State private var showPlayer = false
 
     /// True when the playlist is VPN-only and no VPN is detected
@@ -1138,11 +1221,24 @@ struct ChannelDetailView: View {
             .fullScreenCover(isPresented: $showPlayer) {
                 PlayerView(channel: channel)
             }
+            .onChange(of: showPlayer) { _, isPresented in
+                // Minimized while playing: the cover went away
+                // but the session is still live, so the detail
+                // sheet goes away too and the Guide list — with
+                // its mini-player — is what the user lands on.
+                // Stopped or failed: the session is over, so the
+                // detail sheet stays, with Play to start again.
+                if !isPresented, playerViewModel.isActive {
+                    dismiss()
+                }
+            }
         }
     }
 }
 
 #Preview {
     GuideView()
+        .environmentObject(PlayerViewModel())
+        .environmentObject(VodPlayerViewModel())
         .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ViewingProfile.self], inMemory: true)
 }

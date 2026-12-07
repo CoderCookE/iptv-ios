@@ -64,6 +64,22 @@ final class VodPlayerViewModel: ObservableObject {
     var originCount: Int { origins.count }
     var currentOriginNumber: Int { originIndex + 1 }
 
+    /// Title and key of the session the mini-player shows, if
+    /// any. Set only once playback actually starts (after the
+    /// no-playable-source guard), cleared by stop() — a failed
+    /// play never leaves a title behind for the bar to show, and
+    /// reopening the full player sheet for the same film can tell
+    /// it is already playing and must not restart it.
+    @Published private(set) var currentTitle: String?
+    private(set) var currentKey = ""
+
+    /// True while a session is live enough for the mini-player
+    /// to show: a player exists (or one is starting) and no
+    /// terminal error has ended the attempt. A failed play keeps
+    /// its dead player assigned, so the error message — not the
+    /// player's presence — is what hides the bar.
+    var isActive: Bool { (player != nil || isLoading) && errorMessage == nil }
+
     // MARK: - Playback
 
     /// Start playing a film's sources, in order. The first source
@@ -131,6 +147,10 @@ final class VodPlayerViewModel: ObservableObject {
             return
         }
         recordStep("Local proxy running", "")
+        // Playback is really starting: this is the session the
+        // mini-player shows until stop().
+        currentTitle = film.title
+        currentKey = film.key
         await tryOrigin(at: 0)
     }
 
@@ -409,9 +429,32 @@ final class VodPlayerViewModel: ObservableObject {
         player = nil
         isPlaying = false
         isLoading = false
+        currentTitle = nil
+        currentKey = ""
         if let sessionId {
             LocalProxyServer.shared.endSession(sessionId)
             self.sessionId = nil
+        }
+    }
+
+    // MARK: - Mini-player
+
+    /// Pause / resume the same AVPlayer the full player sheet is
+    /// showing — the mini-player's play/pause. No new player, no
+    /// new session: it only pauses or resumes the current item
+    /// and keeps isPlaying in step, so the mini-player's icon
+    /// stays true. (Pausing from the sheet's own native controls
+    /// does not update isPlaying, so after that the first tap
+    /// here only corrects the icon. The sheet's controls remain
+    /// the source of truth while the sheet is open.)
+    func togglePlayPause() {
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
         }
     }
 
