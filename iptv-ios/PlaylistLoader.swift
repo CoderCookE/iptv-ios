@@ -507,7 +507,11 @@ enum PlaylistLoader {
             return try await refreshReporting(playlist, context: context, onProgress: onProgress)
         }
         // One refresh per slug at a time (see runOncePerSlug).
-        try await runOncePerSlug(playlist.slug) {
+        // NOTE: explicit `return` — unlike refreshReporting(), this
+        // body is not a single expression (the `if kind == .both`
+        // above), so Swift does not implicitly return the report
+        // from the trailing runOncePerSlug call.
+        return try await runOncePerSlug(playlist.slug) {
             try await performRefreshVodReporting(playlist, context: context, onProgress: onProgress)
         }
     }
