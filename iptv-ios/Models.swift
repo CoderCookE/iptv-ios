@@ -330,6 +330,24 @@ final class GuideChannel {
         return [StreamOrigin(url: streamURL, referer: referer, userAgent: userAgent)]
     }
 
+    /// Whether this channel has anything playable, without
+    /// decoding originsJSON. `origins` above runs a fresh
+    /// JSONDecoder per access, and the Guide's filter calls it
+    /// for every loaded channel on every body evaluation — for a
+    /// 50,000-channel Xtream playlist that was tens of thousands
+    /// of JSON decodes per render, on the main thread, and the
+    /// app went "not responding" during every ingest batch and
+    /// every progress tick. This is the same test, from the
+    /// stored strings only: a non-empty streamURL is playable,
+    /// and a non-empty originsJSON (written by the parser for
+    /// every channel that has an origin) is too. The one case it
+    /// over-reports is a corrupt originsJSON with no usable URL
+    /// in it — that row is then shown, and Play fails with its
+    /// plain error, instead of the whole Guide freezing.
+    var hasPlayableOrigin: Bool {
+        !streamURL.isEmpty || (!originsJSON.isEmpty && originsJSON != "[]")
+    }
+
     var categories: [String] {
         categoriesJoined.split(separator: ";").map { String($0) }
     }
@@ -348,6 +366,10 @@ final class GuideChannel {
         referer: String = "",
         userAgent: String = "",
         origins: [StreamOrigin] = [],
+        /// Pre-encoded originsJSON (see ParsedChannel.originsJSON):
+        /// when the caller parsed the channel off the main thread,
+        /// pass it so the init does not re-encode per row.
+        originsJSON: String? = nil,
         hasGuideData: Bool = false,
         fetchedAt: Date = Date()
     ) {
@@ -363,7 +385,7 @@ final class GuideChannel {
         self.streamURL = streamURL
         self.referer = referer
         self.userAgent = userAgent
-        self.originsJSON = StreamOriginCoding.encode(
+        self.originsJSON = originsJSON ?? StreamOriginCoding.encode(
             origins.isEmpty && !streamURL.isEmpty
                 ? [StreamOrigin(url: streamURL, referer: referer, userAgent: userAgent)]
                 : origins)
@@ -662,6 +684,10 @@ final class VodFilm {
         format: String = "",
         sources: [VodFilmSource] = [],
         genres: [String] = [],
+        /// Pre-encoded sourcesJSON (see ParsedFilm.sourcesJSON):
+        /// when the caller parsed the film off the main thread,
+        /// pass it so the init does not re-encode per row.
+        sourcesJSON: String? = nil,
         fetchedAt: Date = Date()
     ) {
         self.key = key
@@ -674,7 +700,7 @@ final class VodFilm {
         self.userAgent = userAgent
         self.referer = referer
         self.format = format
-        self.sourcesJSON = VodFilmCoding.encode(
+        self.sourcesJSON = sourcesJSON ?? VodFilmCoding.encode(
             sources.isEmpty && !fileURL.isEmpty
                 ? [VodFilmSource(url: fileURL, format: format, playlistSlug: "", posterURL: posterURL, durationSec: durationSec)]
                 : sources)

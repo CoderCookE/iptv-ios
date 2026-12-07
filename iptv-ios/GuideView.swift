@@ -201,51 +201,79 @@ struct GuideView: View {
         liveChannels.filter { adultVisible || !$0.categories.contains("Adult") }
     }
 
-    /// Countries present in the loaded channels, with counts —
-    /// derived, never hard-coded. "" is channels with no country.
-    /// "Unknown" sorts last.
-    private var availableCountries: [(code: String, count: Int)] {
+    /// Derived Guide lists, cached in @State and rebuilt only when
+    /// the data or the filters change (see derivedKey /
+    /// rebuildDerived) — NOT on every body evaluation.
+    ///
+    /// Why: the Guide's body used to recompute all of these as
+    /// computed properties on every evaluation — visibleChannels
+    /// (a filter over every loaded channel), the country/category
+    /// counts, and programmesByChannel (a grouping over every
+    /// stored programme). Every @Query save during a large ingest,
+    /// and every progress tick (4×/s), re-ran all of that on the
+    /// main thread, so the "Loading channels…" spinner itself
+    /// could not animate and the app read as "not responding"
+    /// for the whole first load — even though the parse was
+    /// already off the main thread. The cache rebuilds once per
+    /// data change instead.
+    @State private var derivedVisibleChannels: [GuideChannel] = []
+    @State private var derivedCountries: [(code: String, count: Int)] = []
+    @State private var derivedCategories: [(name: String, count: Int)] = []
+    @State private var derivedProgrammesByChannel: [String: [EpgProgramme]] = [:]
+    /// Bumped when a refresh / EPG load finishes, so the cache
+    /// also rebuilds after in-place row updates that do not
+    /// change any count (an incremental refresh that only
+    /// updated rows, or hasGuideData flips from an EPG load).
+    @State private var refreshEpoch = 0
+    /// The filter signature the cache was last built for, so a
+    /// rebuild triggered by a filter change can restart the grid
+    /// at its first row (see rebuildDerived).
+    @State private var lastDerivedFilterSignature = ""
+
+    /// What the derived cache is built from. Cheap to compute
+    /// (counts + the filter signature + a refresh counter) so
+    /// evaluating it per body run costs nothing; the expensive
+    /// rebuild only runs when it changes, via .task(id:).
+    private var derivedKey: String {
+        "\(channels.count)|\(programmes.count)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
+    }
+
+    /// Rebuild the cached derived lists from the current @Query
+    /// data and filters. Same logic the computed properties used
+    /// to run per body evaluation, now run once per data change.
+    /// Runs on the main actor (via .task(id: derivedKey)), but
+    /// once per change instead of once per progress tick.
+    private func rebuildDerived() {
+        let byChannel = Dictionary(grouping: programmes, by: \.channelId)
+        derivedProgrammesByChannel = byChannel
         let counts = Dictionary(grouping: filterBaseChannels, by: \.country)
             .mapValues(\.count)
-        return counts.keys.sorted { a, b in
+        derivedCountries = counts.keys.sorted { a, b in
             if a.isEmpty { return false }
             if b.isEmpty { return true }
             return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
         }.map { (code: $0, count: counts[$0] ?? 0) }
-    }
-
-    /// Categories present in the loaded channels, with counts —
-    /// derived from the channel groups, never hard-coded.
-    private var availableCategories: [(name: String, count: Int)] {
-        var counts: [String: Int] = [:]
+        var categoryCounts: [String: Int] = [:]
         for channel in filterBaseChannels {
-            for category in channel.categories { counts[category, default: 0] += 1 }
+            for category in channel.categories { categoryCounts[category, default: 0] += 1 }
         }
-        return counts.keys
+        derivedCategories = categoryCounts.keys
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-            .map { (name: $0, count: counts[$0] ?? 0) }
-    }
-
-    private func countryLabel(for code: String) -> String {
-        code.isEmpty ? "Unknown" : code.uppercased()
-    }
-
-    /// All filters apply together — country + category + search +
-    /// every toggle — none overrides another. Search matches channel
-    /// names and programme titles (where guide data exists), and
-    /// collapses the Guide to the matching channels.
-    private var visibleChannels: [GuideChannel] {
-        // Build the programme grouping ONCE for this evaluation.
-        // The old code called programmes(for:) per channel, and
+            .map { (name: $0, count: categoryCounts[$0] ?? 0) }
+        // All filters apply together — country + category + search +
+        // every toggle — none overrides another. Search matches
+        // channel names and programme titles (where guide data
+        // exists), and collapses the Guide to the matching channels.
+        // The programme grouping is built ONCE for this evaluation:
+        // the old code called programmes(for:) per channel, and
         // that rebuilt a Dictionary(grouping:) over every stored
         // programme for every channel — O(channels × programmes)
         // on every render, including every drag frame.
-        let byChannel = programmesByChannel
-        return liveChannels.filter { channel in
+        derivedVisibleChannels = liveChannels.filter { channel in
             if !adultVisible, channel.categories.contains("Adult") { return false }
             if favoritesOnly, !favoriteKeys.contains(channel.key) { return false }
             if onlyGuideData, !channel.hasGuideData { return false }
-            if hideUnplayable, channel.origins.isEmpty { return false }
+            if hideUnplayable, !channel.hasPlayableOrigin { return false }
             if let country = selectedCountry, channel.country != country { return false }
             if let category = selectedCategory, !channel.categories.contains(category) { return false }
             let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -258,6 +286,33 @@ struct GuideView: View {
             }
             return true
         }
+        // A rebuild triggered by a filter change restarts the
+        // Guide at its first row, like the web app resetting its
+        // page on a filter change. (The filterSignature onChange
+        // only bumps the grid's time reset; the scroll restart
+        // lives here so it uses the freshly built list.)
+        if filterSignature != lastDerivedFilterSignature {
+            lastDerivedFilterSignature = filterSignature
+            topRowID = derivedVisibleChannels.first?.key
+        }
+    }
+
+    /// Countries present in the loaded channels, with counts —
+    /// derived, never hard-coded. "" is channels with no country.
+    /// "Unknown" sorts last. Cached: see rebuildDerived.
+    private var availableCountries: [(code: String, count: Int)] {
+        derivedCountries
+    }
+
+    /// Categories present in the loaded channels, with counts —
+    /// derived from the channel groups, never hard-coded.
+    /// Cached: see rebuildDerived.
+    private var availableCategories: [(name: String, count: Int)] {
+        derivedCategories
+    }
+
+    private func countryLabel(for code: String) -> String {
+        code.isEmpty ? "Unknown" : code.uppercased()
     }
 
     /// Every filter currently narrowing the Guide, in plain words,
@@ -274,7 +329,7 @@ struct GuideView: View {
         if !adultVisible, liveChannels.contains(where: { $0.categories.contains("Adult") }) {
             parts.append("adult channels hidden")
         }
-        if hideUnplayable, liveChannels.contains(where: { $0.origins.isEmpty }) {
+        if hideUnplayable, liveChannels.contains(where: { !$0.hasPlayableOrigin }) {
             parts.append("channels with no playable source hidden")
         }
         return parts
@@ -346,10 +401,10 @@ struct GuideView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
-                } else if isLoading, visibleChannels.isEmpty, loadError == nil {
+                } else if isLoading, derivedVisibleChannels.isEmpty, loadError == nil {
                     ProgressView("Loading channels…")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if visibleChannels.isEmpty {
+                } else if derivedVisibleChannels.isEmpty {
                     ContentUnavailableView {
                         Label(emptyTitle, systemImage: "tv.slash")
                     } description: {
@@ -382,8 +437,8 @@ struct GuideView: View {
                     }
                     TimelineView(.periodic(from: Date(), by: 60)) { timeline in
                         GuideGridView(
-                            channels: visibleChannels,
-                            programmesByChannel: programmesByChannel,
+                            channels: derivedVisibleChannels,
+                            programmesByChannel: derivedProgrammesByChannel,
                             epgLoadingSlugs: epgLoadingSlugs,
                             vpnLockedSlugs: vpnLockedSlugs,
                             now: timeline.date,
@@ -432,11 +487,20 @@ struct GuideView: View {
                 await loadMissingChannels()
                 await loadMissingEpg()
             }
+            .task(id: derivedKey) {
+                // Rebuild the cached derived lists only when the
+                // data or the filters change — never per body
+                // evaluation (see rebuildDerived). This is what
+                // keeps the "Loading channels…" spinner animating
+                // during a large first load: progress ticks and
+                // ingest saves no longer re-run the whole filter
+                // + grouping over every loaded channel.
+                rebuildDerived()
+            }
             .onChange(of: channels.count) { _, _ in
                 if !didSeedDefaultFilters { seedDefaultFilters() }
             }
             .onChange(of: filterSignature) { _, _ in
-                topRowID = visibleChannels.first?.key
                 gridResetRequest += 1
             }
             .onChange(of: livePlaylists.map(\.slug)) { _, _ in
@@ -592,11 +656,10 @@ struct GuideView: View {
 
     /// Stored programmes grouped by normalised channel id, so a
     /// guide's "ABC.us@SD" finds a channel whose tvg-id is "ABC.us".
-    /// Computed once per body evaluation and passed to the grid;
-    /// the old code rebuilt this grouping for every channel on
-    /// every render.
+    /// Cached: see rebuildDerived — grouping every stored programme
+    /// on every body evaluation was part of the first-load freeze.
     private var programmesByChannel: [String: [EpgProgramme]] {
-        Dictionary(grouping: programmes, by: \.channelId)
+        derivedProgrammesByChannel
     }
 
     private func programmes(for channel: GuideChannel) -> [EpgProgramme] {
@@ -1087,6 +1150,10 @@ private struct GuideGridView: View {
         refreshTask = job
         await job.value
         if generation == refreshGeneration { refreshTask = nil }
+        // Rows may have been updated in place without any count
+        // changing: rebuild the cached derived lists (see
+        // refreshEpoch).
+        refreshEpoch += 1
     }
 
     private func refreshAll() async {
@@ -1116,6 +1183,10 @@ private struct GuideGridView: View {
         await job.value
         if generation == refreshGeneration { refreshTask = nil }
         refreshProgress = nil
+        // Rows may have been updated in place without any count
+        // changing: rebuild the cached derived lists (see
+        // refreshEpoch).
+        refreshEpoch += 1
         if let failed = livePlaylists.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         }
@@ -1126,6 +1197,10 @@ private struct GuideGridView: View {
         isEpgLoading = true
         defer { isEpgLoading = false }
         await EpgLoader.refreshAll(livePlaylists, context: modelContext, force: true)
+        // An EPG load flips hasGuideData on rows without changing
+        // any count: rebuild the cached derived lists (see
+        // refreshEpoch).
+        refreshEpoch += 1
     }
 
     /// Fetch the guides of playlists that have never loaded one.
@@ -1135,29 +1210,30 @@ private struct GuideGridView: View {
         isEpgLoading = true
         defer { isEpgLoading = false }
         await EpgLoader.refreshMissing(livePlaylists, context: modelContext)
+        refreshEpoch += 1
     }
 
     // MARK: - Guide export
 
     /// Write the channels currently on screen as guide.m3u and
     /// open the share sheet for it (see GuideM3UExport.swift).
-    /// The set is visibleChannels — enabled sources for the active
+    /// The set is derivedVisibleChannels — enabled sources for the active
     /// profile, with every Guide filter in force — and the message
     /// says so plainly, including how many channels had no
     /// playable origin and were left out, and that no sign-in was
     /// written. An empty Guide exports nothing: a plain message
     /// instead of an empty file.
     private func exportGuide() {
-        guard !visibleChannels.isEmpty else {
+        guard !derivedVisibleChannels.isEmpty else {
             let loaded = liveChannels.count
             guideExportAlert = hasActiveFilters
                 ? "Nothing to export — no channels match the current filters (\(loaded) channel\(loaded == 1 ? "" : "s") loaded). Clear a filter or tap “Show everything” first."
                 : "Nothing to export — no channels are loaded yet. Add a playlist in Settings, or pull to refresh."
             return
         }
-        let result = GuideM3UExporter.build(channels: visibleChannels)
+        let result = GuideM3UExporter.build(channels: derivedVisibleChannels)
         guard result.channelCount > 0 else {
-            guideExportAlert = "Nothing to export — the \(visibleChannels.count) channel\(visibleChannels.count == 1 ? "" : "s") on screen have no playable stream address."
+            guideExportAlert = "Nothing to export — the \(derivedVisibleChannels.count) channel\(derivedVisibleChannels.count == 1 ? "" : "s") on screen have no playable stream address."
             return
         }
         let url = FileManager.default.temporaryDirectory

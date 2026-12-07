@@ -46,13 +46,23 @@ enum EpgLoader {
            Date().timeIntervalSince(last) < autoRefreshInterval {
             return 0
         }
-        let entries = try await fetchProgrammes(
-            urlString: playlist.epgURL,
-            // The guide URL belongs to this playlist, so it gets
-            // the playlist's sign-in too — a guide behind the same
-            // Basic auth used to fetch with no Authorization at
-            // all and answer 403.
-            authorization: KeychainHelper.authorizationHeader(for: playlist))
+        // Download + gunzip + XML-parse off the main thread: a
+        // multi-megabyte XMLTV guide parsed synchronously on the
+        // main actor blocked the UI for seconds — the same freeze
+        // the playlist parse had, in the step that runs right
+        // after the channels finish loading. Only plain values
+        // cross into the detached task — never the @Model row.
+        let epgURL = playlist.epgURL
+        let epgAuthorization = KeychainHelper.authorizationHeader(for: playlist)
+        let entries = try await Task.detached {
+            try await fetchProgrammes(
+                urlString: epgURL,
+                // The guide URL belongs to this playlist, so it gets
+                // the playlist's sign-in too — a guide behind the same
+                // Basic auth used to fetch with no Authorization at
+                // all and answer 403.
+                authorization: epgAuthorization)
+        }.value
         // Only this playlist's channels lose their old programmes:
         // another playlist's guide may list the same channel id.
         let slug = playlist.slug
@@ -63,15 +73,26 @@ enum EpgLoader {
         )
         deleteProgrammes(forChannelIds: channelIds, context: context)
         let now = Date()
-        for entry in entries {
-            context.insert(EpgProgramme(
-                channelId: entry.channelId,
-                title: entry.title,
-                desc: entry.desc,
-                start: entry.start,
-                end: entry.end,
-                fetchedAt: now
-            ))
+        // Insert in batches with a save and a yield between them,
+        // like a playlist ingest: a 60k-programme guide inserted
+        // and saved in one transaction on the main actor blocked
+        // the UI for the whole of it, and the single save then
+        // re-rendered the Guide over every stored programme.
+        for start in stride(from: 0, to: entries.count, by: 5000) {
+            try Task.checkCancellation()
+            let end = min(start + 5000, entries.count)
+            for entry in entries[start..<end] {
+                context.insert(EpgProgramme(
+                    channelId: entry.channelId,
+                    title: entry.title,
+                    desc: entry.desc,
+                    start: entry.start,
+                    end: entry.end,
+                    fetchedAt: now
+                ))
+            }
+            try context.save()
+            await Task.yield()
         }
         updateHasGuideData(for: playlist, context: context)
         playlist.epgLastFetchedAt = now
@@ -181,17 +202,27 @@ enum EpgLoader {
         )) else { return }
         let now = Date()
         let windowEnd = now.addingTimeInterval(12 * 3600)
+        // Only programmes in the useful window: fetching every
+        // stored programme to build this set was a second full
+        // scan of the guide store on every EPG refresh.
         let withData: Set<String>
-        if let stored = try? context.fetch(FetchDescriptor<EpgProgramme>()) {
-            withData = Set(stored
-                .filter { $0.end > now && $0.start < windowEnd }
-                .map(\.channelId))
+        if let stored = try? context.fetch(FetchDescriptor<EpgProgramme>(
+            predicate: #Predicate { $0.end > now && $0.start < windowEnd }
+        )) {
+            withData = Set(stored.map(\.channelId))
         } else {
             withData = []
         }
         for channel in channels {
-            channel.hasGuideData = withData.contains(
+            // Only touch rows whose value actually changes:
+            // writing hasGuideData on every channel of a large
+            // playlist dirtied all of them and paid for a full
+            // re-render of the Guide on the next save.
+            let value = withData.contains(
                 EpgParser.normalizeChannelId(channel.tvgId))
+            if channel.hasGuideData != value {
+                channel.hasGuideData = value
+            }
         }
     }
 

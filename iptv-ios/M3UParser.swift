@@ -50,6 +50,14 @@ enum M3UParser {
         var referer: String
         var userAgent: String
         var origins: [StreamOrigin]
+        /// `origins`, JSON-encoded once at the end of the parse
+        /// (off the main thread, in the detached parse task).
+        /// The diff compares this string against the stored
+        /// row's originsJSON instead of decoding the row's JSON
+        /// per stored channel — that decode, once per row per
+        /// refresh on the main actor, was a second copy of the
+        /// Guide's per-render decode cost (see hasPlayableOrigin).
+        var originsJSON: String = ""
     }
 
     /// Parse playlist text into channels. Returns an empty array (never
@@ -198,6 +206,12 @@ enum M3UParser {
         }
         if hitLimit, let limit {
             throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)
+        }
+        // Encode each entry's origins once, here in the detached
+        // parse, so the diff and the store never encode or decode
+        // them again on the main thread (see originsJSON).
+        for i in out.indices {
+            out[i].originsJSON = StreamOriginCoding.encode(out[i].origins)
         }
         return out
     }

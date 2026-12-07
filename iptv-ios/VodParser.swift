@@ -40,6 +40,10 @@ enum VodParser {
         var referer: String
         var format: String
         var sources: [VodFilmSource]
+        /// `sources`, JSON-encoded once at the end of the parse
+        /// (off the main thread), so the store never encodes
+        /// them again per inserted row (see ParsedChannel).
+        var sourcesJSON: String = ""
     }
 
     /// Parse playlist text into films. Returns an empty array (never
@@ -193,6 +197,12 @@ enum VodParser {
         }
         if hitLimit, let limit {
             throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)
+        }
+        // Encode each film's sources once, here in the detached
+        // parse, so the store never encodes them again per
+        // inserted row on the main thread (see sourcesJSON).
+        for i in out.indices {
+            out[i].sourcesJSON = VodFilmCoding.encode(out[i].sources)
         }
         return out
     }

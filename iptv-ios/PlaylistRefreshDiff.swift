@@ -138,7 +138,8 @@ enum PlaylistRefreshDiff {
                         streamURL: entry.streamURL,
                         referer: entry.referer,
                         userAgent: entry.userAgent,
-                        origins: entry.origins
+                        origins: entry.origins,
+                        originsJSON: entry.originsJSON
                     )
                     context.insert(row)
                     byKey[entry.key] = row
@@ -169,10 +170,13 @@ enum PlaylistRefreshDiff {
     }
 
     /// True when any stored field of a channel differs from the
-    /// freshly parsed entry. Origins are compared as a list — a
-    /// changed stream URL, header, or baked-in Authorization
-    /// header (e.g. after a password change) counts as a change,
-    /// so the row is re-saved with the new credentials.
+    /// freshly parsed entry. Origins are compared as their
+    /// encoded JSON strings (see ParsedChannel.originsJSON):
+    /// decoding the stored row's JSON per row per refresh on
+    /// the main actor was tens of thousands of JSONDecoder
+    /// creations during every large ingest. A stored row from
+    /// before originsJSON existed ("") differs from any encoded
+    /// entry, so it is updated once and never again.
     private static func channelChanged(_ row: GuideChannel, _ entry: M3UParser.ParsedChannel) -> Bool {
         row.name != entry.name
             || row.rawName != entry.rawName
@@ -184,7 +188,7 @@ enum PlaylistRefreshDiff {
             || row.streamURL != entry.streamURL
             || row.referer != entry.referer
             || row.userAgent != entry.userAgent
-            || row.origins != entry.origins
+            || row.originsJSON != entry.originsJSON
     }
 
     /// Rewrite a stored channel's fields from a parsed entry, in
@@ -200,7 +204,7 @@ enum PlaylistRefreshDiff {
         row.streamURL = entry.streamURL
         row.referer = entry.referer
         row.userAgent = entry.userAgent
-        row.originsJSON = StreamOriginCoding.encode(entry.origins)
+        row.originsJSON = entry.originsJSON
         row.fetchedAt = Date()
     }
 
@@ -263,7 +267,8 @@ enum PlaylistRefreshDiff {
                         referer: entry.referer,
                         format: entry.format,
                         sources: entry.sources,
-                        genres: entry.genres
+                        genres: entry.genres,
+                        sourcesJSON: entry.sourcesJSON
                     )
                     context.insert(film)
                     byKey[entry.key] = film
