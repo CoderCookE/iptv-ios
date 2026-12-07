@@ -82,9 +82,17 @@ struct GuideView: View {
     @State private var loadError: String?
     /// Progress of a playlist refresh in flight, for the banner
     /// above the grid: phase + counts, so a large Xtream refresh
-    /// shows it is working instead of a frozen list. Nil when no
-    /// refresh is running.
-    @State private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress?
+    /// shows it is working instead of a frozen list. Shared with
+    /// On Demand (see PlaylistRefreshStatus): the refresh runs in
+    /// its own job, not in this view, so its progress must survive
+    /// a tab switch — a refresh started here keeps showing (and
+    /// stays cancellable) after the user leaves the Guide, and a
+    /// refresh started on the other tab shows here too. Nil when
+    /// no live playlist is refreshing.
+    @StateObject private var refreshStatus = PlaylistRefreshStatus.shared
+    private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress? {
+        refreshStatus.progress(for: livePlaylists.map(\.slug))
+    }
     /// The refresh job in flight, so the banner's Cancel button
     /// can stop it (see refreshAll / loadMissingChannels): a
     /// refresh that cannot be interrupted was what froze the app.
@@ -1098,11 +1106,9 @@ private struct GuideGridView: View {
                         .font(.subheadline)
                         .lineLimit(2)
                     Spacer()
-                    if refreshTask != nil {
-                        Button("Cancel") {
-                            refreshTask?.cancel()
-                            PlaylistLoader.cancelRefreshes(for: livePlaylists)
-                        }
+                    Button("Cancel") {
+                        refreshTask?.cancel()
+                        PlaylistLoader.cancelRefreshes(for: livePlaylists)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1128,16 +1134,14 @@ private struct GuideGridView: View {
         }
         guard !missing.isEmpty else { return }
         isLoading = true
-        defer { isLoading = false; refreshProgress = nil }
+        defer { isLoading = false }
         refreshTask?.cancel()
         refreshGeneration += 1
         let generation = refreshGeneration
         let job = Task {
             for playlist in missing {
                 do {
-                    _ = try await PlaylistLoader.refresh(playlist, context: modelContext, onProgress: { progress in
-                        refreshProgress = progress
-                    })
+                    _ = try await PlaylistLoader.refresh(playlist, context: modelContext)
                 } catch is CancellationError {
                     break
                 } catch {
@@ -1160,7 +1164,7 @@ private struct GuideGridView: View {
         isLoading = true
         loadError = nil
         refreshMessage = nil
-        defer { isLoading = false; refreshProgress = nil }
+        defer { isLoading = false }
         // The playlist refresh runs as the tracked job: the
         // progress bar's Cancel button stops it (see cancelRefresh),
         // and a newer refresh joins the one still running instead
@@ -1172,9 +1176,7 @@ private struct GuideGridView: View {
         refreshGeneration += 1
         let generation = refreshGeneration
         let job = Task {
-            _ = await PlaylistLoader.refreshAllReporting(livePlaylists, context: modelContext, onProgress: { progress in
-                refreshProgress = progress
-            }, onReport: { report in
+            _ = await PlaylistLoader.refreshAllReporting(livePlaylists, context: modelContext, onReport: { report in
                 let line = "\(report.playlistName): \(report.summary)"
                 refreshMessage = refreshMessage.map { $0 + " · " + line } ?? line
             })
@@ -1182,7 +1184,6 @@ private struct GuideGridView: View {
         refreshTask = job
         await job.value
         if generation == refreshGeneration { refreshTask = nil }
-        refreshProgress = nil
         // Rows may have been updated in place without any count
         // changing: rebuild the cached derived lists (see
         // refreshEpoch).

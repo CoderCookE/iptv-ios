@@ -30,12 +30,6 @@ enum PlaylistValidationError: LocalizedError {
     /// playlist "has no channels in it" — that sent Eric looking
     /// for a channel problem when the film list was simply empty.
     case emptyVodPlaylist
-    /// A playlist over PlaylistLoader.maxEntriesPerRefresh entries:
-    /// the refresh stopped at `count` instead of growing without
-    /// bound and freezing. The previously stored channels and
-    /// films are untouched — the parse runs before any stored row
-    /// is deleted.
-    case playlistTooLarge(count: Int, limit: Int)
     /// A refresh the user cancelled (or that was superseded by a
     /// newer refresh) part-way through ingest: `stored` of
     /// `total` new entries were already saved. The list may be
@@ -67,8 +61,6 @@ enum PlaylistValidationError: LocalizedError {
             return "That playlist is valid but has no channels in it."
         case .emptyVodPlaylist:
             return "That playlist loaded but has no playable films in it."
-        case .playlistTooLarge(let count, let limit):
-            return "That playlist has more than \(limit) entries — the refresh stopped after \(count.formatted()) instead of freezing, and the channels and films already stored are untouched. Use a smaller playlist, or split it, to load it here."
         case .refreshCancelled(let stored, let total):
             return "Refresh stopped part-way — \(stored.formatted()) of \(total.formatted()) new entries were saved. Pull to refresh to finish; the list may be incomplete until then."
         case .notXtreamAPI:

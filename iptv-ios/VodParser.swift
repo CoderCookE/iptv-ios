@@ -58,10 +58,12 @@ enum VodParser {
 
     /// Parse playlist text into films, from a snapshot of the
     /// playlist (see PlaylistParseInput) instead of the @Model row,
-    /// so a refresh can parse off the main thread. Throws
-    /// `playlistTooLarge` when the `limit`th film is reached.
-    /// `limit` nil means no cap, as the old signature behaved.
-    static func parse(text: String, input: PlaylistParseInput, excludeHls: Bool = false, limit: Int? = nil) throws -> [ParsedFilm] {
+    /// so a refresh can parse off the main thread. There is no
+    /// entry cap: a playlist of any size parses in full — the
+    /// refresh streams it in chunks instead (see PlaylistLoader),
+    /// so a large playlist loads progressively rather than
+    /// stopping with an error.
+    static func parse(text: String, input: PlaylistParseInput, excludeHls: Bool = false) throws -> [ParsedFilm] {
         // The playlist's Authorization header value, if it has auth
         // saved — attached to every source, so the local proxy sends
         // it when fetching that film's file.
@@ -80,9 +82,6 @@ enum VodParser {
             var referer: String
         }
         var pending: Pending?
-        // A playlist over the limit stops parsing here, at the
-        // first film past it (see M3UParser).
-        var hitLimit = false
         // A cancelled parse must actually stop (see M3UParser):
         // check every 256 lines instead of running to completion
         // after the refresh that started it was cancelled.
@@ -168,9 +167,6 @@ enum VodParser {
                                 out[existingIndex].durationSec = best.durationSec
                             }
                         }
-                    } else if let limit, out.count >= limit {
-                        hitLimit = true
-                        stop = true
                     } else {
                         indexByKey[key] = out.count
                         out.append(ParsedFilm(
@@ -194,9 +190,6 @@ enum VodParser {
         }
         if cancelled {
             throw CancellationError()
-        }
-        if hitLimit, let limit {
-            throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)
         }
         // Encode each film's sources once, here in the detached
         // parse, so the store never encodes them again per

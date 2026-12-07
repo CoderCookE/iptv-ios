@@ -29,9 +29,22 @@
 //      it already stored and says so plainly, instead of leaving
 //      the old list half-deleted with no message.
 // What a refresh loads is unchanged — same channels and films at
-// the end, same toggles and filters. A playlist over
-// `maxEntriesPerRefresh` entries stops with a plain error naming
-// the count it reached, instead of freezing.
+// the end, same toggles and filters. There is no entry cap: a
+// playlist of any size loads — the refresh streams it in chunks
+// (see entriesPerChunk / PlaylistChunker) and ingests each chunk
+// before parsing the next, so the whole parsed list is never held
+// in memory at once, and the Guide / On Demand stay usable while
+// it runs: every chunk save lands in the shared SwiftData store,
+// so channels and films pop in as each chunk lands instead of
+// appearing only when the whole playlist finishes.
+//
+// Background refresh: a refresh runs in its own job (see
+// runOncePerSlug), not in the view that started it — a caller that
+// stops waiting (tab switch, pull-to-refresh ending) only abandons
+// the wait, and the refresh keeps going. Its progress lives in
+// PlaylistRefreshStatus, shared by the Guide and On Demand, so the
+// banner and Cancel follow the refresh to whichever tab the user
+// is on instead of dying with the view that started it.
 //
 // Incremental refresh (see PlaylistRefreshDiff): the first refresh
 // of a playlist is a full load, and every refresh after that diffs
@@ -43,7 +56,7 @@
 //
 // Cancelled-parse fix: the first version of this still cancelled
 // spuriously and spiked the CPU to 100%, because of three defects
-// that are fixed here (see runOncePerSlug / parsePlaylistText):
+// that are fixed here (see runOncePerSlug / parseChunkText):
 //   - A refresh could be started twice for the same playlist —
 //     Guide's .task and its .onChange fired together, and Guide
 //     and On Demand each refreshed a `both` playlist — and the
@@ -63,6 +76,7 @@
 
 import Foundation
 import SwiftData
+import Combine
 
 /// The playlist fields a parse needs, copied off the @Model row
 /// before the parse leaves the main actor: the row itself must
@@ -93,12 +107,17 @@ struct PlaylistParseInput: Sendable {
 
 enum PlaylistLoader {
 
-    /// Most entries parsed from one playlist in one refresh. A
-    /// full Xtream playlist is tens of thousands; 100,000 leaves
-    /// that room and still bounds the parse + ingest to something
-    /// a phone finishes. Past it the refresh stops with
-    /// `playlistTooLarge` instead of growing without bound.
-    static let maxEntriesPerRefresh = 100_000
+    /// Entries parsed + ingested per streaming chunk of a
+    /// refresh (see performRefreshReporting). One chunk's parsed
+    /// channels + films are the most the refresh ever holds at
+    /// once: the chunk is parsed, ingested into SwiftData, and
+    /// released before the next chunk is read. 10,000 keeps a
+    /// chunk's parse + ingest bounded while keeping the number of
+    /// @Query re-renders (one per ingest save) low enough to stay
+    /// smooth — and the Guide / On Demand show each chunk as it
+    /// lands, so a 100,000-entry playlist is usable long before
+    /// it finishes loading.
+    static let entriesPerChunk = 10_000
 
     /// Rows written per SwiftData save while ingesting a refresh.
     /// One save of the whole playlist was the memory spike — but
@@ -163,7 +182,7 @@ enum PlaylistLoader {
     /// the view's task alone never stopped the refresh — it only
     /// stopped the code waiting for it, while the parse kept
     /// running. Cancelling the job itself stops the parse (see
-    /// parsePlaylistText) and the diff at the next batch.
+    /// parseChunkText) and the diff at the next batch.
     @MainActor
     static func cancelRefresh(for slug: String) {
         inFlightRefreshes[slug]?.task.cancel()
@@ -270,25 +289,49 @@ enum PlaylistLoader {
         context: ModelContext,
         onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
     ) async throws -> PlaylistRefreshReport {
+        // The shared progress for this playlist is cleared when
+        // its refresh ends — finished, failed or cancelled — so
+        // the banner never outlives the job (see
+        // PlaylistRefreshStatus).
+        defer { PlaylistRefreshStatus.shared.clear(slug: playlist.slug) }
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
         // Rows written so far, for the cancel message: the diff
-        // reports its batch counts through this closure, so a
-        // refresh cancelled mid-diff still says how far it got.
+        // sessions report their batch counts through this closure,
+        // so a refresh cancelled mid-diff still says how far it
+        // got. The sessions report per kind (channels / films
+        // applied so far); the banner shows one cumulative count
+        // against the playlist's entry total, so the bar climbs
+        // through both phases instead of jumping back when the
+        // films phase starts.
         var writtenSoFar = 0
+        var channelsStored = 0
+        var filmsStored = 0
         var lastReportAt = Date.distantPast
         var lastReportPhase: PlaylistRefreshProgress.Phase?
         let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
-            if phase == .storingChannels || phase == .storingFilms {
-                writtenSoFar = completed
+            let cumulative: Int
+            switch phase {
+            case .storingChannels:
+                channelsStored = completed
+                cumulative = channelsStored + filmsStored
+                writtenSoFar = cumulative
+            case .storingFilms:
+                filmsStored = completed
+                cumulative = channelsStored + filmsStored
+                writtenSoFar = cumulative
+            default:
+                cumulative = completed
             }
             let now = Date()
-            guard phase != lastReportPhase || completed >= total
+            guard phase != lastReportPhase || cumulative >= total
                     || now.timeIntervalSince(lastReportAt) >= 0.25
             else { return }
             lastReportPhase = phase
             lastReportAt = now
-            onProgress?(PlaylistRefreshProgress(playlistName: name, phase: phase, completed: completed, total: total))
+            let progress = PlaylistRefreshProgress(playlistName: name, phase: phase, completed: cumulative, total: total)
+            onProgress?(progress)
+            PlaylistRefreshStatus.shared.update(progress, slug: playlist.slug)
         }
         report(.downloading, 0, 0)
         let text = try await fetchText(
@@ -303,18 +346,55 @@ enum PlaylistLoader {
         // task (the text, the snapshot, plain Bools) — never the
         // @Model row. The parse itself never blocks the UI while
         // it runs, and it is cancelled explicitly when the
-        // refresh is (see parsePlaylistText).
+        // refresh is (see parseChunkText).
         let isLive = playlist.kind.isLive
         let isVod = playlist.kind.isVod
         let isBoth = playlist.kind == .both
-        let parsed = try await parsePlaylistText(
-            text: text, input: input,
-            parseChannels: isLive, liveOnly: isBoth,
-            parseFilms: isVod, excludeHls: isBoth)
-        try Task.checkCancellation()
-        let channels = parsed.0
-        let films = parsed.1
-        guard !channels.isEmpty || !films.isEmpty else {
+        // The progress total: the playlist's entry count, counted
+        // in one cheap pass up front (see countPlaylistEntries) —
+        // the chunk scanner only learns it at the end of the file,
+        // and the banner needs it from the first chunk.
+        let totalEntries = countPlaylistEntries(text)
+        // The diff sessions load the stored rows once, up front,
+        // and apply one parsed chunk at a time (see
+        // PlaylistRefreshDiff): a whole-array diff per chunk would
+        // delete every row not seen in that chunk. Nothing is
+        // written before the first chunk is parsed, so a playlist
+        // that parses to nothing leaves the stored rows untouched.
+        let channelSession = isLive
+            ? PlaylistRefreshDiff.ChannelDiffSession(slug: playlist.slug, context: context, report: report)
+            : nil
+        let filmSession = isVod
+            ? PlaylistRefreshDiff.FilmDiffSession(slug: playlist.slug, context: context, report: report)
+            : nil
+        var parsedChannels = 0
+        var parsedFilms = 0
+        do {
+            // Stream the playlist: parse one entry-boundary chunk,
+            // ingest it, release it, then read the next — the
+            // whole parsed list is never held at once, and every
+            // chunk save lands in SwiftData, so the Guide / On
+            // Demand show each chunk as it lands.
+            var chunker = PlaylistChunker(text: text, maxEntries: entriesPerChunk)
+            while let chunk = chunker.next() {
+                try Task.checkCancellation()
+                let parsed = try await parseChunkText(
+                    text: chunk, input: input,
+                    parseChannels: isLive, liveOnly: isBoth,
+                    parseFilms: isVod, excludeHls: isBoth)
+                parsedChannels += parsed.0.count
+                parsedFilms += parsed.1.count
+                if let session = channelSession {
+                    try await session.applyChunk(parsed.0, total: totalEntries)
+                }
+                if let session = filmSession {
+                    try await session.applyChunk(parsed.1, total: totalEntries)
+                }
+            }
+        } catch is CancellationError {
+            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: totalEntries)
+        }
+        guard parsedChannels > 0 || parsedFilms > 0 else {
             // A pure VOD playlist with nothing parsed has no
             // films, not no channels — say so (see
             // PlaylistValidationError.emptyVodPlaylist).
@@ -322,30 +402,31 @@ enum PlaylistLoader {
                 ? PlaylistValidationError.emptyVodPlaylist
                 : PlaylistValidationError.emptyPlaylist
         }
-        let total = channels.count + films.count
+        let total = parsedChannels + parsedFilms
         var added = 0
         var updated = 0
         var removed = 0
         var wasIncremental = false
         do {
-            if isLive {
-                let result = try await PlaylistRefreshDiff.applyChannels(
-                    channels, slug: playlist.slug, context: context, report: report)
+            // Only now, with every chunk seen, delete the keys the
+            // playlist no longer carries (see the sessions'
+            // finish()).
+            if let session = channelSession {
+                let result = try await session.finish()
                 added += result.added
                 updated += result.updated
                 removed += result.removed
                 wasIncremental = wasIncremental || result.wasIncremental
             }
-            if isVod {
-                let result = try await PlaylistRefreshDiff.applyFilms(
-                    films, slug: playlist.slug, context: context, report: report)
+            if let session = filmSession {
+                let result = try await session.finish()
                 added += result.added
                 updated += result.updated
                 removed += result.removed
                 wasIncremental = wasIncremental || result.wasIncremental
             }
         } catch is CancellationError {
-            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: total)
+            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: totalEntries)
         }
         playlist.lastFetchedAt = Date()
         playlist.lastFetchError = nil
@@ -360,9 +441,9 @@ enum PlaylistLoader {
         )
     }
 
-    /// Parse playlist text off the main thread, and make the parse
-    /// actually stop when the refresh is cancelled. The old code
-    /// awaited a detached task's value and nothing ever cancelled
+    /// Parse one playlist chunk off the main thread, and make the
+    /// parse actually stop when the refresh is cancelled. The old
+    /// code awaited a detached task's value and nothing ever cancelled
     /// that task: cancelling the refresh only stopped the code
     /// waiting for it, while the parse kept burning a full core to
     /// completion — and every re-trigger stacked another parser
@@ -372,10 +453,10 @@ enum PlaylistLoader {
     /// (withTaskCancellationHandler), and both parsers check
     /// Task.isCancelled every 256 lines, so a cancelled parse
     /// stops within a few hundred lines instead of running out
-    /// the whole file. Only Sendable values cross into the
-    /// detached task (the text, the snapshot, plain Bools) —
+    /// the whole chunk. Only Sendable values cross into the
+    /// detached task (the chunk text, the snapshot, plain Bools) —
     /// never the @Model row.
-    static func parsePlaylistText(
+    static func parseChunkText(
         text: String,
         input: PlaylistParseInput,
         parseChannels: Bool,
@@ -385,10 +466,10 @@ enum PlaylistLoader {
     ) async throws -> ([M3UParser.ParsedChannel], [VodParser.ParsedFilm]) {
         let parseTask = Task.detached(priority: .userInitiated) {
             let channels = parseChannels
-                ? try M3UParser.parse(text: text, input: input, liveOnly: liveOnly, limit: maxEntriesPerRefresh)
+                ? try M3UParser.parse(text: text, input: input, liveOnly: liveOnly)
                 : []
             let films = parseFilms
-                ? try VodParser.parse(text: text, input: input, excludeHls: excludeHls, limit: maxEntriesPerRefresh)
+                ? try VodParser.parse(text: text, input: input, excludeHls: excludeHls)
                 : []
             return (channels, films)
         }
@@ -396,6 +477,72 @@ enum PlaylistLoader {
             try await parseTask.value
         } onCancel: {
             parseTask.cancel()
+        }
+    }
+
+    /// Number of #EXTINF entries in playlist text — the progress
+    /// total for a streaming refresh. One cheap pass (a prefix
+    /// check per line, no allocation per entry): the chunk scanner
+    /// only learns the total when it reaches the end of the file,
+    /// and the banner needs it from the first chunk.
+    static func countPlaylistEntries(_ text: String) -> Int {
+        var count = 0
+        text.enumerateLines { line, _ in
+            if line.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix("#EXTINF:") {
+                count += 1
+            }
+        }
+        return count
+    }
+
+    /// Splits playlist text into entry-boundary chunks of at most
+    /// `maxEntries` #EXTINF entries, one chunk at a time — the
+    /// next chunk is only read after the previous one has been
+    /// parsed and ingested, so the refresh never holds more than
+    /// one chunk's text plus one chunk's parsed entries. A chunk
+    /// is cut only before an #EXTINF line, so an entry (#EXTINF
+    /// … #EXTVLCOPT … URL) is never split across chunks; a
+    /// #EXTGRP line just before the cut belongs to the entry that
+    /// follows it, so it moves to the next chunk with it instead
+    /// of being stranded at the end of this one.
+    struct PlaylistChunker: IteratorProtocol {
+        let text: String
+        let maxEntries: Int
+        private var cursor: String.Index
+        private var finished = false
+
+        init(text: String, maxEntries: Int) {
+            self.text = text
+            self.maxEntries = maxEntries
+            self.cursor = text.startIndex
+        }
+
+        mutating func next() -> String? {
+            guard !finished, cursor < text.endIndex else { return nil }
+            let chunkStart = cursor
+            var entries = 0
+            var lineStart = cursor
+            var pendingGroupStart: String.Index?
+            while lineStart < text.endIndex {
+                let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
+                let line = text[lineStart..<lineEnd]
+                let body = line.drop(while: { $0 == " " || $0 == "\t" })
+                if body.hasPrefix("#EXTGRP:") {
+                    if pendingGroupStart == nil { pendingGroupStart = lineStart }
+                } else if body.hasPrefix("#EXTINF:") {
+                    if entries >= maxEntries {
+                        var chunkEnd = pendingGroupStart ?? lineStart
+                        if chunkEnd <= chunkStart { chunkEnd = lineStart }
+                        cursor = chunkEnd
+                        return String(text[chunkStart..<chunkEnd])
+                    }
+                    entries += 1
+                    pendingGroupStart = nil
+                }
+                lineStart = lineEnd == text.endIndex ? text.endIndex : text.index(after: lineEnd)
+            }
+            finished = true
+            return String(text[chunkStart..<text.endIndex])
         }
     }
 
@@ -525,22 +672,33 @@ enum PlaylistLoader {
         context: ModelContext,
         onProgress: ((PlaylistRefreshProgress) -> Void)? = nil
     ) async throws -> PlaylistRefreshReport {
+        // The shared progress for this playlist is cleared when
+        // its refresh ends (see performRefreshReporting).
+        defer { PlaylistRefreshStatus.shared.clear(slug: playlist.slug) }
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
         var writtenSoFar = 0
+        var filmsStored = 0
         var lastReportAt = Date.distantPast
         var lastReportPhase: PlaylistRefreshProgress.Phase?
         let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
+            let cumulative: Int
             if phase == .storingFilms {
-                writtenSoFar = completed
+                filmsStored = completed
+                cumulative = filmsStored
+                writtenSoFar = cumulative
+            } else {
+                cumulative = completed
             }
             let now = Date()
-            guard phase != lastReportPhase || completed >= total
+            guard phase != lastReportPhase || cumulative >= total
                     || now.timeIntervalSince(lastReportAt) >= 0.25
             else { return }
             lastReportPhase = phase
             lastReportAt = now
-            onProgress?(PlaylistRefreshProgress(playlistName: name, phase: phase, completed: completed, total: total))
+            let progress = PlaylistRefreshProgress(playlistName: name, phase: phase, completed: cumulative, total: total)
+            onProgress?(progress)
+            PlaylistRefreshStatus.shared.update(progress, slug: playlist.slug)
         }
         report(.downloading, 0, 0)
         let text = try await fetchText(
@@ -549,22 +707,34 @@ enum PlaylistLoader {
         try Task.checkCancellation()
         report(.parsing, 0, 0)
         // Parse off the main thread, as in refresh().
-        let parsed = try await parsePlaylistText(
-            text: text, input: input,
-            parseChannels: false, liveOnly: false,
-            parseFilms: true, excludeHls: false)
-        try Task.checkCancellation()
-        let films = parsed.1
-        guard !films.isEmpty else {
+        let totalEntries = countPlaylistEntries(text)
+        let filmSession = PlaylistRefreshDiff.FilmDiffSession(slug: playlist.slug, context: context, report: report)
+        var parsedFilms = 0
+        do {
+            // Stream the playlist (see performRefreshReporting):
+            // parse one chunk, ingest it, release it, continue.
+            var chunker = PlaylistChunker(text: text, maxEntries: entriesPerChunk)
+            while let chunk = chunker.next() {
+                try Task.checkCancellation()
+                let parsed = try await parseChunkText(
+                    text: chunk, input: input,
+                    parseChannels: false, liveOnly: false,
+                    parseFilms: true, excludeHls: false)
+                parsedFilms += parsed.1.count
+                try await filmSession.applyChunk(parsed.1, total: totalEntries)
+            }
+        } catch is CancellationError {
+            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: totalEntries)
+        }
+        guard parsedFilms > 0 else {
             throw PlaylistValidationError.emptyVodPlaylist
         }
-        let total = films.count
+        let total = parsedFilms
         let diff: PlaylistRefreshDiff.DiffResult
         do {
-            diff = try await PlaylistRefreshDiff.applyFilms(
-                films, slug: playlist.slug, context: context, report: report)
+            diff = try await filmSession.finish()
         } catch is CancellationError {
-            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: total)
+            throw PlaylistValidationError.refreshCancelled(stored: writtenSoFar, total: totalEntries)
         }
         playlist.lastFetchedAt = Date()
         playlist.lastFetchError = nil
@@ -792,5 +962,41 @@ enum PlaylistLoader {
             throw PlaylistValidationError.notAPlaylist
         }
         return text
+    }
+}
+
+/// App-wide state for playlist refreshes in flight, shared by the
+/// Guide and On Demand. A refresh runs in its own job, not in the
+/// view that started it (see PlaylistLoader.runOncePerSlug), so its
+/// progress must not live in that view's @State: the banner would
+/// die with the view when the user switches tabs, even though the
+/// refresh keeps going. The loader publishes every throttled
+/// progress report here, keyed by playlist slug, and clears it
+/// when that playlist's refresh ends — so whichever tab the user
+/// is on shows the refresh that is actually running, with a
+/// Cancel that stops the loader job itself (see
+/// PlaylistLoader.cancelRefresh). Follows the VpnMonitor /
+/// ICloudSettingsSync pattern: a shared ObservableObject the
+/// views observe with @StateObject.
+@MainActor
+final class PlaylistRefreshStatus: ObservableObject {
+    static let shared = PlaylistRefreshStatus()
+
+    /// Latest throttled progress per playlist slug, while that
+    /// playlist's refresh runs. Empty when nothing is refreshing.
+    @Published private(set) var progressBySlug: [String: PlaylistLoader.PlaylistRefreshProgress] = [:]
+
+    /// The progress to show for these playlists, if any of them
+    /// is refreshing — the first match, in the caller's order.
+    func progress(for slugs: [String]) -> PlaylistLoader.PlaylistRefreshProgress? {
+        slugs.compactMap { progressBySlug[$0] }.first
+    }
+
+    func update(_ progress: PlaylistLoader.PlaylistRefreshProgress, slug: String) {
+        progressBySlug[slug] = progress
+    }
+
+    func clear(slug: String) {
+        progressBySlug[slug] = nil
     }
 }

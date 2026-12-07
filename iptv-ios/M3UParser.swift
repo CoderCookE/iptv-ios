@@ -71,12 +71,12 @@ enum M3UParser {
 
     /// Parse playlist text into channels, from a snapshot of the
     /// playlist (see PlaylistParseInput) instead of the @Model row,
-    /// so a refresh can parse off the main thread. Throws
-    /// `playlistTooLarge` when the `limit`th entry is reached:
-    /// a playlist that big stops with a plain error instead of
-    /// growing without bound. `limit` nil means no cap, as the
-    /// old signature behaved.
-    static func parse(text: String, input: PlaylistParseInput, liveOnly: Bool = false, limit: Int? = nil) throws -> [ParsedChannel] {
+    /// so a refresh can parse off the main thread. There is no
+    /// entry cap: a playlist of any size parses in full — the
+    /// refresh streams it in chunks instead (see PlaylistLoader),
+    /// so a large playlist loads progressively rather than
+    /// stopping with an error.
+    static func parse(text: String, input: PlaylistParseInput, liveOnly: Bool = false) throws -> [ParsedChannel] {
         // The playlist's Authorization header value, if it has auth
         // saved — attached to every origin, so the local proxy sends
         // it when fetching that channel's streams and segments.
@@ -96,10 +96,6 @@ enum M3UParser {
         }
         var pending: Pending?
         var pendingGroup = ""
-        // A playlist over the limit stops parsing here, at the
-        // first entry past it — the whole file is never parsed
-        // just to report that it is too large.
-        var hitLimit = false
         // A cancelled parse must actually stop: the refresh used
         // to run this in a detached task with no cancellation
         // check, so a refresh cancelled mid-parse kept burning a
@@ -177,9 +173,6 @@ enum M3UParser {
                         if !out[existingIndex].origins.contains(origin) {
                             out[existingIndex].origins.append(origin)
                         }
-                    } else if let limit, out.count >= limit {
-                        hitLimit = true
-                        stop = true
                     } else {
                         indexByKey[key] = out.count
                         out.append(ParsedChannel(
@@ -203,9 +196,6 @@ enum M3UParser {
         }
         if cancelled {
             throw CancellationError()
-        }
-        if hitLimit, let limit {
-            throw PlaylistValidationError.playlistTooLarge(count: out.count, limit: limit)
         }
         // Encode each entry's origins once, here in the detached
         // parse, so the diff and the store never encode or decode

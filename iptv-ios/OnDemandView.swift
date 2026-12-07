@@ -105,9 +105,17 @@ struct OnDemandView: View {
     @State private var refreshMessage: String?
     /// Progress of a playlist refresh in flight, for the banner
     /// under the top controls: phase + counts, so a large Xtream
-    /// refresh shows it is working instead of a frozen list. Nil
-    /// when no refresh is running.
-    @State private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress?
+    /// refresh shows it is working instead of a frozen list.
+    /// Shared with the Guide (see PlaylistRefreshStatus): the
+    /// refresh runs in its own job, not in this view, so its
+    /// progress must survive a tab switch — a refresh started
+    /// here keeps showing (and stays cancellable) after the user
+    /// leaves On Demand, and a refresh started on the other tab
+    /// shows here too. Nil when no VOD playlist is refreshing.
+    @StateObject private var refreshStatus = PlaylistRefreshStatus.shared
+    private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress? {
+        refreshStatus.progress(for: enabledVodPlaylists.map(\.slug))
+    }
     /// The refresh job in flight, so the banner's Cancel button
     /// can stop it (see refreshAll / loadMissingFilms): a refresh
     /// that cannot be interrupted was what froze the app.
@@ -1674,11 +1682,9 @@ struct OnDemandView: View {
                         .font(.subheadline)
                         .lineLimit(2)
                     Spacer()
-                    if refreshTask != nil {
-                        Button("Cancel") {
-                            refreshTask?.cancel()
-                            PlaylistLoader.cancelRefreshes(for: enabledVodPlaylists)
-                        }
+                    Button("Cancel") {
+                        refreshTask?.cancel()
+                        PlaylistLoader.cancelRefreshes(for: enabledVodPlaylists)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -1716,16 +1722,14 @@ struct OnDemandView: View {
         }
         guard !missing.isEmpty || !missingSources.isEmpty else { return }
         isLoading = true
-        defer { isLoading = false; refreshProgress = nil }
+        defer { isLoading = false }
         refreshTask?.cancel()
         refreshGeneration += 1
         let generation = refreshGeneration
         let job = Task {
             for playlist in missing {
                 do {
-                    _ = try await PlaylistLoader.refreshVod(playlist, context: modelContext, onProgress: { progress in
-                        refreshProgress = progress
-                    })
+                    _ = try await PlaylistLoader.refreshVod(playlist, context: modelContext)
                 } catch is CancellationError {
                     break
                 } catch {
@@ -1738,7 +1742,6 @@ struct OnDemandView: View {
         refreshTask = job
         await job.value
         if generation == refreshGeneration { refreshTask = nil }
-        refreshProgress = nil
         for source in missingSources {
             do {
                 _ = try await OnDemandSourceLoader.refresh(source, context: modelContext)
@@ -1754,7 +1757,7 @@ struct OnDemandView: View {
         isLoading = true
         loadError = nil
         refreshMessage = nil
-        defer { isLoading = false; refreshProgress = nil }
+        defer { isLoading = false }
         // The playlist refresh runs as the tracked job: the
         // progress bar's Cancel button stops it (see cancelRefresh),
         // and a newer refresh joins the one still running instead
@@ -1766,9 +1769,7 @@ struct OnDemandView: View {
         refreshGeneration += 1
         let generation = refreshGeneration
         let job = Task {
-            _ = await PlaylistLoader.refreshAllVodReporting(enabledVodPlaylists, context: modelContext, onProgress: { progress in
-                refreshProgress = progress
-            }, onReport: { report in
+            _ = await PlaylistLoader.refreshAllVodReporting(enabledVodPlaylists, context: modelContext, onReport: { report in
                 let line = "\(report.playlistName): \(report.summary)"
                 refreshMessage = refreshMessage.map { $0 + " · " + line } ?? line
             })
@@ -1776,7 +1777,6 @@ struct OnDemandView: View {
         refreshTask = job
         await job.value
         if generation == refreshGeneration { refreshTask = nil }
-        refreshProgress = nil
         if let failed = enabledVodPlaylists.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         } else if let failed = enabledArchiveSources.first(where: { $0.lastFetchError != nil }) {
