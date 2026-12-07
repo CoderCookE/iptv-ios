@@ -1,3 +1,9 @@
+// tvOS: iPhone / iPad-only for now — compiled out on tvOS (see
+// iptv-tv/ and the "Apple TV" section of README.md). The tvOS
+// target shares this folder's sources, so this file must not pull
+// iOS-only UI into it: share sheet, WKWebView, UIKit-only calls.
+// Apple TV gets its own UI in iptv-tv/ instead.
+#if os(iOS)
 // SettingsView.swift
 //
 // Settings — Checkpoint 1: playlist management (list, enable/disable,
@@ -2021,3 +2027,5 @@ struct AddPlaylistView: View {
     SettingsView()
         .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, ViewingProfile.self], inMemory: true)
 }
+
+#endif // os(iOS)
