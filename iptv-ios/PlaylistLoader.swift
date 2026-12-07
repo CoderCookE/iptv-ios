@@ -351,10 +351,20 @@ enum PlaylistLoader {
         let isVod = playlist.kind.isVod
         let isBoth = playlist.kind == .both
         // The progress total: the playlist's entry count, counted
-        // in one cheap pass up front (see countPlaylistEntries) —
-        // the chunk scanner only learns it at the end of the file,
-        // and the banner needs it from the first chunk.
-        let totalEntries = countPlaylistEntries(text)
+        // in one pass up front (see countPlaylistEntries) — the
+        // chunk scanner only learns it at the end of the file, and
+        // the banner needs it from the first chunk. The count runs
+        // in a detached task, NOT here on the main actor: it walks
+        // every line of the whole file (a 100k-entry playlist is
+        // hundreds of thousands of lines), and doing that
+        // synchronously on the main actor blocked the UI for the
+        // whole scan before the first chunk was even cut — one
+        // more main-thread stall in the "Loading channels" phase,
+        // in the one step that was supposed to be cheap.
+        let totalEntries = await Task.detached(priority: .userInitiated) {
+            PlaylistLoader.countPlaylistEntries(text)
+        }.value
+        try Task.checkCancellation()
         // The diff sessions load the stored rows once, up front,
         // and apply one parsed chunk at a time (see
         // PlaylistRefreshDiff): a whole-array diff per chunk would
@@ -481,10 +491,12 @@ enum PlaylistLoader {
     }
 
     /// Number of #EXTINF entries in playlist text — the progress
-    /// total for a streaming refresh. One cheap pass (a prefix
-    /// check per line, no allocation per entry): the chunk scanner
-    /// only learns the total when it reaches the end of the file,
-    /// and the banner needs it from the first chunk.
+    /// total for a streaming refresh. One pass (a prefix check
+    /// per line, no allocation per entry), but over the WHOLE
+    /// file, so callers run it in a detached task, never on the
+    /// main actor: the chunk scanner only learns the total when
+    /// it reaches the end of the file, and the banner needs it
+    /// from the first chunk.
     static func countPlaylistEntries(_ text: String) -> Int {
         var count = 0
         text.enumerateLines { line, _ in
@@ -706,8 +718,14 @@ enum PlaylistLoader {
             authorization: KeychainHelper.authorizationHeader(for: playlist))
         try Task.checkCancellation()
         report(.parsing, 0, 0)
-        // Parse off the main thread, as in refresh().
-        let totalEntries = countPlaylistEntries(text)
+        // Parse off the main thread, as in refresh(). The entry
+        // count too (see performRefreshReporting): a full-file
+        // line scan, run in a detached task instead of
+        // synchronously on the main actor.
+        let totalEntries = await Task.detached(priority: .userInitiated) {
+            PlaylistLoader.countPlaylistEntries(text)
+        }.value
+        try Task.checkCancellation()
         let filmSession = PlaylistRefreshDiff.FilmDiffSession(slug: playlist.slug, context: context, report: report)
         var parsedFilms = 0
         do {
