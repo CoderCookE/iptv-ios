@@ -58,33 +58,20 @@ struct GuideView: View {
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
     @Query(sort: \GuideChannel.name) private var channels: [GuideChannel]
     @Query(sort: \Favorite.createdAt) private var favorites: [Favorite]
-    /// Programmes in the guide window only — NOT every stored
-    /// programme. This query used to be unbounded: it loaded the
-    /// whole programme store (an XMLTV guide can hold days of
-    /// programmes for thousands of channels), sorted, and every
-    /// SwiftData save during a playlist ingest — one per
-    /// 5,000-row batch — invalidated it, so the main context
-    /// re-fetched and re-sorted all programmes AND all channels,
-    /// then rebuildDerived() re-grouped all of them, per batch,
-    /// over a growing dataset: O(n²) over a large load, main
-    /// thread at 100% for the whole of it. The grid only ever
-    /// shows 12 hours from an hour before now (see windowStart),
-    /// and rebuildDerived's search matching only needs the same
-    /// window, so the fetch is bounded to it, with a couple of
-    /// hours of padding on each side so the window does not run
-    /// out while the view stays open — the grid still applies
-    /// its exact window per row. Set in init(), because the
-    /// bounds are dates taken when the view is created.
-    @Query private var programmes: [EpgProgramme]
-
-    init() {
-        let now = Date()
-        let cutoff = now.addingTimeInterval(-2 * 3600)
-        let horizon = now.addingTimeInterval(14 * 3600)
-        _programmes = Query(
-            filter: #Predicate<EpgProgramme> { $0.end > cutoff && $0.start < horizon },
-            sort: \.start)
-    }
+    /// Programmes are NOT queried here at all any more. The
+    /// window-bounded programmes @Query this view used to hold
+    /// (-2h to +14h) still held several programmes for each of
+    /// ~100k channels — hundreds of thousands of rows fetched,
+    /// sorted, and grouped by rebuildDerived on the main actor
+    /// at first open, with no load running: that was the
+    /// cold-launch CPU spike. Each visible grid row now fetches
+    /// only its own channel's programmes in the window (see
+    /// ChannelProgrammeRow — the LazyVStack renders ~20 rows, so
+    /// ~20 tiny fetches), the channel detail sheet fetches its
+    /// one current programme directly (see
+    /// fetchCurrentProgramme), and search-by-programme-title runs
+    /// one bounded fetch only while a query is typed (see
+    /// updateSearchProgrammeMatches).
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
@@ -254,9 +241,8 @@ struct GuideView: View {
     ///
     /// Why: the Guide's body used to recompute all of these as
     /// computed properties on every evaluation — visibleChannels
-    /// (a filter over every loaded channel), the country/category
-    /// counts, and programmesByChannel (a grouping over every
-    /// stored programme). Every @Query save during a large ingest,
+    /// (a filter over every loaded channel) and the
+    /// country/category counts. Every @Query save during a large ingest,
     /// and every progress tick (4×/s), re-ran all of that on the
     /// main thread, so the "Loading channels…" spinner itself
     /// could not animate and the app read as "not responding"
@@ -266,7 +252,13 @@ struct GuideView: View {
     @State private var derivedVisibleChannels: [GuideChannel] = []
     @State private var derivedCountries: [(code: String, count: Int)] = []
     @State private var derivedCategories: [(name: String, count: Int)] = []
-    @State private var derivedProgrammesByChannel: [String: [EpgProgramme]] = [:]
+    /// Normalised channel ids whose programme titles match the
+    /// current search query, from the bounded fetch in
+    /// updateSearchProgrammeMatches — empty unless a search is
+    /// typed. Bumped via searchProgrammesEpoch so a finished
+    /// search fetch re-runs rebuildDerived.
+    @State private var searchProgrammeChannelIds: Set<String> = []
+    @State private var searchProgrammesEpoch = 0
     /// Bumped when a refresh / EPG load finishes, so the cache
     /// also rebuilds after in-place row updates that do not
     /// change any count (an incremental refresh that only
@@ -282,7 +274,7 @@ struct GuideView: View {
     /// evaluating it per body run costs nothing; the expensive
     /// rebuild only runs when it changes, via .task(id:).
     private var derivedKey: String {
-        "\(channels.count)|\(programmes.count)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
+        "\(channels.count)|\(searchProgrammesEpoch)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
     }
 
     /// Rebuild the cached derived lists from the current @Query
@@ -291,8 +283,6 @@ struct GuideView: View {
     /// Runs on the main actor (via .task(id: derivedKey)), but
     /// once per change instead of once per progress tick.
     private func rebuildDerived() {
-        let byChannel = Dictionary(grouping: programmes, by: \.channelId)
-        derivedProgrammesByChannel = byChannel
         let counts = Dictionary(grouping: filterBaseChannels, by: \.country)
             .mapValues(\.count)
         derivedCountries = counts.keys.sorted { a, b in
@@ -311,11 +301,11 @@ struct GuideView: View {
         // every toggle — none overrides another. Search matches
         // channel names and programme titles (where guide data
         // exists), and collapses the Guide to the matching channels.
-        // The programme grouping is built ONCE for this evaluation:
-        // the old code called programmes(for:) per channel, and
-        // that rebuilt a Dictionary(grouping:) over every stored
-        // programme for every channel — O(channels × programmes)
-        // on every render, including every drag frame.
+        // Programme-title matches come from the bounded fetch in
+        // updateSearchProgrammeMatches (a set of normalised channel
+        // ids), NOT from a grouping of every programme in the
+        // window — that grouping was the cold-launch CPU spike.
+        let query = searchText.trimmingCharacters(in: .whitespaces)
         derivedVisibleChannels = liveChannels.filter { channel in
             if !adultVisible, channel.categories.contains("Adult") { return false }
             if favoritesOnly, !favoriteKeys.contains(channel.key) { return false }
@@ -323,12 +313,10 @@ struct GuideView: View {
             if hideUnplayable, !channel.hasPlayableOrigin { return false }
             if let country = selectedCountry, channel.country != country { return false }
             if let category = selectedCategory, !channel.categories.contains(category) { return false }
-            let query = searchText.trimmingCharacters(in: .whitespaces)
             if !query.isEmpty {
                 let nameMatch = channel.name.localizedCaseInsensitiveContains(query)
-                let programmeMatch = (byChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []).contains {
-                    $0.title.localizedCaseInsensitiveContains(query)
-                }
+                let programmeMatch = searchProgrammeChannelIds.contains(
+                    EpgParser.normalizeChannelId(channel.tvgId))
                 if !nameMatch && !programmeMatch { return false }
             }
             return true
@@ -486,7 +474,6 @@ struct GuideView: View {
                     TimelineView(.periodic(from: Date(), by: 60)) { timeline in
                         GuideGridView(
                             channels: derivedVisibleChannels,
-                            programmesByChannel: derivedProgrammesByChannel,
                             epgLoadingSlugs: epgLoadingSlugs,
                             vpnLockedSlugs: vpnLockedSlugs,
                             now: timeline.date,
@@ -554,7 +541,7 @@ struct GuideView: View {
                 //
                 // Debounced while a load is running: derivedKey
                 // changes on every ingest save (channels.count)
-                // and every EPG batch (programmes.count), so an
+                // and every EPG batch (refreshEpoch), so an
                 // undebounced rebuild still ran the full filter +
                 // grouping once per 5,000-row batch, over a
                 // growing dataset — the main thread stayed at
@@ -576,6 +563,12 @@ struct GuideView: View {
                     }
                 }
                 rebuildDerived()
+            }
+            .task(id: searchText) {
+                // Programme-title search matches: one bounded
+                // fetch per query change, only while searching
+                // (see updateSearchProgrammeMatches).
+                await updateSearchProgrammeMatches()
             }
             .onChange(of: channels.count) { _, _ in
                 if !didSeedDefaultFilters { seedDefaultFilters() }
@@ -599,7 +592,7 @@ struct GuideView: View {
                 ChannelDetailView(
                     channel: channel,
                     isFavorite: favoriteKeys.contains(channel.key),
-                    nowPlaying: currentProgramme(for: channel, now: Date()),
+                    nowPlaying: fetchCurrentProgramme(for: channel, now: Date()),
                     vpnOnly: playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false
                 ) {
                     toggleFavorite(channel)
@@ -734,20 +727,60 @@ struct GuideView: View {
 
     // MARK: - Programme lookup
 
-    /// Stored programmes grouped by normalised channel id, so a
-    /// guide's "ABC.us@SD" finds a channel whose tvg-id is "ABC.us".
-    /// Cached: see rebuildDerived — grouping every stored programme
-    /// on every body evaluation was part of the first-load freeze.
-    private var programmesByChannel: [String: [EpgProgramme]] {
-        derivedProgrammesByChannel
+    /// The programme on right now for one channel, fetched
+    /// directly — one tiny predicate fetch (this channel's
+    /// normalised id, start <= now < end, limit 1) when the
+    /// detail sheet opens, instead of a grouping of every
+    /// programme in the window held by the whole Guide.
+    private func fetchCurrentProgramme(for channel: GuideChannel, now: Date) -> EpgProgramme? {
+        let channelId = EpgParser.normalizeChannelId(channel.tvgId)
+        var descriptor = FetchDescriptor<EpgProgramme>(
+            predicate: #Predicate { $0.channelId == channelId && $0.start <= now && $0.end > now },
+            sortBy: [SortDescriptor(\.start)])
+        descriptor.fetchLimit = 1
+        return (try? modelContext.fetch(descriptor))?.first
     }
 
-    private func programmes(for channel: GuideChannel) -> [EpgProgramme] {
-        programmesByChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []
-    }
-
-    private func currentProgramme(for channel: GuideChannel, now: Date) -> EpgProgramme? {
-        programmes(for: channel).first { $0.start <= now && now < $0.end }
+    /// Search-by-programme-title support: while a query is
+    /// typed, run ONE bounded fetch — programmes in the same
+    /// -2h/+14h window the old @Query used, title matching the
+    /// query — and keep only the matching channels' normalised
+    /// ids for rebuildDerived. Only the channelId property is
+    /// fetched. Runs only from .task(id: searchText), debounced,
+    /// and never at launch (the query starts empty). Title
+    /// matching is localizedStandardContains (case- and
+    /// diacritic-insensitive) where the old in-memory match was
+    /// localizedCaseInsensitiveContains — the same results for
+    /// plain title text.
+    private func updateSearchProgrammeMatches() async {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else {
+            if !searchProgrammeChannelIds.isEmpty {
+                searchProgrammeChannelIds = []
+                searchProgrammesEpoch += 1
+            }
+            return
+        }
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+        } catch {
+            return
+        }
+        let now = Date()
+        let cutoff = now.addingTimeInterval(-2 * 3600)
+        let horizon = now.addingTimeInterval(14 * 3600)
+        var descriptor = FetchDescriptor<EpgProgramme>(
+            predicate: #Predicate {
+                $0.end > cutoff && $0.start < horizon
+                    && $0.title.localizedStandardContains(query)
+            })
+        descriptor.propertiesToFetch = [\.channelId]
+        let matches = (try? modelContext.fetch(descriptor)) ?? []
+        let ids = Set(matches.map(\.channelId))
+        if ids != searchProgrammeChannelIds {
+            searchProgrammeChannelIds = ids
+            searchProgrammesEpoch += 1
+        }
     }
 
 /// The Guide grid, as its own view — the performance fix that
@@ -770,7 +803,6 @@ struct GuideView: View {
 /// every row, so they can never drift apart.
 private struct GuideGridView: View {
     let channels: [GuideChannel]
-    let programmesByChannel: [String: [EpgProgramme]]
     /// Playlist slugs whose guide is still downloading.
     let epgLoadingSlugs: Set<String>
     /// Playlist slugs that are VPN-only with no VPN detected right
@@ -1058,45 +1090,110 @@ private struct GuideGridView: View {
     private func programmeRow(_ channel: GuideChannel, width: CGFloat, start: Date) -> some View {
         VStack(spacing: 0) {
             Button { onSelect(channel) } label: {
-                programmeCell(channel, width: width, start: start)
+                // Each row fetches only its own channel's
+                // programmes (see ChannelProgrammeRow) — the grid
+                // no longer receives a grouping of every programme
+                // in the window.
+                ChannelProgrammeRow(
+                    channelId: EpgParser.normalizeChannelId(channel.tvgId),
+                    windowStart: start,
+                    hoursShown: hoursShown,
+                    hourWidth: hourWidth,
+                    totalGridWidth: totalGridWidth,
+                    rowHeight: rowHeight,
+                    width: width,
+                    now: now,
+                    isEpgLoading: epgLoadingSlugs.contains(channel.playlistSlug)
+                )
             }
             .buttonStyle(.plain)
             Divider()
         }
     }
+}
 
-    /// The programme row for one channel: real time-positioned
-    /// blocks, like a TV guide should be — each programme sits at
-    /// the horizontal position of its start time and is as wide as
-    /// its duration, inside the 12-hour window. The programme on
-    /// now is highlighted with its progress bar and minutes left.
-    /// The old row was one full-width coloured strip showing only
-    /// the current programme's title, which is why the grid never
-    /// looked like a guide: you couldn't see what was on next, or
-    /// when anything started or ended.
-    private func programmeCell(_ channel: GuideChannel, width: CGFloat, start: Date) -> some View {
-        let list = programmesByChannel[EpgParser.normalizeChannelId(channel.tvgId)] ?? []
-        let windowEnd = start.addingTimeInterval(TimeInterval(hoursShown) * 3600)
-        let blocks = list
-            .filter { $0.end > start && $0.start < windowEnd }
-            .sorted { $0.start < $1.start }
-        if blocks.isEmpty {
-            return AnyView(programmeEmptyState(channel: channel, width: width))
-        }
-        return AnyView(
+/// One channel's programme row, with its OWN @Query: only this
+/// channel's programmes inside the grid's 12-hour window, sorted
+/// by start. The LazyVStack renders ~20 rows at a time, so a
+/// first render runs ~20 tiny predicate fetches instead of the
+/// Guide-wide fetch + sort + Dictionary(grouping:) over every
+/// programme in a -2h/+14h window (hundreds of thousands of rows
+/// at Xtream scale) that used to run on the main actor at every
+/// open. Rows scrolled off screen release their results like any
+/// @Query.
+///
+/// The row itself is unchanged: real time-positioned blocks —
+/// each programme sits at the horizontal position of its start
+/// time and is as wide as its duration; the programme on now is
+/// highlighted with its progress bar and minutes left; no
+/// programmes in the window shows "Loading…" while the guide is
+/// downloading, else "Unknown".
+private struct ChannelProgrammeRow: View {
+    let channelId: String
+    let windowStart: Date
+    let hoursShown: Int
+    let hourWidth: CGFloat
+    let totalGridWidth: CGFloat
+    let rowHeight: CGFloat
+    let width: CGFloat
+    let now: Date
+    let isEpgLoading: Bool
+
+    @Query private var programmes: [EpgProgramme]
+
+    init(
+        channelId: String,
+        windowStart: Date,
+        hoursShown: Int,
+        hourWidth: CGFloat,
+        totalGridWidth: CGFloat,
+        rowHeight: CGFloat,
+        width: CGFloat,
+        now: Date,
+        isEpgLoading: Bool
+    ) {
+        self.channelId = channelId
+        self.windowStart = windowStart
+        self.hoursShown = hoursShown
+        self.hourWidth = hourWidth
+        self.totalGridWidth = totalGridWidth
+        self.rowHeight = rowHeight
+        self.width = width
+        self.now = now
+        self.isEpgLoading = isEpgLoading
+        let windowEnd = windowStart.addingTimeInterval(TimeInterval(hoursShown) * 3600)
+        _programmes = Query(
+            filter: #Predicate<EpgProgramme> {
+                $0.channelId == channelId && $0.end > windowStart && $0.start < windowEnd
+            },
+            sort: \.start)
+    }
+
+    var body: some View {
+        if programmes.isEmpty {
+            HStack(spacing: 0) {
+                Text(isEpgLoading ? "Loading…" : "Unknown")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 8)
+                Spacer(minLength: 0)
+            }
+            .frame(width: width, height: rowHeight, alignment: .leading)
+            .background(Color.secondary.opacity(0.06))
+        } else {
             ZStack(alignment: .topLeading) {
-                ForEach(blocks) { programme in
-                    let x = max(0, CGFloat(programme.start.timeIntervalSince(start)) / 3600 * hourWidth)
+                ForEach(programmes) { programme in
+                    let x = max(0, CGFloat(programme.start.timeIntervalSince(windowStart)) / 3600 * hourWidth)
                     let endX = min(
                         totalGridWidth,
-                        CGFloat(programme.end.timeIntervalSince(start)) / 3600 * hourWidth
+                        CGFloat(programme.end.timeIntervalSince(windowStart)) / 3600 * hourWidth
                     )
                     programmeBlock(programme, width: max(36, endX - x))
                         .offset(x: x + 1)
                 }
             }
             .frame(width: width, height: rowHeight, alignment: .topLeading)
-        )
+        }
     }
 
     /// One programme block: title, and for the programme on now a
@@ -1129,7 +1226,7 @@ private struct GuideGridView: View {
                         .progressViewStyle(.linear)
                         .tint(.accentColor)
                 } else {
-                    Text(hourLabel(for: programme.start))
+                    Text(SharedFormatters.hour.string(from: programme.start))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -1140,21 +1237,6 @@ private struct GuideGridView: View {
         .frame(width: max(36, width - 2), height: rowHeight - 4, alignment: .topLeading)
         .background(isCurrent ? Color.accentColor.opacity(0.14) : Color.secondary.opacity(0.08))
         .clipShape(RoundedRectangle(cornerRadius: 6))
-    }
-
-    /// No programmes in the window for this channel: "Loading…"
-    /// while its playlist's guide is still downloading, or
-    /// "Unknown" when its playlist declares no guide at all.
-    private func programmeEmptyState(channel: GuideChannel, width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            Text(epgLoadingSlugs.contains(channel.playlistSlug) ? "Loading…" : "Unknown")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .padding(.leading, 8)
-            Spacer(minLength: 0)
-        }
-        .frame(width: width, height: rowHeight, alignment: .leading)
-        .background(Color.secondary.opacity(0.06))
     }
 }
 
