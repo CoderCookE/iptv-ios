@@ -1748,15 +1748,23 @@ struct OnDemandView: View {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
         defer { isLoadingMissing = false }
+        // The has-a-film test is answered from each film's
+        // stored sourcesJSON string (hasSource(fromSlug:) — the
+        // helper 1ee49e1b added for exactly this path), NOT by
+        // decoding film.sources: `sources` builds a fresh
+        // JSONDecoder per access, and the old check decoded every
+        // stored film's sources per candidate playlist/source —
+        // and for a genuinely missing source (the case this
+        // function exists for) there is no early exit, so it
+        // decoded the whole ~100k-film catalog, per source, on
+        // every tab open and every return to the tab.
         let missing = enabledVodPlaylists.filter { playlist in
-            !films.contains { film in
-                film.sources.contains { $0.playlistSlug == playlist.slug }
-            } && playlist.lastFetchedAt == nil
+            !films.contains { $0.hasSource(fromSlug: playlist.slug) }
+                && playlist.lastFetchedAt == nil
         }
         let missingSources = enabledArchiveSources.filter { source in
-            !films.contains { film in
-                film.sources.contains { $0.playlistSlug == source.id }
-            } && source.lastFetchedAt == nil
+            !films.contains { $0.hasSource(fromSlug: source.id) }
+                && source.lastFetchedAt == nil
         }
         guard !missing.isEmpty || !missingSources.isEmpty else { return }
         isLoading = true
