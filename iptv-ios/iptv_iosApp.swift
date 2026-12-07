@@ -8,6 +8,10 @@
 import SwiftUI
 import SwiftData
 
+// tvOS: the iPhone / iPad entry point. The Apple TV entry point
+// lives in iptv-tv/TVApp.swift — one @main per platform, never
+// both, since the tvOS target shares this folder's sources.
+#if os(iOS)
 @main
 struct iptv_iosApp: App {
     var sharedModelContainer: ModelContainer = {
@@ -47,3 +51,5 @@ struct iptv_iosApp: App {
         .modelContainer(sharedModelContainer)
     }
 }
+
+#endif // os(iOS)

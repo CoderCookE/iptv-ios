@@ -1,3 +1,9 @@
+// tvOS: iPhone / iPad-only for now — compiled out on tvOS (see
+// iptv-tv/ and the "Apple TV" section of README.md). The tvOS
+// target shares this folder's sources, so this file must not pull
+// iOS-only UI into it: share sheet, WKWebView, UIKit-only calls.
+// Apple TV gets its own UI in iptv-tv/ instead.
+#if os(iOS)
 // ConfigExport.swift
 //
 // Exports the user's config in the web app's config/playlists.json
@@ -250,3 +256,5 @@ struct ActivityView: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
+
+#endif // os(iOS)

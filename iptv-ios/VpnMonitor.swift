@@ -82,8 +82,10 @@
 import Combine
 import Foundation
 import Network
+#if os(iOS)
 import NetworkExtension
 import SystemConfiguration
+#endif // os(iOS)
 
 /// How one tunnel interface was classified. See the file header
 /// for what each signal means and why neither is conclusive
@@ -141,6 +143,13 @@ struct VpnInterfaceDetail: Identifiable, Equatable {
     let classificationReason: String
 }
 
+// tvOS: the real detector needs NetworkExtension and the system
+// proxy settings, neither of which exists on tvOS — there is
+// no VPN-management API and no VPN settings UI on Apple TV.
+// The stub below reports "no VPN", so a VPN-only source is
+// refused with the same plain message as on iPhone, instead
+// of failing silently in the player.
+#if os(iOS)
 @MainActor
 final class VpnMonitor: ObservableObject {
     static let shared = VpnMonitor()
@@ -477,3 +486,34 @@ final class VpnMonitor: ObservableObject {
         }
     }
 }
+
+#else
+// tvOS stub — same public surface the shared code uses (both
+// player view models gate on it), always "no VPN detected".
+// Apple TV has no VPN of its own to detect, and no API that
+// could report one.
+@MainActor
+final class VpnMonitor: ObservableObject {
+    static let shared = VpnMonitor()
+
+    static let vpnRestrictedMessage = "This source is restricted to VPN — connect to a VPN to play it"
+
+    @Published private(set) var vpnState: VpnState = .none
+
+    var isVpnDetected: Bool { false }
+
+    var isPrivateRelayOnly: Bool { false }
+
+    @Published private(set) var detectedInterfaces: [String] = []
+    @Published private(set) var interfaceDetails: [VpnInterfaceDetail] = []
+    @Published private(set) var managedConfigNames: [String] = []
+    @Published private(set) var isChecking = false
+    @Published private(set) var lastChecked: Date?
+    @Published private(set) var pathSummary = "Unknown"
+    @Published private(set) var pathInterfaceNames: [String] = []
+
+    private init() {}
+
+    func refresh() {}
+}
+#endif // os(iOS)
