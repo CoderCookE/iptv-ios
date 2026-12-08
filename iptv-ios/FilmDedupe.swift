@@ -1,0 +1,344 @@
+// FilmDedupe.swift
+//
+// One card per film: merging the duplicate VodFilm rows a
+// large catalog accumulates.
+//
+// Diagnosis (Dec 8, from Eric's screenshot — the Action rail
+// showing "A Certain Scientific Railgun" twice and "American
+// Gladiators" three times): a film's identity is
+// VodParser.mergeKey — "vod|<lowercased title>|<year>" plus
+// an episode marker. The year comes from a `year=` attribute
+// or a trailing "(YYYY)", else 0. Xtream panels list the
+// same title in several variants — one entry carrying a
+// year, another the same display title with NO year metadata
+// (year 0), sometimes with different title whitespace — and
+// each variant keys apart, so the store holds two or three
+// rows for one film, each with a subset of the sources, and
+// every rail (which derives from the stored rows) shows
+// them all. The cards are indistinguishable from the user's
+// seat: same title, and the year line is absent or truncated
+// identically.
+//
+// The rule implemented here (the catalog's dedupe rule):
+// one entry per normalised title + year + media kind, with
+// all sources merged onto the survivor. A year-0 row ("year
+// unknown") is not a different film from the same title's
+// known-year row: it joins that entry WHEN the title has
+// exactly one known year; with two known years (a 1989 and
+// a 2008 series of the same name) the year-0 row stays its
+// own entry rather than guessing. Episode markers stay part
+// of the identity (per-episode rows are distinct entries in
+// this catalog, as in mergeKey). Kind keeps a film and a
+// series of the same name and year apart.
+//
+// The pass runs on a background actor (FilmDedupeStore)
+// after playlist refreshes and in the launch preload's
+// backfill chain: it rewrites the STORE, so the rails, the
+// A–Z list and their counts all read the deduped catalog —
+// nothing is hidden at display time. Resume rows pointing
+// at a merged-away key are re-keyed to the survivor (the
+// newest row wins when both have one), so Continue Watching
+// survives the merge.
+
+import Foundation
+import SwiftData
+
+#if os(iOS)
+
+enum FilmDedupe {
+
+    /// Title as the dedupe sees it: lowercased, every
+    /// whitespace run collapsed to one space, trimmed. Two
+    /// listings whose titles differ only in whitespace are
+    /// the same film.
+    static func normalizedTitle(_ title: String) -> String {
+        title.lowercased()
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    /// Whether a title's whitespace is already canonical
+    /// (single spaces, no leading/trailing) — the survivor
+    /// preference for display titles.
+    static func isWhitespaceClean(_ title: String) -> Bool {
+        title == title.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    /// The pre-year grouping key: normalised title + kind +
+    /// episode marker — everything about a film's identity
+    /// except the year, which the entry rule below resolves.
+    static func groupKey(title: String, kind: String) -> String {
+        let normalized = normalizedTitle(title)
+        let episode = VodParser.episodeMarker(in: normalized).map { "|" + $0 } ?? ""
+        return "\(normalized)|\(kind)\(episode)"
+    }
+
+    /// One stored film, as the pure rule sees it.
+    struct FilmIdentity: Equatable {
+        var key: String
+        var title: String
+        var year: Int
+        var kind: String
+        var sourceCount: Int
+    }
+
+    /// One canonical entry: the survivor's identity after
+    /// the merge, and every member row's key.
+    struct CanonicalEntry: Equatable {
+        /// The survivor row's key BEFORE the pass (the row
+        /// that stays; its key may be rewritten to finalKey).
+        var survivorKey: String
+        /// The key the entry carries after the pass:
+        /// mergeKey over the normalised title + canonical
+        /// year — the key a fresh parse of the clean title
+        /// produces, so later refreshes match it directly.
+        var finalKey: String
+        var canonicalYear: Int
+        var memberKeys: [String]
+    }
+
+    /// The pure dedupe rule over identity values. Returns
+    /// only the entries that need work (more than one member,
+    /// or a single member whose year/key the pass must
+    /// rewrite — a lone year-0 row in a one-known-year group
+    /// is already canonical, so singles come back only when
+    /// their key differs from the final key).
+    static func canonicalEntries(for films: [FilmIdentity]) -> [CanonicalEntry] {
+        var groups: [String: [FilmIdentity]] = [:]
+        for film in films {
+            groups[groupKey(title: film.title, kind: film.kind), default: []].append(film)
+        }
+        var entries: [CanonicalEntry] = []
+        for (_, members) in groups {
+            let knownYears = Set(members.map(\.year).filter { $0 != 0 })
+            // Partition by the year each member belongs to:
+            // its own year, or — for year-0 members — the
+            // group's single known year when there is one.
+            var byYear: [Int: [FilmIdentity]] = [:]
+            for member in members {
+                let effectiveYear: Int
+                if member.year != 0 {
+                    effectiveYear = member.year
+                } else if knownYears.count == 1, let only = knownYears.first {
+                    effectiveYear = only
+                } else {
+                    effectiveYear = 0
+                }
+                byYear[effectiveYear, default: []].append(member)
+            }
+            for (year, partition) in byYear {
+                // Survivor: a row already carrying the
+                // canonical year first, then a whitespace-
+                // clean title (its display title is the one
+                // that survives), then most sources, then the
+                // smallest key (deterministic).
+                let survivor = partition.sorted {
+                    ($0.year == year) != ($1.year == year)
+                        ? $0.year == year
+                        : isWhitespaceClean($0.title) != isWhitespaceClean($1.title)
+                            ? isWhitespaceClean($0.title)
+                            : $0.sourceCount != $1.sourceCount
+                                ? $0.sourceCount > $1.sourceCount
+                                : $0.key < $1.key
+                }.first!
+                let finalKey = VodParser.mergeKey(
+                    title: normalizedTitle(survivor.title), year: year)
+                let memberKeys = partition.map(\.key).sorted()
+                if partition.count > 1 || survivor.key != finalKey {
+                    entries.append(CanonicalEntry(
+                        survivorKey: survivor.key,
+                        finalKey: finalKey,
+                        canonicalYear: year,
+                        memberKeys: memberKeys))
+                }
+            }
+        }
+        return entries.sorted { $0.finalKey < $1.finalKey }
+    }
+}
+
+/// What one dedupe pass did.
+struct FilmDedupeOutcome: Equatable {
+    var entriesMerged: Int = 0
+    var rowsDeleted: Int = 0
+    var resumesRekeyed: Int = 0
+    /// Executor probe (see FilmSliceValues.ranOnMainThread).
+    var ranOnMainThread: Bool = false
+}
+
+/// The dedupe pass itself: an actor with its own background
+/// ModelContext (the established store pattern). Scans the
+/// catalog in light pages, applies FilmDedupe's pure rule,
+/// and for each entry that needs work: unions the members'
+/// sources onto the survivor (by URL, best rank first),
+/// unions genres, sets the canonical year and key, migrates
+/// resume rows, deletes the merged rows, saves. A catalog
+/// with no duplicates costs one light scan and no writes.
+actor FilmDedupeStore {
+
+    private let modelContext: ModelContext
+    private static let scanPageSize = 5000
+
+    init(container: ModelContainer) {
+        modelContext = ModelContext(container)
+    }
+
+    func dedupe() async -> FilmDedupeOutcome {
+        var outcome = FilmDedupeOutcome(ranOnMainThread: Thread.isMainThread)
+        // Light scan: identity fields only.
+        var identities: [FilmDedupe.FilmIdentity] = []
+        var offset = 0
+        while true {
+            if Task.isCancelled { return outcome }
+            var descriptor = FetchDescriptor<VodFilm>(
+                sortBy: [SortDescriptor(\.key)])
+            descriptor.propertiesToFetch = [\.key, \.title, \.year, \.group]
+            descriptor.fetchLimit = Self.scanPageSize
+            descriptor.fetchOffset = offset
+            let rows = (try? modelContext.fetch(descriptor)) ?? []
+            if rows.isEmpty { break }
+            for row in rows {
+                identities.append(FilmDedupe.FilmIdentity(
+                    key: row.key, title: row.title, year: row.year,
+                    kind: row.mediaKind, sourceCount: 0))
+            }
+            offset += rows.count
+            if rows.count < Self.scanPageSize { break }
+        }
+        // Source counts decide survivors; only groups with
+        // more than one member can merge, so count sources
+        // only for grouped rows (a decode per grouped row,
+        // not per catalog row).
+        var groupSizes: [String: Int] = [:]
+        for identity in identities {
+            groupSizes[FilmDedupe.groupKey(title: identity.title, kind: identity.kind), default: 0] += 1
+        }
+        let groupedKeys = Set(identities
+            .filter { (groupSizes[FilmDedupe.groupKey(title: $0.title, kind: $0.kind)] ?? 0) > 1 }
+            .map(\.key))
+        if !groupedKeys.isEmpty {
+            let grouped = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
+                predicate: #Predicate { groupedKeys.contains($0.key) }))) ?? []
+            let counts = Dictionary(uniqueKeysWithValues: grouped.map { ($0.key, $0.sources.count) })
+            identities = identities.map { identity in
+                var identity = identity
+                identity.sourceCount = counts[identity.key] ?? 0
+                return identity
+            }
+        }
+
+        let entries = FilmDedupe.canonicalEntries(for: identities)
+        for entry in entries {
+            if Task.isCancelled { break }
+            let memberKeySet = Set(entry.memberKeys)
+            let rows = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
+                predicate: #Predicate { memberKeySet.contains($0.key) }))) ?? []
+            guard let survivor = rows.first(where: { $0.key == entry.survivorKey }) else { continue }
+            // Union the sources by URL, best rank first.
+            var seenURLs = Set<String>()
+            var merged: [VodFilmSource] = []
+            let ordered = [survivor] + rows
+                .filter { $0.key != entry.survivorKey }
+                .sorted { $0.key < $1.key }
+            for row in ordered {
+                for source in row.sources where !seenURLs.contains(source.url) {
+                    seenURLs.insert(source.url)
+                    merged.append(source)
+                }
+            }
+            merged.sort { $0.rank < $1.rank }
+            // Union the genres.
+            var genres: [String] = []
+            for row in ordered {
+                for genre in row.genres where !genres.contains(genre) {
+                    genres.append(genre)
+                }
+            }
+            let mergedJSON = VodFilmCoding.encode(merged)
+            if survivor.sourcesJSON != mergedJSON {
+                survivor.sourcesJSON = mergedJSON
+            }
+            survivor.setGenres(genres)
+            if survivor.year != entry.canonicalYear {
+                survivor.year = entry.canonicalYear
+            }
+            survivor.repickPrimary()
+            if survivor.key != entry.finalKey {
+                // Re-key to the canonical key — unless a row
+                // outside this entry already holds it (a kind
+                // twin: mergeKey carries no kind, so a film and
+                // a series of the same name and year share a
+                // mergeKey while staying separate entries).
+                // The merge above still stands; only the
+                // canonicalisation of the key is skipped.
+                let holders = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
+                    predicate: #Predicate { $0.key == entry.finalKey }))) ?? []
+                if holders.isEmpty {
+                    survivor.key = entry.finalKey
+                }
+            }
+            survivor.refreshProjection()
+            // The key the survivor actually carries out of
+            // this pass (the re-key above is skipped on a
+            // kind-twin collision).
+            let survivorFinalKey = survivor.key
+            // Migrate resume rows from every key that will no
+            // longer exist — the merged-away members' keys,
+            // and the survivor's own old key when it was
+            // re-keyed.
+            let awayKeys = Set(entry.memberKeys.filter { $0 != survivorFinalKey })
+            if !awayKeys.isEmpty {
+                let resumes = (try? modelContext.fetch(FetchDescriptor<VodResume>(
+                    predicate: #Predicate { awayKeys.contains($0.key) }))) ?? []
+                let existing = (try? modelContext.fetch(FetchDescriptor<VodResume>(
+                    predicate: #Predicate { $0.key == survivorFinalKey }))) ?? []
+                var kept = existing.first
+                for resume in resumes {
+                    if let keptResume = kept {
+                        // Both have a row: the newer wins.
+                        if resume.updatedAt > keptResume.updatedAt {
+                            modelContext.delete(keptResume)
+                            resume.key = survivorFinalKey
+                            kept = resume
+                        } else {
+                            modelContext.delete(resume)
+                        }
+                    } else {
+                        resume.key = survivorFinalKey
+                        kept = resume
+                    }
+                    outcome.resumesRekeyed += 1
+                }
+                // Object identity, not keys: the survivor's
+                // key may have just been rewritten.
+                for row in rows where row !== survivor {
+                    modelContext.delete(row)
+                    outcome.rowsDeleted += 1
+                }
+            }
+            outcome.entriesMerged += 1
+            try? modelContext.save()
+        }
+        return outcome
+    }
+}
+
+/// One FilmDedupeStore per container (the established
+/// registry pattern).
+enum FilmDedupeStores {
+
+    private static let lock = NSLock()
+    private static var stores: [ObjectIdentifier: FilmDedupeStore] = [:]
+
+    static func store(for container: ModelContainer) -> FilmDedupeStore {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = ObjectIdentifier(container)
+        if let existing = stores[id] { return existing }
+        let created = FilmDedupeStore(container: container)
+        stores[id] = created
+        return created
+    }
+}
+
+#endif // os(iOS)

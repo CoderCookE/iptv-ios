@@ -248,7 +248,9 @@ enum VodParser {
     }
 
     /// The first "s01e01"-style marker in `lower`, or nil.
-    private static func episodeMarker(in lower: String) -> String? {
+    /// Internal, not private: FilmDedupe's grouping key needs
+    /// the same marker mergeKey uses.
+    static func episodeMarker(in lower: String) -> String? {
         var i = lower.startIndex
         while i < lower.endIndex {
             if lower[i] == "s" {

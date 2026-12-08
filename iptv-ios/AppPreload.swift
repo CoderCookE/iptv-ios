@@ -272,6 +272,10 @@ struct PreloadWork {
             backfill: { context in
                 await PlaylistLoader.backfillChannelProjectionsShared(context: context)
                 await PlaylistLoader.backfillFilmProjectionsShared(context: context)
+                // Dedupe last in the chain: the catalog the
+                // film page below reads is the merged one
+                // (see FilmDedupe.swift).
+                await PlaylistLoader.dedupeFilmsShared(context: context)
             },
             scan: { filter, container in
                 await GuideCatalog.scan(filter, in: container)

@@ -456,6 +456,12 @@ enum PlaylistLoader {
         playlist.lastFetchedAt = Date()
         playlist.lastFetchError = nil
         try context.save()
+        // The refresh's own variants may have (re)created
+        // duplicate title rows; merge them before anything
+        // reads the catalog (see FilmDedupe.swift).
+        if filmSession != nil {
+            await PlaylistLoader.dedupeFilmsShared(context: context)
+        }
         return PlaylistRefreshReport(
             playlistName: name,
             added: added,
@@ -681,6 +687,21 @@ enum PlaylistLoader {
         }
     }
 
+    /// The film dedupe pass, shared the same way (see
+    /// FilmDedupe.swift): merges duplicate title rows a
+    /// refresh's variants created, on the dedupe store's
+    /// background context. Runs after every film refresh and
+    /// in the launch preload's backfill chain, so the catalog
+    /// the tabs page from is the deduped one. Single-flight
+    /// per container via the coordinator, like the backfills.
+    @MainActor
+    static func dedupeFilmsShared(context: ModelContext) async {
+        let container = context.container
+        await BackfillCoordinator.shared.runOnce(kind: "filmDedupe") {
+            _ = await FilmDedupeStores.store(for: container).dedupe()
+        }
+    }
+
     // MARK: - On Demand (Checkpoint 4)
 
     /// Fetch one VOD playlist's films and store them, merging with
@@ -822,6 +843,9 @@ enum PlaylistLoader {
         playlist.lastFetchedAt = Date()
         playlist.lastFetchError = nil
         try context.save()
+        // Merge any duplicate title rows this refresh's
+        // variants created (see FilmDedupe.swift).
+        await PlaylistLoader.dedupeFilmsShared(context: context)
         return PlaylistRefreshReport(
             playlistName: name,
             added: diff.added,
