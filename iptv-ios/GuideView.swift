@@ -55,6 +55,36 @@
 import SwiftUI
 import SwiftData
 
+/// The Guide's filter signatures, composed in one place so
+/// the two consumers can't drift: `build` is the full
+/// signature (with the search text) the derived cache keys
+/// on; `gridReset` is the same signature WITHOUT the search
+/// text, observed by the grid-reset onChange — see
+/// GuideView.gridResetSignature for why the text is excluded
+/// there (per-keystroke handler writes are what SwiftUI's
+/// "onChange(of: String) … multiple times per frame" warning
+/// names).
+enum GuideFilterSignature {
+
+    static func build(
+        country: String?, category: String?, searchText: String,
+        favoritesOnly: Bool, onlyGuideData: Bool,
+        adultVisible: Bool, hideUnplayable: Bool
+    ) -> String {
+        "\(country ?? "-")|\(category ?? "-")|\(searchText)"
+            + "|\(favoritesOnly)|\(onlyGuideData)|\(adultVisible)|\(hideUnplayable)"
+    }
+
+    static func gridReset(
+        country: String?, category: String?,
+        favoritesOnly: Bool, onlyGuideData: Bool,
+        adultVisible: Bool, hideUnplayable: Bool
+    ) -> String {
+        "\(country ?? "-")|\(category ?? "-")"
+            + "|\(favoritesOnly)|\(onlyGuideData)|\(adultVisible)|\(hideUnplayable)"
+    }
+}
+
 struct GuideView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
@@ -572,8 +602,32 @@ struct GuideView: View {
     /// A change to any filter restarts the Guide at its first row,
     /// like the web app resetting its page on a filter change.
     private var filterSignature: String {
-        "\(settingsCountry ?? "-")|\(selectedCategory ?? "-")|\(searchText)"
-            + "|\(favoritesOnly)|\(onlyGuideData)|\(adultVisible)|\(hideUnplayable)"
+        GuideFilterSignature.build(
+            country: settingsCountry, category: selectedCategory,
+            searchText: searchText, favoritesOnly: favoritesOnly,
+            onlyGuideData: onlyGuideData, adultVisible: adultVisible,
+            hideUnplayable: hideUnplayable)
+    }
+
+    /// The filter signature WITHOUT the search text — what
+    /// the grid-reset onChange observes. The reset exists for
+    /// discrete filter actions (country, category, the
+    /// toggles): each is one change, so the handler's one
+    /// state write lands once. With the search text included
+    /// (as in filterSignature), every keystroke fired the
+    /// handler and wrote gridResetRequest — and a burst of
+    /// keystrokes inside one frame is exactly what SwiftUI's
+    /// "onChange(of: String) action tried to update multiple
+    /// times per frame" runtime warning names (Eric's
+    /// console, Dec 8). Search still rebuilds the derived
+    /// cache as before: derivedKey embeds filterSignature
+    /// (with the text) and the programme-search epoch, so
+    /// only the scroll reset no longer fires per keystroke.
+    private var gridResetSignature: String {
+        GuideFilterSignature.gridReset(
+            country: settingsCountry, category: selectedCategory,
+            favoritesOnly: favoritesOnly, onlyGuideData: onlyGuideData,
+            adultVisible: adultVisible, hideUnplayable: hideUnplayable)
     }
 
     var body: some View {
@@ -790,7 +844,7 @@ struct GuideView: View {
                 // (see updateSearchProgrammeMatches).
                 await updateSearchProgrammeMatches()
             }
-            .onChange(of: filterSignature) { _, _ in
+            .onChange(of: gridResetSignature) { _, _ in
                 gridResetRequest += 1
             }
             // No .onChange(of: livePlaylists) auto-load: a slug
