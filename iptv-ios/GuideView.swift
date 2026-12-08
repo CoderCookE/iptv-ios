@@ -56,7 +56,12 @@ struct GuideView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
-    @Query(sort: \GuideChannel.name) private var channels: [GuideChannel]
+    // No all-channels @Query any more: the visible list, the
+    // counts and the totals are fetched in pages from
+    // GuideCatalog against the stored projection (see
+    // CatalogProjection.swift). Materialising every stored
+    // channel as an @Observable @Model on the main context was
+    // the first-open cost this replaces.
     @Query(sort: \Favorite.createdAt) private var favorites: [Favorite]
     /// Programmes are NOT queried here at all any more. The
     /// window-bounded programmes @Query this view used to hold
@@ -221,12 +226,6 @@ struct GuideView: View {
         Set(favorites.map(\.key))
     }
 
-    /// Channels in enabled live playlists, before any filter.
-    private var liveChannels: [GuideChannel] {
-        let slugs = Set(livePlaylists.map(\.slug))
-        return channels.filter { slugs.contains($0.playlistSlug) }
-    }
-
     /// Derived Guide lists, cached in @State and rebuilt only when
     /// the data or the filters change (see derivedKey /
     /// rebuildDerived) — NOT on every body evaluation.
@@ -251,6 +250,37 @@ struct GuideView: View {
     @State private var derivedVersion = 0
     @State private var derivedCountries: [(code: String, count: Int)] = []
     @State private var derivedCategories: [(name: String, count: Int)] = []
+    /// Total channels held by the enabled playlists (fetchCount,
+    /// from the last rebuild) — the "N channels loaded" figure
+    /// and the nothing-stored test, without holding the rows.
+    @State private var totalLiveChannels = 0
+    /// How many rows match the full filter (fetchCount from the
+    /// last rebuild); the paging end test compares the loaded
+    /// pages against it.
+    @State private var matchingCount = 0
+    /// Whether another page exists beyond the loaded ones.
+    @State private var hasMorePages = false
+    /// Facts the empty-state copy needs, computed by the counts
+    /// pass (they used to scan the whole channel array per body
+    /// evaluation).
+    @State private var hasAdultChannels = false
+    @State private var hasUnplayableChannels = false
+
+    /// The current filters as a catalog value (see GuideCatalog).
+    private var guideFilter: GuideFilter {
+        GuideFilter(
+            slugs: livePlaylists.map(\.slug),
+            country: selectedCountry,
+            category: selectedCategory,
+            favoritesOnly: favoritesOnly,
+            favoriteKeys: Array(favoriteKeys),
+            onlyGuideData: onlyGuideData,
+            hideUnplayable: hideUnplayable,
+            adultVisible: adultVisible,
+            searchQuery: searchText.trimmingCharacters(in: .whitespaces),
+            programmeTvgKeys: searchProgrammeChannelIds
+        )
+    }
     /// Normalised channel ids whose programme titles match the
     /// current search query, from the bounded fetch in
     /// updateSearchProgrammeMatches — empty unless a search is
@@ -273,7 +303,7 @@ struct GuideView: View {
     /// evaluating it per body run costs nothing; the expensive
     /// rebuild only runs when it changes, via .task(id:).
     private var derivedKey: String {
-        "\(channels.count)|\(searchProgrammesEpoch)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
+        "\(totalLiveChannels)|\(refreshProgress?.completed ?? -1)|\(searchProgrammesEpoch)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
     }
 
     /// Rebuild the cached derived lists from the current @Query
@@ -282,51 +312,36 @@ struct GuideView: View {
     /// Runs on the main actor (via .task(id: derivedKey)), but
     /// once per change instead of once per progress tick.
     private func rebuildDerived() {
-        // ONE pass over the live channels, with every computed
-        // property hoisted into a local first. The old version
-        // re-evaluated them per use: filterBaseChannels was read
-        // twice (each read re-filtered all channels AND re-split
-        // every channel's categories string), liveChannels was
-        // filtered again for the visible list, and favoriteKeys —
-        // a computed Set(favorites.map) — was evaluated INSIDE
-        // the visible filter's closure, i.e. rebuilt once per
-        // channel. At ~103k channels that was several full passes
-        // plus ~103k Set rebuilds per rebuild, on the main actor,
-        // including at first open. The outputs are identical:
-        // country/category counts over the adult-filtered base,
-        // and the visible list with every filter applied together.
-        let base = liveChannels
-        let favoritesSet = favoriteKeys
-        let query = searchText.trimmingCharacters(in: .whitespaces)
+        // The paged replacement for the old whole-store pass.
+        // Counts come from ONE pass over light projection rows
+        // (country + categoryKeys + isPlayable only — see
+        // GuideCatalog.lightRows); the visible list is ONE page
+        // of full rows fetched by predicate; totals are
+        // fetchCount. Nothing here touches more than a page of
+        // full GuideChannel objects, however large the store is.
+        // The filter semantics are the old ones, clause for
+        // clause (see GuideCatalog.predicate and its tests).
+        let filter = guideFilter
+
+        let rows = GuideCatalog.lightRows(slugs: filter.slugs, in: modelContext)
+        totalLiveChannels = rows.count
         var countryCounts: [String: Int] = [:]
         var categoryCounts: [String: Int] = [:]
-        var visible: [GuideChannel] = []
-        visible.reserveCapacity(base.count)
-        for channel in base {
-            let cats = channel.categories
+        var sawAdult = false
+        var sawUnplayable = false
+        for row in rows {
+            let cats = row.categoryKeys
+                .split(separator: ";").map { String($0) }
             let isAdult = cats.contains("Adult")
+            if isAdult { sawAdult = true }
+            if !row.isPlayable { sawUnplayable = true }
             if adultVisible || !isAdult {
-                countryCounts[channel.country, default: 0] += 1
+                countryCounts[row.country, default: 0] += 1
                 for category in cats { categoryCounts[category, default: 0] += 1 }
             }
-            // All filters apply together — country + category +
-            // search + every toggle — none overrides another.
-            // Search matches channel names and programme titles
-            // (from updateSearchProgrammeMatches' id set).
-            if !adultVisible, isAdult { continue }
-            if favoritesOnly, !favoritesSet.contains(channel.key) { continue }
-            if onlyGuideData, !channel.hasGuideData { continue }
-            if hideUnplayable, !channel.hasPlayableOrigin { continue }
-            if let country = selectedCountry, channel.country != country { continue }
-            if let category = selectedCategory, !cats.contains(category) { continue }
-            if !query.isEmpty {
-                let nameMatch = channel.name.localizedCaseInsensitiveContains(query)
-                let programmeMatch = searchProgrammeChannelIds.contains(
-                    EpgParser.normalizeChannelId(channel.tvgId))
-                if !nameMatch && !programmeMatch { continue }
-            }
-            visible.append(channel)
         }
+        hasAdultChannels = sawAdult
+        hasUnplayableChannels = sawUnplayable
         derivedCountries = countryCounts.keys.sorted { a, b in
             if a.isEmpty { return false }
             if b.isEmpty { return true }
@@ -335,7 +350,11 @@ struct GuideView: View {
         derivedCategories = categoryCounts.keys
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             .map { (name: $0, count: categoryCounts[$0] ?? 0) }
-        derivedVisibleChannels = visible
+
+        matchingCount = GuideCatalog.count(filter, in: modelContext)
+        let page = GuideCatalog.fetchPage(filter, offset: 0, in: modelContext)
+        derivedVisibleChannels = page
+        hasMorePages = page.count < matchingCount
         derivedVersion += 1
         // A rebuild triggered by a filter change restarts the
         // Guide at its first row, like the web app resetting its
@@ -346,6 +365,29 @@ struct GuideView: View {
             lastDerivedFilterSignature = filterSignature
             topRowID = derivedVisibleChannels.first?.key
         }
+        // Default country/category seeding used to retry from an
+        // onChange of the channels query; with no query, the
+        // rebuild itself is the retry point — the counts it just
+        // stored are what seedDefaultFilters reads.
+        if !didSeedDefaultFilters { seedDefaultFilters() }
+    }
+
+    /// Fetch and append the next page of the visible list (the
+    /// grid calls this as its last row appears — infinite scroll
+    /// at the data layer). A filter change resets to page one via
+    /// rebuildDerived, so appends always continue the current
+    /// filter's ordering.
+    private func loadMoreGuidePage() {
+        guard hasMorePages else { return }
+        let page = GuideCatalog.fetchPage(
+            guideFilter, offset: derivedVisibleChannels.count, in: modelContext)
+        guard !page.isEmpty else {
+            hasMorePages = false
+            return
+        }
+        derivedVisibleChannels.append(contentsOf: page)
+        hasMorePages = derivedVisibleChannels.count < matchingCount
+        derivedVersion += 1
     }
 
     /// Countries present in the loaded channels, with counts —
@@ -377,10 +419,10 @@ struct GuideView: View {
         if let category = selectedCategory { parts.append("category \(category)") }
         if favoritesOnly { parts.append("Favorites only") }
         if onlyGuideData { parts.append("Only guide data") }
-        if !adultVisible, liveChannels.contains(where: { $0.categories.contains("Adult") }) {
+        if !adultVisible, hasAdultChannels {
             parts.append("adult channels hidden")
         }
-        if hideUnplayable, liveChannels.contains(where: { !$0.hasPlayableOrigin }) {
+        if hideUnplayable, hasUnplayableChannels {
             parts.append("channels with no playable source hidden")
         }
         return parts
@@ -510,6 +552,7 @@ struct GuideView: View {
                             onToggleFavorite: { toggleFavorite($0) },
                             onSelect: { selectedChannel = $0 },
                             onRefresh: { await refreshAll() },
+                            onLoadMore: { loadMoreGuidePage() },
                             miniPlayerCollapsed: $miniPlayerCollapsed
                         ))
                     }
@@ -544,6 +587,13 @@ struct GuideView: View {
                 }
             }
             .task {
+                // One-time projection backfill for rows stored
+                // before the projection existed (batched, in a
+                // task — never during first render), then a
+                // rebuild so the paged fetches see the filled
+                // values. A no-op fetch once every row is filled.
+                await PlaylistLoader.backfillChannelProjections(context: modelContext)
+                refreshEpoch += 1
                 // Launch does no heavy work: seeding the filters is
                 // all that runs here. Missing channels / guides are
                 // NOT auto-loaded at open any more (see
@@ -595,9 +645,6 @@ struct GuideView: View {
                 // fetch per query change, only while searching
                 // (see updateSearchProgrammeMatches).
                 await updateSearchProgrammeMatches()
-            }
-            .onChange(of: channels.count) { _, _ in
-                if !didSeedDefaultFilters { seedDefaultFilters() }
             }
             .onChange(of: filterSignature) { _, _ in
                 gridResetRequest += 1
@@ -668,7 +715,8 @@ struct GuideView: View {
                     onTogglePlayPause: { playerViewModel.togglePlayPause() },
                     onStop: { playerViewModel.stop() },
                     onOpenPlayer: {
-                        reopenPlayerChannel = channels.first { $0.key == playerViewModel.currentKey }
+                        reopenPlayerChannel = GuideCatalog.channel(
+                            key: playerViewModel.currentKey, in: modelContext)
                     }
                 )
                 .frame(height: miniPlayerHeight)
@@ -693,7 +741,7 @@ struct GuideView: View {
             return loadError
         }
         if hasActiveFilters {
-            let loaded = liveChannels.count
+            let loaded = totalLiveChannels
             return "No channels match the current filters: \(activeFilterDescriptions.joined(separator: ", ")). \(loaded) channel\(loaded == 1 ? "" : "s") loaded."
         }
         return "This playlist loaded but has no channels stored yet. Pull to refresh to try again."
@@ -862,6 +910,11 @@ struct GuideGridView: View {
     let onToggleFavorite: (GuideChannel) -> Void
     let onSelect: (GuideChannel) -> Void
     let onRefresh: () async -> Void
+    /// Fetch the next page of channels (the parent owns the
+    /// paging state; the grid only reports that its last row
+    /// appeared). Excluded from the Equatable comparison, like
+    /// the other closures.
+    let onLoadMore: () -> Void
     /// Whether the mini-player in the parent Guide is collapsed
     /// (hidden) after a scroll down. Written from the grid's
     /// vertical scroll offset, so the bar hides while scrolling
@@ -960,6 +1013,14 @@ struct GuideGridView: View {
                         }
                         .frame(width: rowWidth, alignment: .leading)
                         .clipped()
+                        .onAppear {
+                            // Infinite scroll at the data layer:
+                            // the last loaded row appearing asks
+                            // the parent for the next page.
+                            if channel.key == channels.last?.key {
+                                onLoadMore()
+                            }
+                        }
                     }
                 } header: {
                     rulerHeader(start: start, offset: offset, width: rowWidth)
@@ -1401,7 +1462,7 @@ private struct ChannelProgrammeRow: View {
         // there is nothing stored to show: a resumed load keeps
         // the stored channels on screen, with the progress bar
         // above them, instead of blanking the Guide.
-        isLoading = channels.isEmpty
+        isLoading = totalLiveChannels == 0
         defer { isLoading = false }
         refreshTask?.cancel()
         refreshGeneration += 1
@@ -1493,16 +1554,21 @@ private struct ChannelProgrammeRow: View {
     /// written. An empty Guide exports nothing: a plain message
     /// instead of an empty file.
     private func exportGuide() {
-        guard !derivedVisibleChannels.isEmpty else {
-            let loaded = liveChannels.count
+        // The export covers the whole filtered set, as it did
+        // when the Guide held every channel: fetch it in pages
+        // (see GuideCatalog.fetchAll) rather than exporting only
+        // the pages the grid has loaded so far.
+        let allMatching = GuideCatalog.fetchAll(guideFilter, in: modelContext)
+        guard !allMatching.isEmpty else {
+            let loaded = totalLiveChannels
             guideExportAlert = hasActiveFilters
                 ? "Nothing to export — no channels match the current filters (\(loaded) channel\(loaded == 1 ? "" : "s") loaded). Clear a filter or tap “Show everything” first."
                 : "Nothing to export — no channels are loaded yet. Add a playlist in Settings, or pull to refresh."
             return
         }
-        let result = GuideM3UExporter.build(channels: derivedVisibleChannels)
+        let result = GuideM3UExporter.build(channels: allMatching)
         guard result.channelCount > 0 else {
-            guideExportAlert = "Nothing to export — the \(derivedVisibleChannels.count) channel\(derivedVisibleChannels.count == 1 ? "" : "s") on screen have no playable stream address."
+            guideExportAlert = "Nothing to export — the \(allMatching.count) channel\(allMatching.count == 1 ? "" : "s") matching the current filters have no playable stream address."
             return
         }
         let url = FileManager.default.temporaryDirectory
