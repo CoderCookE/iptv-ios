@@ -85,19 +85,27 @@ enum EpgLoader {
         // programme batch lands. The marks describe COVERAGE (the
         // guide lists the channel), so they stand even if the
         // programme ingest below fails partway.
-        let coveredCount = markGuideCoverage(coveredChannelIds: fetched.channelIds, for: playlist, context: context)
+        // The storage half of the load runs on background
+        // contexts (see the Background ingest section below):
+        // coverage marking, the channel-id read, the old
+        // programmes' delete and the programme inserts used to
+        // run HERE, on the caller's main context — for a large
+        // guide that materialised the playlist's whole channel
+        // list on the main thread and paid an insert+save burst
+        // there per programme batch, freezing the Guide the
+        // user was watching load. Only the playlist row's own
+        // stamps at the end still write on the caller's context
+        // (one row, one save).
+        let container = context.container
+        let coveredCount = await backgroundMarkGuideCoverage(
+            coveredChannelIds: fetched.channelIds, playlistSlug: loadSlug, in: container)
         SourceLoadCenter.shared.report(
             slug: loadSlug,
             progress: SourceLoadProgress(stage: .loadingGuide, guideCovered: coveredCount))
         // Only this playlist's channels lose their old programmes:
         // another playlist's guide may list the same channel id.
-        let slug = playlist.slug
-        let channelIds = Set(
-            (try? context.fetch(FetchDescriptor<GuideChannel>(
-                predicate: #Predicate { $0.playlistSlug == slug }
-            )))?.map { EpgParser.normalizeChannelId($0.tvgId) } ?? []
-        )
-        deleteProgrammes(forChannelIds: channelIds, context: context)
+        let channelIds = await backgroundChannelIds(for: loadSlug, in: container)
+        await backgroundDeleteProgrammes(forChannelIds: channelIds, in: container)
         // Skip programmes for channels this playlist doesn't
         // store: a large provider guide (a 100k-channel Xtream
         // XMLTV) lists programmes for channels whose playlist
@@ -106,32 +114,15 @@ enum EpgLoader {
         // parsed entry; only the delete was scoped.)
         let entries = programmesToStore(fetched.entries, knownChannelIds: channelIds)
         let now = Date()
-        // Insert in batches with a save and a yield between them,
-        // like a playlist ingest: a 60k-programme guide inserted
-        // and saved in one transaction on the main actor blocked
-        // the UI for the whole of it, and the single save then
-        // re-rendered the Guide over every stored programme.
-        for start in stride(from: 0, to: entries.count, by: 5000) {
-            try Task.checkCancellation()
-            let end = min(start + 5000, entries.count)
-            for entry in entries[start..<end] {
-                context.insert(EpgProgramme(
-                    channelId: entry.channelId,
-                    title: entry.title,
-                    desc: entry.desc,
-                    start: entry.start,
-                    end: entry.end,
-                    fetchedAt: now
-                ))
+        try await backgroundInsertProgrammes(entries, fetchedAt: now, in: container) { stored in
+            Task { @MainActor in
+                SourceLoadCenter.shared.report(
+                    slug: loadSlug,
+                    progress: SourceLoadProgress(
+                        stage: .loadingGuide,
+                        guideCovered: coveredCount,
+                        programmesStored: stored))
             }
-            try context.save()
-            SourceLoadCenter.shared.report(
-                slug: loadSlug,
-                progress: SourceLoadProgress(
-                    stage: .loadingGuide,
-                    guideCovered: coveredCount,
-                    programmesStored: end))
-            await Task.yield()
         }
         playlist.epgLastFetchedAt = now
         playlist.epgLastFetchError = nil
@@ -158,7 +149,7 @@ enum EpgLoader {
         context: ModelContext,
         force: Bool = false
     ) async {
-        pruneStaleProgrammes(context: context)
+        await backgroundPruneStaleProgrammes(in: context.container)
         // Callers pass the already-filtered list (the Guide's live
         // playlists for the active profile) — no isEnabled re-check
         // here, for the same reason as PlaylistLoader.refreshAll.
@@ -251,6 +242,157 @@ enum EpgLoader {
             throw EpgError.emptyGuide
         }
         return data
+    }
+
+    // MARK: - Background ingest
+
+    /// The ingest batch size — the same 5,000 the main-context
+    /// ingest used, so batch counts (and the progress reports
+    /// built on them) are unchanged by the move.
+    nonisolated static let ingestBatchSize = 5000
+
+    /// One playlist's stored channel ids (normalised), read on
+    /// a background context in key order, light rows only
+    /// (tvgId). The main-context version of this read
+    /// materialised every GuideChannel object of the playlist
+    /// on the main thread just to map their ids.
+    nonisolated static func backgroundChannelIds(
+        for slug: String, in container: ModelContainer
+    ) async -> Set<String> {
+        let context = ModelContext(container)
+        var descriptor = FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { $0.playlistSlug == slug },
+            sortBy: [SortDescriptor(\.key)])
+        descriptor.propertiesToFetch = [\.tvgId]
+        var ids = Set<String>()
+        var offset = 0
+        while true {
+            descriptor.fetchOffset = offset
+            descriptor.fetchLimit = ingestBatchSize
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if rows.isEmpty { break }
+            for row in rows { ids.insert(EpgParser.normalizeChannelId(row.tvgId)) }
+            offset += rows.count
+            if rows.count < ingestBatchSize { break }
+        }
+        return ids
+    }
+
+    /// Coverage marking on a background context — the same
+    /// rules as markGuideCoverage (the @MainActor version
+    /// below, kept for its callers and its tests): scoped to
+    /// the playlist's own channels, only rows whose value
+    /// changes are written, saved per chunk so the marks are
+    /// visible before the programme ingest that follows.
+    /// Returns the covered count, like the original.
+    @discardableResult
+    nonisolated static func backgroundMarkGuideCoverage(
+        coveredChannelIds: Set<String>, playlistSlug slug: String,
+        in container: ModelContainer
+    ) async -> Int {
+        let context = ModelContext(container)
+        var descriptor = FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { $0.playlistSlug == slug },
+            sortBy: [SortDescriptor(\.key)])
+        descriptor.propertiesToFetch = [\.tvgId, \.hasGuideData]
+        var covered = 0
+        var offset = 0
+        while true {
+            descriptor.fetchOffset = offset
+            descriptor.fetchLimit = ingestBatchSize
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if rows.isEmpty { break }
+            var dirty = false
+            for channel in rows {
+                let value = coveredChannelIds.contains(
+                    EpgParser.normalizeChannelId(channel.tvgId))
+                if value { covered += 1 }
+                if channel.hasGuideData != value {
+                    channel.hasGuideData = value
+                    dirty = true
+                }
+            }
+            if dirty { try? context.save() }
+            offset += rows.count
+            if rows.count < ingestBatchSize { break }
+        }
+        return covered
+    }
+
+    /// Delete stored programmes for a set of channel ids on a
+    /// background context — deleteProgrammes' chunking and
+    /// predicate bounds, with a save per chunk.
+    nonisolated static func backgroundDeleteProgrammes(
+        forChannelIds ids: Set<String>, in container: ModelContainer
+    ) async {
+        let context = ModelContext(container)
+        for chunk in idChunks(ids) {
+            guard let stored = try? context.fetch(FetchDescriptor<EpgProgramme>(
+                predicate: #Predicate { chunk.contains($0.channelId) }
+            )) else { continue }
+            if stored.isEmpty { continue }
+            for programme in stored {
+                context.delete(programme)
+            }
+            try? context.save()
+        }
+    }
+
+    /// Insert programme entries on background contexts — one
+    /// fresh context per batch, so no context accumulates the
+    /// whole guide — with a save per batch and a cancellation
+    /// check between batches, exactly the rhythm the
+    /// main-context ingest had. `onBatch` reports the running
+    /// stored count after each batch's save. Returns the
+    /// number stored.
+    @discardableResult
+    nonisolated static func backgroundInsertProgrammes(
+        _ entries: [EpgProgrammeEntry], fetchedAt: Date,
+        in container: ModelContainer,
+        onBatch: @Sendable (Int) -> Void
+    ) async throws -> Int {
+        var stored = 0
+        for start in stride(from: 0, to: entries.count, by: ingestBatchSize) {
+            try Task.checkCancellation()
+            let end = min(start + ingestBatchSize, entries.count)
+            let context = ModelContext(container)
+            for entry in entries[start..<end] {
+                context.insert(EpgProgramme(
+                    channelId: entry.channelId,
+                    title: entry.title,
+                    desc: entry.desc,
+                    start: entry.start,
+                    end: entry.end,
+                    fetchedAt: fetchedAt
+                ))
+            }
+            try context.save()
+            stored = end
+            onBatch(stored)
+        }
+        return stored
+    }
+
+    /// Prune programmes that ended more than an hour ago, on
+    /// a background context, in bounded batches (the
+    /// main-context version fetched the whole stale set at
+    /// once). Same cutoff as pruneStaleProgrammes.
+    nonisolated static func backgroundPruneStaleProgrammes(
+        in container: ModelContainer
+    ) async {
+        let context = ModelContext(container)
+        let cutoff = Date().addingTimeInterval(-3600)
+        while true {
+            var descriptor = FetchDescriptor<EpgProgramme>(
+                predicate: #Predicate { $0.end < cutoff })
+            descriptor.fetchLimit = ingestBatchSize
+            let stored = (try? context.fetch(descriptor)) ?? []
+            if stored.isEmpty { break }
+            for programme in stored {
+                context.delete(programme)
+            }
+            try? context.save()
+        }
     }
 
     // MARK: - Storage
