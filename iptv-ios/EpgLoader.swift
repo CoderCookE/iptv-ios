@@ -46,6 +46,20 @@ enum EpgLoader {
            Date().timeIntervalSince(last) < autoRefreshInterval {
             return 0
         }
+        // Per-source load state (see SourceLoadStatus): this
+        // refresh IS the guide stage. Report its start, its
+        // coverage count, and its stored-programme counts as
+        // they land — the center throttles and dedupes before
+        // publishing, so these reports can't invalidate views at
+        // batch rate. The defer clears the in-flight progress on
+        // EVERY exit (success, failure, cancellation); after
+        // that, the source's snapshot derives from this row's
+        // stamps and stored error, which is where a failure
+        // lives on.
+        let loadSlug = playlist.slug
+        SourceLoadCenter.shared.report(
+            slug: loadSlug, progress: SourceLoadProgress(stage: .loadingGuide))
+        defer { SourceLoadCenter.shared.finish(slug: loadSlug) }
         // Download + gunzip + XML-parse off the main thread: a
         // multi-megabyte XMLTV guide parsed synchronously on the
         // main actor blocked the UI for seconds — the same freeze
@@ -71,7 +85,10 @@ enum EpgLoader {
         // programme batch lands. The marks describe COVERAGE (the
         // guide lists the channel), so they stand even if the
         // programme ingest below fails partway.
-        markGuideCoverage(coveredChannelIds: fetched.channelIds, for: playlist, context: context)
+        let coveredCount = markGuideCoverage(coveredChannelIds: fetched.channelIds, for: playlist, context: context)
+        SourceLoadCenter.shared.report(
+            slug: loadSlug,
+            progress: SourceLoadProgress(stage: .loadingGuide, guideCovered: coveredCount))
         // Only this playlist's channels lose their old programmes:
         // another playlist's guide may list the same channel id.
         let slug = playlist.slug
@@ -108,6 +125,12 @@ enum EpgLoader {
                 ))
             }
             try context.save()
+            SourceLoadCenter.shared.report(
+                slug: loadSlug,
+                progress: SourceLoadProgress(
+                    stage: .loadingGuide,
+                    guideCovered: coveredCount,
+                    programmesStored: end))
             await Task.yield()
         }
         playlist.epgLastFetchedAt = now
@@ -254,22 +277,30 @@ enum EpgLoader {
     /// stays true until refresh returns), and a covered channel
     /// with no programmes in the window reads "Unknown", which
     /// is the honest final state for it.
+    /// Returns how many of the playlist's channels the guide
+    /// covers (their mark is true after the pass) — the guide
+    /// stage's coverage count for the load state (see
+    /// SourceLoadStatus).
+    @discardableResult
     @MainActor
     static func markGuideCoverage(
         coveredChannelIds: Set<String>, for playlist: UserPlaylist, context: ModelContext
-    ) {
+    ) -> Int {
         let slug = playlist.slug
         guard let channels = try? context.fetch(FetchDescriptor<GuideChannel>(
             predicate: #Predicate { $0.playlistSlug == slug }
-        )) else { return }
+        )) else { return 0 }
+        var covered = 0
         for channel in channels {
             let value = coveredChannelIds.contains(
                 EpgParser.normalizeChannelId(channel.tvgId))
+            if value { covered += 1 }
             if channel.hasGuideData != value {
                 channel.hasGuideData = value
             }
         }
         try? context.save()
+        return covered
     }
 
     /// Mark each of one playlist's channels as having guide data or

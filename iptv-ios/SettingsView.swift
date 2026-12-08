@@ -62,6 +62,12 @@ struct SettingsView: View {
     }()
     /// iCloud settings sync state, for the Sync section below.
     @StateObject private var icloudSync = ICloudSettingsSync.shared
+    /// The app-level per-source load state (see
+    /// SourceLoadStatus): the loaders publish in-flight progress
+    /// here, and the source rows below read the same snapshots
+    /// the Guide's load bar reads — one source of truth, two
+    /// readers. Observed, never owned.
+    @StateObject private var loadCenter = SourceLoadCenter.shared
     /// Slug of the playlist whose detail sheet is open, if any.
     /// A slug, not the row, because the sheet must survive the
     /// list re-rendering under it.
@@ -450,7 +456,7 @@ struct SettingsView: View {
     private func vodSubtitle(for playlist: UserPlaylist) -> String {
         let count = vodTitleCount(for: playlist)
         let titles = "\(count) title\(count == 1 ? "" : "s")"
-        let base: String
+        var base: String
         if playlist.lastFetchedAt == nil {
             base = "Not loaded yet — tap “Load missing titles” below or open the On Demand tab"
         } else if let error = playlist.lastFetchError {
@@ -458,7 +464,29 @@ struct SettingsView: View {
         } else {
             base = titles
         }
+        // A load in flight right now (see SourceLoadStatus) —
+        // the one state the row's stored fields can't show.
+        let snapshot = loadSnapshot(for: playlist)
+        if snapshot.isLoading {
+            base += " · \(SourceLoadPresentation.label(for: snapshot, isVod: true))"
+        }
         return base + playlistStateSuffix(for: playlist)
+    }
+
+    /// One source's load snapshot: the playlist row's facts +
+    /// the center's in-flight progress for its slug (see
+    /// SourceLoadStatus). A pure read.
+    private func loadSnapshot(for playlist: UserPlaylist) -> SourceLoadSnapshot {
+        SourceLoadState.snapshot(
+            facts: SourceLoadFacts(playlist),
+            progress: loadCenter.progress(for: playlist.slug))
+    }
+
+    /// The per-source load stage label (see
+    /// SourceLoadPresentation) — the same wording the Guide's
+    /// load bar uses.
+    private func loadStageLabel(for playlist: UserPlaylist, isVod: Bool) -> String {
+        SourceLoadPresentation.label(for: loadSnapshot(for: playlist), isVod: isVod)
     }
 
     /// " · Sign-in saved: … · VPN only · locked" (or "" when there
@@ -490,6 +518,11 @@ struct SettingsView: View {
         parts.append(playlist.authKind == .none
                      ? "No sign-in"
                      : "Sign-in saved: \(playlist.authKind.label)")
+        // The load stage, from the shared per-source load state
+        // (see SourceLoadStatus) — the same snapshot the Guide's
+        // load bar reads: "Not loaded", "Loading guide… 3,200
+        // programmes", "Guide loaded", "Load failed — …".
+        parts.append(loadStageLabel(for: playlist, isVod: false))
         if playlist.vpnOnly {
             parts.append(vpnMonitor.isVpnDetected ? "VPN only · VPN connected"
                          : vpnMonitor.isPrivateRelayOnly ? "VPN only · locked (Private Relay only)"

@@ -114,6 +114,14 @@ struct GuideView: View {
     /// refresh started on the other tab shows here too. Nil when
     /// no live playlist is refreshing.
     @StateObject private var refreshStatus = PlaylistRefreshStatus.shared
+    /// The app-level per-source load state (see
+    /// SourceLoadStatus): the loaders publish in-flight progress
+    /// here; the load bar and its per-source list read snapshots
+    /// derived from it plus the playlist rows. Observed, never
+    /// owned — a tab switch or sheet dismissal can't reset it.
+    @StateObject private var loadCenter = SourceLoadCenter.shared
+    /// Whether the load bar's per-source list is expanded.
+    @State private var loadPanelExpanded = false
     private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress? {
         refreshStatus.progress(for: livePlaylists.map(\.slug))
     }
@@ -122,7 +130,7 @@ struct GuideView: View {
     /// killed or crashed mid-load, so lastFetchedAt stayed nil) —
     /// or its guide has never been fetched. Such sources are NOT
     /// auto-loaded at launch any more; the Guide shows what is
-    /// already stored and offers the load (see missingLoadBar).
+    /// already stored and offers the load (see loadStatusBar).
     private var hasUnloadedSources: Bool {
         livePlaylists.contains { $0.lastFetchedAt == nil }
             || livePlaylists.contains { !$0.epgURL.isEmpty && $0.epgLastFetchedAt == nil }
@@ -152,20 +160,20 @@ struct GuideView: View {
             loadInFlight: refreshProgress != nil || isLoading || isEpgLoading || isLoadingMissing)
     }
     /// The refresh job in flight, so the banner's Cancel button
-    /// can stop it (see refreshAll / loadMissingChannels): a
+    /// can stop it (see refreshAll / runLoad): a
     /// refresh that cannot be interrupted was what froze the app.
     /// `refreshGeneration` guards the cleanup — a newer run's
     /// handle is never cleared by an older run finishing.
     @State private var refreshTask: Task<Void, Never>?
     @State private var refreshGeneration = 0
-    /// Guards loadMissingChannels against concurrent runs: two
+    /// Guards runLoad against concurrent runs: two
     /// starts at once would cancel the first job mid-parse — the
     /// parse reported itself cancelled while its detached parser
     /// kept running. On Demand already had this guard; the Guide
     /// did not.
     @State private var isLoadingMissing: Bool = false
     /// Set when the user dismisses the "sources not loaded yet"
-    /// offer for this visit (see missingLoadBar). The offer comes
+    /// offer for this visit (see loadStatusBar). The offer comes
     /// back on the next launch if the load is still missing.
     @State private var missingLoadDismissed = false
     @State private var selectedChannel: GuideChannel?
@@ -570,8 +578,7 @@ struct GuideView: View {
         // the only part that shows "minutes left".
         NavigationStack {
             VStack(spacing: 0) {
-                refreshProgressBar
-                missingLoadBar
+                loadStatusBar
                 if livePlaylists.isEmpty {
                     ContentUnavailableView {
                         Label("No playlists yet", systemImage: "tv")
@@ -583,8 +590,18 @@ struct GuideView: View {
                             .foregroundStyle(.secondary)
                     }
                 } else if isLoading, derivedVisibleChannels.isEmpty, loadError == nil {
-                    ProgressView("Loading channels…")
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // A load with nothing stored yet: the load
+                    // bar above already carries the aggregate
+                    // progress (source, stage, live count), so
+                    // this area just names the stage — never a
+                    // bare spinner standing in for the state.
+                    VStack(spacing: 8) {
+                        ProgressView()
+                        Text(loadAggregate.loadingText ?? "Loading channels…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if derivedVisibleChannels.isEmpty {
                     ContentUnavailableView {
                         Label(emptyTitle, systemImage: "tv.slash")
@@ -713,7 +730,7 @@ struct GuideView: View {
                 // Launch does no heavy work: seeding the filters is
                 // all that runs here. Missing channels / guides are
                 // NOT auto-loaded at open any more (see
-                // missingLoadBar): a playlist whose first load never
+                // loadStatusBar): a playlist whose first load never
                 // finished (lastFetchedAt still nil) used to restart
                 // its full load — and its full XMLTV fetch — inside
                 // this task on EVERY launch, so an app killed during
@@ -744,9 +761,9 @@ struct GuideView: View {
                 // happen at most about once per 2 seconds during
                 // a load, channels still pop in as chunks land,
                 // and the refreshEpoch bump when the load ends
-                // (see loadMissingChannels / refreshAll /
-                // loadMissingEpg) rebuilds once more with the
-                // final data. A cancelled wait rebuilds nothing.
+                // (see runLoad / refreshAll) rebuilds once more
+                // with the final data. A cancelled wait rebuilds
+                // nothing.
                 if refreshProgress != nil || isLoading || isEpgLoading {
                     do {
                         try await Task.sleep(nanoseconds: 2_000_000_000)
@@ -769,7 +786,7 @@ struct GuideView: View {
             // change (a playlist added in Settings, a profile
             // switch) used to start the same full load + guide
             // fetch automatically. A never-loaded source now just
-            // makes the offer appear (see missingLoadBar) — one
+            // makes the offer appear (see loadStatusBar) — one
             // tap, and no heavy job ever starts unasked.
             .onChange(of: playerViewModel.isActive) { _, isActive in
                 // A new session starts expanded: a bar that was
@@ -1508,132 +1525,219 @@ private struct ChannelProgrammeRow: View {
     }
 }
 
-    /// A refresh in flight: phase, counts, and Cancel. Shown above
-    /// the grid (and above the empty state) so it is visible while
-    /// the list is still loading — a large Xtream refresh used to
-    /// show nothing but a frozen list. Cancel stops the tracked
-    /// job (see refreshAll); the list keeps whatever was already
-    /// stored and the playlist says how far it got.
-    /// The launch-load offer: shown when a source has never
-    /// finished loading (see hasUnloadedSources) and no load is
-    /// running. Opening the app never starts a load by itself —
-    /// a 100k-entry first load (plus its XMLTV guide) that was
-    /// interrupted used to restart inside the launch task on
-    /// every open and lock the app up before it could be used.
-    /// The stored channels — including a partial first load — are
-    /// already on screen; tapping Load runs the same tracked,
-    /// cancellable job the progress bar shows, and the refresh
-    /// diffs against the stored rows, so a resumed load keeps
-    /// what is already there.
-    private var missingLoadBar: some View {
-        Group {
-            if hasUnloadedSources, !missingLoadDismissed,
-               refreshProgress == nil, !isLoading, !isEpgLoading {
-                HStack(spacing: 12) {
-                    Text("Some sources haven't finished loading yet.")
-                        .font(.subheadline)
-                        .lineLimit(2)
-                    Spacer()
-                    Button("Load") { startMissingLoad() }
-                    Button("Not now") { missingLoadDismissed = true }
+    /// The load-status surface, where the offer bar and the
+    /// refresh progress bar used to sit as two separate views.
+    /// One aggregate line over the per-source load state (see
+    /// SourceLoadStatus — the loaders own that state; this view
+    /// only reads snapshots):
+    ///
+    ///   - A load in flight: the aggregate line (the loading
+    ///     source, its stage, the live count for that stage)
+    ///     plus Cancel. Shown above the grid AND above the empty
+    ///     state, so a load is never just a spinner.
+    ///   - Nothing in flight but sources still needing a load
+    ///     (or a failed load): the offer line with Load / Not
+    ///     now, as the old offer bar behaved. Opening the app
+    ///     never starts a load by itself — a 100k-entry first
+    ///     load (plus its XMLTV guide) that was interrupted used
+    ///     to restart inside the launch task on every open and
+    ///     lock the app up before it could be used. The stored
+    ///     channels — including a partial first load — are
+    ///     already on screen; Load runs the tracked, cancellable
+    ///     job, and the refresh diffs against the stored rows,
+    ///     so a resumed load keeps what is already there.
+    ///   - Everything up to date: nothing. No permanent chrome.
+    ///
+    /// Tapping the line expands the per-source list: each
+    /// source's stage and counts, with its own Load / Retry when
+    /// it needs one.
+    private var loadStatusBar: some View {
+        let aggregate = loadAggregate
+        return Group {
+            if aggregate.anyLoading {
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(aggregate.loadingText ?? "Loading…")
+                            .font(.subheadline)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Cancel") {
+                            refreshTask?.cancel()
+                            PlaylistLoader.cancelRefreshes(for: livePlaylists)
+                        }
+                        expandButton
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    if loadPanelExpanded { loadSourceList }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground))
+            } else if (aggregate.needsLoadCount > 0 || aggregate.failedCount > 0),
+                      !missingLoadDismissed, !isLoading, !isEpgLoading {
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Text(aggregate.offerText)
+                            .font(.subheadline)
+                            .lineLimit(2)
+                        Spacer()
+                        Button(aggregate.failedCount > 0 ? "Retry" : "Load") {
+                            startMissingLoad()
+                        }
+                        Button("Not now") { missingLoadDismissed = true }
+                        expandButton
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    if loadPanelExpanded { loadSourceList }
+                }
                 .background(Color(.secondarySystemBackground))
             }
         }
     }
 
-    private var refreshProgressBar: some View {
-        Group {
-            if let progress = refreshProgress {
+    private var expandButton: some View {
+        Button {
+            loadPanelExpanded.toggle()
+        } label: {
+            Image(systemName: loadPanelExpanded ? "chevron.up" : "chevron.down")
+        }
+        .buttonStyle(.borderless)
+    }
+
+    /// The expanded per-source list under the aggregate line:
+    /// every enabled live source with its stage label (the
+    /// shared wording — see SourceLoadPresentation) and its own
+    /// Load / Retry when its snapshot says it needs one. Rows
+    /// are reads of the same snapshots the aggregate derives
+    /// from; tapping a button starts that source's load through
+    /// the same entry point as the aggregate Load.
+    private var loadSourceList: some View {
+        VStack(spacing: 0) {
+            Divider()
+            ForEach(livePlaylists) { playlist in
+                let snapshot = loadSnapshot(for: playlist)
                 HStack(spacing: 12) {
-                    if progress.total > 0 {
-                        ProgressView(value: Double(progress.completed), total: Double(progress.total))
-                            .frame(width: 120)
-                    } else {
-                        ProgressView()
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(playlist.name)
+                            .font(.subheadline)
+                        Text(SourceLoadPresentation.label(for: snapshot, isVod: false))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
                     }
-                    Text(progress.message)
-                        .font(.subheadline)
-                        .lineLimit(2)
                     Spacer()
-                    Button("Cancel") {
-                        refreshTask?.cancel()
-                        PlaylistLoader.cancelRefreshes(for: livePlaylists)
+                    if snapshot.needsLoad {
+                        Button(snapshot.stage == .failed ? "Retry" : "Load") {
+                            startLoad(for: [playlist])
+                        }
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(.secondarySystemBackground))
+                .padding(.vertical, 6)
             }
         }
+    }
+
+    /// One source's load snapshot: the playlist row's facts +
+    /// the center's in-flight progress for its slug. A pure
+    /// read — it never starts or changes a load.
+    private func loadSnapshot(for playlist: UserPlaylist) -> SourceLoadSnapshot {
+        SourceLoadState.snapshot(
+            facts: SourceLoadFacts(playlist),
+            progress: loadCenter.progress(for: playlist.slug))
+    }
+
+    /// The aggregate over every enabled live source, for the
+    /// bar above the grid.
+    private var loadAggregate: SourceLoadAggregate {
+        SourceLoadAggregateBuilder.build(
+            livePlaylists.map { (name: $0.name, snapshot: loadSnapshot(for: $0)) })
     }
 
     // MARK: - Loading
 
     /// THE missing-load entry point: channels first, then the
-    /// guide — the tracked, cancellable job the progress bar
-    /// shows. Both Load buttons run exactly this: the offer
-    /// bar's, and the empty state's "Load guide data" in the
-    /// state where the missing guide is why the Guide is empty
-    /// (see GuideEmptyState). One function, so the two can
-    /// never drift into different flows.
+    /// guide — the tracked, cancellable job the load bar shows.
+    /// Every Load / Retry button runs through here: the load
+    /// bar's aggregate Load, its per-source Load / Retry (with a
+    /// one-source target list), and the empty state's "Load
+    /// guide data" in the state where the missing guide is why
+    /// the Guide is empty (see GuideEmptyState). One flow, so
+    /// they can never drift apart.
     private func startMissingLoad() {
-        Task {
-            await loadMissingChannels()
-            await loadMissingEpg()
-        }
+        startLoad(for: livePlaylists)
     }
 
-    /// Fetch any enabled live playlist whose first load never
-    /// finished. Called only when the user taps Load on the offer
-    /// bar (see missingLoadBar) — never automatically at launch.
-    /// The refresh runs as the tracked job, so the progress bar
-    /// shows it and Cancel stops it (see refreshAll). A cancel
-    /// records no error: the old rows stay and the offer returns.
-    private func loadMissingChannels() async {
+    /// Start the missing load for the given sources. A fresh
+    /// attempt re-arms the offer (a previous "Not now" was for
+    /// the previous state of the world).
+    private func startLoad(for targets: [UserPlaylist]) {
+        missingLoadDismissed = false
+        Task { await runLoad(for: targets) }
+    }
+
+    /// The missing load itself, scoped to `targets`: any of
+    /// them whose first channel load never finished (lastFetchedAt
+    /// still nil — including one with channels already stored
+    /// from an interrupted load: the refresh diffs against the
+    /// stored rows, so resuming keeps them and only applies what
+    /// changed, see PlaylistRefreshDiff), then any of them whose
+    /// guide has never loaded. Called only from a Load / Retry
+    /// tap — never automatically at launch. The channel phase
+    /// runs as the tracked job, so the load bar's Cancel stops
+    /// it (see refreshAll); a cancel records no error — the old
+    /// rows stay and the offer returns — and skips the guide
+    /// phase. Single-flight via isLoadingMissing: a second start
+    /// while one runs is a no-op.
+    private func runLoad(for targets: [UserPlaylist]) async {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
         defer { isLoadingMissing = false }
-        // "Missing" is any playlist whose first load never
-        // finished (lastFetchedAt still nil) — including one with
-        // channels already stored from an interrupted load: the
-        // refresh diffs against the stored rows, so resuming keeps
-        // them and only applies what changed (see
-        // PlaylistRefreshDiff). The old zero-stored-channels test
-        // hid exactly the interrupted case this now resumes.
-        let missing = livePlaylists.filter { $0.lastFetchedAt == nil }
-        guard !missing.isEmpty else { return }
-        // The full-screen "Loading channels…" state only when
-        // there is nothing stored to show: a resumed load keeps
-        // the stored channels on screen, with the progress bar
-        // above them, instead of blanking the Guide.
-        isLoading = totalLiveChannels == 0
-        defer { isLoading = false }
-        refreshTask?.cancel()
-        refreshGeneration += 1
-        let generation = refreshGeneration
-        let job = Task {
-            for playlist in missing {
-                do {
-                    _ = try await PlaylistLoader.refresh(playlist, context: modelContext)
-                } catch is CancellationError {
-                    break
-                } catch {
-                    playlist.lastFetchError = error.localizedDescription
-                    loadError = error.localizedDescription
-                    try? modelContext.save()
+        let missing = targets.filter { $0.lastFetchedAt == nil }
+        if !missing.isEmpty {
+            // The full-screen loading state only when there is
+            // nothing stored to show: a resumed load keeps the
+            // stored channels on screen, with the load bar above
+            // them, instead of blanking the Guide.
+            isLoading = totalLiveChannels == 0
+            refreshTask?.cancel()
+            refreshGeneration += 1
+            let generation = refreshGeneration
+            let job = Task {
+                for playlist in missing {
+                    do {
+                        _ = try await PlaylistLoader.refresh(playlist, context: modelContext)
+                    } catch is CancellationError {
+                        break
+                    } catch {
+                        playlist.lastFetchError = error.localizedDescription
+                        loadError = error.localizedDescription
+                        try? modelContext.save()
+                    }
                 }
             }
+            refreshTask = job
+            await job.value
+            if generation == refreshGeneration { refreshTask = nil }
+            isLoading = false
+            // Rows may have been updated in place without any
+            // count changing: rebuild the cached derived lists
+            // (see refreshEpoch).
+            refreshEpoch += 1
+            // A cancelled channel load does not start a guide
+            // download on top of it.
+            guard !job.isCancelled else { return }
         }
-        refreshTask = job
-        await job.value
-        if generation == refreshGeneration { refreshTask = nil }
-        // Rows may have been updated in place without any count
-        // changing: rebuild the cached derived lists (see
-        // refreshEpoch).
-        refreshEpoch += 1
+        // Guide phase: EpgLoader.refreshMissing applies its own
+        // missing test (guide URL present, never fetched) to the
+        // same target list.
+        if targets.contains(where: { !$0.epgURL.isEmpty && $0.epgLastFetchedAt == nil }) {
+            isEpgLoading = true
+            await EpgLoader.refreshMissing(targets, context: modelContext)
+            isEpgLoading = false
+            refreshEpoch += 1
+        }
     }
 
     private func refreshAll() async {
@@ -1677,16 +1781,6 @@ private struct ChannelProgrammeRow: View {
         // An EPG load flips hasGuideData on rows without changing
         // any count: rebuild the cached derived lists (see
         // refreshEpoch).
-        refreshEpoch += 1
-    }
-
-    /// Fetch the guides of playlists that have never loaded one.
-    /// Throttled inside EpgLoader, so opening the Guide does not
-    /// re-download a guide on every launch.
-    private func loadMissingEpg() async {
-        isEpgLoading = true
-        defer { isEpgLoading = false }
-        await EpgLoader.refreshMissing(livePlaylists, context: modelContext)
         refreshEpoch += 1
     }
 

@@ -293,7 +293,10 @@ enum PlaylistLoader {
         // its refresh ends — finished, failed or cancelled — so
         // the banner never outlives the job (see
         // PlaylistRefreshStatus).
-        defer { PlaylistRefreshStatus.shared.clear(slug: playlist.slug) }
+        defer {
+            PlaylistRefreshStatus.shared.clear(slug: playlist.slug)
+            SourceLoadCenter.shared.finish(slug: playlist.slug)
+        }
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
         // Rows written so far, for the cancel message: the diff
@@ -332,6 +335,18 @@ enum PlaylistLoader {
             let progress = PlaylistRefreshProgress(playlistName: name, phase: phase, completed: cumulative, total: total)
             onProgress?(progress)
             PlaylistRefreshStatus.shared.update(progress, slug: playlist.slug)
+            // The per-source load state (see SourceLoadStatus):
+            // every phase of a playlist refresh is the channels
+            // stage there, with the same cumulative counts. The
+            // center throttles again before publishing, so this
+            // mirror costs nothing beyond this closure's own
+            // throttle.
+            SourceLoadCenter.shared.report(
+                slug: playlist.slug,
+                progress: SourceLoadProgress(
+                    stage: .loadingChannels,
+                    channelsStored: cumulative,
+                    channelsTotal: total))
         }
         report(.downloading, 0, 0)
         let text = try await fetchText(
@@ -738,7 +753,10 @@ enum PlaylistLoader {
     ) async throws -> PlaylistRefreshReport {
         // The shared progress for this playlist is cleared when
         // its refresh ends (see performRefreshReporting).
-        defer { PlaylistRefreshStatus.shared.clear(slug: playlist.slug) }
+        defer {
+            PlaylistRefreshStatus.shared.clear(slug: playlist.slug)
+            SourceLoadCenter.shared.finish(slug: playlist.slug)
+        }
         let input = PlaylistParseInput(playlist: playlist)
         let name = playlist.name
         var writtenSoFar = 0
@@ -763,6 +781,16 @@ enum PlaylistLoader {
             let progress = PlaylistRefreshProgress(playlistName: name, phase: phase, completed: cumulative, total: total)
             onProgress?(progress)
             PlaylistRefreshStatus.shared.update(progress, slug: playlist.slug)
+            // Per-source load state, as in the live refresh (see
+            // SourceLoadStatus): the channels stage carries film
+            // counts for a VOD playlist — the presentation layer
+            // labels them "films" for VOD rows.
+            SourceLoadCenter.shared.report(
+                slug: playlist.slug,
+                progress: SourceLoadProgress(
+                    stage: .loadingChannels,
+                    channelsStored: cumulative,
+                    channelsTotal: total))
         }
         report(.downloading, 0, 0)
         let text = try await fetchText(
