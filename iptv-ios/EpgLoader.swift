@@ -54,8 +54,8 @@ enum EpgLoader {
         // cross into the detached task — never the @Model row.
         let epgURL = playlist.epgURL
         let epgAuthorization = KeychainHelper.authorizationHeader(for: playlist)
-        let entries = try await Task.detached {
-            try await fetchProgrammes(
+        let fetched = try await Task.detached {
+            try await fetchGuide(
                 urlString: epgURL,
                 // The guide URL belongs to this playlist, so it gets
                 // the playlist's sign-in too — a guide behind the same
@@ -63,6 +63,15 @@ enum EpgLoader {
                 // all and answer 403.
                 authorization: epgAuthorization)
         }.value
+        // INDEX PASS FIRST: the guide's <channel> list has already
+        // been stream-parsed (in the detached task above), so mark
+        // coverage on this playlist's channels NOW — the Guide's
+        // "Only guide data" filter and badges are correct from
+        // the start of the load instead of only after the last
+        // programme batch lands. The marks describe COVERAGE (the
+        // guide lists the channel), so they stand even if the
+        // programme ingest below fails partway.
+        markGuideCoverage(coveredChannelIds: fetched.channelIds, for: playlist, context: context)
         // Only this playlist's channels lose their old programmes:
         // another playlist's guide may list the same channel id.
         let slug = playlist.slug
@@ -72,6 +81,13 @@ enum EpgLoader {
             )))?.map { EpgParser.normalizeChannelId($0.tvgId) } ?? []
         )
         deleteProgrammes(forChannelIds: channelIds, context: context)
+        // Skip programmes for channels this playlist doesn't
+        // store: a large provider guide (a 100k-channel Xtream
+        // XMLTV) lists programmes for channels whose playlist
+        // may not even be enabled — storing them all wasted the
+        // ingest and the store. (The old ingest stored every
+        // parsed entry; only the delete was scoped.)
+        let entries = programmesToStore(fetched.entries, knownChannelIds: channelIds)
         let now = Date()
         // Insert in batches with a save and a yield between them,
         // like a playlist ingest: a 60k-programme guide inserted
@@ -94,11 +110,20 @@ enum EpgLoader {
             try context.save()
             await Task.yield()
         }
-        updateHasGuideData(for: playlist, context: context)
         playlist.epgLastFetchedAt = now
         playlist.epgLastFetchError = nil
         try context.save()
         return entries.count
+    }
+
+    /// The ingest filter: only programmes whose (already
+    /// normalised) channel id belongs to a stored channel of the
+    /// playlist being refreshed are stored. Pure, so the rule is
+    /// testable without a network or a store.
+    static func programmesToStore(
+        _ entries: [EpgProgrammeEntry], knownChannelIds: Set<String>
+    ) -> [EpgProgrammeEntry] {
+        entries.filter { knownChannelIds.contains($0.channelId) }
     }
 
     /// Refresh every enabled live playlist that declares a guide.
@@ -146,15 +171,30 @@ enum EpgLoader {
     /// gunzip is retried with ".gz" stripped — some guides serve
     /// plain XML at that address.
     static func fetchProgrammes(urlString: String, authorization: String? = nil) async throws -> [EpgProgrammeEntry] {
+        try await fetchGuide(urlString: urlString, authorization: authorization).entries
+    }
+
+    /// Download one guide and parse BOTH passes from the same
+    /// bytes: the channel index (the <channel> ids the guide
+    /// covers) and the programmes. The ".gz"-stripped retry now
+    /// triggers only when NEITHER pass found anything (the old
+    /// programmes-only check retried even for a usable guide
+    /// whose programmes all fell outside the window).
+    static func fetchGuide(
+        urlString: String, authorization: String? = nil
+    ) async throws -> (channelIds: Set<String>, entries: [EpgProgrammeEntry]) {
         let data = try await fetchData(urlString: urlString, authorization: authorization)
+        let channelIds = EpgParser.parseChannelIds(data: data)
         let parsed = EpgParser.parse(data: data)
-        if !parsed.isEmpty { return parsed }
+        if !channelIds.isEmpty || !parsed.isEmpty {
+            return (channelIds, parsed)
+        }
         if urlString.hasSuffix(".gz") {
             let plainURL = String(urlString.dropLast(".gz".count))
             let plainData = try await fetchData(urlString: plainURL, authorization: authorization)
-            return EpgParser.parse(data: plainData)
+            return (EpgParser.parseChannelIds(data: plainData), EpgParser.parse(data: plainData))
         }
-        return parsed
+        return (channelIds, parsed)
     }
 
     private static func fetchData(urlString: String, authorization: String? = nil) async throws -> Data {
@@ -192,8 +232,50 @@ enum EpgLoader {
 
     // MARK: - Storage
 
+    /// Mark each of one playlist's channels covered or not from
+    /// the guide's own <channel> list (the index pass). Scoped to
+    /// the playlist's own channels, exactly like
+    /// updateHasGuideData: a channel the guide no longer lists
+    /// loses a stale mark from a previous load, and another
+    /// playlist's channels are never touched. Only rows whose
+    /// value changes are written, and the marks are saved
+    /// immediately — they must be visible before the programme
+    /// ingest that follows, and they stand (coverage is true)
+    /// even if that ingest then fails.
+    ///
+    /// NOTE the meaning of hasGuideData from this pass:
+    /// "the playlist's guide COVERS this channel" — not "this
+    /// channel has stored programmes in the window" (that was
+    /// updateHasGuideData's derivation, kept below for any other
+    /// caller). Readers: the Guide's Only-guide-data filter now
+    /// keeps covered channels whose programmes haven't landed
+    /// yet (their rows read "Loading…" while the load runs —
+    /// ChannelProgrammeRow's isEpgLoading is playlist-level and
+    /// stays true until refresh returns), and a covered channel
+    /// with no programmes in the window reads "Unknown", which
+    /// is the honest final state for it.
+    @MainActor
+    static func markGuideCoverage(
+        coveredChannelIds: Set<String>, for playlist: UserPlaylist, context: ModelContext
+    ) {
+        let slug = playlist.slug
+        guard let channels = try? context.fetch(FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { $0.playlistSlug == slug }
+        )) else { return }
+        for channel in channels {
+            let value = coveredChannelIds.contains(
+                EpgParser.normalizeChannelId(channel.tvgId))
+            if channel.hasGuideData != value {
+                channel.hasGuideData = value
+            }
+        }
+        try? context.save()
+    }
+
     /// Mark each of one playlist's channels as having guide data or
     /// not, from the programmes now stored for its channel ids.
+    /// (No longer called by refresh — the index pass's coverage
+    /// marking supersedes it there; kept for any other caller.)
     @MainActor
     static func updateHasGuideData(for playlist: UserPlaylist, context: ModelContext) {
         let slug = playlist.slug

@@ -311,8 +311,10 @@ final class OnDemandSource {
 /// web app's parsed guide (a row of its `parseGuidePlaylist` output).
 /// Stored locally so the Guide loads without re-downloading on every
 /// launch; re-fetched when the user pulls to refresh or re-enables the
-/// playlist. `hasGuideData` is set by EpgLoader (Checkpoint 6) when a
-/// programme is stored for this channel's tvg-id — it is never faked.
+/// playlist. `hasGuideData` is set by EpgLoader's channel-index
+/// pass when the playlist's guide LISTS this channel's tvg-id in
+/// its <channel> section (coverage — the programmes themselves
+/// are ingested right after); it is never faked.
 @Model
 final class GuideChannel {
     @Attribute(.unique) var key: String

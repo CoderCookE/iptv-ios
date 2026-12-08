@@ -57,6 +57,38 @@ enum EpgParser {
         return delegate.programmes
     }
 
+    /// The channel-index pass: stream-parse ONLY the XMLTV
+    /// <channel> elements and return the set of channel ids the
+    /// guide covers, normalised exactly as programme matching
+    /// normalises them (normalizeChannelId). XMLTV lists its
+    /// channels before its programmes, so the delegate aborts
+    /// the parse at the first <programme> — the pass reads the
+    /// head of the file only, holds nothing but a Set<String>,
+    /// and never builds a DOM. Gzip is handled the same way as
+    /// the programme parse (magic bytes, system zlib). Returns
+    /// an empty set (never throws) when the data is not a
+    /// usable guide.
+    static func parseChannelIds(data: Data) -> Set<String> {
+        let xml: Data
+        if isGzip(data) {
+            guard let unzipped = gunzip(data) else { return [] }
+            xml = unzipped
+        } else {
+            xml = data
+        }
+        let delegate = EpgChannelIndexDelegate()
+        let parser = XMLParser(data: xml)
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = false
+        parser.shouldReportNamespacePrefixes = false
+        // The delegate aborts at the first <programme>, which
+        // makes parse() return false — that is the success path
+        // here, so the return value is deliberately ignored and
+        // whatever the head of the file declared is the answer.
+        _ = parser.parse()
+        return delegate.channelIds
+    }
+
     /// XMLTV timestamps look like "20261206000000 +0000" — 14 digits
     /// plus an optional numeric zone offset. Returns nil when the
     /// string does not parse.
@@ -141,6 +173,29 @@ enum EpgParser {
         formatter.dateFormat = "yyyyMMddHHmmss"
         return formatter
     }()
+}
+
+/// Streaming channel-index parser: collects the normalised id of
+/// every <channel> element, then aborts at the first <programme>
+/// (XMLTV declares its channels first). Ids only — a Set<String>
+/// is all this pass ever holds.
+private final class EpgChannelIndexDelegate: NSObject, XMLParserDelegate {
+    private(set) var channelIds = Set<String>()
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        if elementName == "programme" {
+            parser.abortParsing()
+        } else if elementName == "channel",
+                  let id = attributeDict["id"], !id.isEmpty {
+            channelIds.insert(EpgParser.normalizeChannelId(id))
+        }
+    }
 }
 
 /// Streaming XMLTV parser: only <programme> elements are kept, and
