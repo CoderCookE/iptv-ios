@@ -60,7 +60,12 @@ struct BridgeTrackDescriptor: Equatable {
     let kind: BridgeTrackKind
     let fourcc: String
 
-    init(kind: BridgeTrackKind, fourcc: String) {
+    /// nonisolated: pure value construction/normalisation —
+    /// the classification layer is deliberately isolation-free
+    /// so the tests (and any background caller) can use it
+    /// without an actor hop, under the project's default
+    /// MainActor isolation.
+    nonisolated init(kind: BridgeTrackKind, fourcc: String) {
         self.kind = kind
         self.fourcc = fourcc.lowercased().trimmingCharacters(in: .whitespaces)
     }
@@ -68,7 +73,7 @@ struct BridgeTrackDescriptor: Equatable {
     /// A fourcc packed in a UInt32 (the form
     /// VLCMediaTracksInformationCodec arrives in) as its
     /// four characters, big-endian — "avc1" is 0x61766331.
-    static func fourccString(from raw: UInt32) -> String {
+    nonisolated static func fourccString(from raw: UInt32) -> String {
         let bytes: [UInt8] = [
             UInt8((raw >> 24) & 0xff), UInt8((raw >> 16) & 0xff),
             UInt8((raw >> 8) & 0xff), UInt8(raw & 0xff),
@@ -79,7 +84,7 @@ struct BridgeTrackDescriptor: Equatable {
 
     /// A display name for a fourcc — the names a person
     /// recognises, falling back to the fourcc itself.
-    static func displayName(forFourcc fourcc: String) -> String {
+    nonisolated static func displayName(forFourcc fourcc: String) -> String {
         switch fourcc {
         case "h264", "avc1", "avc2", "avc3", "avc4": return "H.264"
         case "hev1", "hvc1", "hevc", "h265": return "HEVC"
@@ -113,7 +118,10 @@ enum BridgeVerdict: Equatable {
     /// language for the UI.
     case cannotBridge(reason: String)
 
-    var isAvailable: Bool {
+    /// nonisolated: a pure function of the case — see
+    /// BridgeTrackDescriptor.init for why the verdict layer
+    /// is isolation-free.
+    nonisolated var isAvailable: Bool {
         switch self {
         case .nativeCopy, .audioTranscode: return true
         case .cannotBridge: return false
@@ -122,7 +130,7 @@ enum BridgeVerdict: Equatable {
 
     /// The line the VLC sheets show after "Native player
     /// handoff:".
-    var line: String {
+    nonisolated var line: String {
         switch self {
         case .nativeCopy:
             return "Available (direct copy)"
@@ -138,12 +146,12 @@ enum BridgeVerdict: Equatable {
 
 enum BridgeProbeClassifier {
     /// Video fourccs the native player decodes from a remux.
-    private static let nativeVideoFourccs: Set<String> = [
+    private nonisolated static let nativeVideoFourccs: Set<String> = [
         "h264", "avc1", "avc2", "avc3", "avc4",
         "hev1", "hvc1", "hevc", "h265",
     ]
     /// Audio fourccs the native player takes as-is.
-    private static let nativeAudioFourccs: Set<String> = ["mp4a", "aac"]
+    private nonisolated static let nativeAudioFourccs: Set<String> = ["mp4a", "aac"]
 
     /// Classify a stream from its tracks. Rules:
     ///   - The FIRST video track decides the video verdict
@@ -158,7 +166,7 @@ enum BridgeProbeClassifier {
     ///     audio-only stream is not what the bridge is for).
     ///   - No audio track → the video verdict stands alone.
     ///   - Text/other tracks are ignored.
-    static func classify(_ tracks: [BridgeTrackDescriptor]) -> BridgeVerdict {
+    nonisolated static func classify(_ tracks: [BridgeTrackDescriptor]) -> BridgeVerdict {
         guard let video = tracks.first(where: { $0.kind == .video }) else {
             return .cannotBridge(reason: "No video track in this stream")
         }

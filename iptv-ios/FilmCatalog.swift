@@ -119,7 +119,14 @@ enum FilmCatalog {
     /// rails are built from the whole loaded catalog, so pages
     /// are sized to fill the catalog in a handful of fetches,
     /// each one bounded and separated by a yield.
-    static let pageSize = 2000
+    /// nonisolated: an immutable constant, read from
+    /// nonisolated contexts (the default arguments of
+    /// fetchPage / fetchFilteredPage below — default
+    /// arguments are evaluated off the actor) — under the
+    /// project's default MainActor isolation the unannotated
+    /// constant was MainActor-isolated and those defaults
+    /// couldn't reference it (Eric's build, Dec 8).
+    nonisolated static let pageSize = 2000
 
     @MainActor
     static func fetchPage(offset: Int, limit: Int = pageSize, in context: ModelContext) -> [VodFilm] {

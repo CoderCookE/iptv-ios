@@ -129,8 +129,15 @@ final class ICloudSettingsSync: ObservableObject {
         center.addObserver(forName: UserDefaults.didChangeNotification,
                            object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                guard let self, !self.applyingRemote else { return }
-                self.pushSoon()
+                // Optional-chained, like the sibling observers
+                // above: Swift 6 mode rejects `guard let self`
+                // here — rebinding the weak capture inside the
+                // concurrently-executing Task closure reads as a
+                // reference to a captured var (Eric's build,
+                // Dec 8). The behaviour is identical: no push
+                // when self is gone or a remote value is being
+                // applied, pushSoon otherwise.
+                if self?.applyingRemote == false { self?.pushSoon() }
             }
         }
         center.addObserver(forName: .iptvProfilesChanged,

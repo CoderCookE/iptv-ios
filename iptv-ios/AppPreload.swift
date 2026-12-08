@@ -257,7 +257,17 @@ struct PreloadWork {
     /// slice's films (see TmdbWarmResult).
     var tmdbWarm: @MainActor (FilmLoadFilter, [VodFilm], ModelContext) async -> TmdbWarmResult
 
-    static var live: PreloadWork {
+    /// nonisolated: `live` is the DEFAULT ARGUMENT of
+    /// AppPreload.init(work:), and default arguments are
+    /// evaluated in a nonisolated context — under the
+    /// project's default MainActor isolation the unannotated
+    /// property was MainActor-isolated and the init's default
+    /// couldn't reference it (Eric's build, Dec 8). The getter
+    /// only builds closures; each closure carries its own
+    /// declared isolation (@MainActor where annotated), so
+    /// evaluating the getter off the main actor changes
+    /// nothing about where the work runs.
+    nonisolated static var live: PreloadWork {
         PreloadWork(
             backfill: { context in
                 await PlaylistLoader.backfillChannelProjectionsShared(context: context)
@@ -369,10 +379,15 @@ final class AppPreload: ObservableObject {
     /// at most (see ProfileGateView). A hard bound: when it
     /// expires, the app enters with whatever has landed and the
     /// views finish the rest with their normal paths.
-    static let entryCap: Duration = .seconds(6)
+    /// nonisolated: an immutable constant, read from a
+    /// nonisolated context (waitForEntry's default arguments
+    /// below) — same default-isolation class as PreloadWork
+    /// .live (Eric's build, Dec 8).
+    nonisolated static let entryCap: Duration = .seconds(6)
     /// The loading screen's minimum time on screen, so a fast
     /// preload doesn't flash it for a single frame.
-    static let entryMinimum: Duration = .milliseconds(300)
+    /// nonisolated for the same reason as entryCap.
+    nonisolated static let entryMinimum: Duration = .milliseconds(300)
 
     private let work: PreloadWork
     private var task: Task<Void, Never>?

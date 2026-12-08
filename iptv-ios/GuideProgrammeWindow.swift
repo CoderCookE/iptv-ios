@@ -137,7 +137,12 @@ enum GuideProgrammeWindow {
     /// Channel ids per predicate IN list — the same cap
     /// EpgLoader.idChunks uses, for the same reason (SQLite's
     /// variable limit on a very large loaded set).
-    static let chunkSize = 5000
+    /// nonisolated: an immutable constant, read by the
+    /// nonisolated fetch below — under the project's default
+    /// MainActor isolation the unannotated constant was
+    /// MainActor-isolated and the background fetch couldn't
+    /// access it (Eric's build, Dec 8).
+    nonisolated static let chunkSize = 5000
 
     /// Fetch every programme overlapping the window for the
     /// given channels, grouped by channel id, each group
