@@ -30,6 +30,7 @@
 // film) and no AirPlay video (the VLC renderer can't hand
 // its video to AirPlay the way AVPlayer can).
 
+import Combine
 import SwiftUI
 import SwiftData
 import UIKit
