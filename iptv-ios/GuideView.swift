@@ -72,13 +72,18 @@ struct GuideView: View {
     /// ~100k channels — hundreds of thousands of rows fetched,
     /// sorted, and grouped by rebuildDerived on the main actor
     /// at first open, with no load running: that was the
-    /// cold-launch CPU spike. Each visible grid row now fetches
-    /// only its own channel's programmes in the window (see
-    /// ChannelProgrammeRow — the LazyVStack renders ~20 rows, so
-    /// ~20 tiny fetches), the channel detail sheet fetches its
-    /// one current programme directly (see
-    /// fetchCurrentProgramme), and search-by-programme-title runs
-    /// one bounded fetch only while a query is typed (see
+    /// cold-launch CPU spike. The grid's programmes now come
+    /// from ONE ranged window fetch for the loaded channels,
+    /// run on a background context and held as plain values
+    /// (see GuideProgrammeWindow.swift); rows render from those
+    /// values and fetch nothing themselves. (The intermediate
+    /// shape — each row carrying its own @Query over the
+    /// unindexed channelId field, one store scan per rendered
+    /// or recycled row on the main context — was the last
+    /// per-row Thread-1 cost and is gone.) The channel detail
+    /// sheet fetches its one current programme directly (see
+    /// fetchCurrentProgramme), and search-by-programme-title
+    /// runs one bounded fetch only while a query is typed (see
     /// updateSearchProgrammeMatches).
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
@@ -654,6 +659,7 @@ struct GuideView: View {
                         EquatableView(content: GuideGridView(
                             channels: derivedVisibleChannels,
                             channelsVersion: derivedVersion,
+                            container: modelContext.container,
                             epgLoadingSlugs: epgLoadingSlugs,
                             vpnLockedSlugs: vpnLockedSlugs,
                             now: timeline.date,
@@ -1050,6 +1056,12 @@ struct GuideGridView: View {
     /// Equatable gate below compares this instead of 103k
     /// elements.
     let channelsVersion: Int
+    /// The container the programme window fetch runs against
+    /// (on its own background context — see
+    /// GuideProgrammeWindow). Excluded from the Equatable
+    /// comparison, like the closures: it is the app's one
+    /// container for the grid's whole life.
+    let container: ModelContainer
     /// Playlist slugs whose guide is still downloading.
     let epgLoadingSlugs: Set<String>
     /// Playlist slugs that are VPN-only with no VPN detected right
@@ -1094,6 +1106,14 @@ struct GuideGridView: View {
     /// rate, at rest, with no load running). Mutating a class
     /// property does not invalidate the view.
     @State private var scrollOffsetBox = ScrollOffsetBox()
+
+    /// The grid's programme window: one background fetch per
+    /// window signature, held as plain values the rows render
+    /// from (see GuideProgrammeWindow.swift). Rows fetch
+    /// nothing; scrolling cannot retrigger the fetch, because
+    /// the signature is built only from inputs that already
+    /// pass through this view's Equatable gate.
+    @StateObject private var programmeStore = GuideProgrammeWindowStore()
 
     /// Horizontal offset of the programme grid in points. Starts
     /// one hour in, so now sits near the left edge.
@@ -1147,6 +1167,21 @@ struct GuideGridView: View {
 
     var body: some View {
         let start = windowStart(now: now)
+        // The programme window fetch's identity: the loaded
+        // channels' normalised ids, this window, the
+        // EPG-loading set, and the catalog version. Every input
+        // already passes through this view's Equatable gate, so
+        // the .task(id:) below restarts exactly when the window
+        // genuinely changes — a page appended, the hour rolling
+        // over, an EPG load starting or finishing, a rebuild —
+        // and never on scroll: rows joining or leaving the
+        // viewport change none of these.
+        let programmeSignature = GuideProgrammeWindowSignature(
+            channelIds: channels.map { EpgParser.normalizeChannelId($0.tvgId) },
+            windowStart: start,
+            hoursShown: hoursShown,
+            epgLoadingSlugs: epgLoadingSlugs,
+            channelsVersion: channelsVersion)
         let nowX = CGFloat(now.timeIntervalSince(start)) / 3600 * hourWidth
         let offset = effectiveHorizontalOffset
         let rowWidth = channelColumnWidth + dividerWidth + programmeVisibleWidth
@@ -1246,6 +1281,9 @@ struct GuideGridView: View {
         }
         .onChange(of: nowRequest) { _, _ in
             scrollToNow()
+        }
+        .task(id: programmeSignature) {
+            await programmeStore.loadIfNeeded(programmeSignature, in: container)
         }
     }
 
@@ -1380,12 +1418,13 @@ struct GuideGridView: View {
     private func programmeRow(_ channel: GuideChannel, width: CGFloat, start: Date) -> some View {
         VStack(spacing: 0) {
             Button { onSelect(channel) } label: {
-                // Each row fetches only its own channel's
-                // programmes (see ChannelProgrammeRow) — the grid
-                // no longer receives a grouping of every programme
-                // in the window.
+                // The row renders the values the grid's one
+                // window fetch loaded for this channel (see
+                // GuideProgrammeWindow) — a dictionary lookup
+                // here, no fetch in the row itself.
                 ChannelProgrammeRow(
-                    channelId: EpgParser.normalizeChannelId(channel.tvgId),
+                    programmes: programmeStore.programmes(
+                        for: EpgParser.normalizeChannelId(channel.tvgId)),
                     windowStart: start,
                     hoursShown: hoursShown,
                     hourWidth: hourWidth,
@@ -1402,24 +1441,22 @@ struct GuideGridView: View {
     }
 }
 
-/// One channel's programme row, with its OWN @Query: only this
-/// channel's programmes inside the grid's 12-hour window, sorted
-/// by start. The LazyVStack renders ~20 rows at a time, so a
-/// first render runs ~20 tiny predicate fetches instead of the
-/// Guide-wide fetch + sort + Dictionary(grouping:) over every
-/// programme in a -2h/+14h window (hundreds of thousands of rows
-/// at Xtream scale) that used to run on the main actor at every
-/// open. Rows scrolled off screen release their results like any
-/// @Query.
+/// One channel's programme row, rendered from the plain
+/// values the grid's window fetch handed it (see
+/// GuideProgrammeWindow.swift). It performs NO fetch of its
+/// own: the per-row @Query it used to carry ran one scan of
+/// the programme store (channelId is unindexed) per rendered
+/// or recycled row, on the main context — the cost this
+/// replaces.
 ///
-/// The row itself is unchanged: real time-positioned blocks —
-/// each programme sits at the horizontal position of its start
-/// time and is as wide as its duration; the programme on now is
-/// highlighted with its progress bar and minutes left; no
-/// programmes in the window shows "Loading…" while the guide is
-/// downloading, else "Unknown".
+/// The row's rendering is unchanged: real time-positioned
+/// blocks — each programme sits at the horizontal position of
+/// its start time and is as wide as its duration; the
+/// programme on now is highlighted with its progress bar and
+/// minutes left; no programmes in the window shows "Loading…"
+/// while the guide is downloading, else "Unknown".
 private struct ChannelProgrammeRow: View {
-    let channelId: String
+    let programmes: [GuideProgrammeValue]
     let windowStart: Date
     let hoursShown: Int
     let hourWidth: CGFloat
@@ -1429,40 +1466,12 @@ private struct ChannelProgrammeRow: View {
     let now: Date
     let isEpgLoading: Bool
 
-    @Query private var programmes: [EpgProgramme]
-
-    init(
-        channelId: String,
-        windowStart: Date,
-        hoursShown: Int,
-        hourWidth: CGFloat,
-        totalGridWidth: CGFloat,
-        rowHeight: CGFloat,
-        width: CGFloat,
-        now: Date,
-        isEpgLoading: Bool
-    ) {
-        self.channelId = channelId
-        self.windowStart = windowStart
-        self.hoursShown = hoursShown
-        self.hourWidth = hourWidth
-        self.totalGridWidth = totalGridWidth
-        self.rowHeight = rowHeight
-        self.width = width
-        self.now = now
-        self.isEpgLoading = isEpgLoading
-        let windowEnd = windowStart.addingTimeInterval(TimeInterval(hoursShown) * 3600)
-        _programmes = Query(
-            filter: #Predicate<EpgProgramme> {
-                $0.channelId == channelId && $0.end > windowStart && $0.start < windowEnd
-            },
-            sort: \.start)
-    }
-
     var body: some View {
-        if programmes.isEmpty {
+        let display = GuideProgrammeRowDisplay.decide(
+            programmesEmpty: programmes.isEmpty, isEpgLoading: isEpgLoading)
+        if display != .blocks {
             HStack(spacing: 0) {
-                Text(isEpgLoading ? "Loading…" : "Unknown")
+                Text(display.emptyLabel)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 8)
@@ -1492,7 +1501,7 @@ private struct ChannelProgrammeRow: View {
     /// Short programmes get a compact block — title only — so a
     /// 30-minute show (90pt wide) isn't crammed with a minutes
     /// label and a start time it has no room for.
-    private func programmeBlock(_ programme: EpgProgramme, width: CGFloat) -> some View {
+    private func programmeBlock(_ programme: GuideProgrammeValue, width: CGFloat) -> some View {
         let isCurrent = programme.start <= now && now < programme.end
         let compact = width < 144
         let showMinutes = width >= 225
