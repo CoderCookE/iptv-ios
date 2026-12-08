@@ -660,6 +660,27 @@ enum PlaylistLoader {
         }
     }
 
+    /// One-time backfill of the stored film projection (see
+    /// FilmProjection) for films stored before it existed —
+    /// same contract as backfillChannelProjections: batched,
+    /// yielding, run from On Demand's first task, never during
+    /// first render.
+    @MainActor
+    static func backfillFilmProjections(context: ModelContext) async {
+        var descriptor = FetchDescriptor<VodFilm>(
+            predicate: #Predicate { $0.nameSearch == "" && $0.title != "" }
+        )
+        descriptor.fetchLimit = ingestBatchSize
+        while let batch = try? context.fetch(descriptor), !batch.isEmpty {
+            for film in batch {
+                film.refreshProjection()
+            }
+            try? context.save()
+            if batch.count < ingestBatchSize { break }
+            await Task.yield()
+        }
+    }
+
     // MARK: - On Demand (Checkpoint 4)
 
     /// Fetch one VOD playlist's films and store them, merging with

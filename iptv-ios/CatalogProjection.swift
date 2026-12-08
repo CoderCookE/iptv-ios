@@ -97,3 +97,27 @@ enum ChannelProjection {
         EpgParser.normalizeChannelId(tvgId)
     }
 }
+
+/// Projection values for a VodFilm row.
+enum FilmProjection {
+
+    /// Any source at all (the hasStoredPlayableSource test as a
+    /// stored value).
+    static func isPlayable(sources: [VodFilmSource]) -> Bool {
+        !sources.isEmpty
+    }
+
+    /// Every source is WEBM/OGV — nothing the native player can
+    /// decode (the isWebmOnly test as a stored value).
+    static func isWebmOnly(sources: [VodFilmSource]) -> Bool {
+        !sources.isEmpty && sources.allSatisfy { ["webm", "ogv"].contains($0.format) }
+    }
+
+    static func genreKeys(genres: [String]) -> String {
+        CatalogProjection.paddedKeys(genres)
+    }
+
+    static func nameSearch(title: String) -> String {
+        title.lowercased()
+    }
+}

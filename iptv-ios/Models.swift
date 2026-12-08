@@ -647,6 +647,18 @@ final class VodFilm {
     /// "" here and fall back to their group label at read time (see
     /// OnDemandView.filmGenres), so no stored film is lost.
     var genresJSON: String = ""
+    /// Stored filter projection (see CatalogProjection.swift /
+    /// FilmProjection), mirroring GuideChannel's: the values On
+    /// Demand's filters need, stored in predicate-expressible
+    /// form. Defaults keep lightweight migration working; rows
+    /// stored before these existed are backfilled by
+    /// PlaylistLoader.backfillFilmProjections.
+    var isPlayableStored: Bool = false
+    var isWebmOnlyStored: Bool = false
+    /// Canonical genres as a padded key string (";Drama;").
+    var genreKeys: String = ""
+    /// Lowercased title, for search predicates.
+    var nameSearch: String = ""
     var fetchedAt: Date
 
     /// Genres stored on this film, canonical names only.
@@ -655,8 +667,24 @@ final class VodFilm {
     }
 
     /// Replace the stored genres, canonicalised and deduplicated.
+    /// Also refreshes the genreKeys projection — enrichment calls
+    /// this, so enriched genres are what the projection carries.
     func setGenres(_ genres: [String]) {
         genresJSON = VodFilmGenres.encode(genres)
+        genreKeys = FilmProjection.genreKeys(genres: genres)
+    }
+
+    /// Recompute the stored projection from the row's current
+    /// fields. Called by every path that rewrites sources or
+    /// genres (repickPrimary covers the diff sessions' merges).
+    /// Decodes sources/genres once per changed film — the diff
+    /// already decodes there; the hot filter paths never do.
+    func refreshProjection() {
+        let list = sources
+        isPlayableStored = FilmProjection.isPlayable(sources: list)
+        isWebmOnlyStored = FilmProjection.isWebmOnly(sources: list)
+        genreKeys = FilmProjection.genreKeys(genres: genres)
+        nameSearch = FilmProjection.nameSearch(title: title)
     }
 
     var sources: [VodFilmSource] {
@@ -778,11 +806,15 @@ final class VodFilm {
         self.userAgent = userAgent
         self.referer = referer
         self.format = format
-        self.sourcesJSON = sourcesJSON ?? VodFilmCoding.encode(
-            sources.isEmpty && !fileURL.isEmpty
-                ? [VodFilmSource(url: fileURL, format: format, playlistSlug: "", posterURL: posterURL, durationSec: durationSec)]
-                : sources)
+        let effectiveSources = sources.isEmpty && !fileURL.isEmpty
+            ? [VodFilmSource(url: fileURL, format: format, playlistSlug: "", posterURL: posterURL, durationSec: durationSec)]
+            : sources
+        self.sourcesJSON = sourcesJSON ?? VodFilmCoding.encode(effectiveSources)
         self.genresJSON = VodFilmGenres.encode(genres)
+        self.isPlayableStored = FilmProjection.isPlayable(sources: effectiveSources)
+        self.isWebmOnlyStored = FilmProjection.isWebmOnly(sources: effectiveSources)
+        self.genreKeys = FilmProjection.genreKeys(genres: genres)
+        self.nameSearch = FilmProjection.nameSearch(title: title)
         self.fetchedAt = fetchedAt
     }
 
@@ -800,6 +832,7 @@ final class VodFilm {
         if durationSec == 0 {
             durationSec = sorted.compactMap { $0.durationSec }.max() ?? 0
         }
+        refreshProjection()
     }
 }
 

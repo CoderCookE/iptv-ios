@@ -85,7 +85,20 @@ struct OnDemandView: View {
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
-    @Query(sort: \VodFilm.title) private var films: [VodFilm]
+    /// The film catalog, loaded in pages by loadFilmCatalog
+    /// (see FilmCatalog.swift) — no longer an @Query: the query
+    /// materialised every stored film on the main context when
+    /// this tab's body first evaluated. The derived-catalog
+    /// rebuild reads this array exactly as it read the query's.
+    @State private var films: [VodFilm] = []
+    /// True while the paged catalog load is running (the
+    /// derived rebuild debounces while it is set).
+    @State private var isCatalogLoading = false
+    /// True once a full catalog pass has completed; a source
+    /// change or a finished refresh resets it so the catalog
+    /// is re-paged (rows may have been deleted in Settings —
+    /// a held @State array would otherwise keep dead objects).
+    @State private var catalogLoaded = false
     @Query(sort: \VodResume.updatedAt, order: .reverse) private var resumes: [VodResume]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
 
@@ -654,9 +667,14 @@ struct OnDemandView: View {
     private var bodyWithTasks: some View {
         bodyBase
             .task {
-                // Build the derived catalog first (see
-                // rebuildDerived), so the rail loads below read
-                // a current cache.
+                // Page the film catalog in first (bounded pages,
+                // yielding between them — never one fault-in of
+                // the whole store), backfill the film projection
+                // for pre-projection rows, then build the derived
+                // catalog so the rail loads below read a current
+                // cache.
+                await loadFilmCatalog()
+                await PlaylistLoader.backfillFilmProjections(context: modelContext)
                 rebuildDerived()
                 await loadTrending()
                 await loadCurated()
@@ -676,7 +694,7 @@ struct OnDemandView: View {
                 // pop in as chunks land, and the final key
                 // change rebuilds once more with the complete
                 // data. A cancelled wait rebuilds nothing.
-                if refreshProgress != nil || isLoading {
+                if refreshProgress != nil || isLoading || isCatalogLoading {
                     do {
                         try await Task.sleep(nanoseconds: 2_000_000_000)
                     } catch {
@@ -698,6 +716,9 @@ struct OnDemandView: View {
                     // newly enabled source whose first load never
                     // finished is offered in missingLoadBar instead.
                     _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                    // The held catalog may reference rows a
+                    // deleted source took with it: re-page it.
+                    await reloadFilmCatalog()
                     await loadTrending()
                     await loadSuggestions()
                 }
@@ -705,6 +726,7 @@ struct OnDemandView: View {
             .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
                 Task {
                     _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                    await reloadFilmCatalog()
                     await loadTrending()
                     await loadSuggestions()
                 }
@@ -1941,6 +1963,38 @@ struct OnDemandView: View {
     /// shows them and Cancel stops them (see refreshAll). A
     /// cancel records no error: the old films stay and the
     /// offer returns.
+    /// Page the whole film catalog into `films`, one bounded
+    /// fetch at a time, yielding between pages so the tab stays
+    /// interactive while a large catalog arrives. Runs once;
+    /// reloadFilmCatalog resets it after changes that can
+    /// delete rows (source changes, finished refreshes).
+    private func loadFilmCatalog() async {
+        guard !catalogLoaded, !isCatalogLoading else { return }
+        isCatalogLoading = true
+        defer { isCatalogLoading = false }
+        var loaded: [VodFilm] = []
+        var offset = 0
+        while true {
+            let page = FilmCatalog.fetchPage(offset: offset, in: modelContext)
+            if page.isEmpty { break }
+            loaded.append(contentsOf: page)
+            films = loaded
+            if page.count < FilmCatalog.pageSize { break }
+            offset += page.count
+            await Task.yield()
+        }
+        catalogLoaded = true
+    }
+
+    /// Drop the held catalog and page it in again (see
+    /// loadFilmCatalog for why a reset is needed at all).
+    private func reloadFilmCatalog() async {
+        catalogLoaded = false
+        films = []
+        await loadFilmCatalog()
+        derivedEpoch += 1
+    }
+
     private func loadMissingFilms() async {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
@@ -1994,6 +2048,9 @@ struct OnDemandView: View {
         // Rows may have been updated in place without any count
         // changing: rebuild the derived catalog (see derivedEpoch).
         derivedEpoch += 1
+        // The load may have deleted rows the held catalog array
+        // still references: page it in fresh.
+        await reloadFilmCatalog()
     }
 
     private func refreshAll() async {
@@ -2036,6 +2093,9 @@ struct OnDemandView: View {
         // changing: rebuild the derived catalog (see derivedEpoch).
         derivedEpoch += 1
         await enrichGenres()
+        // The refresh may have deleted rows the held catalog
+        // still references: page it in fresh.
+        await reloadFilmCatalog()
         await loadTrending()
         await loadCurated()
         await loadFeatured()
