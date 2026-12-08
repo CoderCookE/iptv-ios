@@ -267,4 +267,43 @@ struct GuideCatalogTests {
         #expect(partial.map(\.key) == ["c", "a"])
         #expect(GuideCatalog.fetchChannels(keys: [], in: context).isEmpty)
     }
+
+    // MARK: - Guide redesign: country from Settings, category from the drawer
+
+    @Test func settingsCountryMapping() {
+        // The stored default's encoding, mapped by the one pure
+        // function the Guide and the preload builder both use:
+        // "" = all countries, "xx" = no country stored, else the
+        // code itself.
+        #expect(GuideSettingsCountry.filterValue(forDefaultCountry: "") == nil)
+        #expect(GuideSettingsCountry.filterValue(forDefaultCountry: "xx") == "")
+        #expect(GuideSettingsCountry.filterValue(forDefaultCountry: "uk") == "uk")
+    }
+
+    @Test func settingsCountryScanMatchesOld() async throws {
+        // A filter whose country came from the Settings mapping
+        // scans exactly like the old Guide state with that
+        // country picked.
+        let context = try makeContext()
+        var f = baseFilter()
+        f.country = GuideSettingsCountry.filterValue(forDefaultCountry: "uk")
+        await expectMatchesOld(f, context)
+        f.country = GuideSettingsCountry.filterValue(forDefaultCountry: "xx")
+        await expectMatchesOld(f, context)
+        f.country = GuideSettingsCountry.filterValue(forDefaultCountry: "")
+        await expectMatchesOld(f, context)
+    }
+
+    @Test func drawerCategorySelectionMatchesOld() async throws {
+        // The drawer writes the same selectedCategory the chips
+        // wrote, so the filter it produces is the same field on
+        // the same filter value: for EVERY fixture category, the
+        // scan equals the old in-memory filter.
+        let context = try makeContext()
+        for category in ["News", "Sports", "Movies", "Adult", "Adult Swim"] {
+            var f = baseFilter()
+            f.category = category
+            await expectMatchesOld(f, context)
+        }
+    }
 }

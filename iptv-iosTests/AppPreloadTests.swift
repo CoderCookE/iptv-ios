@@ -218,6 +218,42 @@ struct AppPreloadTests {
         #expect(films.map(\.key) == ["f1"])
     }
 
+    @Test func builderReadsTheSettingsCountry() throws {
+        // The Guide's first rebuild now carries the
+        // Settings-chosen country, so the preload must too —
+        // with an injected, suite-scoped UserDefaults so the
+        // test is deterministic and touches nothing global.
+        let suiteName = "AppPreloadTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        context.insert(UserPlaylist(slug: "p1", name: "Live", url: "https://x/p1.m3u", kind: .live))
+        try context.save()
+        ProfileStore.ensureDefaultProfile(context: context)
+
+        defaults.set("uk", forKey: AppSettingsKey.defaultGuideCountry)
+        var built = try #require(GuidePreloadBuilder.defaultFilter(context: context, defaults: defaults))
+        #expect(built.filter.country == "uk")
+        #expect(built.signature.matches(built.filter))
+        // A filter with a different country must NOT adopt this
+        // preload (the Guide rescans instead).
+        var otherFilter = built.filter
+        otherFilter.country = "us"
+        #expect(!built.signature.matches(otherFilter))
+
+        defaults.set("xx", forKey: AppSettingsKey.defaultGuideCountry)
+        built = try #require(GuidePreloadBuilder.defaultFilter(context: context, defaults: defaults))
+        #expect(built.filter.country == "")
+        #expect(built.signature.matches(built.filter))
+
+        defaults.removeObject(forKey: AppSettingsKey.defaultGuideCountry)
+        built = try #require(GuidePreloadBuilder.defaultFilter(context: context, defaults: defaults))
+        #expect(built.filter.country == nil)
+        #expect(built.signature.matches(built.filter))
+    }
+
     // MARK: - Entry wait (the post-picker loading screen)
 
     /// A sleep that returns at once and records what it was
