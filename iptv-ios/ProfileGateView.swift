@@ -145,33 +145,57 @@ struct ProfilePickerView: View {
 
     var body: some View {
         NavigationStack {
-            List {
-                Section {
-                    ForEach(profiles) { profile in
+            VStack(spacing: 24) {
+                // One horizontal row of profile cards, scrolling
+                // sideways when there are more profiles than fit.
+                // The "+" tile at the end of the row is the Add
+                // profile affordance — same size as a profile
+                // card. No list rows: it stays a picker.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 16) {
+                        ForEach(profiles) { profile in
+                            ProfileCardView(
+                                name: profile.name,
+                                isActive: profile.id == activeProfile?.id
+                            ) {
+                                choose(profile)
+                            }
+                        }
                         Button {
-                            choose(profile)
+                            showingAddProfile = true
                         } label: {
-                            HStack {
-                                Text(profile.name)
-                                Spacer()
-                                if profile.id == activeProfile?.id {
-                                    Image(systemName: "checkmark")
+                            ProfileCardShell {
+                                VStack(spacing: 10) {
+                                    ZStack {
+                                        Circle()
+                                            .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                                            .frame(width: 56, height: 56)
+                                        Image(systemName: "plus")
+                                            .font(.title3)
+                                    }
+                                    .foregroundStyle(.secondary)
+                                    Text("Add profile")
+                                        .font(.subheadline)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.center)
                                 }
                             }
                         }
+                        .buttonStyle(.plain)
                     }
-                } header: {
-                    Text("Who's watching?")
-                } footer: {
-                    Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Pick one to continue; you can switch profiles any time in Settings → Profile.")
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
                 }
 
-                Section {
-                    Button("Add profile…") { showingAddProfile = true }
-                }
+                Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Pick one to continue; you can switch profiles any time in Settings → Profile.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
             }
-            .navigationTitle("Choose a profile")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("Who's watching?")
             .alert("Add profile", isPresented: $showingAddProfile) {
                 TextField("Profile name", text: $newProfileName)
                 Button("Add") { addProfile() }
@@ -201,6 +225,62 @@ struct ProfilePickerView: View {
         newProfileName = ""
         ProfileStore.switchProfile(to: profile, profiles: profiles + [profile], context: modelContext)
         onChosen(profile)
+    }
+}
+
+/// The shared card shape for the picker row: one fixed size for
+/// profile cards and the "+" tile alike.
+private struct ProfileCardShell<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        content()
+            .frame(width: 116, height: 148)
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+/// One profile card: an initial mark in a circle, the name, and
+/// — for the active profile — an accent ring plus a checkmark
+/// badge, so the current profile is marked at a glance. Tapping
+/// the card chooses the profile.
+private struct ProfileCardView: View {
+    let name: String
+    let isActive: Bool
+    var onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            ProfileCardShell {
+                VStack(spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.accentColor.opacity(isActive ? 0.9 : 0.35))
+                            .frame(width: 56, height: 56)
+                        Text(String(name.prefix(1)).uppercased())
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    Text(name)
+                        .font(.subheadline.weight(isActive ? .semibold : .regular))
+                        .lineLimit(2)
+                        .multilineTextAlignment(.center)
+                    if isActive {
+                        Label("Active", systemImage: "checkmark.circle.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(10)
+            }
+            .overlay {
+                if isActive {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                }
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
 
