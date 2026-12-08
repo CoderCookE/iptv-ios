@@ -1,9 +1,11 @@
-// tvOS: iPhone / iPad-only — compiled out on tvOS. MobileVLCKit
-// has no pod in the tvOS target (see Podfile), and the TV app
-// keeps its AVPlayer player. The routing tables themselves
-// (PlaybackRouting / LivePlaybackRouting) are platform-free
-// and live in Models.swift / StreamOrigin.swift.
-#if os(iOS)
+// tvOS: the film player (V1) stays iPhone / iPad-only — its
+// sections below are guarded os(iOS). The live player (V2)
+// compiles on tvOS too, against TVVLCKit (see Podfile), and
+// TVVlcPlayerView in the TV target is its screen there. The
+// routing tables themselves (PlaybackRouting /
+// LivePlaybackRouting) are platform-free and live in
+// Models.swift / StreamOrigin.swift.
+#if os(iOS) || os(tvOS)
 // VlcPlayback.swift
 //
 // The VLC player — MobileVLCKit — for the formats AVPlayer
@@ -29,15 +31,26 @@
 // playback has no mini-player (closing the sheet stops the
 // film) and no AirPlay video (the VLC renderer can't hand
 // its video to AirPlay the way AVPlayer can).
+//
+// On tvOS the same live view model drives TVVlcPlayerView
+// (in the iptv-tv target): full-screen, remote transport,
+// Menu leaves and stops. The B1 bridge probe stays iOS-only
+// — the native-player handoff it advises is an iOS question;
+// on TV, VLC is simply the player for these channels.
 
 import Combine
 import SwiftUI
 import SwiftData
 import UIKit
+#if os(iOS)
 import MobileVLCKit
+#elseif os(tvOS)
+import TVVLCKit
+#endif
 
 // MARK: - Film player view model
 
+#if os(iOS)
 @MainActor
 final class VlcVodPlayerViewModel: NSObject, ObservableObject {
     @Published private(set) var isLoading = false
@@ -418,6 +431,8 @@ extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
     }
 }
 
+#endif // os(iOS) — film player view model
+
 // MARK: - Film player view
 
 /// The surface VLC renders into: a plain black UIView the
@@ -442,6 +457,7 @@ struct VlcVideoSurface: UIViewRepresentable {
 /// sheet: no AirPlay button (VLC can't AirPlay its video),
 /// and Close stops playback instead of minimizing (VLC
 /// playback has no mini-player).
+#if os(iOS)
 struct VlcPlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -581,6 +597,8 @@ struct VlcPlayerView: View {
     }
 }
 
+#endif // os(iOS) — film player view
+
 // MARK: - Live channel player (V2)
 
 /// The VLC live player view model — PlayerViewModel's shape
@@ -600,13 +618,16 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
     @Published private(set) var diagnostic: PlayDiagnostic?
     private var currentDiagnostic: PlayDiagnostic?
 
+#if os(iOS)
     /// The B1 bridge probe's verdict for the origin now
     /// playing (see NativePlayerBridge.swift) — advisory in
-    /// this milestone, exactly as in the film player.
+    /// this milestone, exactly as in the film player. iOS
+    /// only: the handoff it advises doesn't exist on tvOS.
     @Published private(set) var bridgeVerdict: BridgeVerdict?
     private var probeTask: Task<Void, Never>?
     private var probedOriginIndex: Int?
     private var currentPlayURL: URL?
+#endif
 
     private var mediaPlayer: VLCMediaPlayer?
     private weak var drawableView: UIView?
@@ -681,6 +702,24 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
                    origins: origins, context: context, vpnOnly: vpnOnly)
     }
 
+    /// The key of the channel this player is set to —
+    /// PlayerViewModel.currentKey's contract, so the TV
+    /// players can tell "reopened for the channel already
+    /// playing" (resume the session) from a new channel.
+    var currentKey: String { channelKey }
+
+    /// Play / pause toggle for the Siri Remote's Play/Pause
+    /// button (the TV player's onPlayPauseCommand). Pausing
+    /// live holds the position; VLC rejoins per the stream.
+    func togglePlayPause() {
+        guard let mediaPlayer else { return }
+        if mediaPlayer.isPlaying {
+            mediaPlayer.pause()
+        } else {
+            mediaPlayer.play()
+        }
+    }
+
     private func tryOrigin(at index: Int) async {
         originIndex = index
         triedOrigins = index + 1
@@ -709,7 +748,9 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
             errorMessage = "The local proxy isn't running, so the stream can't be relayed."
             return
         }
+#if os(iOS)
         currentPlayURL = url
+#endif
         let player = VLCMediaPlayer()
         player.delegate = self
         player.drawable = drawableView
@@ -720,11 +761,13 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
 
     /// Stop playback and end the proxy session.
     func stop() {
+#if os(iOS)
         probeTask?.cancel()
         probeTask = nil
         probedOriginIndex = nil
         bridgeVerdict = nil
         currentPlayURL = nil
+#endif
         mediaPlayer?.stop()
         mediaPlayer?.delegate = nil
         mediaPlayer = nil
@@ -741,6 +784,8 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
     /// player handoff verdict, once per origin — the film
     /// player's contract, mirrored (see
     /// VlcVodPlayerViewModel.startBridgeProbeIfNeeded).
+    /// iOS only, like the probe itself.
+#if os(iOS)
     private func startBridgeProbeIfNeeded() {
         guard probedOriginIndex != originIndex, let url = currentPlayURL else { return }
         probedOriginIndex = originIndex
@@ -754,6 +799,7 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
             self.recordStep("Native player handoff", verdict.line)
         }
     }
+#endif
 
     /// The same Recently Watched row the AVPlayer live
     /// player writes when a channel starts playing.
@@ -803,7 +849,9 @@ extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
                     self.statusMessage = nil
                 }
                 self.recordRecentlyWatched()
+#if os(iOS)
                 self.startBridgeProbeIfNeeded()
+#endif
             case .error:
                 self.handleFailure()
             case .opening, .buffering:
@@ -843,7 +891,9 @@ extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
 /// The VLC live player sheet — PlayerView's shape (title,
 /// surface, status, Details, Retry, Stop). Close stops the
 /// stream: VLC playback has no mini-player and no AirPlay
-/// video, as the sheet says.
+/// video, as the sheet says. iOS only — the TV screen for
+/// this view model is TVVlcPlayerView (iptv-tv target).
+#if os(iOS)
 struct VlcLivePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -1000,4 +1050,6 @@ struct VlcLivePlayerView: View {
     }
 }
 
-#endif // os(iOS)
+#endif // os(iOS) — live player sheet
+
+#endif // os(iOS) || os(tvOS)

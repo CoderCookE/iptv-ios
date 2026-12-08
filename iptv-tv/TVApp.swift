@@ -51,16 +51,23 @@ struct IPTVTVApp: App {
         }
     }()
 
-    /// The one live-channel player for the whole TV app (same
-    /// shape as ContentView on iPhone): TVGuideView and
-    /// TVPlayerView are two views of this one AVPlayer and proxy
-    /// session, never two players.
+    /// The one AVPlayer live-channel player for the whole TV
+    /// app (same shape as ContentView on iPhone): TVGuideView
+    /// and TVPlayerView are two views of this one AVPlayer and
+    /// proxy session, never two players.
     @StateObject private var livePlayer = PlayerViewModel()
+
+    /// The VLC live player, for the channels LivePlaybackRouting
+    /// sends to VLC (first origin a .ts stream): TVVlcPlayerView
+    /// is its screen. The two player views stop each other's
+    /// player when they start, so only one ever plays.
+    @StateObject private var vlcLivePlayer = VlcLivePlayerViewModel()
 
     var body: some Scene {
         WindowGroup {
             TVGuideView()
                 .environmentObject(livePlayer)
+                .environmentObject(vlcLivePlayer)
                 .task {
                     // Start the local proxy at launch so the player
                     // never waits on it for a first play — same as

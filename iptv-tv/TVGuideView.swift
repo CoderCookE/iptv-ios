@@ -140,7 +140,16 @@ struct TVGuideView: View {
         .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
         .sheet(isPresented: $showingSources) { TVSourcesView() }
         .fullScreenCover(item: $selectedChannel) { channel in
-            TVPlayerView(channel: channel)
+            // The engine picks the player — the same
+            // LivePlaybackRouting rule the iPhone applies: a
+            // channel whose first origin is a .ts stream plays
+            // in the VLC player (TVVLCKit), everything else in
+            // the AVPlayer player.
+            if LivePlaybackRouting.engine(forOrigins: channel.origins) == .vlc {
+                TVVlcPlayerView(channel: channel)
+            } else {
+                TVPlayerView(channel: channel)
+            }
         }
     }
 

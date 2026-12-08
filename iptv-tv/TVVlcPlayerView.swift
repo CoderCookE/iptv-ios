@@ -1,0 +1,137 @@
+// TVVlcPlayerView.swift
+//
+// The Apple TV VLC player — live .ts channels only.
+//
+// TVPlayerView's shape, for the channels LivePlaybackRouting
+// sends to VLC (their first origin is a raw .ts stream, which
+// AVPlayer refuses outright): full-screen video from the
+// shared VlcLivePlayerViewModel (TVApp owns it), fed only by
+// the local proxy — origins tried in order, a fresh proxy
+// session per origin, Recently Watched written when playback
+// starts. That is the iPhone VLC live player's behaviour
+// (VlcPlayback.swift), minus the iPhone-only parts: no sheet,
+// no Stop button over the picture, no Copy diagnostics — the
+// view model still keeps the per-play diagnostic record, and
+// this view surfaces the plain status and error, exactly as
+// TVPlayerView does for AVPlayer plays.
+//
+// Transport is the remote: Play/Pause toggles pause
+// (onPlayPauseCommand), Menu leaves — and leaving stops
+// playback: onDisappear ends the session, because there is
+// no mini-player on TV to keep playing under. Starting this
+// player stops the AVPlayer player and vice versa (see
+// TVPlayerView), so the two never play over each other.
+//
+// A failed play shows the plain error with Retry, which
+// starts a fresh proxy session from the first origin, same
+// as iPhone. A VPN-only channel with no VPN detected is
+// refused by the view model with the plain VPN message
+// (tvOS cannot detect a VPN at all — see VpnMonitor — so
+// VPN-only sources stay locked on TV until that changes).
+//
+// Not compiled here (no Xcode); Swift verified by inspection only.
+
+#if os(tvOS)
+import SwiftUI
+import SwiftData
+
+struct TVVlcPlayerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
+
+    /// The shared VLC live player (TVApp owns it), and the
+    /// shared AVPlayer live player: starting one stops the
+    /// other, so the two never play over each other.
+    @EnvironmentObject private var viewModel: VlcLivePlayerViewModel
+    @EnvironmentObject private var avViewModel: PlayerViewModel
+
+    let channel: GuideChannel
+
+    /// Whether this channel's playlist is VPN-only — looked up
+    /// here so the view model can refuse the play with a plain
+    /// message when no VPN is detected.
+    private var vpnOnly: Bool {
+        playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if let error = viewModel.errorMessage, !viewModel.isPlaying {
+                errorView(error)
+            } else if viewModel.isPlaying || viewModel.isLoading {
+                VlcVideoSurface { view in
+                    viewModel.attachDrawable(view)
+                }
+                .ignoresSafeArea()
+                // Status line over the picture's lower edge: the
+                // remote owns transport, so this view adds no
+                // buttons over the picture — Menu goes back (and
+                // stops), Play/Pause toggles pause.
+                VStack {
+                    Spacer()
+                    if let status = viewModel.statusMessage {
+                        Text(status)
+                            .font(.callout)
+                            .foregroundStyle(.white)
+                            .padding(12)
+                            .background(Color.black.opacity(0.6))
+                            .clipShape(RoundedRectangle(cornerRadius: 10))
+                            .padding(.bottom, 32)
+                    } else {
+                        Text("Press Menu to stop and go back")
+                            .font(.callout)
+                            .foregroundStyle(.white.opacity(0.7))
+                            .padding(.bottom, 32)
+                    }
+                }
+            } else {
+                ProgressView("Loading \(channel.name)…")
+                    .tint(.white)
+                    .foregroundStyle(.white)
+            }
+        }
+        .onPlayPauseCommand {
+            viewModel.togglePlayPause()
+        }
+        .task {
+            // Only start playback when this is not the channel
+            // already playing: reopening the player for the same
+            // channel must resume the same session, not restart
+            // the stream.
+            if viewModel.currentKey != channel.key {
+                avViewModel.stop()
+                await viewModel.play(
+                    channelName: channel.name,
+                    channelKey: channel.key,
+                    origins: channel.origins,
+                    context: modelContext,
+                    vpnOnly: vpnOnly)
+            }
+        }
+        .onDisappear {
+            // Leaving the player ends the session: there is no
+            // mini-player on TV yet to keep it playing under.
+            viewModel.stop()
+        }
+    }
+
+    // MARK: - Error state
+
+    private func errorView(_ error: String) -> some View {
+        ContentUnavailableView {
+            Label("Couldn't play", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text(error)
+        } actions: {
+            Button("Retry") {
+                Task { await viewModel.retry() }
+            }
+            .buttonStyle(.borderedProminent)
+            Button("Back") { dismiss() }
+        }
+        .foregroundStyle(.white)
+    }
+}
+#endif // os(tvOS)

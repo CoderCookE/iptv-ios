@@ -12,6 +12,11 @@
 // leaving stops playback: onDisappear ends the session, because
 // there is no mini-player on TV yet to keep playing under.
 //
+// Channels routed to VLC (first origin a .ts stream —
+// LivePlaybackRouting) open TVVlcPlayerView instead; the
+// Guide picks between the two, and each player view stops
+// the other engine's player when it starts.
+//
 // A failed play shows the plain error with Retry, which starts a
 // fresh proxy session from the first origin, same as iPhone.
 // A VPN-only channel with no VPN detected is refused by the view
@@ -35,6 +40,12 @@ struct TVPlayerView: View {
     /// the Guide reads, so the Guide and the player never run two
     /// sessions at once.
     @EnvironmentObject private var viewModel: PlayerViewModel
+
+    /// The shared VLC live player (TVApp owns it): starting an
+    /// AVPlayer channel stops it, and TVVlcPlayerView stops this
+    /// one the same way, so the two engines never play over
+    /// each other.
+    @EnvironmentObject private var vlcViewModel: VlcLivePlayerViewModel
 
     let channel: GuideChannel
 
@@ -85,6 +96,7 @@ struct TVPlayerView: View {
             // channel must resume the same session, not restart
             // the stream.
             if viewModel.currentKey != channel.key {
+                vlcViewModel.stop()
                 await viewModel.play(
                     channelName: channel.name,
                     channelKey: channel.key,
