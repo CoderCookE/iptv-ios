@@ -271,8 +271,9 @@ actor FilmDedupeStore {
                 // mergeKey while staying separate entries).
                 // The merge above still stands; only the
                 // canonicalisation of the key is skipped.
+                let canonicalKey = entry.finalKey
                 let holders = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
-                    predicate: #Predicate { $0.key == entry.finalKey }))) ?? []
+                    predicate: #Predicate { $0.key == canonicalKey }))) ?? []
                 if holders.isEmpty {
                     survivor.key = entry.finalKey
                 }
