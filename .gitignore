@@ -10,3 +10,8 @@ xcuserdata/
 *.sqlite-wal
 # macOS
 .DS_Store
+
+# CocoaPods (see Podfile) — the generated Pods project and the
+# lockfile are rebuilt by `pod install` on the Mac, never committed.
+Pods/
+Podfile.lock

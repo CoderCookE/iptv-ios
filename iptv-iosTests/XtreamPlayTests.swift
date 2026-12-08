@@ -138,12 +138,16 @@ struct XtreamPlayTests {
         #expect(film.isPlayableInApp)
     }
 
-    @Test func filmWithOnlyTsSourceIsNotPlayableInApp() {
-        // .ts under /movie/ classifies as a film, but AVPlayer
-        // cannot play it — the detail must not offer Play.
+    @Test func filmWithOnlyTsSourceIsPlayableInAppThroughVlc() {
+        // .ts under /movie/ classifies as a film. AVPlayer
+        // cannot play it, but the VLC player can — since the
+        // VLC milestone the detail DOES offer Play, and the
+        // session routes to VLC (see PlaybackRouting).
         let film = VodFilm(title: "TS Only", sources: [
             VodFilmSource(url: "http://panel.example/movie/u/p/102.ts", format: "ts", playlistSlug: "xtream"),
         ])
-        #expect(!film.isPlayableInApp)
+        #expect(film.isPlayableInApp)
+        #expect(!film.sources[0].isNativelyPlayable)
+        #expect(PlaybackRouting.sessionEngine(sources: film.sources) == .vlc)
     }
 }

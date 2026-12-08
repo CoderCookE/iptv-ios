@@ -20,6 +20,18 @@ struct FilmProjectionTests {
         #expect(!FilmProjection.isPlayable(sources: []))
         #expect(FilmProjection.isPlayable(sources: [source("https://x/a.mp4", "mp4")]))
         #expect(FilmProjection.isPlayable(sources: [source("https://x/a.m3u8", "m3u8")]))
+        // VLC-routed formats are playable in the app (see
+        // PlaybackRouting) — the stored projection says so,
+        // so Hide-no-playable-source keeps these titles.
+        #expect(FilmProjection.isPlayable(sources: [source("https://x/a.mkv", "mkv")]))
+        #expect(FilmProjection.isPlayable(sources: [source("https://x/a.webm", "webm")]))
+        // Formats no player routes to are not playable,
+        // however many sources the film has.
+        #expect(!FilmProjection.isPlayable(sources: [source("https://x/a.ogv", "ogv")]))
+        #expect(!FilmProjection.isPlayable(sources: [
+            source("https://x/a.ogv", "ogv"), source("https://x/b", "other")]))
+        #expect(FilmProjection.isPlayable(sources: [
+            source("https://x/a.ogv", "ogv"), source("https://x/b.mkv", "mkv")]))
     }
 
     @Test func isWebmOnlyFromSources() {

@@ -139,11 +139,24 @@ pretending to sync.
 
 ## Building it
 
-Open `iptv-ios.xcodeproj` in Xcode on a Mac and run it on your iPhone
-or the simulator. This repository was written on a machine with no
-Xcode, so **it has not been compiled here** — Swift syntax was checked
-by inspection only. The first thing to do on a Mac is build it and fix
-whatever Xcode reports.
+The app has one third-party dependency — MobileVLCKit, the VLC
+player for the formats AVPlayer can't decode (MKV, TS, AVI, MPEG,
+WEBM) — managed with CocoaPods (see `Podfile`). On a Mac:
+
+1. `pod install` (once, and again whenever the Podfile changes).
+2. Open **`iptv-ios.xcworkspace`** in Xcode — *not* the
+   `.xcodeproj`; opening the project file directly leaves the pod
+   unlinked and the build fails on `import MobileVLCKit`.
+3. Run it on your iPhone or the simulator.
+
+`Pods/` and `Podfile.lock` are gitignored and never committed;
+`pod install` regenerates them. The tvOS target has no pod — VLC
+code is compiled out there.
+
+This repository was written on a machine with no Xcode and no
+CocoaPods, so **it has not been compiled here** — Swift syntax was
+checked by inspection only. The first thing to do on a Mac is build
+it and fix whatever Xcode reports.
 
 ## Checkpoints
 

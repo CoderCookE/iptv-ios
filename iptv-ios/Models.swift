@@ -574,6 +574,67 @@ struct VodResumeItem: Codable {
     }
 }
 
+/// Which player engine plays a stream. Decided in exactly one
+/// place — PlaybackRouting below, for film sources, and
+/// LivePlaybackRouting (StreamOrigin.swift) for live origins:
+/// AVPlayer for the formats it decodes natively, the VLC player
+/// (MobileVLCKit, see VlcPlayback.swift) for the formats it
+/// can't, and neither for the rest. Every "playable in the app"
+/// answer in the app reads this routing, so the load filter,
+/// the film detail's Play rows and the not-playable note can
+/// never disagree about whether a title can play.
+enum PlaybackEngine: Equatable, Sendable {
+    case avPlayer
+    case vlc
+}
+
+/// The format → engine routing table for film sources.
+enum PlaybackRouting {
+    /// Formats AVPlayer decodes natively.
+    static let avPlayerFormats: Set<String> = ["mp4", "m3u8", "mov", "m4v"]
+    /// Formats only the VLC player decodes.
+    static let vlcFormats: Set<String> = ["mkv", "ts", "avi", "mpg", "mpeg", "webm"]
+    /// Every format some player in the app can play.
+    static var playableFormats: Set<String> { avPlayerFormats.union(vlcFormats) }
+
+    /// The engine for one film source, from its stored format:
+    /// a native format routes to AVPlayer, a VLC format to the
+    /// VLC player, an extensionless Xtream /movie/ URL to
+    /// AVPlayer (the panel serves a file AVPlayer resolves by
+    /// content type — see VodFilmSource.isNativelyPlayable),
+    /// and anything else (OGV, an unknown format, an
+    /// extensionless non-Xtream URL) to no player at all.
+    static func engine(format: String, url: String) -> PlaybackEngine? {
+        if avPlayerFormats.contains(format) { return .avPlayer }
+        if vlcFormats.contains(format) { return .vlc }
+        if format == "other", PlaylistEntryClassifier.isXtreamMovie(urlString: url) {
+            return .avPlayer
+        }
+        return nil
+    }
+
+    /// The engine for a whole film session: the first source
+    /// that routes to a player, in the order the player tries
+    /// them — the tapped source (preferredSourceURL) first,
+    /// then the film's stored (ranked) order. A film whose best
+    /// playable source is native plays through AVPlayer (so it
+    /// keeps AirPlay and the mini-player); a film playable only
+    /// through VLC formats plays through the VLC player. Nil
+    /// when no source routes anywhere.
+    static func sessionEngine(sources: [VodFilmSource], preferredSourceURL: String? = nil) -> PlaybackEngine? {
+        var ordered = sources
+        if let preferredSourceURL,
+           let index = ordered.firstIndex(where: { $0.url == preferredSourceURL }) {
+            let preferred = ordered.remove(at: index)
+            ordered.insert(preferred, at: 0)
+        }
+        for source in ordered {
+            if let engine = source.playbackEngine { return engine }
+        }
+        return nil
+    }
+}
+
 /// One playable source for a film: a direct file URL from one of the
 /// user's VOD playlists. A film merged from several playlists keeps
 /// every source, best first (see VodParser's ranking), so the player
@@ -639,6 +700,21 @@ struct VodFilmSource: Codable, Equatable, Hashable, Sendable {
         // cannot play a raw transport-stream file.
         return format == "other" && PlaylistEntryClassifier.isXtreamMovie(urlString: url)
     }
+
+    /// The player engine this source routes to — the ONE
+    /// routing decision (see PlaybackRouting). Nil when no
+    /// player in the app can play this source.
+    var playbackEngine: PlaybackEngine? {
+        PlaybackRouting.engine(format: format, url: url)
+    }
+
+    /// Whether some player in the app — AVPlayer or the VLC
+    /// player — can play this source. This is the app's one
+    /// "playable" definition for a source; the film-level
+    /// answers (VodFilm.isPlayableInApp, the stored
+    /// FilmProjection.isPlayable) and the film detail's rows
+    /// and note all read it, so they can never disagree.
+    var isPlayableInApp: Bool { playbackEngine != nil }
 }
 
 /// One on-demand film, merged across the user's VOD playlists.
@@ -774,10 +850,13 @@ final class VodFilm {
         return !list.isEmpty && list.allSatisfy { ["webm", "ogv"].contains($0.format) }
     }
 
-    /// True when at least one source is a file the native player can
-    /// decode. This is what "Local only" filters on.
+    /// True when at least one source routes to a player in
+    /// the app — AVPlayer natively, or the VLC player for
+    /// MKV / TS / AVI / MPEG / WEBM (see PlaybackRouting).
+    /// This is what "Local only" filters on, and what the
+    /// film detail's Play buttons are gated on.
     var isPlayableInApp: Bool {
-        sources.contains { $0.isNativelyPlayable }
+        sources.contains { $0.isPlayableInApp }
     }
 
     /// True when at least one source is a known video file at all.
@@ -868,14 +947,17 @@ final class VodFilm {
 /// string shown for any film with no natively playable source —
 /// wrong for an MKV-only film, and for a WEBM+MKV film it named
 /// one format and ignored the other. Now: no note at all when
-/// any source is natively playable; otherwise the note names
-/// every distinct format present. The all-WEBM/OGV case keeps
-/// the older, more specific wording (nothing the player can
-/// decode, and no on-device conversion in this build).
+/// any source routes to a player in the app (AVPlayer, or the
+/// VLC player for MKV / TS / AVI / MPEG / WEBM — see
+/// PlaybackRouting); otherwise the note names every distinct
+/// format present. The all-WEBM/OGV case keeps the older, more
+/// specific wording (nothing the players can decode, and no
+/// on-device conversion in this build) — in practice that is
+/// now the OGV-only case, WEBM itself being VLC-playable.
 enum FilmPlayabilityNote {
     static func text(sources: [VodFilmSource]) -> String? {
         guard !sources.isEmpty else { return nil }
-        guard !sources.contains(where: { $0.isNativelyPlayable }) else { return nil }
+        guard !sources.contains(where: { $0.isPlayableInApp }) else { return nil }
         var formats: [String] = []
         for source in sources {
             let name = displayName(for: source.format)
@@ -932,7 +1014,7 @@ enum LibrarySources {
                 guard enabledSourceIds.contains(source.playlistSlug) else { return nil }
                 guard !vpnLockedSlugs.contains(source.playlistSlug) else { return nil }
             }
-            return LibrarySourceRow(url: source.url, format: source.format, isPlayable: source.isNativelyPlayable)
+            return LibrarySourceRow(url: source.url, format: source.format, isPlayable: source.isPlayableInApp)
         }
     }
 }

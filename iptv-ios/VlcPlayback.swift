@@ -1,0 +1,538 @@
+// tvOS: iPhone / iPad-only — compiled out on tvOS. MobileVLCKit
+// has no pod in the tvOS target (see Podfile), and the TV app
+// keeps its AVPlayer player. The routing tables themselves
+// (PlaybackRouting / LivePlaybackRouting) are platform-free
+// and live in Models.swift / StreamOrigin.swift.
+#if os(iOS)
+// VlcPlayback.swift
+//
+// The VLC player — MobileVLCKit — for the formats AVPlayer
+// can't decode: MKV, TS, AVI, MPG/MPEG and WEBM film sources
+// (V1), and live .ts channels (V2, below the film player).
+//
+// Same shape as the AVPlayer players, deliberately:
+//   - The player only ever plays LOCAL PROXY URLs, never an
+//     upstream URL, so each source's Referer / User-Agent /
+//     Authorization is sent by the local proxy and every play
+//     lands in the proxy log and the per-play diagnostic
+//     record (PlayDiagnostics), exactly as AVPlayer plays do.
+//   - Sources are tried in order and the UI says plainly when
+//     a later source is what got it playing.
+//   - Film resume parity with VodPlayerViewModel: the
+//     position is saved to the same VodResume rows about once
+//     a second while playing, Resume seeks to the saved
+//     position, a film watched to within the last 10 seconds
+//     has its row deleted, and Stop saves the final position
+//     first.
+//
+// The honest limits, stated in the sheets themselves: VLC
+// playback has no mini-player (closing the sheet stops the
+// film) and no AirPlay video (the VLC renderer can't hand
+// its video to AirPlay the way AVPlayer can).
+
+import SwiftUI
+import SwiftData
+import UIKit
+import MobileVLCKit
+
+// MARK: - Film player view model
+
+@MainActor
+final class VlcVodPlayerViewModel: NSObject, ObservableObject {
+    @Published private(set) var isLoading = false
+    @Published private(set) var isPlaying = false
+    /// Plain-language status, e.g. "Playing from an alternate source (2 of 3)".
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var triedOrigins: Int = 0
+    /// The per-play diagnostic record, same shape as the
+    /// AVPlayer players' (see PlayDiagnostics).
+    @Published private(set) var diagnostic: PlayDiagnostic?
+    private var currentDiagnostic: PlayDiagnostic?
+
+    private var mediaPlayer: VLCMediaPlayer?
+    private weak var drawableView: UIView?
+    private var origins: [StreamOrigin] = []
+    private var originIndex = 0
+    private var sessionId: String?
+    private var film: VodFilm?
+    private var resumeFrom: Double?
+    private var didSeekToResume = false
+    private var modelContext: ModelContext?
+    private var lastResumeSave = Date.distantPast
+    /// Set when play() is called before the surface view
+    /// exists; attachDrawable then starts the play.
+    private var pendingPlay = false
+
+    var originCount: Int { origins.count }
+    var currentOriginNumber: Int { originIndex + 1 }
+
+    // MARK: Surface
+
+    /// The view VLC renders into. Called by the surface's
+    /// UIViewRepresentable when the view is created.
+    func attachDrawable(_ view: UIView) {
+        drawableView = view
+        mediaPlayer?.drawable = view
+        if pendingPlay {
+            pendingPlay = false
+            Task { await tryOrigin(at: originIndex) }
+        }
+    }
+
+    // MARK: Playback
+
+    /// Start playing a film's VLC-routed sources, in order
+    /// (the tapped source first when one was named). Mirrors
+    /// VodPlayerViewModel.play's source filtering: only
+    /// sources from switched-on On Demand sources, never a
+    /// VPN-locked source, and only sources that route to VLC
+    /// — the caller (FilmDetailView) chose this player from
+    /// PlaybackRouting.sessionEngine, so at least one exists.
+    func play(film: VodFilm, resumeFrom: Double?, context: ModelContext, preferredSourceURL: String? = nil) async {
+        stop()
+        self.film = film
+        self.resumeFrom = resumeFrom
+        self.modelContext = context
+        let enabledSlugs = enabledVodSlugs(from: context)
+        let lockedSlugs = vpnLockedVodSlugs(from: context)
+        var sources = film.sources.filter { $0.playbackEngine == .vlc }
+        sources = sources.filter { source in
+            if let enabledSlugs, !source.playlistSlug.isEmpty, !enabledSlugs.contains(source.playlistSlug) {
+                return false
+            }
+            return !lockedSlugs.contains(source.playlistSlug)
+        }
+        if let preferredSourceURL,
+           let index = sources.firstIndex(where: { $0.url == preferredSourceURL }) {
+            let preferred = sources.remove(at: index)
+            sources.insert(preferred, at: 0)
+        }
+        self.origins = sources.map {
+            StreamOrigin(url: $0.url, referer: $0.referer, userAgent: $0.userAgent, authorization: $0.authorization)
+        }
+        originIndex = 0
+        triedOrigins = 0
+        didSeekToResume = false
+        errorMessage = nil
+        statusMessage = nil
+        guard !origins.isEmpty else {
+            errorMessage = "None of this title's VLC sources can be tried — they are switched off or need a VPN."
+            currentDiagnostic = PlayDiagnostic(channelName: film.title, sessionId: "", startedAt: Date())
+            recordStep("Play refused — no VLC source to try", errorMessage ?? "")
+            finishDiagnostic(errorChain: errorMessage ?? "")
+            return
+        }
+        isLoading = true
+        currentDiagnostic = PlayDiagnostic(channelName: film.title, sessionId: "", startedAt: Date())
+        recordStep("Play started (VLC)", "\(sources.count) VLC source\(sources.count == 1 ? "" : "s")")
+        guard await LocalProxyServer.shared.start() != nil else {
+            isLoading = false
+            recordStep("Local proxy failed to start", "")
+            finishDiagnostic(errorChain: "Local proxy couldn't start")
+            errorMessage = "The local proxy couldn't start, so the film can't be relayed."
+            return
+        }
+        recordStep("Local proxy running", "")
+        if drawableView == nil {
+            pendingPlay = true
+            return
+        }
+        await tryOrigin(at: 0)
+    }
+
+    private func tryOrigin(at index: Int) async {
+        originIndex = index
+        triedOrigins = index + 1
+        errorMessage = nil
+        if index > 0 {
+            statusMessage = "Source \(index + 1) of \(origins.count) didn't play — trying the next one…"
+        }
+        guard origins.indices.contains(index) else {
+            isLoading = false
+            errorMessage = "No more sources to try for this title."
+            return
+        }
+        let origin = origins[index]
+        let proxy = LocalProxyServer.shared
+        if let sessionId {
+            proxy.endSession(sessionId)
+        }
+        let session = proxy.createSession(origins: Array(origins[index...]))
+        sessionId = session
+        currentDiagnostic?.sessionId = session
+        recordStep("Trying source \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
+        guard let url = proxy.playURL(sessionId: session) else {
+            isLoading = false
+            recordStep("Local proxy has no URL", "")
+            finishDiagnostic(errorChain: "Local proxy isn't running")
+            errorMessage = "The local proxy isn't running, so the film can't be relayed."
+            return
+        }
+        let player = VLCMediaPlayer()
+        player.delegate = self
+        player.drawable = drawableView
+        player.media = VLCMedia(url: url)
+        mediaPlayer = player
+        player.play()
+    }
+
+    /// Stop playback and end the proxy session. Saves the
+    /// final position first, so closing the player keeps the
+    /// resume point — the same contract as the AVPlayer film
+    /// player.
+    func stop() {
+        saveResume()
+        mediaPlayer?.stop()
+        mediaPlayer?.delegate = nil
+        mediaPlayer = nil
+        isPlaying = false
+        isLoading = false
+        pendingPlay = false
+        if let sessionId {
+            LocalProxyServer.shared.endSession(sessionId)
+            self.sessionId = nil
+        }
+    }
+
+    // MARK: Resume
+
+    /// Save the current position as a VodResume row — the
+    /// same behaviour as VodPlayerViewModel.saveResume: about
+    /// once a second while playing (VLCKit's time-changed
+    /// callbacks arrive more often than that, so they are
+    /// throttled here), nothing before playback has really
+    /// started or in the first 5 seconds, and a position
+    /// within 10 seconds of the end deletes the row instead
+    /// (the film is finished).
+    private func saveResume(force: Bool = false) {
+        guard let context = modelContext, let film, let player = mediaPlayer, isPlaying
+        else { return }
+        let now = Date()
+        if !force, now.timeIntervalSince(lastResumeSave) < 1 { return }
+        let position = Double(player.time.intValue) / 1000
+        guard position.isFinite, position > 5 else { return }
+        lastResumeSave = now
+        let mediaDuration = Double(player.media?.length.intValue ?? 0) / 1000
+        let duration = mediaDuration > 0 ? mediaDuration
+            : (film.durationSec > 0 ? Double(film.durationSec) : 0)
+        let key = film.key
+        if duration > 0, position >= duration - 10 {
+            if let existing = try? context.fetch(FetchDescriptor<VodResume>(
+                predicate: #Predicate { $0.key == key }
+            )).first {
+                context.delete(existing)
+                try? context.save()
+            }
+            return
+        }
+        let itemJSON = resumeItemJSON(for: film)
+        if let existing = try? context.fetch(FetchDescriptor<VodResume>(
+            predicate: #Predicate { $0.key == key }
+        )).first {
+            existing.positionSeconds = position
+            existing.durationSeconds = duration
+            existing.itemJSON = itemJSON
+            existing.updatedAt = Date()
+        } else {
+            context.insert(VodResume(
+                key: key, positionSeconds: position,
+                durationSeconds: duration, itemJSON: itemJSON))
+        }
+        try? context.save()
+    }
+
+    private func resumeItemJSON(for film: VodFilm) -> String {
+        let item = VodResumeItem(
+            title: film.title, year: film.year, posterURL: film.posterURL,
+            durationSec: film.durationSec, group: film.group)
+        guard let data = try? JSONEncoder().encode(item) else { return "" }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// Seek once, to the saved position, when playback is
+    /// under way. A position within 10 seconds of the end is
+    /// treated as finished and starts from the beginning
+    /// instead — the same rule as the AVPlayer film player.
+    private func seekToResumeIfNeeded() {
+        guard !didSeekToResume, let player = mediaPlayer, let resumeFrom, resumeFrom > 5
+        else { return }
+        let duration = Double(player.media?.length.intValue ?? 0) / 1000
+        guard duration > 0, resumeFrom < duration - 10 else { return }
+        didSeekToResume = true
+        player.position = Float(resumeFrom / duration)
+    }
+
+    // MARK: Source filtering (mirrors VodPlayerViewModel)
+
+    /// Ids of the On Demand sources switched on, read from
+    /// the SwiftData store — same rule as VodPlayerViewModel:
+    /// profile-aware, VOD playlists plus Archive / API source
+    /// ids. Nil only when the store can't be read at all —
+    /// then every source is tried rather than failing the
+    /// film for a store error.
+    private func enabledVodSlugs(from context: ModelContext) -> Set<String>? {
+        guard let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>()) else { return nil }
+        let archiveIds = (try? context.fetch(FetchDescriptor<OnDemandSource>())) ?? []
+        let profiles = (try? context.fetch(FetchDescriptor<ViewingProfile>())) ?? []
+        let profile = ProfileStore.activeProfile(profiles: profiles)
+        return Set(playlists.filter {
+            ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind.isVod
+        }.map(\.slug))
+            .union(archiveIds.filter {
+                ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: profile)
+            }.map(\.id))
+    }
+
+    /// Slugs of the VOD playlists that are VPN-only while no
+    /// VPN is detected — same rule as VodPlayerViewModel.
+    private func vpnLockedVodSlugs(from context: ModelContext) -> Set<String> {
+        guard !VpnMonitor.shared.isVpnDetected,
+              let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>())
+        else { return [] }
+        return Set(playlists.filter { $0.vpnOnly && $0.kind.isVod }.map(\.slug))
+    }
+
+    // MARK: Diagnostics
+
+    private func recordStep(_ label: String, _ detail: String) {
+        currentDiagnostic?.steps.append(DiagnosticStep(time: Date(), label: label, detail: detail))
+        diagnostic = currentDiagnostic
+    }
+
+    private func finishDiagnostic(errorChain: String) {
+        guard var record = currentDiagnostic else { return }
+        record.errorChain = errorChain
+        record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
+        currentDiagnostic = record
+        diagnostic = record
+    }
+}
+
+// MARK: - VLCMediaPlayerDelegate
+
+extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
+    nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
+        let state = (aNotification.object as? VLCMediaPlayer)?.state
+        Task { @MainActor in
+            guard let state else { return }
+            switch state {
+            case .playing:
+                self.isLoading = false
+                self.isPlaying = true
+                self.recordStep("Player ready — playing (VLC)", "source \(self.originIndex + 1) of \(self.origins.count)")
+                self.finishDiagnostic(errorChain: "")
+                if self.originIndex > 0 {
+                    self.statusMessage = "Playing from an alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
+                } else {
+                    self.statusMessage = nil
+                }
+                self.seekToResumeIfNeeded()
+            case .ended:
+                // Watched to the end: the resume save below
+                // deletes the row (position within 10 seconds
+                // of the end), as in the AVPlayer player.
+                self.saveResume(force: true)
+                self.isPlaying = false
+                self.isLoading = false
+                self.statusMessage = "Finished."
+            case .error:
+                self.handleFailure()
+            case .opening, .buffering:
+                self.isLoading = true
+            case .stopped, .paused:
+                break
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
+        Task { @MainActor in
+            self.saveResume()
+            self.seekToResumeIfNeeded()
+        }
+    }
+
+    private func handleFailure() {
+        guard mediaPlayer != nil else { return }
+        let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
+        recordStep("Source \(originIndex + 1) failed (VLC)", failedHost)
+        currentDiagnostic?.originAttempts.append(
+            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: VLC player error"))
+        mediaPlayer?.stop()
+        mediaPlayer = nil
+        if originIndex + 1 < origins.count {
+            statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failedHost)) didn't play — trying the next one…"
+            Task { await tryOrigin(at: originIndex + 1) }
+            return
+        }
+        isLoading = false
+        isPlaying = false
+        finishDiagnostic(errorChain: "VLC player error")
+        errorMessage = origins.count > 1
+            ? "None of this title's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Tools say what the hosts answered."
+            : "This title couldn't play in the VLC player. The Details below and the proxy log in Settings → Tools say what the host answered."
+    }
+}
+
+// MARK: - Film player view
+
+/// The surface VLC renders into: a plain black UIView the
+/// view model registers as the player's drawable.
+struct VlcVideoSurface: UIViewRepresentable {
+    let onMake: (UIView) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .black
+        onMake(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+/// The VLC film player sheet — the same shape as
+/// VodPlayerView (title, surface, status, Details, Stop), so
+/// a film plays the same way whichever engine it routed to.
+/// The differences are the honest limits, stated in the
+/// sheet: no AirPlay button (VLC can't AirPlay its video),
+/// and Close stops playback instead of minimizing (VLC
+/// playback has no mini-player).
+struct VlcPlayerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    let film: VodFilm
+    let resumeFrom: Double?
+    var preferredSourceURL: String? = nil
+
+    @StateObject private var viewModel = VlcVodPlayerViewModel()
+    /// The shared AVPlayer film / live players: starting a
+    /// VLC film ends either of those, so two never play over
+    /// each other (same rule as VodPlayerView).
+    @EnvironmentObject private var avVodPlayer: VodPlayerViewModel
+    @EnvironmentObject private var livePlayer: PlayerViewModel
+    @State private var stopped = false
+    @State private var diagnosticsCopied = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                playerArea
+                Divider()
+                statusArea
+            }
+            .navigationTitle(film.title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        viewModel.stop()
+                        dismiss()
+                    }
+                }
+            }
+            .task {
+                avVodPlayer.stop()
+                livePlayer.stop()
+                await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext, preferredSourceURL: preferredSourceURL)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var playerArea: some View {
+        if stopped {
+            ContentUnavailableView {
+                Label("Stopped", systemImage: "stop.circle")
+            } description: {
+                Text("Playback is stopped. The film is no longer relayed.")
+            } actions: {
+                Button("Play again") {
+                    stopped = false
+                    Task {
+                        await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext, preferredSourceURL: preferredSourceURL)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .foregroundStyle(.white)
+        } else {
+            ZStack {
+                VlcVideoSurface { view in
+                    viewModel.attachDrawable(view)
+                }
+                if viewModel.isLoading {
+                    ProgressView("Starting film…")
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+        }
+    }
+
+    private var statusArea: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let status = viewModel.statusMessage {
+                Label(status, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if let error = viewModel.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+            }
+            Text("This title plays in the VLC player. VLC playback can't be sent to AirPlay, and there's no mini-player for it — closing this sheet stops the film. Your place is saved either way.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let diagnostic = viewModel.diagnostic {
+                DisclosureGroup("Details — what happened") {
+                    ScrollView {
+                        Text(diagnostic.text)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 220)
+                    Button {
+                        UIPasteboard.general.string = diagnostic.text
+                        diagnosticsCopied = true
+                    } label: {
+                        Label(diagnosticsCopied ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.subheadline)
+            }
+            if viewModel.originCount > 1 {
+                Text("Source \(viewModel.currentOriginNumber) of \(viewModel.originCount) — tried \(viewModel.triedOrigins)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if viewModel.isPlaying, !stopped {
+                Button(role: .destructive) {
+                    viewModel.stop()
+                    stopped = true
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+            if viewModel.isLoading, !stopped {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding()
+    }
+}
+
+#endif // os(iOS)

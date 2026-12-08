@@ -461,12 +461,12 @@ struct OnDemandView: View {
             guard film.hasSourceFromAnySlug(slugs) else { continue }
             if !adultVisible, film.group == "Adult" { continue }
             var hidden = false
-            if hideUnplayable, !film.hasStoredPlayableSource { hidden = true }
+            if hideUnplayable, !film.isPlayableStored { hidden = true }
             if hideWebmOnly || localOnly {
                 let sources = film.sources
                 if hideWebmOnly, !sources.isEmpty,
                    sources.allSatisfy({ ["webm", "ogv"].contains($0.format) }) { hidden = true }
-                if localOnly, !sources.contains(where: { $0.isNativelyPlayable }) { hidden = true }
+                if localOnly, !sources.contains(where: { $0.isPlayableInApp }) { hidden = true }
             }
             if hidden { hiddenCount += 1 } else { visible.append(film) }
         }
@@ -1026,7 +1026,7 @@ struct OnDemandView: View {
             return "No title matches “\(searchText)”."
         }
         if localOnly {
-            return "Local only is on, and no title in these playlists is playable in the app (MP4 / HLS / MOV). Turn it off to see WEBM-only titles too."
+            return "Local only is on, and no title in these playlists is playable in the app (MP4 / HLS / MOV, or MKV / WEBM through the VLC player). Turn it off to see the rest."
         }
         if hideWebmOnly {
             return "Hide WEBM-only is on, and every title here is WEBM-only. Turn it off to see them, badged."
@@ -3170,7 +3170,17 @@ struct FilmDetailView: View {
                 FilmDetailView(film: related)
             }
             .fullScreenCover(isPresented: $showPlayer) {
-                VodPlayerView(film: film, resumeFrom: playFrom, preferredSourceURL: preferredSourceURL)
+                // One routing decision (PlaybackRouting): a
+                // film whose session routes to VLC (its best
+                // playable source is an MKV / TS / AVI / MPEG /
+                // WEBM file) opens the VLC player; anything
+                // else opens the AVPlayer player, with its
+                // AirPlay and mini-player.
+                if PlaybackRouting.sessionEngine(sources: film.sources, preferredSourceURL: preferredSourceURL) == .vlc {
+                    VlcPlayerView(film: film, resumeFrom: playFrom, preferredSourceURL: preferredSourceURL)
+                } else {
+                    VodPlayerView(film: film, resumeFrom: playFrom, preferredSourceURL: preferredSourceURL)
+                }
             }
             .onChange(of: showPlayer) { _, isPresented in
                 // Minimized while playing: the cover went away

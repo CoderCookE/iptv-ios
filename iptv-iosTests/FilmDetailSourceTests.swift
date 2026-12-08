@@ -25,34 +25,44 @@ struct FilmDetailSourceTests {
 
     // MARK: - The note
 
-    @Test func noteNamesEveryFormatPresent() {
-        let note = FilmPlayabilityNote.text(sources: [source("webm"), source("mkv")])
-        #expect(note == "This title's sources are WEBM and MKV — the iPhone can't play either in the app.")
+    // Since the VLC player landed, WEBM and MKV sources are
+    // playable in the app (see PlaybackRouting): the note is
+    // only for titles NO source of which routes to a player.
+
+    @Test func noNoteForWebmAndMkv() {
+        // The old screenshot case: WEBM + MKV from the Xtream
+        // playlist read as unplayable with a note naming both.
+        // Both route to the VLC player now — no note.
+        #expect(FilmPlayabilityNote.text(sources: [source("webm"), source("mkv")]) == nil)
     }
 
-    @Test func noteForMkvOnly() {
-        let note = FilmPlayabilityNote.text(sources: [source("mkv")])
-        #expect(note == "This title's only source is MKV — the iPhone can't play it in the app.")
+    @Test func noNoteForMkvOnly() {
+        #expect(FilmPlayabilityNote.text(sources: [source("mkv")]) == nil)
     }
 
-    @Test func noteForWebmOnlyKeepsTheConversionWording() {
-        let note = FilmPlayabilityNote.text(sources: [source("webm")])
-        #expect(note == "WEBM only — this title can't play on iPhone, and this app doesn't convert it on-device.")
+    @Test func noNoteForWebmOnly() {
+        #expect(FilmPlayabilityNote.text(sources: [source("webm")]) == nil)
     }
 
-    @Test func noteForWebmAndOgv() {
-        let note = FilmPlayabilityNote.text(sources: [source("webm"), source("ogv")])
-        #expect(note == "WEBM and OGV only — this title can't play on iPhone, and this app doesn't convert it on-device.")
+    @Test func noNoteForWebmAndOgv() {
+        // The WEBM source routes to VLC, so it carries the
+        // title even though the OGV source routes nowhere.
+        #expect(FilmPlayabilityNote.text(sources: [source("webm"), source("ogv")]) == nil)
     }
 
-    @Test func noteForThreeFormats() {
-        let note = FilmPlayabilityNote.text(sources: [source("webm"), source("mkv"), source("avi")])
-        #expect(note == "This title's sources are WEBM, MKV and AVI — the iPhone can't play any of them in the app.")
+    @Test func noteForOgvOnlyKeepsTheConversionWording() {
+        let note = FilmPlayabilityNote.text(sources: [source("ogv")])
+        #expect(note == "OGV only — this title can't play on iPhone, and this app doesn't convert it on-device.")
+    }
+
+    @Test func noteNamesEveryUnplayableFormatPresent() {
+        let note = FilmPlayabilityNote.text(sources: [source("ogv"), source("other")])
+        #expect(note == "This title's sources are OGV and Unknown format — the iPhone can't play either in the app.")
     }
 
     @Test func noteDeduplicatesFormats() {
-        let note = FilmPlayabilityNote.text(sources: [source("mkv", url: "https://panel/mkv/1"), source("mkv", url: "https://panel/mkv/2")])
-        #expect(note == "This title's only source is MKV — the iPhone can't play it in the app.")
+        let note = FilmPlayabilityNote.text(sources: [source("ogv", url: "https://panel/ogv/1"), source("ogv", url: "https://panel/ogv/2")])
+        #expect(note == "OGV only — this title can't play on iPhone, and this app doesn't convert it on-device.")
     }
 
     @Test func noNoteWhenAnySourceIsPlayable() {
@@ -73,30 +83,33 @@ struct FilmDetailSourceTests {
         let film = VodFilm(
             key: "f", title: "Some Film", fileURL: "https://panel/webm/1",
             sources: [source("webm"), source("mkv")])
-        #expect(FilmPlayabilityNote.text(sources: film.sources)
-            == "This title's sources are WEBM and MKV — the iPhone can't play either in the app.")
-        #expect(!film.isPlayableInApp)
+        #expect(FilmPlayabilityNote.text(sources: film.sources) == nil)
+        #expect(film.isPlayableInApp)
         #expect(film.isPlayable)
     }
 
     // MARK: - The library-sources section rows
 
     @Test func rowsListPlayableAndUnplayableSources() {
+        // mp4 routes to AVPlayer; mkv and webm route to the
+        // VLC player; ogv routes nowhere. Every source is
+        // listed, with its routing as the playable flag.
         let rows = LibrarySources.rows(
-            sources: [source("mp4"), source("mkv"), source("webm")],
+            sources: [source("mp4"), source("mkv"), source("webm"), source("ogv")],
             enabledSourceIds: ["xtream"], vpnLockedSlugs: [])
-        #expect(rows.count == 3)
+        #expect(rows.count == 4)
         #expect(rows.first(where: { $0.format == "mp4" })?.isPlayable == true)
-        #expect(rows.first(where: { $0.format == "mkv" })?.isPlayable == false)
-        #expect(rows.first(where: { $0.format == "webm" })?.isPlayable == false)
+        #expect(rows.first(where: { $0.format == "mkv" })?.isPlayable == true)
+        #expect(rows.first(where: { $0.format == "webm" })?.isPlayable == true)
+        #expect(rows.first(where: { $0.format == "ogv" })?.isPlayable == false)
     }
 
     @Test func rowsPresentWhenNoSourceIsPlayable() {
-        // The screenshot case: WEBM + MKV from the Xtream
-        // playlist, nothing playable, TMDB empty. The section
-        // must still list both sources.
+        // A film whose sources route nowhere (OGV + an
+        // extensionless non-Xtream file) still lists them —
+        // it must not present as if it had no sources.
         let rows = LibrarySources.rows(
-            sources: [source("webm"), source("mkv")],
+            sources: [source("ogv"), source("other")],
             enabledSourceIds: ["xtream"], vpnLockedSlugs: [])
         #expect(rows.count == 2)
         #expect(rows.allSatisfy { !$0.isPlayable })
@@ -117,6 +130,7 @@ struct FilmDetailSourceTests {
             sources: [source("mkv", slug: "")],
             enabledSourceIds: [], vpnLockedSlugs: [])
         #expect(rows.count == 1)
+        #expect(rows.first?.isPlayable == true)
     }
 
     @Test func noRowsWithoutSources() {

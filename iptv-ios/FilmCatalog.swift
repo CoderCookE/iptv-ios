@@ -71,7 +71,11 @@ struct FilmLoadFilter: Equatable {
     /// checks mirror rebuildDerived's pass 1 exactly — the
     /// rebuild still runs them over the held set (where they
     /// now pass), so what shows can never disagree with what
-    /// loaded.
+    /// loaded. The playable test reads the stored projection
+    /// (FilmProjection.isPlayable, maintained by the model's
+    /// write paths and the backfill's true diff): the routing
+    /// definition — some source routes to AVPlayer or the VLC
+    /// player — never a per-film decode here.
     func passes(_ film: VodFilm) -> Bool {
         guard film.hasSourceFromAnySlug(sourceIds) else { return false }
         guard film.mediaKind == mode else { return false }
@@ -89,7 +93,7 @@ struct FilmLoadFilter: Equatable {
         guard film.hasSourceFromAnySlug(sourceIds) else { return false }
         guard film.mediaKind == mode else { return false }
         if !adultVisible, film.group == "Adult" { return false }
-        if hideUnplayable, !film.hasStoredPlayableSource { return true }
+        if hideUnplayable, !film.isPlayableStored { return true }
         if hideWebmOnly, film.isWebmOnlyStored { return true }
         if localOnly, !film.isPlayableInApp { return true }
         return false

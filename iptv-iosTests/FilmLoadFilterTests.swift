@@ -58,8 +58,9 @@ struct FilmLoadFilterTests {
     ///   Delta Film   — "off" playlist mp4: source-excluded.
     ///   Epsilon Film — v1 webm-only: passes default; toggle-hidden
     ///                  under Hide WEBM-only.
-    ///   Eta Film     — v1 mkv: passes default; toggle-hidden
-    ///                  under Local only (not natively playable).
+    ///   Eta Film     — v1 mkv: passes default, and passes
+    ///                  Local only too (MKV plays in the VLC
+    ///                  player — see PlaybackRouting).
     ///   Gamma Film   — v1 mp4, Adult group: excluded while
     ///                  Adult is hidden.
     ///   Zeta Film    — slug-less mp4: stays visible (no source
@@ -120,10 +121,12 @@ struct FilmLoadFilterTests {
         var localOnly = defaultFilter
         localOnly.localOnly = true
         slice = FilmCatalog.fetchFilteredPage(filter: localOnly, offset: 0, in: context)
-        // mkv and webm are not natively playable: both are
-        // toggle-hidden under Local only, and counted.
-        #expect(slice.films.map(\.key) == ["a", "z"])
-        #expect(slice.toggleHiddenCount == 2)
+        // mkv and webm are not NATIVELY playable, but both
+        // play in the app through the VLC player, so Local
+        // only — which filters on "playable in the app" —
+        // hides neither of them now.
+        #expect(slice.films.map(\.key) == ["a", "e", "eta", "z"])
+        #expect(slice.toggleHiddenCount == 0)
     }
 
     @Test func adultTitlesLoadWhenAdultIsVisible() throws {

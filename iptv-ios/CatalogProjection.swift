@@ -101,14 +101,25 @@ enum ChannelProjection {
 /// Projection values for a VodFilm row.
 enum FilmProjection {
 
-    /// Any source at all (the hasStoredPlayableSource test as a
-    /// stored value).
+    /// Any source routes to a player in the app (the
+    /// "playable in the app" definition as a stored value —
+    /// see PlaybackRouting): AVPlayer for the native formats,
+    /// the VLC player for MKV / TS / AVI / MPEG / WEBM. A film
+    /// whose only sources are OGV or unknown formats is NOT
+    /// playable, however many sources it has. Computed from
+    /// the sources exactly as the live checks compute it, so
+    /// the backfill's true diff keeps the stored value in
+    /// step with the row.
     static func isPlayable(sources: [VodFilmSource]) -> Bool {
-        !sources.isEmpty
+        sources.contains { $0.isPlayableInApp }
     }
 
-    /// Every source is WEBM/OGV — nothing the native player can
-    /// decode (the isWebmOnly test as a stored value).
+    /// Every source is WEBM/OGV (the isWebmOnly test as a
+    /// stored value). A format label, not a playability
+    /// verdict: WEBM routes to the VLC player now, so a
+    /// WEBM-only film is playable AND webm-only — this flag
+    /// backs the Hide WEBM-only toggle and the card badge,
+    /// nothing else.
     static func isWebmOnly(sources: [VodFilmSource]) -> Bool {
         !sources.isEmpty && sources.allSatisfy { ["webm", "ogv"].contains($0.format) }
     }
