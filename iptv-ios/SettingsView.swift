@@ -1171,7 +1171,12 @@ struct SettingsView: View {
                     }
                 }
                 .task {
-                    guideCountryCodes = GuideCatalog.countryCodes(in: modelContext)
+                    // Once: the codes change only when playlists
+                    // do, and re-running this chunked light fetch
+                    // on every Settings appearance is waste.
+                    if guideCountryCodes.isEmpty {
+                        guideCountryCodes = GuideCatalog.countryCodes(in: modelContext)
+                    }
                 }
 
                 // Recently Watched — the live channels played most

@@ -294,6 +294,13 @@ struct GuideView: View {
     /// rebuildDerived): a preload that lands later is never
     /// taken, so it can never overwrite fresher state.
     @State private var didFirstDerivedBuild = false
+    /// Appearance gates (see AppearanceLoadGate.swift): the
+    /// launch task and the derived rebuild run on first
+    /// appearance and when the data version changes — NOT on
+    /// every tab switch back, which was re-running the backfill
+    /// and a full rescan over already-loaded content.
+    @State private var launchGate = AppearanceLoadGate()
+    @State private var rebuildGate = AppearanceLoadGate()
 
     /// The Guide's country filter: the Settings-chosen country
     /// (the stored default, part of the active profile's
@@ -352,6 +359,16 @@ struct GuideView: View {
     /// (via .task(id: derivedKey)) instead of once per progress
     /// tick.
     private func rebuildDerived() async {
+        // Cached state wins on appearance: .task(id:) re-runs
+        // this on every tab switch back, so skip the scan when
+        // the last completed rebuild was for this same data
+        // version. A real change (refresh finished, profile
+        // switch, filter change) changes derivedKey and runs.
+        let rebuildKey = derivedKey
+        guard rebuildGate.shouldLoad(forKey: rebuildKey) else { return }
+        defer {
+            if !Task.isCancelled { rebuildGate.markLoaded(rebuildKey) }
+        }
         // Two stages (see GuideCatalog): the scan runs on a
         // background context over light rows — only the
         // projection fields, chunked — and applies every filter
@@ -640,6 +657,15 @@ struct GuideView: View {
             }
             .animation(.easeInOut(duration: 0.2), value: showingCategoryDrawer)
             .task {
+                // Once per view lifetime, NOT on every tab
+                // switch back: this .task re-runs on every
+                // appearance, and the refreshEpoch bump below
+                // forced a full rescan each time — a spinner
+                // over already-loaded content on every return
+                // to the Guide. The gate makes first appearance
+                // run it and later appearances skip it (a
+                // cancelled run doesn't mark, so it retries).
+                guard launchGate.shouldLoad(forKey: "launch") else { return }
                 // One-time projection backfill for rows stored
                 // before the projection existed (batched, in a
                 // task — never during first render), then a
@@ -647,6 +673,7 @@ struct GuideView: View {
                 // values. A no-op fetch once every row is filled.
                 await PlaylistLoader.backfillChannelProjections(context: modelContext)
                 refreshEpoch += 1
+                if !Task.isCancelled { launchGate.markLoaded("launch") }
                 // Launch does no heavy work: seeding the filters is
                 // all that runs here. Missing channels / guides are
                 // NOT auto-loaded at open any more (see

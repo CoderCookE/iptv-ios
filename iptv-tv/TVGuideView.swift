@@ -67,6 +67,9 @@ struct TVGuideView: View {
     @State private var showingSources = false
     @State private var isEpgLoading = false
     @State private var isRefreshing = false
+    /// Appearance gate for the launch load (see
+    /// AppearanceLoadGate.swift in the shared sources).
+    @State private var loadGate = AppearanceLoadGate()
     @State private var loadError: String?
     @State private var now = Date()
 
@@ -109,7 +112,15 @@ struct TVGuideView: View {
             // no server). Start after the default profile exists
             // so the first push has a profile to send.
             ICloudSettingsSync.shared.start(context: modelContext)
-            await loadMissing()
+            // Once per view lifetime, not on every appearance:
+            // returning from the player re-runs this .task, and
+            // loadMissing used to re-check (and resume) every
+            // unfinished source each time. The explicit Refresh
+            // button never consults the gate.
+            if loadGate.shouldLoad(forKey: "loadMissing") {
+                await loadMissing()
+                if !Task.isCancelled { loadGate.markLoaded("loadMissing") }
+            }
             ensureFocus()
         }
         .task {

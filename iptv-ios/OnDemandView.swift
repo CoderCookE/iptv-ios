@@ -162,6 +162,11 @@ struct OnDemandView: View {
     /// mini-player reads this same view model, so the bar and the
     /// full player sheet are two views of one session.
     @EnvironmentObject private var vodPlayerViewModel: VodPlayerViewModel
+    /// Appearance gate for the tab's load task (see
+    /// AppearanceLoadGate.swift): cached state wins on tab
+    /// switches; loads run on first appearance and on
+    /// data-version (derivedKey) changes only.
+    @State private var appearanceGate = AppearanceLoadGate()
     /// The launch preload (see AppPreload.swift), warmed behind
     /// the profile picker. The catalog load takes its first
     /// page when one has landed; otherwise it pages as before.
@@ -671,6 +676,22 @@ struct OnDemandView: View {
     private var bodyWithTasks: some View {
         bodyBase
             .task {
+                // Cached state wins on tab appearance: this
+                // .task re-runs on EVERY appearance, so without
+                // the gate every tab switch back re-ran the
+                // backfill pass and all four TMDB rail loads
+                // over an already-built catalog. The gate keys
+                // on derivedKey — the view's data version — so
+                // first appearance loads, a data change reloads
+                // once, and a plain tab switch back runs
+                // nothing. (The loads themselves keep their own
+                // guards too: the catalog pages only when not
+                // loaded, the rebuild is key-guarded.)
+                let appearanceKey = derivedKey
+                guard appearanceGate.shouldLoad(forKey: appearanceKey) else { return }
+                defer {
+                    if !Task.isCancelled { appearanceGate.markLoaded(appearanceKey) }
+                }
                 // Page the film catalog in first (bounded pages,
                 // yielding between them — never one fault-in of
                 // the whole store), backfill the film projection
