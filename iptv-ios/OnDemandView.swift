@@ -2308,14 +2308,23 @@ struct OnDemandView: View {
             if adopted.isComplete { return }
         }
         while true {
-            let slice = FilmCatalog.fetchFilteredPage(filter: filter, offset: offset, in: modelContext)
-            loaded.append(contentsOf: slice.films)
-            hidden += slice.toggleHiddenCount
-            offset = slice.nextOffset
+            // The scan itself runs on the background catalog
+            // store (FilmCatalogStore — its own actor and
+            // context): the title-sorted offset paging over
+            // the whole store is the expensive part, and on
+            // this main context it hung the tab (see
+            // FilmCatalogStore's header). Only the slice's
+            // keys cross back; the films are materialised
+            // here by key, page-sized and indexed.
+            let values = await FilmCatalogStores.store(for: modelContext.container)
+                .filteredPage(filter: filter, offset: offset)
+            loaded.append(contentsOf: FilmCatalog.fetchByKeys(values.keys, in: modelContext))
+            hidden += values.toggleHiddenCount
+            offset = values.nextOffset
             films = loaded
             loadToggleHiddenCount = hidden
             completeFirstBuild()
-            if slice.isExhausted { break }
+            if values.isExhausted { break }
             await Task.yield()
         }
         // An exhausted pass over an empty result still

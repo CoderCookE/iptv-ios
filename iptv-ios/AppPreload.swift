@@ -251,7 +251,7 @@ struct PreloadWork {
     var backfill: @MainActor (ModelContext) async -> Void = { _ in }
     var scan: (GuideFilter, ModelContainer) async -> GuideScanResult
     var guidePage: @MainActor ([String], ModelContext) -> [GuideChannel]
-    var filmPage: @MainActor (FilmLoadFilter, ModelContext) -> FilmPreloadResult
+    var filmPage: @MainActor (FilmLoadFilter, ModelContext) async -> FilmPreloadResult
     /// The TMDB warm step: cache-only reads for the film
     /// slice's mode, and cached enrichment applied to the
     /// slice's films (see TmdbWarmResult).
@@ -280,12 +280,17 @@ struct PreloadWork {
                 GuideCatalog.fetchChannels(keys: keys, in: context)
             },
             filmPage: { filter, context in
-                let slice = FilmCatalog.fetchFilteredPage(filter: filter, offset: 0, in: context)
+                // The scan runs on the background catalog
+                // store (see FilmCatalogStore); only the
+                // slice's keys cross back, materialised here
+                // on the gate's context for the warm step.
+                let values = await FilmCatalogStores.store(for: context.container)
+                    .filteredPage(filter: filter, offset: 0)
                 return FilmPreloadResult(
-                    films: slice.films,
-                    toggleHiddenCount: slice.toggleHiddenCount,
-                    nextOffset: slice.nextOffset,
-                    isComplete: slice.isExhausted)
+                    films: FilmCatalog.fetchByKeys(values.keys, in: context),
+                    toggleHiddenCount: values.toggleHiddenCount,
+                    nextOffset: values.nextOffset,
+                    isComplete: values.isExhausted)
             },
             tmdbWarm: { filter, films, context in
                 // CACHE-ONLY: every call below is one of
@@ -476,7 +481,7 @@ final class AppPreload: ObservableObject {
             self.guideScan = scan
             self.guideFirstPage = page
             self.guidePageKeyCount = slice.count
-            let films = work.filmPage(filmFilter, context)
+            let films = await work.filmPage(filmFilter, context)
             guard !Task.isCancelled else { return }
             self.filmPreload = films
             self.filmPreloadSignature = filmFilter.signature

@@ -113,6 +113,128 @@ struct FilmPageSlice {
     var isExhausted: Bool = false
 }
 
+/// One filtered slice as VALUES — the same slice
+/// `FilmCatalog.fetchFilteredPage` returns, but as the passing
+/// films' keys (title order) instead of model objects, so it
+/// can cross from the background catalog store (below) to the
+/// view, which materialises just these keys on its own
+/// context (FilmCatalog.fetchByKeys).
+struct FilmSliceValues: Equatable {
+    var keys: [String] = []
+    var toggleHiddenCount: Int = 0
+    var nextOffset: Int = 0
+    var isExhausted: Bool = false
+    /// Executor probe: whether the scan that produced this
+    /// slice ran on the main thread. The store below is an
+    /// actor, so this is false by construction; the tests
+    /// assert it, because a ModelContext is not a thread —
+    /// the assertion pins the EXECUTOR, which is what the
+    /// Dec 8 Instruments trace indicted (see FilmCatalogStore).
+    var ranOnMainThread: Bool = false
+}
+
+/// The filtered catalog scan, on an actor with its own
+/// background ModelContext (the TmdbCacheStore /
+/// ProjectionBackfillStore pattern).
+///
+/// Why this exists — the Dec 8 Instruments capture on the
+/// build that already had the background PROJECTION backfill:
+/// the main thread still hung ~14.6s with `FilmCatalog.fetch…`
+/// frames on top and sqlite3BtreeInsert at 4.57s underneath.
+/// The backfill store was never the problem (it IS an actor —
+/// its work was off-main all along). The remaining cost was
+/// this scan itself, running on the MAIN actor over the
+/// view's main context: `fetchPage` sorts by title, and
+/// VodFilm has no index on title, so every offset page makes
+/// SQLite sort the whole table through a sorter B-tree —
+/// the BtreeInsert / vdbeCompareMemStr / CFStringCompare
+/// frames in the trace — and the plain-Swift filter pass then
+/// walks the faulted @Model rows, all on Thread 1, once per
+/// 2,000-film slice, for the whole ~30k-film store.
+///
+/// The scan logic here is FilmCatalog.fetchFilteredPage's,
+/// unchanged — same raw paging, same filter, same counts —
+/// moved to where the cost belongs. Only the page's worth of
+/// keys crosses back; the view materialises those on its own
+/// context by key (an indexed fetch, no sort).
+actor FilmCatalogStore {
+
+    private let modelContext: ModelContext
+
+    /// Raw scan-page size inside one filtered pass — the same
+    /// 2,000 the main-context scan used.
+    private static let scanPageSize = 2000
+
+    init(container: ModelContainer) {
+        modelContext = ModelContext(container)
+    }
+
+    /// One filtered slice, scanned on this actor's executor
+    /// over its own context. Mirrors
+    /// FilmCatalog.fetchFilteredPage clause for clause.
+    func filteredPage(
+        filter: FilmLoadFilter,
+        offset: Int,
+        limit: Int = FilmCatalog.pageSize
+    ) -> FilmSliceValues {
+        var slice = FilmSliceValues(ranOnMainThread: Thread.isMainThread)
+        var scanned = offset
+        while slice.keys.count < limit {
+            let page = rawPage(offset: scanned)
+            guard !page.isEmpty else {
+                slice.nextOffset = scanned
+                slice.isExhausted = true
+                return slice
+            }
+            scanned += page.count
+            for film in page {
+                guard filter.passes(film) else { continue }
+                if filter.isToggleHidden(film) {
+                    slice.toggleHiddenCount += 1
+                    continue
+                }
+                slice.keys.append(film.key)
+                if slice.keys.count >= limit { break }
+            }
+            if page.count < Self.scanPageSize {
+                slice.nextOffset = scanned
+                slice.isExhausted = true
+                return slice
+            }
+        }
+        slice.nextOffset = scanned
+        return slice
+    }
+
+    /// One raw page of the store in title order — the same
+    /// descriptor FilmCatalog.fetchPage uses.
+    private func rawPage(offset: Int) -> [VodFilm] {
+        var descriptor = FetchDescriptor<VodFilm>(
+            sortBy: [SortDescriptor(\.title)])
+        descriptor.fetchLimit = Self.scanPageSize
+        descriptor.fetchOffset = offset
+        return (try? modelContext.fetch(descriptor)) ?? []
+    }
+}
+
+/// One FilmCatalogStore per container (the
+/// ProjectionBackfillStores registry pattern).
+enum FilmCatalogStores {
+
+    private static let lock = NSLock()
+    private static var stores: [ObjectIdentifier: FilmCatalogStore] = [:]
+
+    static func store(for container: ModelContainer) -> FilmCatalogStore {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = ObjectIdentifier(container)
+        if let existing = stores[id] { return existing }
+        let created = FilmCatalogStore(container: container)
+        stores[id] = created
+        return created
+    }
+}
+
 enum FilmCatalog {
 
     /// Rows per page. Larger than the Guide's page: On Demand's
@@ -141,6 +263,30 @@ enum FilmCatalog {
     @MainActor
     static func count(in context: ModelContext) -> Int {
         (try? context.fetchCount(FetchDescriptor<VodFilm>())) ?? 0
+    }
+
+    /// Materialise films by key on the caller's context, in
+    /// the KEYS' order — the receiving end of
+    /// FilmCatalogStore's value slices. The fetch is an
+    /// IN test over the unique key attribute (indexed: no
+    /// sort, no sorter pass) and page-sized by construction —
+    /// the caller passes one slice's keys. Keys with no row
+    /// (deleted mid-load) are skipped; the slice's order is
+    /// preserved by re-walking the keys.
+    @MainActor
+    static func fetchByKeys(_ keys: [String], in context: ModelContext) -> [VodFilm] {
+        guard !keys.isEmpty else { return [] }
+        var byKey: [String: VodFilm] = [:]
+        byKey.reserveCapacity(keys.count)
+        var index = 0
+        while index < keys.count {
+            let chunk = Set(keys[index..<min(index + 5000, keys.count)])
+            let rows = (try? context.fetch(FetchDescriptor<VodFilm>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+            for row in rows { byKey[row.key] = row }
+            index += chunk.count
+        }
+        return keys.compactMap { byKey[$0] }
     }
 
     /// Scan the store from `offset`, applying `filter` to each
