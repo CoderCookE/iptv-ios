@@ -163,11 +163,34 @@ struct PreloadWork {
 /// preload while the picker is up, and hands it to ContentView
 /// through the environment; GuideView and OnDemandView take
 /// their pieces out of it (once each) when they first build.
+/// The three outcomes the entry wait (see
+/// AppPreload.waitForEntry) races: the preload landed, the
+/// brief minimum elapsed, or the hard cap elapsed.
+private enum EntryWaitEvent {
+    case preloadFinished
+    case minimumElapsed
+    case capElapsed
+}
+
 @MainActor
 final class AppPreload: ObservableObject {
 
+    /// How long the post-picker loading screen may hold entry
+    /// at most (see ProfileGateView). A hard bound: when it
+    /// expires, the app enters with whatever has landed and the
+    /// views finish the rest with their normal paths.
+    static let entryCap: Duration = .seconds(3)
+    /// The loading screen's minimum time on screen, so a fast
+    /// preload doesn't flash it for a single frame.
+    static let entryMinimum: Duration = .milliseconds(300)
+
     private let work: PreloadWork
     private var task: Task<Void, Never>?
+    /// The signature the current (in-flight or landed) preload
+    /// was started for. Starting again with the same signature
+    /// is a no-op; a different one (Eric picked a different
+    /// profile than the picker preload) restarts the preload.
+    private var startedSignature: GuidePreloadSignature?
 
     /// The warmed guide scan and its first page, with the
     /// signature they were computed for. Nil until the preload
@@ -194,7 +217,14 @@ final class AppPreload: ObservableObject {
     /// the gate does not await it, and the views only take
     /// what has already landed.
     func start(filter: GuideFilter, signature: GuidePreloadSignature, context: ModelContext) {
-        guard task == nil else { return }
+        if startedSignature == signature { return }
+        task?.cancel()
+        startedSignature = signature
+        guideSignature = nil
+        guideScan = nil
+        guideFirstPage = nil
+        guidePageKeyCount = 0
+        filmFirstPage = nil
         let container = context.container
         let work = self.work
         task = Task {
@@ -222,6 +252,55 @@ final class AppPreload: ObservableObject {
     /// (or been cancelled). The app itself never waits.
     func awaitCompletion() async {
         await task?.value
+    }
+
+    /// What the post-picker loading screen waits for: the
+    /// preload (guide scan + first guide page + first film
+    /// page — "ready" is all three landed, which is what
+    /// AppPreload.start stores) to finish, but never longer
+    /// than `cap`, and never less than `minimum` so the screen
+    /// doesn't flash. When the cap expires first, this returns
+    /// anyway: the app enters with whatever has landed, the
+    /// views adopt what exists, and the rest finishes through
+    /// their normal paths. Blocks on nothing but the preload
+    /// itself — local store reads only, no network waits.
+    ///
+    /// The sleep is injectable so the tests can drive the cap
+    /// and the minimum deterministically, with no real timers.
+    func waitForEntry(
+        cap: Duration = AppPreload.entryCap,
+        minimum: Duration = AppPreload.entryMinimum,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
+        await withTaskGroup(of: EntryWaitEvent.self) { group in
+            group.addTask {
+                await self.awaitCompletion()
+                return .preloadFinished
+            }
+            group.addTask {
+                try? await sleep(cap)
+                return .capElapsed
+            }
+            group.addTask {
+                try? await sleep(minimum)
+                return .minimumElapsed
+            }
+            var finished = false
+            var minimumDone = false
+            while let event = await group.next() {
+                switch event {
+                case .preloadFinished: finished = true
+                case .minimumElapsed: minimumDone = true
+                case .capElapsed:
+                    group.cancelAll()
+                    return
+                }
+                if finished && minimumDone {
+                    group.cancelAll()
+                    return
+                }
+            }
+        }
     }
 
     // MARK: - Adoption (one-shot)

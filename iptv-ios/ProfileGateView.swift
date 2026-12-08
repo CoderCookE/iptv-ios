@@ -21,9 +21,15 @@
 // up, the gate starts the app preload for the active profile
 // (see AppPreload.swift) — the Guide's first scan and page and
 // On Demand's first film page, all read from the local store.
-// Entering never waits for it: a finished preload is adopted by
-// the views, an in-flight one is discarded and the views do
-// their normal first build.
+//
+// Tapping a profile shows a brief loading screen, which waits
+// for the CHOSEN profile's preload — the picker's preload when
+// he picks the active profile, a fresh one started at the tap
+// when he picks a different profile — but only up to a hard cap
+// (AppPreload.entryCap, ~3 seconds; see waitForEntry there).
+// When the cap expires first, the app enters anyway with
+// whatever has landed; the views adopt what exists and finish
+// the rest with their normal paths.
 //
 // Deliberately separate from ContentView: the tab shell keeps
 // working exactly as before, and profile switching in Settings
@@ -51,15 +57,24 @@ struct ProfileGateView: View {
     @StateObject private var preload = AppPreload()
     @State private var ready = false
     @State private var entered = false
+    /// The profile Eric just tapped, while the loading screen
+    /// waits for its preload (see beginEntry). Nil on the
+    /// picker itself.
+    @State private var enteringProfileName: String?
 
     var body: some View {
         Group {
             if entered {
                 ContentView()
+            } else if let enteringProfileName {
+                ProfileLoadingView(profileName: enteringProfileName)
+                    .task {
+                        await beginEntry()
+                    }
             } else if ready {
-                ProfilePickerView {
+                ProfilePickerView { profile in
                     profileChosen = true
-                    entered = true
+                    enteringProfileName = profile.name
                 }
             } else {
                 ProgressView("Loading…")
@@ -69,6 +84,22 @@ struct ProfileGateView: View {
         .task {
             prepare()
         }
+    }
+
+    /// The loading screen's wait: make sure the preload running
+    /// is the CHOSEN profile's (the picker already switched to
+    /// it, so the builder now reads it as active — starting is a
+    /// no-op when the picker's preload was for this profile, and
+    /// restarts it for the chosen one when it wasn't), wait for
+    /// it up to the hard cap, then enter regardless of whether
+    /// it landed.
+    @MainActor
+    private func beginEntry() async {
+        if let built = GuidePreloadBuilder.defaultFilter(context: modelContext) {
+            preload.start(filter: built.filter, signature: built.signature, context: modelContext)
+        }
+        await preload.waitForEntry()
+        entered = true
     }
 
     /// Prepare the launch, once: make sure a profile exists to
@@ -103,7 +134,7 @@ struct ProfileGateView: View {
 struct ProfilePickerView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
-    var onChosen: () -> Void
+    var onChosen: (ViewingProfile) -> Void
 
     @State private var showingAddProfile = false
     @State private var newProfileName = ""
@@ -153,7 +184,7 @@ struct ProfilePickerView: View {
 
     private func choose(_ profile: ViewingProfile) {
         ProfileStore.switchProfile(to: profile, profiles: profiles, context: modelContext)
-        onChosen()
+        onChosen(profile)
     }
 
     /// Same as Settings' Add profile: a new profile starting as a
@@ -169,7 +200,27 @@ struct ProfilePickerView: View {
         try? modelContext.save()
         newProfileName = ""
         ProfileStore.switchProfile(to: profile, profiles: profiles + [profile], context: modelContext)
-        onChosen()
+        onChosen(profile)
+    }
+}
+
+/// The brief loading screen between the picker and the app:
+/// the chosen profile's name and a spinner, nothing else. It
+/// shows for at most AppPreload.entryCap (see beginEntry /
+/// waitForEntry) and is not cancellable — it blocks on nothing
+/// but the local preload, and the cap guarantees entry.
+struct ProfileLoadingView: View {
+    let profileName: String
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ProgressView()
+            Text(profileName)
+                .font(.headline)
+            Text("Loading your guide…")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

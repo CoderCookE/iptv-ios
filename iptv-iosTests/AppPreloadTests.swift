@@ -217,4 +217,120 @@ struct AppPreloadTests {
         let films = try #require(preload.takeFilmFirstPage())
         #expect(films.map(\.key) == ["f1"])
     }
+
+    // MARK: - Entry wait (the post-picker loading screen)
+
+    /// A sleep that returns at once and records what it was
+    /// asked for — the deterministic stand-in for the entry
+    /// wait's timers.
+    private final class SleepLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var durations: [Duration] = []
+        func record(_ duration: Duration) {
+            lock.lock()
+            durations.append(duration)
+            lock.unlock()
+        }
+    }
+
+    @Test func entryWaitEntersWhenPreloadIsFast() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let preload = AppPreload(work: fakeWork(log: CallLog()))
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+
+        let sleeps = SleepLog()
+        await preload.waitForEntry(cap: .seconds(3), minimum: .milliseconds(300)) { duration in
+            sleeps.record(duration)
+        }
+        // It waited (the race ran: cap + minimum sleeps were
+        // both started) and the preload is there to adopt.
+        #expect(sleeps.durations.contains(.seconds(3)))
+        #expect(sleeps.durations.contains(.milliseconds(300)))
+        #expect(preload.takeGuidePreload(matching: defaultFilter) != nil)
+    }
+
+    @Test func entryWaitEntersAtTheCapWhenPreloadIsSlow() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        // A scan that never lands until cancelled.
+        let slowWork = PreloadWork(
+            scan: { _, _ in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return GuideScanResult()
+            },
+            guidePage: { _, _ in [] },
+            filmPage: { _ in [] }
+        )
+        let preload = AppPreload(work: slowWork)
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+
+        // The cap sleep fires at once; the minimum sleep never
+        // returns — only the cap can end this wait.
+        await preload.waitForEntry(cap: .seconds(3), minimum: .milliseconds(300)) { duration in
+            if duration == .seconds(3) { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        // Entered at the cap, with nothing landed — the views
+        // fall back to their normal paths (nil takes).
+        #expect(preload.takeGuidePreload(matching: defaultFilter) == nil)
+        preload.cancel()
+    }
+
+    @Test func entryWaitEntersWithPartialStateWhenPreloadIsCancelled() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let cancellableWork = PreloadWork(
+            scan: { _, _ in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 10_000_000)
+                }
+                return GuideScanResult()
+            },
+            guidePage: { _, _ in [] },
+            filmPage: { _ in [] }
+        )
+        let preload = AppPreload(work: cancellableWork)
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        preload.cancel()
+
+        await preload.waitForEntry(cap: .seconds(3), minimum: .milliseconds(300)) { _ in }
+        // No error, and whatever state exists is partial at
+        // most: an empty scan, or nothing to take at all.
+        if let taken = preload.takeGuidePreload(matching: defaultFilter) {
+            #expect(taken.scan.keys.isEmpty)
+        }
+    }
+
+    @Test func startingForADifferentProfileRestartsThePreload() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        // The fake scan answers from the filter's slugs, so the
+        // two profiles' preloads are distinguishable.
+        let work = PreloadWork(
+            scan: { filter, _ in
+                GuideScanResult(keys: [filter.slugs.first ?? "?"], total: 1)
+            },
+            guidePage: { _, _ in [] },
+            filmPage: { _ in [] }
+        )
+        let preload = AppPreload(work: work)
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        await preload.awaitCompletion()
+
+        var otherSignature = defaultSignature
+        otherSignature.slugs = ["p2"]
+        var otherFilter = defaultFilter
+        otherFilter.slugs = ["p2"]
+        preload.start(filter: otherFilter, signature: otherSignature, context: context)
+        await preload.awaitCompletion()
+
+        #expect(preload.takeGuidePreload(matching: defaultFilter) == nil)
+        let taken = try #require(preload.takeGuidePreload(matching: otherFilter))
+        #expect(taken.scan.keys == ["p2"])
+    }
 }
