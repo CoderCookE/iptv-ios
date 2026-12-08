@@ -2913,7 +2913,7 @@ struct FilmDetailView: View {
         NavigationStack {
             List {
                 detailSection
-                playableSourcesSection
+                librarySourcesSection
                 if resume != nil {
                     removeFromContinueWatchingSection
                 }
@@ -3052,8 +3052,13 @@ struct FilmDetailView: View {
 
     @ViewBuilder
     private var playActionsView: some View {
-        if film.isWebmOnly {
-            Label("WEBM only — this title can't play on iPhone, and this app doesn't convert it on-device.", systemImage: "exclamationmark.triangle")
+        // The not-playable note, derived from ALL the film's
+        // sources (see FilmPlayabilityNote): it names the
+        // formats actually present — a WEBM+MKV film says both,
+        // an MKV-only film says MKV. (It used to be a hard-coded
+        // "(WEBM only)" string whatever the sources were.)
+        if let note = FilmPlayabilityNote.text(sources: film.sources) {
+            Label(note, systemImage: "exclamationmark.triangle")
                 .font(.subheadline)
                 .foregroundStyle(.orange)
         }
@@ -3097,10 +3102,6 @@ struct FilmDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
             }
-        } else if film.isPlayable {
-            Text("This title isn't playable in the app (WEBM only) — see Where to watch below for other services.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
         if film.sources.count > 1 {
             Text("\(film.sources.count) sources — the player tries them in order if one fails.")
@@ -3145,38 +3146,49 @@ struct FilmDetailView: View {
         .disabled(item.libraryFilm == nil)
     }
 
-    /// The film's OWN playable sources — the section Where to
-    /// watch never had. One "Play — <playlist>" row per
-    /// natively playable source on a switched-on playlist,
-    /// above the TMDB providers, so a title the library carries
-    /// (an Xtream playlist's films above all) can be played from
-    /// its own source, not just looked up elsewhere. Tapping a
-    /// row plays THAT source first (the player's ranked order
-    /// remains the fallback order). VPN-only sources with no
-    /// VPN detected are left out — the detail already shows
-    /// the lock message for the all-locked case.
+    /// The film's OWN sources — the section Where to watch
+    /// never had. Every source on a switched-on, non-VPN-locked
+    /// playlist is listed (see LibrarySources.rows): a natively
+    /// playable one gets a "Play — <playlist>" row (tapping it
+    /// plays THAT source first; the player's ranked order
+    /// remains the fallback order), and an unplayable one gets a
+    /// visible row naming the playlist and format with a plain
+    /// "Can't play on iPhone" label and no Play action — so a
+    /// film whose only sources are WEBM/MKV still shows its
+    /// sources instead of presenting as if it had none.
+    /// VPN-locked sources are left out, as before — the detail
+    /// already shows the lock message for the all-locked case.
     @ViewBuilder
-    private var playableSourcesSection: some View {
-        let playable = film.sources.filter { source in
-            guard source.isNativelyPlayable else { return false }
-            if source.playlistSlug.isEmpty { return true }
-            guard enabledSourceIds.contains(source.playlistSlug) else { return false }
-            if let playlist = playlists.first(where: { $0.slug == source.playlistSlug }),
-               playlist.vpnOnly, !vpnMonitor.isVpnDetected { return false }
-            return true
-        }
-        if !playable.isEmpty {
-            Section("Play from your library") {
-                ForEach(playable, id: \.url) { source in
-                    Button {
-                        preferredSourceURL = source.url
-                        playFrom = resume?.positionSeconds
-                        showPlayer = true
-                    } label: {
+    private var librarySourcesSection: some View {
+        let vpnLockedSlugs: Set<String> = vpnMonitor.isVpnDetected
+            ? []
+            : Set(playlists.filter { $0.vpnOnly }.map(\.slug))
+        let rows = LibrarySources.rows(
+            sources: film.sources, enabledSourceIds: enabledSourceIds,
+            vpnLockedSlugs: vpnLockedSlugs)
+        if !rows.isEmpty {
+            Section("From your library") {
+                ForEach(rows, id: \.url) { row in
+                    if row.isPlayable, let source = film.sources.first(where: { $0.url == row.url }) {
+                        Button {
+                            preferredSourceURL = source.url
+                            playFrom = resume?.positionSeconds
+                            showPlayer = true
+                        } label: {
+                            HStack {
+                                Label("Play — \(sourceLabel(for: source))", systemImage: "play.circle.fill")
+                                Spacer()
+                                Text(source.format.uppercased())
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    } else if let source = film.sources.first(where: { $0.url == row.url }) {
                         HStack {
-                            Label("Play — \(sourceLabel(for: source))", systemImage: "play.circle.fill")
+                            Label(sourceLabel(for: source), systemImage: "film")
+                                .foregroundStyle(.secondary)
                             Spacer()
-                            Text(source.format.uppercased())
+                            Text("\(FilmPlayabilityNote.displayName(for: row.format)) · Can't play on iPhone")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }

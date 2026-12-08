@@ -859,6 +859,80 @@ final class VodFilm {
     }
 }
 
+/// The film detail's not-playable note, derived from ALL of a
+/// film's sources. It used to be a hard-coded "(WEBM only)"
+/// string shown for any film with no natively playable source —
+/// wrong for an MKV-only film, and for a WEBM+MKV film it named
+/// one format and ignored the other. Now: no note at all when
+/// any source is natively playable; otherwise the note names
+/// every distinct format present. The all-WEBM/OGV case keeps
+/// the older, more specific wording (nothing the player can
+/// decode, and no on-device conversion in this build).
+enum FilmPlayabilityNote {
+    static func text(sources: [VodFilmSource]) -> String? {
+        guard !sources.isEmpty else { return nil }
+        guard !sources.contains(where: { $0.isNativelyPlayable }) else { return nil }
+        var formats: [String] = []
+        for source in sources {
+            let name = displayName(for: source.format)
+            if !formats.contains(name) { formats.append(name) }
+        }
+        if formats.allSatisfy({ $0 == "WEBM" || $0 == "OGV" }) {
+            return "\(listText(formats)) only — this title can't play on iPhone, and this app doesn't convert it on-device."
+        }
+        switch formats.count {
+        case 1:
+            return "This title's only source is \(formats[0]) — the iPhone can't play it in the app."
+        case 2:
+            return "This title's sources are \(listText(formats)) — the iPhone can't play either in the app."
+        default:
+            return "This title's sources are \(listText(formats)) — the iPhone can't play any of them in the app."
+        }
+    }
+
+    /// Display name for one source format: the uppercased
+    /// extension, or a plain label for an unknown one.
+    static func displayName(for format: String) -> String {
+        if format.isEmpty || format == "other" { return "Unknown format" }
+        return format.uppercased()
+    }
+
+    /// "A", "A and B", "A, B and C".
+    static func listText(_ names: [String]) -> String {
+        switch names.count {
+        case 0: return ""
+        case 1: return names[0]
+        case 2: return "\(names[0]) and \(names[1])"
+        default: return names.dropLast().joined(separator: ", ") + " and \(names[names.count - 1])"
+        }
+    }
+}
+
+/// One row of the film detail's library-sources section, as a
+/// plain value so the section's content is testable without a
+/// view: the film's sources on switched-on, non-VPN-locked
+/// playlists — playable ones actionable, unplayable ones listed
+/// with a can't-play label. A film with sources on an enabled
+/// playlist always produces rows, playable or not, so it never
+/// presents as if it had no sources.
+struct LibrarySourceRow: Equatable {
+    let url: String
+    let format: String
+    let isPlayable: Bool
+}
+
+enum LibrarySources {
+    static func rows(sources: [VodFilmSource], enabledSourceIds: Set<String>, vpnLockedSlugs: Set<String>) -> [LibrarySourceRow] {
+        sources.compactMap { source in
+            if !source.playlistSlug.isEmpty {
+                guard enabledSourceIds.contains(source.playlistSlug) else { return nil }
+                guard !vpnLockedSlugs.contains(source.playlistSlug) else { return nil }
+            }
+            return LibrarySourceRow(url: source.url, format: source.format, isPlayable: source.isNativelyPlayable)
+        }
+    }
+}
+
 /// Genre rails for On Demand. The canonical genre list is the web
 /// app's: Action, Adventure, Animation, Comedy, Crime, Documentary,
 /// Drama, Family, Horror, Romance, Sci-Fi, Thriller.
