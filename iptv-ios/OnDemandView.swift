@@ -225,6 +225,40 @@ struct OnDemandView: View {
     /// no library film — so the empty note can say the toggle is
     /// the reason, instead of "nothing to suggest yet".
     @State private var suggestionsHiddenByFilter = 0
+    /// The derived catalog, cached (see rebuildDerived): the
+    /// visible films and every rail built from them, computed
+    /// once per data / filter change instead of on every body
+    /// evaluation. The properties the body reads — visibleFilms,
+    /// searchedFilms, continueWatching, genreRails, decadeRails,
+    /// newlyAddedRail, highestRatedRail, trendingItems,
+    /// curatedItems — are plain reads of these, so a body pass
+    /// costs nothing over the catalog no matter what triggered
+    /// it. All start empty: the first build runs in a .task
+    /// after the tab is on screen (see bodyWithTasks), never
+    /// inside the first body evaluation — Instruments showed the
+    /// old per-evaluation computation pegging the main thread
+    /// from the moment the tab opened.
+    @State private var derivedVisibleFilms: [VodFilm] = []
+    @State private var derivedFilterHiddenCount = 0
+    @State private var derivedSearchedFilms: [VodFilm] = []
+    @State private var derivedContinueWatching: [ContinueWatchingEntry] = []
+    @State private var derivedGenreRails: [GenreRail] = []
+    @State private var derivedDecadeRails: [GenreRail] = []
+    @State private var derivedNewlyAddedRail: GenreRail?
+    @State private var derivedHighestRatedRail: GenreRail?
+    @State private var derivedTrendingItems: [TmdbRailItem] = []
+    @State private var derivedCuratedItems: [String: [TmdbRailItem]] = [:]
+    /// The derivedKey the cache was built for (see derivedKey).
+    /// rebuildDerived is a no-op while it is unchanged, so the
+    /// loaders that read the cache can call it first to be sure
+    /// they are reading current data.
+    @State private var lastDerivedKey = ""
+    /// Bumped when film rows change in place without any count
+    /// changing — genre enrichment writing genres onto stored
+    /// films, a refresh updating rows in place — so the cache
+    /// rebuilds (the Guide's refreshEpoch, same idea). Part of
+    /// derivedKey.
+    @State private var derivedEpoch = 0
     /// The Trending / For you rail whose View all sheet is open.
     @State private var selectedTmdbRail: TmdbRail?
     /// A TMDB title with no library match, whose details sheet
@@ -276,43 +310,129 @@ struct OnDemandView: View {
         Set(enabledVodPlaylists.map(\.slug)).union(enabledArchiveSources.map(\.id))
     }
 
-    private var filmByKey: [String: VodFilm] {
-        Dictionary(uniqueKeysWithValues: films.map { ($0.key, $0) })
+    /// What the derived cache is built from. Cheap to compute
+    /// (counts, the newest resume's stamp, the filter signature,
+    /// id sums over the small TMDB lists, a rebuild counter) so
+    /// evaluating it per body run costs nothing; the expensive
+    /// rebuild only runs when it changes, via .task(id:) (see
+    /// bodyWithTasks) or a loader calling rebuildDerived first.
+    private var derivedKey: String {
+        let curatedSignature = curatedTitles.keys.sorted()
+            .map { key in "\(key):\(curatedTitles[key]?.count ?? 0):\(curatedTitles[key]?.reduce(0) { $0 &+ $1.id } ?? 0)" }
+            .joined(separator: ",")
+        return [
+            "\(films.count)", "\(resumes.count)", "\(importedVideos.count)",
+            "\(resumes.first?.updatedAt.timeIntervalSinceReferenceDate ?? 0)",
+            moviesOrTV, searchText,
+            adultVisible ? "1" : "0", hideUnplayable ? "1" : "0",
+            hideWebmOnly ? "1" : "0", localOnly ? "1" : "0",
+            enabledSourceIds.sorted().joined(separator: ","),
+            "\(trendingTitles.count)", "\(trendingTitles.reduce(0) { $0 &+ $1.id })",
+            curatedSignature,
+            "\(derivedEpoch)"
+        ].joined(separator: "|")
     }
 
-    private var videoByKey: [String: ImportedVideo] {
-        Dictionary(uniqueKeysWithValues: importedVideos.map { ($0.key, $0) })
-    }
+    /// Films that survive the mode and the toggles, before
+    /// search — the cached list (see rebuildDerived).
+    private var visibleFilms: [VodFilm] { derivedVisibleFilms }
 
-    /// Films that survive the mode and the toggles, before search.
+    /// Rebuild the derived catalog from the current @Query data
+    /// and filters, once per derivedKey change. It runs on the
+    /// main actor — the @Model rows it reads live on the main
+    /// context — but never inside a body evaluation: the first
+    /// build runs in the .task in bodyWithTasks, after the tab
+    /// is on screen (the tab shows its empty state for that
+    /// first moment), later builds run in the .task(id:
+    /// derivedKey), and the loaders that read the cache
+    /// (loadFeatured, loadSuggestions) call it first, where the
+    /// key guard makes it a no-op when the cache is current.
+    ///
+    /// One pass over the catalog produces the visible list and
+    /// the toggle-hidden count together; everything else is
+    /// built from that one local array. These used to be
+    /// computed properties — visibleFilms, filterHiddenCount,
+    /// searchedFilms, continueWatching, genreRails, decadeRails,
+    /// newlyAddedRail, highestRatedRail, trendingItems,
+    /// curatedItems — re-run on EVERY body evaluation, several
+    /// of them re-running the whole visible-films filter each,
+    /// so a single body pass over a tens-of-thousands-film
+    /// catalog cost many full passes, and any state change at
+    /// all (a scroll-collapse write, a progress tick, a TMDB
+    /// load finishing) paid it again. That per-evaluation cost
+    /// is what Instruments showed pegging the main thread from
+    /// the moment the tab opened.
+    ///
     /// The source/playable checks are answered from the stored
     /// sourcesJSON string where they can be (see
     /// VodFilm.hasSourceFromAnySlug / hasStoredPlayableSource):
-    /// this filter is a computed property, re-run on every body
-    /// evaluation, and the old version decoded every film's
-    /// sources JSON several times per film per evaluation —
-    /// `sources` creates a fresh JSONDecoder per access, and
-    /// isPlayable / isWebmOnly / isPlayableInApp each access it
-    /// again — so a large VOD catalog paid tens of thousands of
-    /// decodes per render, and per ingest save during a load.
-    /// The two checks that genuinely need the decoded sources
+    /// `sources` creates a fresh JSONDecoder per access, so the
+    /// two checks that genuinely need the decoded sources
     /// (WEBM-only, Local only) decode at most once per film per
-    /// pass, and only when their toggle is on.
-    private var visibleFilms: [VodFilm] {
+    /// rebuild, and only when their toggle is on.
+    private func rebuildDerived() {
+        let key = derivedKey
+        guard key != lastDerivedKey else { return }
+        lastDerivedKey = key
+        // Pass 1: the visible list and the toggle-hidden count
+        // in a single loop — a film that passes the mode,
+        // source and adult checks but fails a playback toggle
+        // is counted hidden instead of appended. The old code
+        // ran this same filter twice per body evaluation (once
+        // as visibleFilms, once as filterHiddenCount).
         let slugs = enabledSourceIds
-        return films.filter { film in
-            guard film.mediaKind == moviesOrTV else { return false }
-            guard film.hasSourceFromAnySlug(slugs) else { return false }
-            if !adultVisible, film.group == "Adult" { return false }
-            if hideUnplayable, !film.hasStoredPlayableSource { return false }
+        var visible: [VodFilm] = []
+        visible.reserveCapacity(films.count)
+        var hiddenCount = 0
+        for film in films {
+            guard film.mediaKind == moviesOrTV else { continue }
+            guard film.hasSourceFromAnySlug(slugs) else { continue }
+            if !adultVisible, film.group == "Adult" { continue }
+            var hidden = false
+            if hideUnplayable, !film.hasStoredPlayableSource { hidden = true }
             if hideWebmOnly || localOnly {
                 let sources = film.sources
                 if hideWebmOnly, !sources.isEmpty,
-                   sources.allSatisfy({ ["webm", "ogv"].contains($0.format) }) { return false }
-                if localOnly, !sources.contains(where: { $0.isNativelyPlayable }) { return false }
+                   sources.allSatisfy({ ["webm", "ogv"].contains($0.format) }) { hidden = true }
+                if localOnly, !sources.contains(where: { $0.isNativelyPlayable }) { hidden = true }
             }
-            return true
+            if hidden { hiddenCount += 1 } else { visible.append(film) }
         }
+        derivedVisibleFilms = visible
+        derivedFilterHiddenCount = hiddenCount
+        // Search, applied on top of the toggles.
+        if searchText.isEmpty {
+            derivedSearchedFilms = visible
+        } else {
+            derivedSearchedFilms = visible.filter {
+                $0.title.localizedCaseInsensitiveContains(searchText)
+            }
+        }
+        // Continue Watching: resume rows whose film is visible,
+        // or whose imported video still exists, newest first
+        // (resumes is already sorted newest first).
+        let visibleKeys = Set(visible.map(\.key))
+        let byKey = Dictionary(uniqueKeysWithValues: films.map { ($0.key, $0) })
+        let videos = Dictionary(uniqueKeysWithValues: importedVideos.map { ($0.key, $0) })
+        derivedContinueWatching = resumes.compactMap { resume in
+            if visibleKeys.contains(resume.key), let film = byKey[resume.key] {
+                return ContinueWatchingEntry(key: resume.key, film: film, video: nil, resume: resume)
+            }
+            if let video = videos[resume.key] {
+                return ContinueWatchingEntry(key: resume.key, film: nil, video: video, resume: resume)
+            }
+            return nil
+        }
+        derivedGenreRails = buildGenreRails(from: visible)
+        derivedDecadeRails = buildDecadeRails(from: visible)
+        derivedNewlyAddedRail = buildNewlyAddedRail(from: visible)
+        derivedHighestRatedRail = buildHighestRatedRail(from: visible)
+        derivedTrendingItems = buildTrendingItems(from: visible)
+        var curated: [String: [TmdbRailItem]] = [:]
+        for list in curatedLists {
+            curated[list.rawValue] = buildCuratedItems(for: list, from: visible)
+        }
+        derivedCuratedItems = curated
     }
 
     /// Titles that exist in a switched-on source and match the
@@ -321,23 +441,9 @@ struct OnDemandView: View {
     /// a plain note in the catalog, so a source that stores 918
     /// titles but shows ~263 in the grid (biskyt is mostly WEBM)
     /// does not read as titles missing.
-    private var filterHiddenCount: Int {
-        let slugs = enabledSourceIds
-        return films.filter { film in
-            guard film.mediaKind == moviesOrTV else { return false }
-            guard film.hasSourceFromAnySlug(slugs) else { return false }
-            if !adultVisible, film.group == "Adult" { return false }
-            // Same stored-string / decode-once rule as visibleFilms.
-            if hideUnplayable, !film.hasStoredPlayableSource { return true }
-            if hideWebmOnly || localOnly {
-                let sources = film.sources
-                if hideWebmOnly, !sources.isEmpty,
-                   sources.allSatisfy({ ["webm", "ogv"].contains($0.format) }) { return true }
-                if localOnly, !sources.contains(where: { $0.isNativelyPlayable }) { return true }
-            }
-            return false
-        }.count
-    }
+    /// The cached count (see rebuildDerived, which produces it
+    /// in the same single pass as the visible list).
+    private var filterHiddenCount: Int { derivedFilterHiddenCount }
 
     private var activeFilterNames: [String] {
         var names: [String] = []
@@ -347,13 +453,9 @@ struct OnDemandView: View {
         return names
     }
 
-    /// The search filter, applied on top of the toggles.
-    private var searchedFilms: [VodFilm] {
-        guard !searchText.isEmpty else { return visibleFilms }
-        return visibleFilms.filter {
-            $0.title.localizedCaseInsensitiveContains(searchText)
-        }
-    }
+    /// The search filter, applied on top of the toggles — the
+    /// cached list (see rebuildDerived).
+    private var searchedFilms: [VodFilm] { derivedSearchedFilms }
 
     /// Continue Watching: resume rows whose film still exists and
     /// still passes the toggles, or whose imported video still
@@ -364,20 +466,8 @@ struct OnDemandView: View {
     /// the same progress and Resume. A row whose film was removed
     /// or whose video was removed is skipped, so a stale row never
     /// renders a dead card.
-    private var continueWatching: [ContinueWatchingEntry] {
-        let visibleKeys = Set(visibleFilms.map(\.key))
-        let byKey = filmByKey
-        let videos = videoByKey
-        return resumes.compactMap { resume in
-            if visibleKeys.contains(resume.key), let film = byKey[resume.key] {
-                return ContinueWatchingEntry(key: resume.key, film: film, video: nil, resume: resume)
-            }
-            if let video = videos[resume.key] {
-                return ContinueWatchingEntry(key: resume.key, film: nil, video: video, resume: resume)
-            }
-            return nil
-        }
-    }
+    /// The cached list (see rebuildDerived).
+    private var continueWatching: [ContinueWatchingEntry] { derivedContinueWatching }
 
     /// One Continue Watching row: a library film or an imported
     /// video, never both. A struct (not a tuple) so the rail's
@@ -406,12 +496,12 @@ struct OnDemandView: View {
     /// helper read it twice — the isEmpty check and the return);
     /// and the group-label fallback runs a dozen-plus substring
     /// scans, so it is memoized per distinct label for this pass —
-    /// labels repeat across the catalog, and this builder runs on
-    /// every body evaluation.
-    private var genreRails: [GenreRail] {
+    /// labels repeat across the catalog, and this builder runs
+    /// once per rebuild (see rebuildDerived).
+    private func buildGenreRails(from visible: [VodFilm]) -> [GenreRail] {
         var buckets: [String: [VodFilm]] = [:]
         var groupGenres: [String: [String]] = [:]
-        for film in visibleFilms {
+        for film in visible {
             let stored = film.genres
             let genres: [String]
             if !stored.isEmpty {
@@ -448,6 +538,9 @@ struct OnDemandView: View {
         !showGenreRails || VodFilmGenres.canonical.allSatisfy { hiddenGenreRails.contains($0) }
     }
 
+    /// The cached genre rails (see rebuildDerived).
+    private var genreRails: [GenreRail] { derivedGenreRails }
+
     /// Genre rails still switched on: the master, then one rail
     /// per genre not switched off.
     private var visibleGenreRails: [GenreRail] {
@@ -464,6 +557,9 @@ struct OnDemandView: View {
         let hidden = hiddenCuratedRails
         return curatedLists.filter { !hidden.contains($0.rawValue) }
     }
+
+    /// The cached decade rails (see rebuildDerived).
+    private var decadeRails: [GenreRail] { derivedDecadeRails }
 
     /// Decade rails still switched on: the master, then one rail
     /// per decade label ("1990s") not switched off.
@@ -552,14 +648,42 @@ struct OnDemandView: View {
     /// loads only when the user taps Load, and enrichment runs
     /// after that load (or from pull-to-refresh). The TMDB rail
     /// loads stay: they read the TMDB cache / network into @State
-    /// and never write the film store.
+    /// and never write the film store. The derived catalog's
+    /// first build also runs here, in the .task — after the tab
+    /// is on screen, never inside the first body evaluation.
     private var bodyWithTasks: some View {
         bodyBase
             .task {
+                // Build the derived catalog first (see
+                // rebuildDerived), so the rail loads below read
+                // a current cache.
+                rebuildDerived()
                 await loadTrending()
                 await loadCurated()
                 await loadFeatured()
                 await loadSuggestions()
+            }
+            .task(id: derivedKey) {
+                // Rebuild once per data / filter change (see
+                // rebuildDerived). Debounced while a load is
+                // running: an ingest changes films.count on
+                // every 5,000-row save, so an undebounced
+                // rebuild would still run the full pass per
+                // batch over a growing catalog. This task is
+                // cancelled and restarted by the next key
+                // change, so during a load rebuilds happen at
+                // most about once per 2 seconds, films still
+                // pop in as chunks land, and the final key
+                // change rebuilds once more with the complete
+                // data. A cancelled wait rebuilds nothing.
+                if refreshProgress != nil || isLoading {
+                    do {
+                        try await Task.sleep(nanoseconds: 2_000_000_000)
+                    } catch {
+                        return
+                    }
+                }
+                rebuildDerived()
             }
     }
 
@@ -1003,9 +1127,9 @@ struct OnDemandView: View {
     /// is ever invented for a title with no year. Rendered with
     /// genreRail, so the cards shuffle per visit and View all
     /// keeps the alphabetical list.
-    private var decadeRails: [GenreRail] {
+    private func buildDecadeRails(from visible: [VodFilm]) -> [GenreRail] {
         var buckets: [Int: [VodFilm]] = [:]
-        for film in visibleFilms where film.year > 0 {
+        for film in visible where film.year > 0 {
             buckets[(film.year / 10) * 10, default: []].append(film)
         }
         return buckets.keys.sorted(by: >).compactMap { decade in
@@ -1019,8 +1143,11 @@ struct OnDemandView: View {
     /// release year is the order (the web app's rule) — the rail
     /// is a recency browse, not a claim about when a title was
     /// ingested. Ordered, never shuffled.
-    private var newlyAddedRail: GenreRail? {
-        let films = visibleFilms.sorted {
+    /// The cached rail (see rebuildDerived).
+    private var newlyAddedRail: GenreRail? { derivedNewlyAddedRail }
+
+    private func buildNewlyAddedRail(from visible: [VodFilm]) -> GenreRail? {
+        let films = visible.sorted {
             $0.year != $1.year ? $0.year > $1.year : $0.title < $1.title
         }
         guard !films.isEmpty else { return nil }
@@ -1047,9 +1174,12 @@ struct OnDemandView: View {
     /// own). A film with no TMDB rating yet is not in the rail;
     /// when no visible film has a rating the rail is hidden.
     /// Ordered, never shuffled.
-    private var highestRatedRail: GenreRail? {
+    /// The cached rail (see rebuildDerived).
+    private var highestRatedRail: GenreRail? { derivedHighestRatedRail }
+
+    private func buildHighestRatedRail(from visible: [VodFilm]) -> GenreRail? {
         let ratings = tmdbRatingsByKey
-        let rated = visibleFilms.compactMap { film -> (VodFilm, Double)? in
+        let rated = visible.compactMap { film -> (VodFilm, Double)? in
             guard let rating = ratings[film.key] else { return nil }
             return (film, rating)
         }.sorted {
@@ -1071,10 +1201,10 @@ struct OnDemandView: View {
     /// (The old code mapped every trending title, so the rail
     /// never respected the toggle.) When the toggle is off, TMDB-only
     /// titles show as before, opening their details sheet.
-    private var trendingItems: [TmdbRailItem] {
-        // Capture the visible list once: the old code re-ran the
-        // whole visible-films filter for every trending title.
-        let visible = visibleFilms
+    /// The cached items (see rebuildDerived).
+    private var trendingItems: [TmdbRailItem] { derivedTrendingItems }
+
+    private func buildTrendingItems(from visible: [VodFilm]) -> [TmdbRailItem] {
         let items = trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie", visibleFilms: visible) }
         guard hideUnplayable else { return items }
         return items.filter { $0.libraryFilm != nil }
@@ -1361,6 +1491,9 @@ struct OnDemandView: View {
             return
         }
         let kind = moviesOrTV == "tv" ? "tv" : "movie"
+        // Read the derived cache, built first if it is stale
+        // (a no-op when it is current — see rebuildDerived).
+        rebuildDerived()
         let visible = visibleFilms
         var pool: [FeaturedSnapshot] = []
         var seenTitles: Set<String> = []
@@ -1451,8 +1584,12 @@ struct OnDemandView: View {
     /// Hide-no-playable-source rule as Trending: with the toggle
     /// on, a TMDB-only title has no playable source in the app,
     /// so it is filtered out instead of sticking around.
+    /// The cached items for one list (see rebuildDerived).
     private func curatedItems(for list: TmdbService.TmdbCuratedList) -> [TmdbRailItem] {
-        let visible = visibleFilms
+        derivedCuratedItems[list.rawValue] ?? []
+    }
+
+    private func buildCuratedItems(for list: TmdbService.TmdbCuratedList, from visible: [VodFilm]) -> [TmdbRailItem] {
         let items = (curatedTitles[list.rawValue] ?? []).map {
             railItem(for: $0, mediaKind: list.mediaKind, visibleFilms: visible)
         }
@@ -1586,6 +1723,9 @@ struct OnDemandView: View {
             return
         }
         guard !isLoadingSuggestions else { return }
+        // Read the derived cache, built first if it is stale
+        // (a no-op when it is current — see rebuildDerived).
+        rebuildDerived()
         let seeds = Array(continueWatching.prefix(3).compactMap(\.film))
         guard !seeds.isEmpty else {
             suggestionItems = []
@@ -1851,6 +1991,9 @@ struct OnDemandView: View {
                 try? modelContext.save()
             }
         }
+        // Rows may have been updated in place without any count
+        // changing: rebuild the derived catalog (see derivedEpoch).
+        derivedEpoch += 1
     }
 
     private func refreshAll() async {
@@ -1889,6 +2032,9 @@ struct OnDemandView: View {
         if let failed = enabledArchiveSources.first(where: { $0.lastFetchError != nil }) {
             loadError = failed.lastFetchError
         }
+        // Rows may have been updated in place without any count
+        // changing: rebuild the derived catalog (see derivedEpoch).
+        derivedEpoch += 1
         await enrichGenres()
         await loadTrending()
         await loadCurated()
@@ -1941,6 +2087,10 @@ struct OnDemandView: View {
             // re-rendered the whole tab and rebuilt every genre rail —
             // up to 30 full re-renders per enrichment pass.
             if fetched > 0 { try? modelContext.save() }
+            // The genres were written onto stored rows in place —
+            // no count changed, so bump the derived epoch or the
+            // cached rails would keep the pre-enrichment genres.
+            if changed || fetched > 0 { derivedEpoch += 1 }
         }
         await primeProviderCategories()
     }
