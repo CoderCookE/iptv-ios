@@ -40,11 +40,9 @@ enum GuideCatalog {
 
     static let pageSize = 300
 
-    /// The full-filter predicate. Built with the flag pattern:
-    /// every filter contributes one clause that is trivially
-    /// true when the filter is off, so a single #Predicate
-    /// covers every combination. Each clause is the exact
-    /// equivalent of the old in-memory test in rebuildDerived:
+    /// The full-filter predicate, built in stages (see the
+    /// note inside). Each condition is the exact equivalent of
+    /// the old in-memory test in rebuildDerived:
     ///   country    — channel.country == selected
     ///   category   — categories contains selected (EXACT, via
     ///                the padded categoryKeys string)
@@ -56,32 +54,74 @@ enum GuideCatalog {
     ///   search     — name contains (via nameSearch) OR the
     ///                channel's tvgKey is in the programme set
     static func predicate(for filter: GuideFilter) -> Predicate<GuideChannel> {
+        // Built in stages, one small #Predicate per condition,
+        // combined with && — NEVER one large expression. The
+        // single-predicate version (flag pattern, every clause
+        // in one macro expansion) defeated the compiler:
+        // "unable to type-check this expression in reasonable
+        // time" in the generated macro source, reported by Eric
+        // from Xcode. Each expansion below is a single test, so
+        // each type-checks on its own; the combination is plain
+        // Predicate && / || / !, which SwiftData translates the
+        // same way. Semantics are identical to the flag version
+        // (an inactive filter simply contributes no clause), and
+        // GuideCatalogTests still compare every combination
+        // against the old in-memory filter.
         let slugs = filter.slugs
-        let hasCountry = filter.country != nil
-        let country = filter.country ?? ""
-        let hasCategory = filter.category != nil
-        let categoryNeedle = CatalogProjection.needle(filter.category ?? "")
-        let adultNeedle = CatalogProjection.needle("Adult")
-        let favoritesOnly = filter.favoritesOnly
-        let favoriteKeys = filter.favoriteKeys
-        let onlyGuideData = filter.onlyGuideData
-        let hideUnplayable = filter.hideUnplayable
-        let adultVisible = filter.adultVisible
-        let needle = filter.searchQuery.lowercased()
-        let hasSearch = !needle.isEmpty
-        let programmeKeys = Array(filter.programmeTvgKeys)
-        return #Predicate<GuideChannel> { channel in
+        var predicate = #Predicate<GuideChannel> { channel in
             slugs.contains(channel.playlistSlug)
-                && (!hasCountry || channel.country == country)
-                && (!hasCategory || channel.categoryKeys.contains(categoryNeedle))
-                && (!favoritesOnly || favoriteKeys.contains(channel.key))
-                && (!onlyGuideData || channel.hasGuideData)
-                && (!hideUnplayable || channel.isPlayable)
-                && (adultVisible || !channel.categoryKeys.contains(adultNeedle))
-                && (!hasSearch
-                    || channel.nameSearch.contains(needle)
-                    || programmeKeys.contains(channel.tvgKey))
         }
+        if let country = filter.country {
+            let countryPredicate = #Predicate<GuideChannel> { channel in
+                channel.country == country
+            }
+            predicate = predicate && countryPredicate
+        }
+        if let category = filter.category {
+            let needle = CatalogProjection.needle(category)
+            let categoryPredicate = #Predicate<GuideChannel> { channel in
+                channel.categoryKeys.contains(needle)
+            }
+            predicate = predicate && categoryPredicate
+        }
+        if filter.favoritesOnly {
+            let keys = filter.favoriteKeys
+            let favoritesPredicate = #Predicate<GuideChannel> { channel in
+                keys.contains(channel.key)
+            }
+            predicate = predicate && favoritesPredicate
+        }
+        if filter.onlyGuideData {
+            let guideDataPredicate = #Predicate<GuideChannel> { channel in
+                channel.hasGuideData
+            }
+            predicate = predicate && guideDataPredicate
+        }
+        if filter.hideUnplayable {
+            let playablePredicate = #Predicate<GuideChannel> { channel in
+                channel.isPlayable
+            }
+            predicate = predicate && playablePredicate
+        }
+        if !filter.adultVisible {
+            let adultNeedle = CatalogProjection.needle("Adult")
+            let adultPredicate = #Predicate<GuideChannel> { channel in
+                channel.categoryKeys.contains(adultNeedle)
+            }
+            predicate = predicate && !adultPredicate
+        }
+        let searchNeedle = filter.searchQuery.lowercased()
+        if !searchNeedle.isEmpty {
+            let namePredicate = #Predicate<GuideChannel> { channel in
+                channel.nameSearch.contains(searchNeedle)
+            }
+            let programmeKeys = Array(filter.programmeTvgKeys)
+            let programmePredicate = #Predicate<GuideChannel> { channel in
+                programmeKeys.contains(channel.tvgKey)
+            }
+            predicate = predicate && (namePredicate || programmePredicate)
+        }
+        return predicate
     }
 
     /// Base predicate for counts: live channels of the enabled
