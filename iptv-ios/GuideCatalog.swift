@@ -83,6 +83,14 @@ struct GuideScanResult {
     /// hides something).
     var hasAdultChannels: Bool = false
     var hasUnplayableChannels: Bool = false
+    /// Rows that pass EVERY filter clause except Only guide
+    /// data and are excluded by that clause alone — the count
+    /// that tells the empty state whether "Only guide data" is
+    /// genuinely a cause of an empty Guide (loading the guide
+    /// would un-hide exactly these), as opposed to an empty
+    /// result the other filters would produce anyway. Zero
+    /// whenever the toggle is off (the clause excludes nothing).
+    var guideDataBlockedCount: Int = 0
 
     var matchingCount: Int { keys.count }
 }
@@ -99,6 +107,58 @@ enum GuideSettingsCountry {
         if raw.isEmpty { return nil }
         if raw == "xx" { return "" }
         return raw
+    }
+}
+
+/// Which form the Guide's empty state takes. The plain form
+/// is text-only — it names the active filters and offers no
+/// action (Eric's standing rule: no reset/"Show everything"
+/// in the Guide). The load form exists for ONE dead end: the
+/// Guide is empty BECAUSE "Only guide data" is on and no guide
+/// has ever been loaded for the enabled sources — every
+/// channel is filtered out by a clause whose data simply
+/// isn't there yet, and the only fix is the load itself. That
+/// form says so plainly and carries the load action in the
+/// empty state itself (the same entry point the offer bar's
+/// Load button runs — see GuideView.startMissingLoad).
+enum GuideEmptyStateKind: Equatable {
+    case plain
+    case loadGuideData
+}
+
+enum GuideEmptyState {
+    /// Decide the form from the scan result + filter state
+    /// alone — no loads, no side effects, so both the view and
+    /// the tests drive it directly. The load form requires
+    /// ALL of:
+    ///   - the visible set is empty;
+    ///   - Only guide data is on;
+    ///   - no EPG load has ever completed for the enabled
+    ///     sources (the offer bar's signal: every enabled
+    ///     playlist with a guide URL still has
+    ///     epgLastFetchedAt == nil) — once any guide load has
+    ///     completed, an empty Guide is a filter result, not a
+    ///     missing load, and the plain form returns;
+    ///   - the guide-data clause is genuinely a cause: the
+    ///     scan counted rows that pass every OTHER clause and
+    ///     are excluded by it alone (guideDataBlockedCount).
+    ///     If other filters (country, category, favourites…)
+    ///     would empty the Guide anyway, loading the guide
+    ///     changes nothing and the plain form is the honest
+    ///     one;
+    ///   - no load is already in flight (the progress surface
+    ///     owns that state; a second Load button would be a
+    ///     dead control).
+    static func kind(matchingCount: Int,
+                     onlyGuideData: Bool,
+                     epgNeverLoaded: Bool,
+                     guideDataBlockedCount: Int,
+                     loadInFlight: Bool) -> GuideEmptyStateKind {
+        guard matchingCount == 0 else { return .plain }
+        guard onlyGuideData, epgNeverLoaded else { return .plain }
+        guard guideDataBlockedCount > 0 else { return .plain }
+        guard !loadInFlight else { return .plain }
+        return .loadGuideData
     }
 }
 
@@ -204,9 +264,12 @@ enum GuideCatalog {
                 }
 
                 // The full filter — the old in-memory clauses.
+                // The guide-data clause runs LAST so the scan
+                // can count the rows it alone excludes (see
+                // guideDataBlockedCount); conjunction order does
+                // not change which rows match.
                 if !filter.adultVisible, isAdult { continue }
                 if filter.favoritesOnly, !favoriteKeys.contains(row.key) { continue }
-                if filter.onlyGuideData, !row.hasGuideData { continue }
                 if filter.hideUnplayable, !row.isPlayable { continue }
                 if let country = filter.country, row.country != country { continue }
                 if let category = filter.category,
@@ -215,6 +278,10 @@ enum GuideCatalog {
                     let nameMatch = row.nameSearch.contains(searchNeedle)
                     let programmeMatch = filter.programmeTvgKeys.contains(row.tvgKey)
                     if !nameMatch && !programmeMatch { continue }
+                }
+                if filter.onlyGuideData, !row.hasGuideData {
+                    result.guideDataBlockedCount += 1
+                    continue
                 }
                 matched.append((name: row.name, key: row.key))
             }

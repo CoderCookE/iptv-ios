@@ -306,4 +306,85 @@ struct GuideCatalogTests {
             await expectMatchesOld(f, context)
         }
     }
+
+    // MARK: - Empty state: guide-data-blocked count + variant
+
+    @Test func scanCountsGuideDataBlockedRows() async throws {
+        let context = try makeContext()
+        // Only guide data on: a/c/e carry guide data and match;
+        // b and d pass every other clause and are excluded by
+        // the guide-data clause alone — the blocked count is 2.
+        var f = baseFilter(); f.onlyGuideData = true
+        let scan = await GuideCatalog.scan(f, in: context.container)
+        #expect(scan.keys == ["a", "e", "c"])
+        #expect(scan.guideDataBlockedCount == 2)
+        // Another clause narrowing first: with country uk, c
+        // (guide data) still matches and only d is blocked.
+        f.country = "uk"
+        let ukScan = await GuideCatalog.scan(f, in: context.container)
+        #expect(ukScan.keys == ["c"])
+        #expect(ukScan.guideDataBlockedCount == 1)
+        // A row failing ANOTHER clause is never counted as
+        // guide-blocked: searching "news" leaves only a, which
+        // has guide data — nothing is blocked.
+        var s = baseFilter(); s.onlyGuideData = true; s.searchQuery = "news"
+        let searchScan = await GuideCatalog.scan(s, in: context.container)
+        #expect(searchScan.keys == ["a"])
+        #expect(searchScan.guideDataBlockedCount == 0)
+    }
+
+    @Test func scanGuideDataBlockedIsZeroWhenToggleOff() async throws {
+        let context = try makeContext()
+        // The clause excludes nothing when the toggle is off,
+        // even though b and d have no guide data.
+        let scan = await GuideCatalog.scan(baseFilter(), in: context.container)
+        #expect(scan.guideDataBlockedCount == 0)
+        #expect(scan.keys.count == 5)
+    }
+
+    @Test func emptyStateLoadVariantWhenGuideNeverLoaded() {
+        // (a) Only guide data + EPG never loaded + the clause
+        // genuinely blocking rows → the Load variant.
+        #expect(GuideEmptyState.kind(
+            matchingCount: 0, onlyGuideData: true, epgNeverLoaded: true,
+            guideDataBlockedCount: 29_379, loadInFlight: false) == .loadGuideData)
+    }
+
+    @Test func emptyStatePlainVariantOnceGuideHasLoaded() {
+        // (b) Same emptiness, but a guide load HAS completed:
+        // the empty Guide is a filter result — plain form, no
+        // button.
+        #expect(GuideEmptyState.kind(
+            matchingCount: 0, onlyGuideData: true, epgNeverLoaded: false,
+            guideDataBlockedCount: 29_379, loadInFlight: false) == .plain)
+    }
+
+    @Test func emptyStatePlainVariantForOtherFilters() {
+        // (c) Empty for other reasons: toggle off, or the
+        // clause blocking nothing (other filters empty the
+        // Guide anyway — loading the guide would change
+        // nothing), or channels actually match.
+        #expect(GuideEmptyState.kind(
+            matchingCount: 0, onlyGuideData: false, epgNeverLoaded: true,
+            guideDataBlockedCount: 10, loadInFlight: false) == .plain)
+        #expect(GuideEmptyState.kind(
+            matchingCount: 0, onlyGuideData: true, epgNeverLoaded: true,
+            guideDataBlockedCount: 0, loadInFlight: false) == .plain)
+        #expect(GuideEmptyState.kind(
+            matchingCount: 3, onlyGuideData: true, epgNeverLoaded: true,
+            guideDataBlockedCount: 10, loadInFlight: false) == .plain)
+    }
+
+    @Test func emptyStateLoadVariantHiddenWhileLoadInFlight() {
+        // (d, decision half) While the load the button would
+        // start is already running, the variant is plain — the
+        // progress surface owns that state. The button half is
+        // by construction: the empty state's "Load guide data"
+        // and the offer bar's "Load" both call the one
+        // GuideView.startMissingLoad() (channels then guide,
+        // the tracked job), so they cannot run different flows.
+        #expect(GuideEmptyState.kind(
+            matchingCount: 0, onlyGuideData: true, epgNeverLoaded: true,
+            guideDataBlockedCount: 10, loadInFlight: true) == .plain)
+    }
 }

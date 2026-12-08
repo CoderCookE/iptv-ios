@@ -127,6 +127,30 @@ struct GuideView: View {
         livePlaylists.contains { $0.lastFetchedAt == nil }
             || livePlaylists.contains { !$0.epgURL.isEmpty && $0.epgLastFetchedAt == nil }
     }
+    /// No guide load has EVER completed for the enabled
+    /// sources: at least one enabled playlist carries a guide
+    /// URL, and every one of them still has epgLastFetchedAt
+    /// == nil (the same per-playlist signal hasUnloadedSources
+    /// reads). Once any guide load completes, this is false
+    /// for good — the empty state then treats an empty Guide
+    /// as a filter result, not a missing load (see
+    /// GuideEmptyState).
+    private var epgNeverLoaded: Bool {
+        let withGuide = livePlaylists.filter { !$0.epgURL.isEmpty }
+        return !withGuide.isEmpty && withGuide.allSatisfy { $0.epgLastFetchedAt == nil }
+    }
+    /// Which form the empty state takes for the current scan +
+    /// filters (see GuideEmptyState): the load form only when
+    /// Only guide data is genuinely why the Guide is empty and
+    /// no guide has ever loaded.
+    private var emptyStateKind: GuideEmptyStateKind {
+        GuideEmptyState.kind(
+            matchingCount: matchingCount,
+            onlyGuideData: onlyGuideData,
+            epgNeverLoaded: epgNeverLoaded,
+            guideDataBlockedCount: derivedGuideDataBlockedCount,
+            loadInFlight: refreshProgress != nil || isLoading || isEpgLoading || isLoadingMissing)
+    }
     /// The refresh job in flight, so the banner's Cancel button
     /// can stop it (see refreshAll / loadMissingChannels): a
     /// refresh that cannot be interrupted was what froze the app.
@@ -276,6 +300,11 @@ struct GuideView: View {
     /// evaluation).
     @State private var hasAdultChannels = false
     @State private var hasUnplayableChannels = false
+    /// Rows the Only-guide-data clause alone excludes (from the
+    /// last rebuild's scan): the empty state's test for whether
+    /// that clause is genuinely why the Guide is empty (see
+    /// GuideEmptyState).
+    @State private var derivedGuideDataBlockedCount = 0
     /// The stage-1 scan's key list for the current filter (see
     /// GuideCatalog): every matching channel's key, in display
     /// order. The grid pages over THIS — derivedVisibleChannels
@@ -418,6 +447,7 @@ struct GuideView: View {
         totalLiveChannels = result.total
         hasAdultChannels = result.hasAdultChannels
         hasUnplayableChannels = result.hasUnplayableChannels
+        derivedGuideDataBlockedCount = result.guideDataBlockedCount
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
         derivedCountries = countryCounts.keys.sorted { a, b in
@@ -567,8 +597,14 @@ struct GuideView: View {
                         // controls behind them live where they
                         // live — category in the drawer, the
                         // toggles and the country in Settings.
+                        // The ONE action it does carry is the
+                        // missing-load Load, in the one state
+                        // where a load — not a filter change — is
+                        // the fix (see GuideEmptyState).
                         if loadError != nil {
                             Button("Try again") { Task { await refreshAll() } }
+                        } else if emptyStateKind == .loadGuideData {
+                            Button("Load guide data") { startMissingLoad() }
                         }
                     }
                 } else {
@@ -812,6 +848,7 @@ struct GuideView: View {
 
     private var emptyTitle: String {
         if loadError != nil { return "Couldn't load channels" }
+        if emptyStateKind == .loadGuideData { return "Guide data hasn't loaded yet" }
         if hasActiveFilters { return "No channels match" }
         return "No channels to show"
     }
@@ -819,6 +856,15 @@ struct GuideView: View {
     private var emptyReason: String {
         if let loadError {
             return loadError
+        }
+        if emptyStateKind == .loadGuideData {
+            // The actual situation, plainly: channels ARE
+            // loaded — what's missing is the guide data the
+            // "Only guide data" filter needs, so nothing can
+            // pass it yet. The Load action below (and the offer
+            // bar's) runs the missing load.
+            let loaded = totalLiveChannels
+            return "“Only guide data” is on, but guide data hasn't been loaded yet — so no channel can match. \(loaded) channel\(loaded == 1 ? "" : "s") loaded."
         }
         if hasActiveFilters {
             let loaded = totalLiveChannels
@@ -1488,12 +1534,7 @@ private struct ChannelProgrammeRow: View {
                         .font(.subheadline)
                         .lineLimit(2)
                     Spacer()
-                    Button("Load") {
-                        Task {
-                            await loadMissingChannels()
-                            await loadMissingEpg()
-                        }
-                    }
+                    Button("Load") { startMissingLoad() }
                     Button("Not now") { missingLoadDismissed = true }
                 }
                 .padding(.horizontal, 12)
@@ -1530,6 +1571,20 @@ private struct ChannelProgrammeRow: View {
     }
 
     // MARK: - Loading
+
+    /// THE missing-load entry point: channels first, then the
+    /// guide — the tracked, cancellable job the progress bar
+    /// shows. Both Load buttons run exactly this: the offer
+    /// bar's, and the empty state's "Load guide data" in the
+    /// state where the missing guide is why the Guide is empty
+    /// (see GuideEmptyState). One function, so the two can
+    /// never drift into different flows.
+    private func startMissingLoad() {
+        Task {
+            await loadMissingChannels()
+            await loadMissingEpg()
+        }
+    }
 
     /// Fetch any enabled live playlist whose first load never
     /// finished. Called only when the user taps Load on the offer
