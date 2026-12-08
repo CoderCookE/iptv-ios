@@ -52,6 +52,20 @@ struct PlayerView: View {
     }
 
     var body: some View {
+        // One routing decision (LivePlaybackRouting): a
+        // channel whose first origin is a .ts stream opens
+        // the VLC live player — AVPlayer refuses raw
+        // transport streams outright. Every other channel
+        // opens the AVPlayer player below, with its AirPlay
+        // and mini-player.
+        if LivePlaybackRouting.engine(forOrigins: channel.origins) == .vlc {
+            VlcLivePlayerView(channel: channel, vpnOnly: vpnOnly)
+        } else {
+            avPlayerBody
+        }
+    }
+
+    private var avPlayerBody: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 playerArea

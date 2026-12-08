@@ -535,4 +535,385 @@ struct VlcPlayerView: View {
     }
 }
 
+// MARK: - Live channel player (V2)
+
+/// The VLC live player view model — PlayerViewModel's shape
+/// (origins tried in order through the local proxy, a fresh
+/// proxy session per origin, the same diagnostic record),
+/// for the channels that route here: their first origin is
+/// a .ts stream, which AVPlayer refuses outright. No resume
+/// (live), no mini-player, no AirPlay video — the same
+/// stated limits as the VLC film player.
+@MainActor
+final class VlcLivePlayerViewModel: NSObject, ObservableObject {
+    @Published private(set) var isLoading = false
+    @Published private(set) var isPlaying = false
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var triedOrigins: Int = 0
+    @Published private(set) var diagnostic: PlayDiagnostic?
+    private var currentDiagnostic: PlayDiagnostic?
+
+    private var mediaPlayer: VLCMediaPlayer?
+    private weak var drawableView: UIView?
+    private var origins: [StreamOrigin] = []
+    private var originIndex = 0
+    private var sessionId: String?
+    private var channelName = ""
+    private var channelKey = ""
+    private var vpnOnly = false
+    private var modelContext: ModelContext?
+    private var pendingPlay = false
+
+    var originCount: Int { origins.count }
+    var currentOriginNumber: Int { originIndex + 1 }
+
+    func attachDrawable(_ view: UIView) {
+        drawableView = view
+        mediaPlayer?.drawable = view
+        if pendingPlay {
+            pendingPlay = false
+            Task { await tryOrigin(at: originIndex) }
+        }
+    }
+
+    /// Start playing a channel's origins, in order — the
+    /// same contract as PlayerViewModel.play, including the
+    /// VPN-only refusal (the backstop behind the disabled
+    /// Play button in the channel details).
+    func play(channelName: String, channelKey: String, origins: [StreamOrigin],
+              context: ModelContext, vpnOnly: Bool = false) async {
+        stop()
+        self.channelName = channelName
+        self.channelKey = channelKey
+        self.origins = origins
+        self.modelContext = context
+        self.vpnOnly = vpnOnly
+        originIndex = 0
+        triedOrigins = 0
+        errorMessage = nil
+        statusMessage = nil
+        if vpnOnly, !VpnMonitor.shared.isVpnDetected {
+            errorMessage = VpnMonitor.vpnRestrictedMessage
+            return
+        }
+        guard !origins.isEmpty else {
+            errorMessage = "This channel has no stream address saved."
+            return
+        }
+        isLoading = true
+        currentDiagnostic = PlayDiagnostic(channelName: channelName, sessionId: "", startedAt: Date())
+        recordStep("Play started (VLC)", "\(origins.count) origin\(origins.count == 1 ? "" : "s")")
+        guard await LocalProxyServer.shared.start() != nil else {
+            isLoading = false
+            recordStep("Local proxy failed to start", "")
+            finishDiagnostic(errorChain: "Local proxy couldn't start")
+            errorMessage = "The local proxy couldn't start, so the stream can't be relayed."
+            return
+        }
+        recordStep("Local proxy running", "")
+        if drawableView == nil {
+            pendingPlay = true
+            return
+        }
+        await tryOrigin(at: 0)
+    }
+
+    /// Retry from the first origin with a fresh proxy
+    /// session — what the Retry button calls.
+    func retry() async {
+        guard !channelName.isEmpty, !origins.isEmpty, let context = modelContext else { return }
+        await play(channelName: channelName, channelKey: channelKey,
+                   origins: origins, context: context, vpnOnly: vpnOnly)
+    }
+
+    private func tryOrigin(at index: Int) async {
+        originIndex = index
+        triedOrigins = index + 1
+        errorMessage = nil
+        if index > 0 {
+            statusMessage = "Source \(index + 1) of \(origins.count) didn't play — trying the next one…"
+        }
+        guard origins.indices.contains(index) else {
+            isLoading = false
+            errorMessage = "No more sources to try for this channel."
+            return
+        }
+        let origin = origins[index]
+        let proxy = LocalProxyServer.shared
+        if let sessionId {
+            proxy.endSession(sessionId)
+        }
+        let session = proxy.createSession(origins: Array(origins[index...]))
+        sessionId = session
+        currentDiagnostic?.sessionId = session
+        recordStep("Trying origin \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
+        guard let url = proxy.playURL(sessionId: session) else {
+            isLoading = false
+            recordStep("Local proxy has no URL", "")
+            finishDiagnostic(errorChain: "Local proxy isn't running")
+            errorMessage = "The local proxy isn't running, so the stream can't be relayed."
+            return
+        }
+        let player = VLCMediaPlayer()
+        player.delegate = self
+        player.drawable = drawableView
+        player.media = VLCMedia(url: url)
+        mediaPlayer = player
+        player.play()
+    }
+
+    /// Stop playback and end the proxy session.
+    func stop() {
+        mediaPlayer?.stop()
+        mediaPlayer?.delegate = nil
+        mediaPlayer = nil
+        isPlaying = false
+        isLoading = false
+        pendingPlay = false
+        if let sessionId {
+            LocalProxyServer.shared.endSession(sessionId)
+            self.sessionId = nil
+        }
+    }
+
+    /// The same Recently Watched row the AVPlayer live
+    /// player writes when a channel starts playing.
+    private func recordRecentlyWatched() {
+        guard let context = modelContext, !channelKey.isEmpty else { return }
+        if let existing = try? context.fetch(FetchDescriptor<RecentlyWatched>(
+            predicate: #Predicate { $0.key == channelKey }
+        )).first {
+            existing.watchedAt = Date()
+            existing.name = channelName
+        } else {
+            context.insert(RecentlyWatched(key: channelKey, name: channelName))
+        }
+        try? context.save()
+    }
+
+    // MARK: Diagnostics
+
+    private func recordStep(_ label: String, _ detail: String) {
+        currentDiagnostic?.steps.append(DiagnosticStep(time: Date(), label: label, detail: detail))
+        diagnostic = currentDiagnostic
+    }
+
+    private func finishDiagnostic(errorChain: String) {
+        guard var record = currentDiagnostic else { return }
+        record.errorChain = errorChain
+        record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
+        currentDiagnostic = record
+        diagnostic = record
+    }
+}
+
+extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
+    nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
+        let state = (aNotification.object as? VLCMediaPlayer)?.state
+        Task { @MainActor in
+            guard let state else { return }
+            switch state {
+            case .playing:
+                self.isLoading = false
+                self.isPlaying = true
+                self.recordStep("Player ready — playing (VLC)", "origin \(self.originIndex + 1) of \(self.origins.count)")
+                self.finishDiagnostic(errorChain: "")
+                if self.originIndex > 0 {
+                    self.statusMessage = "Playing via alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
+                } else {
+                    self.statusMessage = nil
+                }
+                self.recordRecentlyWatched()
+            case .error:
+                self.handleFailure()
+            case .opening, .buffering:
+                self.isLoading = true
+            case .stopped, .paused, .ended:
+                break
+            @unknown default:
+                break
+            }
+        }
+    }
+
+    nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {}
+
+    private func handleFailure() {
+        guard mediaPlayer != nil else { return }
+        let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
+        recordStep("Origin \(originIndex + 1) failed (VLC)", failedHost)
+        currentDiagnostic?.originAttempts.append(
+            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: VLC player error"))
+        mediaPlayer?.stop()
+        mediaPlayer = nil
+        if originIndex + 1 < origins.count {
+            statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failedHost)) didn't play — trying the next one…"
+            Task { await tryOrigin(at: originIndex + 1) }
+            return
+        }
+        isLoading = false
+        isPlaying = false
+        finishDiagnostic(errorChain: "VLC player error")
+        errorMessage = origins.count > 1
+            ? "None of this channel's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Tools say what the hosts answered."
+            : "This channel couldn't play in the VLC player. The Details below and the proxy log in Settings → Tools say what the host answered."
+    }
+}
+
+/// The VLC live player sheet — PlayerView's shape (title,
+/// surface, status, Details, Retry, Stop). Close stops the
+/// stream: VLC playback has no mini-player and no AirPlay
+/// video, as the sheet says.
+struct VlcLivePlayerView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
+
+    let channel: GuideChannel
+    let vpnOnly: Bool
+
+    @StateObject private var viewModel = VlcLivePlayerViewModel()
+    /// The shared AVPlayer players: starting a VLC channel
+    /// ends either of those, so two never play over each
+    /// other (same rule as PlayerView).
+    @EnvironmentObject private var avLivePlayer: PlayerViewModel
+    @EnvironmentObject private var vodPlayer: VodPlayerViewModel
+    @State private var stopped = false
+    @State private var diagnosticsCopied = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                playerArea
+                Divider()
+                statusArea
+            }
+            .navigationTitle(channel.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") {
+                        viewModel.stop()
+                        dismiss()
+                    }
+                }
+            }
+            .task {
+                avLivePlayer.stop()
+                vodPlayer.stop()
+                await viewModel.play(
+                    channelName: channel.name,
+                    channelKey: channel.key,
+                    origins: channel.origins,
+                    context: modelContext,
+                    vpnOnly: vpnOnly)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var playerArea: some View {
+        if stopped {
+            ContentUnavailableView {
+                Label("Stopped", systemImage: "stop.circle")
+            } description: {
+                Text("Playback is stopped. The stream is no longer relayed.")
+            } actions: {
+                Button("Play again") {
+                    stopped = false
+                    Task {
+                        await viewModel.play(
+                            channelName: channel.name,
+                            channelKey: channel.key,
+                            origins: channel.origins,
+                            context: modelContext,
+                            vpnOnly: vpnOnly)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .foregroundStyle(.white)
+        } else {
+            ZStack {
+                VlcVideoSurface { view in
+                    viewModel.attachDrawable(view)
+                }
+                if viewModel.isLoading {
+                    ProgressView("Starting stream…")
+                        .foregroundStyle(.white)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+        }
+    }
+
+    private var statusArea: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let status = viewModel.statusMessage {
+                Label(status, systemImage: "arrow.triangle.2.circlepath")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if let error = viewModel.errorMessage {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.subheadline)
+                    .foregroundStyle(.red)
+                Button {
+                    stopped = false
+                    Task { await viewModel.retry() }
+                } label: {
+                    Label("Retry", systemImage: "arrow.clockwise")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+            Text("This channel plays in the VLC player (its stream is a raw .ts file, which the native player can't decode). VLC playback can't be sent to AirPlay, and there's no mini-player for it — closing this sheet stops the stream.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let diagnostic = viewModel.diagnostic {
+                DisclosureGroup("Details — what happened") {
+                    ScrollView {
+                        Text(diagnostic.text)
+                            .font(.system(.caption, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 220)
+                    Button {
+                        UIPasteboard.general.string = diagnostic.text
+                        diagnosticsCopied = true
+                    } label: {
+                        Label(diagnosticsCopied ? "Copied" : "Copy diagnostics", systemImage: "doc.on.doc")
+                    }
+                    .buttonStyle(.bordered)
+                }
+                .font(.subheadline)
+            }
+            if viewModel.originCount > 1 {
+                Text("Source \(viewModel.currentOriginNumber) of \(viewModel.originCount) — tried \(viewModel.triedOrigins)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if viewModel.isPlaying, !stopped {
+                Button(role: .destructive) {
+                    viewModel.stop()
+                    stopped = true
+                } label: {
+                    Label("Stop", systemImage: "stop.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+            if viewModel.isLoading, !stopped {
+                ProgressView()
+                    .frame(maxWidth: .infinity)
+            }
+        }
+        .padding()
+    }
+}
+
 #endif // os(iOS)

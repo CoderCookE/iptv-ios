@@ -40,6 +40,39 @@ struct StreamOrigin: Codable, Equatable, Hashable, Sendable {
     }
 }
 
+/// The live routing decision — the live half of the one
+/// routing definition (see PlaybackRouting for films): a
+/// stream URL whose path ends in .ts routes to the VLC
+/// player (a raw transport stream is the one common live
+/// format AVPlayer refuses outright); everything else —
+/// .m3u8, extensionless panel URLs, anything else — routes
+/// to AVPlayer, which resolves it by content type. Decided
+/// from the URL's path only, so query strings (panel tokens)
+/// can't change the answer.
+enum LivePlaybackRouting {
+    static func engine(forURL url: String) -> PlaybackEngine {
+        let path = URL(string: url)?.path.lowercased() ?? url.lowercased()
+        return path.hasSuffix(".ts") ? .vlc : .avPlayer
+    }
+
+    /// The engine for a channel: its first origin decides —
+    /// origins are best-first, and a playback session tries
+    /// them in order within the one engine (each player falls
+    /// through its own origins the same way).
+    static func engine(forOrigins origins: [StreamOrigin]) -> PlaybackEngine {
+        guard let first = origins.first else { return .avPlayer }
+        return engine(forURL: first.url)
+    }
+}
+
+extension StreamOrigin {
+    /// The player engine this live origin routes to (see
+    /// LivePlaybackRouting).
+    var playbackEngine: PlaybackEngine {
+        LivePlaybackRouting.engine(forURL: url)
+    }
+}
+
 enum StreamOriginCoding {
 
     /// Encode origins for storage in GuideChannel.originsJSON.
