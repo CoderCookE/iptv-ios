@@ -12,19 +12,27 @@
 // ProfileGateView). While it is on screen, the gate starts this
 // preload for the ACTIVE profile: the Guide's stage-1 scan with
 // the filters the Guide's first rebuild will use, that scan's
-// first page of full channels, and On Demand's first film page.
-// When Eric taps a profile and enters, GuideView / OnDemandView
-// adopt the finished results instead of doing the same work
-// again, so the first screens arrive already warm.
+// first page of full channels, On Demand's first film page, and
+// a TMDB warm step over that film page (cache-only — see
+// below). When Eric taps a profile and enters, GuideView /
+// OnDemandView adopt the finished results instead of doing the
+// same work again, so the first screens arrive already warm —
+// TMDB rails and cached genres included.
 //
-// LOCAL ONLY, by construction: the preload can only call the
-// three reads in PreloadWork — GuideCatalog.scan, the stage-2
-// page fetch, FilmCatalog's first filtered slice. It never
-// starts a playlist refresh, never fetches EPG, never calls
-// TMDB: a source whose first load never finished is still only
-// OFFERED in the Guide / On Demand, exactly as before (see the
-// offer bars there). The seam exists so the tests can prove
-// that call set (see AppPreloadTests).
+// LOCAL ONLY, by construction: the preload can only call
+// the reads in PreloadWork — GuideCatalog.scan, the stage-2
+// page fetch, FilmCatalog's first filtered slice, and the
+// TMDB warm step. It never starts a playlist refresh and
+// never fetches EPG. The TMDB warm step is CACHE-ONLY by
+// construction: it is handed only TmdbService's cache-read
+// entry points (cachedTrending / cachedCuratedList /
+// cachedGenresBatch / primeProviderCategoriesFromCache),
+// which have no network fall-through — a cache miss warms
+// nothing, and the tab's normal post-entry paths fetch as
+// before. A source whose first load never finished is still
+// only OFFERED in the Guide / On Demand, exactly as before
+// (see the offer bars there). The seam exists so the tests
+// can prove that call set (see AppPreloadTests).
 //
 // The film slice is warmed under the SAME Settings filter the
 // tab will load with (see FilmPreloadBuilder / FilmLoadFilter):
@@ -201,14 +209,41 @@ enum FilmPreloadBuilder {
     }
 }
 
-/// The ONLY work a preload may do: three reads over the local
-/// store. No PlaylistLoader, no EpgLoader, no TmdbService — the
-/// preload cannot start a refresh, an EPG fetch or a TMDB call
-/// because it is never handed those entry points.
+/// What the preload's TMDB warm step produces: the rail data
+/// On Demand would otherwise load from the TMDB cache right
+/// after entry (trending + the curated lists for the mode),
+/// plus how much cached enrichment it applied to the warmed
+/// film slice (genres written onto the films themselves —
+/// they are the same objects the tab adopts — and provider
+/// categories recorded from cached responses). Everything
+/// here came from the local TMDB cache; anything not cached
+/// is simply absent, and the tab's normal paths fetch it
+/// after entry. The featured-today snapshot is not built
+/// here: the tab computes it from these same trending /
+/// curated inputs, so warming them warms it.
+struct TmdbWarmResult {
+    /// The Movies/TV mode the rail data was warmed for.
+    var mode: String
+    var trending: [TmdbTitle] = []
+    /// Curated titles by TmdbCuratedList raw value.
+    var curated: [String: [TmdbTitle]] = [:]
+    var genresApplied: Int = 0
+    var providersPrimed: Int = 0
+}
+
+/// The ONLY work a preload may do: local store reads, plus
+/// the cache-only TMDB warm. No PlaylistLoader, no EpgLoader,
+/// and no networked TmdbService entry point — the preload
+/// cannot start a refresh, an EPG fetch or a TMDB network
+/// call because it is never handed those entry points.
 struct PreloadWork {
     var scan: (GuideFilter, ModelContainer) async -> GuideScanResult
     var guidePage: @MainActor ([String], ModelContext) -> [GuideChannel]
     var filmPage: @MainActor (FilmLoadFilter, ModelContext) -> FilmPreloadResult
+    /// The TMDB warm step: cache-only reads for the film
+    /// slice's mode, and cached enrichment applied to the
+    /// slice's films (see TmdbWarmResult).
+    var tmdbWarm: @MainActor (FilmLoadFilter, [VodFilm], ModelContext) async -> TmdbWarmResult
 
     static var live: PreloadWork {
         PreloadWork(
@@ -225,6 +260,53 @@ struct PreloadWork {
                     toggleHiddenCount: slice.toggleHiddenCount,
                     nextOffset: slice.nextOffset,
                     isComplete: slice.isExhausted)
+            },
+            tmdbWarm: { filter, films, context in
+                // CACHE-ONLY: every call below is one of
+                // TmdbService's cache-read entry points. They
+                // cannot reach the network (a miss returns
+                // empty), so the preload's locality rule
+                // stands — no TMDB fetch happens behind the
+                // picker, whatever the TTLs say.
+                let container = context.container
+                let mode = filter.mode == "tv" ? "tv" : "movie"
+                var result = TmdbWarmResult(mode: filter.mode)
+                result.trending = await TmdbService.cachedTrending(
+                    mediaKind: mode, container: container)
+                for list in TmdbService.TmdbCuratedList.forMode(mode) {
+                    let titles = await TmdbService.cachedCuratedList(list, container: container)
+                    if !titles.isEmpty {
+                        result.curated[list.rawValue] = titles
+                    }
+                }
+                // Cached enrichment for the slice's films:
+                // genres from the metadata cache, applied to
+                // the film objects themselves (the tab adopts
+                // these same objects, so the first render
+                // already carries them), one save for the
+                // whole slice.
+                let genreless = films.filter { $0.genres.isEmpty }
+                if !genreless.isEmpty {
+                    let batch = await TmdbService.cachedGenresBatch(
+                        films: genreless.map { (title: $0.title, year: $0.year) },
+                        container: container)
+                    for film in genreless {
+                        let key = TmdbService.cacheKey(title: film.title, year: film.year)
+                        guard let genres = batch[key], !genres.isEmpty else { continue }
+                        film.setGenres(genres)
+                        result.genresApplied += 1
+                    }
+                    if result.genresApplied > 0 {
+                        try? context.save()
+                    }
+                }
+                // Provider categories from cached responses —
+                // the cache-only half of priming, so Settings
+                // grouping is warm too.
+                result.providersPrimed = await TmdbService.primeProviderCategoriesFromCache(
+                    films: films.map { (title: $0.title, year: $0.year) },
+                    container: container)
+                return result
             }
         )
     }
@@ -278,18 +360,25 @@ final class AppPreload: ObservableObject {
     /// landed / taken.
     private(set) var filmPreload: FilmPreloadResult?
     private(set) var filmPreloadSignature: String?
+    /// The TMDB warm step's result, and the film filter
+    /// signature it was warmed under (the warm is computed
+    /// from the film slice, so it is adopted under the same
+    /// signature — see takeTmdbWarm). Nil until landed / taken.
+    private(set) var tmdbWarm: TmdbWarmResult?
+    private(set) var tmdbWarmSignature: String?
 
     init(work: PreloadWork = .live) {
         self.work = work
     }
 
     /// Start warming, once. Runs the scan on its background
-    /// context (GuideCatalog.scan builds its own), then the two
-    /// first pages on the main context the views use, so the
-    /// objects handed over are main-context objects like any
-    /// the views fetch themselves. Entry never waits for this:
-    /// the gate does not await it, and the views only take
-    /// what has already landed.
+    /// context (GuideCatalog.scan builds its own), then the
+    /// two first pages and the TMDB warm step on the main
+    /// context the views use, so the objects handed over are
+    /// main-context objects like any the views fetch
+    /// themselves. Entry never waits beyond the cap for
+    /// this: the gate races it against AppPreload.entryCap,
+    /// and the views only take what has already landed.
     func start(filter: GuideFilter, signature: GuidePreloadSignature, context: ModelContext) {
         if startedSignature == signature { return }
         task?.cancel()
@@ -300,6 +389,8 @@ final class AppPreload: ObservableObject {
         guidePageKeyCount = 0
         filmPreload = nil
         filmPreloadSignature = nil
+        tmdbWarm = nil
+        tmdbWarmSignature = nil
         // The film slice is warmed under the filter the tab
         // will load with, built from the same store + settings
         // (see FilmPreloadBuilder). A different chosen profile
@@ -315,6 +406,14 @@ final class AppPreload: ObservableObject {
             let slice = Array(scan.keys.prefix(GuideCatalog.pageSize))
             let page = work.guidePage(slice, context)
             let films = work.filmPage(filmFilter, context)
+            // The TMDB warm step runs last, over the film
+            // slice: cache-only rail data + cached enrichment
+            // (see PreloadWork.tmdbWarm). It is part of the
+            // task, so the entry wait's "ready" set includes
+            // it — entry waits for the warm when it is fast,
+            // and the 6-second cap still releases entry with
+            // partial state when it is slow.
+            let warm = await work.tmdbWarm(filmFilter, films.films, context)
             guard !Task.isCancelled else { return }
             self.guideSignature = signature
             self.guideScan = scan
@@ -322,6 +421,8 @@ final class AppPreload: ObservableObject {
             self.guidePageKeyCount = slice.count
             self.filmPreload = films
             self.filmPreloadSignature = filmFilter.signature
+            self.tmdbWarm = warm
+            self.tmdbWarmSignature = filmFilter.signature
         }
     }
 
@@ -339,14 +440,15 @@ final class AppPreload: ObservableObject {
 
     /// What the post-picker loading screen waits for: the
     /// preload (guide scan + first guide page + first film
-    /// page — "ready" is all three landed, which is what
-    /// AppPreload.start stores) to finish, but never longer
-    /// than `cap`, and never less than `minimum` so the screen
-    /// doesn't flash. When the cap expires first, this returns
-    /// anyway: the app enters with whatever has landed, the
-    /// views adopt what exists, and the rest finishes through
-    /// their normal paths. Blocks on nothing but the preload
-    /// itself — local store reads only, no network waits.
+    /// page + the TMDB warm step — "ready" is all of it
+    /// landed, which is what AppPreload.start stores) to
+    /// finish, but never longer than `cap`, and never less
+    /// than `minimum` so the screen doesn't flash. When the
+    /// cap expires first, this returns anyway: the app enters
+    /// with whatever has landed, the views adopt what exists,
+    /// and the rest finishes through their normal paths.
+    /// Blocks on nothing but the preload itself — local store
+    /// reads and local TMDB cache reads only, no network waits.
     ///
     /// The sleep is injectable so the tests can drive the cap
     /// and the minimum deterministically, with no real timers.
@@ -417,6 +519,23 @@ final class AppPreload: ObservableObject {
         else { return nil }
         filmPreload = nil
         filmPreloadSignature = nil
+        return result
+    }
+
+    /// Take the TMDB warm result, when it was warmed under
+    /// exactly this film filter signature (the warm is keyed
+    /// to the film load because its enrichment was applied to
+    /// that load's slice, and its rail data is for that
+    /// load's mode). Taking clears it. A mismatch takes
+    /// nothing and leaves the warm stored — the tab runs its
+    /// normal TMDB paths instead. (The genres the warm step
+    /// applied to the film rows themselves stay applied
+    /// either way: they are stored data, not view state.)
+    func takeTmdbWarm(matching signature: String) -> TmdbWarmResult? {
+        guard tmdbWarmSignature == signature, let result = tmdbWarm
+        else { return nil }
+        tmdbWarm = nil
+        tmdbWarmSignature = nil
         return result
     }
 }

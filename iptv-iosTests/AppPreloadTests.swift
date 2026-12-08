@@ -16,11 +16,17 @@
 //  - Adoption: a signature match is taken (once), a mismatch
 //    is not taken and does not consume the preload, and a
 //    missing preload falls back (nil takes).
-//  - Locality: the preload's whole call set is the three local
+//  - Locality: the preload's whole call set is the local
 //    reads in its PreloadWork seam — scan, guide page, film
-//    page. The holder is never handed a refresh / EPG / TMDB
-//    entry point, so it cannot call one; the fake-work test
-//    pins the exact calls it makes, in order.
+//    page, and the TMDB warm step. The holder is never handed
+//    a refresh / EPG / networked-TMDB entry point, so it
+//    cannot call one; the warm step's live implementation is
+//    handed only TmdbService's cache-read entry points, which
+//    have no network fall-through. The fake-work test pins
+//    the exact calls it makes, in order.
+//  - The TMDB warm step is part of the entry wait's ready
+//    set: entry waits for it when it is fast, and the cap
+//    still releases entry when it hangs.
 
 import Foundation
 import SwiftData
@@ -37,6 +43,7 @@ struct AppPreloadTests {
         return try ModelContainer(
             for: GuideChannel.self, VodFilm.self, UserPlaylist.self,
                  ViewingProfile.self, Favorite.self,
+                 TmdbCacheEntry.self, WatchProviderPref.self,
             configurations: config)
     }
 
@@ -79,6 +86,10 @@ struct AppPreloadTests {
             filmPage: { _, _ in
                 log.record("filmPage")
                 return FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true)
+            },
+            tmdbWarm: { filter, _, _ in
+                log.record("tmdbWarm")
+                return TmdbWarmResult(mode: filter.mode)
             }
         )
     }
@@ -151,10 +162,11 @@ struct AppPreloadTests {
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
         await preload.awaitCompletion()
 
-        // Locality: the preload made exactly the three local
-        // reads, in order — no refresh, EPG or TMDB entry point
-        // exists in its seam, so none can have been called.
-        #expect(log.calls == ["scan", "guidePage", "filmPage"])
+        // Locality: the preload made exactly the four seam
+        // calls, in order — no refresh, EPG or networked-TMDB
+        // entry point exists in its seam, so none can have
+        // been called; the warm step is the cache-only one.
+        #expect(log.calls == ["scan", "guidePage", "filmPage", "tmdbWarm"])
 
         let taken = try #require(preload.takeGuidePreload(matching: defaultFilter))
         #expect(taken.scan.keys == ["a", "b"])
@@ -170,6 +182,11 @@ struct AppPreloadTests {
         #expect(preload.takeFilmPreload(matching: filmSignature) == nil)
         // A different signature takes nothing.
         #expect(preload.takeFilmPreload(matching: "other|signature") == nil)
+        // The TMDB warm result is taken once too, under the
+        // same film filter signature.
+        #expect(preload.takeTmdbWarm(matching: filmSignature) != nil)
+        #expect(preload.takeTmdbWarm(matching: filmSignature) == nil)
+        #expect(preload.takeTmdbWarm(matching: "other|signature") == nil)
     }
 
     @Test func preloadMismatchIsNotAdoptedAndNotConsumed() async throws {
@@ -196,6 +213,7 @@ struct AppPreloadTests {
         let preload = AppPreload(work: fakeWork(log: CallLog()))
         #expect(preload.takeGuidePreload(matching: defaultFilter) == nil)
         #expect(preload.takeFilmPreload(matching: "any") == nil)
+        #expect(preload.takeTmdbWarm(matching: "any") == nil)
     }
 
     // MARK: - Live seam, end to end over the local store
@@ -319,7 +337,8 @@ struct AppPreloadTests {
                 return GuideScanResult()
             },
             guidePage: { _, _ in [] },
-            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) }
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) },
+            tmdbWarm: { filter, _, _ in TmdbWarmResult(mode: filter.mode) }
         )
         let preload = AppPreload(work: slowWork)
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
@@ -349,7 +368,8 @@ struct AppPreloadTests {
                 return GuideScanResult()
             },
             guidePage: { _, _ in [] },
-            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) }
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) },
+            tmdbWarm: { filter, _, _ in TmdbWarmResult(mode: filter.mode) }
         )
         let preload = AppPreload(work: cancellableWork)
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
@@ -373,7 +393,8 @@ struct AppPreloadTests {
                 GuideScanResult(keys: [filter.slugs.first ?? "?"], total: 1)
             },
             guidePage: { _, _ in [] },
-            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) }
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) },
+            tmdbWarm: { filter, _, _ in TmdbWarmResult(mode: filter.mode) }
         )
         let preload = AppPreload(work: work)
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
@@ -389,5 +410,90 @@ struct AppPreloadTests {
         #expect(preload.takeGuidePreload(matching: defaultFilter) == nil)
         let taken = try #require(preload.takeGuidePreload(matching: otherFilter))
         #expect(taken.scan.keys == ["p2"])
+    }
+
+    // MARK: - TMDB warm step (part of the ready set)
+
+    @Test func entryWaitCoversTheWarmStep() async throws {
+        // The warm step is inside the preload task, so the
+        // entry wait's ready set includes it: with everything
+        // fast, entry happens with the warm result takeable.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let log = CallLog()
+        let preload = AppPreload(work: fakeWork(log: log))
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        await preload.waitForEntry(cap: AppPreload.entryCap, minimum: .milliseconds(300)) { _ in }
+        #expect(log.calls == ["scan", "guidePage", "filmPage", "tmdbWarm"])
+        let filmSignature = FilmPreloadBuilder.loadFilter(context: context).signature
+        #expect(preload.takeTmdbWarm(matching: filmSignature) != nil)
+    }
+
+    @Test func entryWaitCapReleasesWhenWarmStepHangs() async throws {
+        // A warm step that never lands must not hold entry:
+        // the cap releases with partial state, and the tab's
+        // normal TMDB paths finish the job after entry.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let hangingWarm = PreloadWork(
+            scan: { _, _ in GuideScanResult() },
+            guidePage: { _, _ in [] },
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) },
+            tmdbWarm: { filter, _, _ in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return TmdbWarmResult(mode: filter.mode)
+            }
+        )
+        let preload = AppPreload(work: hangingWarm)
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+
+        // The cap sleep fires at once; the minimum never
+        // returns — only the cap can end this wait.
+        await preload.waitForEntry(cap: .seconds(6), minimum: .milliseconds(300)) { duration in
+            if duration == .seconds(6) { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        #expect(preload.takeTmdbWarm(matching: "any") == nil)
+        preload.cancel()
+    }
+
+    @Test func liveWarmAppliesCachedEnrichmentAndRails() async throws {
+        // End to end over the local store + the local TMDB
+        // cache: the live warm step reads ONLY cache rows
+        // (seeded here — no network exists in this test) and
+        // leaves the film slice enriched and the rail data
+        // takeable.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        context.insert(VodFilm(key: "f1", title: "Warm Film", fileURL: "https://x/1.mp4"))
+        try context.save()
+        // Seed the TMDB cache: a metadata row carrying genres
+        // for the film, and a trending row for its mode.
+        let store = TmdbCacheStores.store(for: container)
+        await store.write(
+            key: TmdbService.cacheKey(title: "Warm Film", year: 0), kind: "metadata",
+            value: TmdbDetails(id: 5, title: "Warm Film",
+                               genres: [TmdbGenre(id: 18, name: "Drama")]))
+        await store.write(
+            key: "trending|movie", kind: "trending",
+            value: TmdbSearchResponse(results: [TmdbTitle(id: 7, title: "Trending One")]))
+
+        let preload = AppPreload()
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        await preload.awaitCompletion()
+
+        let filmSignature = FilmPreloadBuilder.loadFilter(context: context).signature
+        let films = try #require(preload.takeFilmPreload(matching: filmSignature))
+        // The cached genres were applied to the slice's film
+        // itself, behind the picker — the tab's first render
+        // already carries them.
+        #expect(films.films.first?.genres == ["Drama"])
+        let warm = try #require(preload.takeTmdbWarm(matching: filmSignature))
+        #expect(warm.trending.map(\.id) == [7])
+        #expect(warm.genresApplied == 1)
     }
 }

@@ -221,6 +221,13 @@ struct OnDemandView: View {
     /// Provider-category priming (TMDB) in progress — its
     /// attempts live in enrichmentAttempts too.
     @State private var isPrimingProviders = false
+    /// The launch preload's TMDB warm result, taken with the
+    /// warmed film slice (see AppPreload.takeTmdbWarm):
+    /// cache-only rail data for this tab's mode, consumed by
+    /// loadTrending / loadCurated instead of re-reading the
+    /// same cache through the service. Nil when the preload
+    /// was not adopted — the normal paths run.
+    @State private var warmedTmdb: TmdbWarmResult?
     @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
     @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
     @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
@@ -1514,6 +1521,17 @@ struct OnDemandView: View {
         guard !isLoadingTrending else { return }
         isLoadingTrending = true
         defer { isLoadingTrending = false }
+        // The launch preload may have warmed exactly this
+        // data from the TMDB cache behind the profile picker:
+        // take it instead of re-reading the same cache through
+        // the service. (loadCurated consumes the warm result;
+        // here it is only read.) An empty warm — nothing was
+        // cached — falls through to the normal path.
+        if let warm = warmedTmdb, warm.mode == moviesOrTV, !warm.trending.isEmpty {
+            trendingTitles = warm.trending
+            trendingError = nil
+            return
+        }
         let titles = await TmdbService.trending(mediaKind: moviesOrTV, container: modelContext.container)
         trendingTitles = titles
         if titles.isEmpty {
@@ -1825,9 +1843,19 @@ struct OnDemandView: View {
         guard !isLoadingCurated else { return }
         isLoadingCurated = true
         defer { isLoadingCurated = false }
+        // Consume the preload's warm result here (loadTrending
+        // only reads it): lists the warm covers come from it,
+        // the rest go through the service as usual.
+        let warm = warmedTmdb
+        warmedTmdb = nil
         var loaded: [String: [TmdbTitle]] = [:]
         for list in visibleCuratedLists {
-            loaded[list.rawValue] = await TmdbService.curatedList(list, container: modelContext.container)
+            if let warm, warm.mode == moviesOrTV,
+               let titles = warm.curated[list.rawValue], !titles.isEmpty {
+                loaded[list.rawValue] = titles
+            } else {
+                loaded[list.rawValue] = await TmdbService.curatedList(list, container: modelContext.container)
+            }
         }
         curatedTitles = loaded
         if loaded.values.allSatisfy(\.isEmpty) {
@@ -2128,6 +2156,13 @@ struct OnDemandView: View {
             offset = adopted.nextOffset
             films = loaded
             loadToggleHiddenCount = hidden
+            // The preload's TMDB warm was computed over this
+            // same slice under this same signature: take it
+            // too, so the rail loads below start from the
+            // warmed cache data instead of re-reading it.
+            if let warm = preload.takeTmdbWarm(matching: filter.signature) {
+                warmedTmdb = warm
+            }
             completeFirstBuild()
             if adopted.isComplete { return }
         }
