@@ -241,6 +241,7 @@ enum PlaylistRefreshDiff {
             }
             guard changed else { return false }
             row.originsJSON = StreamOriginCoding.encode(merged)
+            row.refreshProjection()
             row.fetchedAt = Date()
             return true
         }
@@ -266,6 +267,17 @@ enum PlaylistRefreshDiff {
             || row.referer != entry.referer
             || row.userAgent != entry.userAgent
             || row.originsJSON != entry.originsJSON
+            // The stored projection too: a row stored before the
+            // projection existed (defaults) differs from the
+            // values computed from this entry, so it is updated
+            // exactly once and never again — the same transition
+            // the originsJSON comparison above already made for
+            // pre-Checkpoint-3 rows.
+            || row.isPlayable != ChannelProjection.isPlayable(
+                streamURL: entry.streamURL, originsJSON: entry.originsJSON)
+            || row.categoryKeys != ChannelProjection.categoryKeys(categories: entry.categories)
+            || row.nameSearch != ChannelProjection.nameSearch(name: entry.name)
+            || row.tvgKey != ChannelProjection.tvgKey(tvgId: entry.tvgId)
     }
 
     /// Rewrite a stored channel's fields from a parsed entry, in
@@ -282,6 +294,7 @@ enum PlaylistRefreshDiff {
         row.referer = entry.referer
         row.userAgent = entry.userAgent
         row.originsJSON = entry.originsJSON
+        row.refreshProjection()
         row.fetchedAt = Date()
     }
 

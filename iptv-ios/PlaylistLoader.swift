@@ -629,6 +629,37 @@ enum PlaylistLoader {
         }
     }
 
+    /// One-time backfill of the stored filter projection (see
+    /// CatalogProjection.swift) for channels stored before the
+    /// projection fields existed: those rows carry the defaults
+    /// (nameSearch ""), which no real channel produces — even an
+    /// empty name lowercases to "", so the pass also simply
+    /// recomputes rows whose name is empty; it converges because
+    /// refreshed rows are rewritten by the diff anyway, and this
+    /// pass is only run until a fetch finds no stale rows.
+    /// Batched (5,000 rows per save, yielding between batches)
+    /// and called from the Guide's load task — never during
+    /// first render. Scoped to one playlist when `slug` is
+    /// given, or every stored channel when it is nil.
+    @MainActor
+    static func backfillChannelProjections(for slug: String? = nil, context: ModelContext) async {
+        var descriptor = FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { $0.nameSearch == "" && $0.name != "" }
+        )
+        if let slug {
+            descriptor.predicate = #Predicate { $0.playlistSlug == slug && $0.nameSearch == "" && $0.name != "" }
+        }
+        descriptor.fetchLimit = ingestBatchSize
+        while let batch = try? context.fetch(descriptor), !batch.isEmpty {
+            for channel in batch {
+                channel.refreshProjection()
+            }
+            try? context.save()
+            if batch.count < ingestBatchSize { break }
+            await Task.yield()
+        }
+    }
+
     // MARK: - On Demand (Checkpoint 4)
 
     /// Fetch one VOD playlist's films and store them, merging with

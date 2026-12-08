@@ -319,6 +319,24 @@ final class GuideChannel {
     /// stored channel is lost by the new field.
     var originsJSON: String = ""
     var hasGuideData: Bool
+    /// Stored filter projection (see CatalogProjection.swift):
+    /// the values the Guide's filters need, in predicate-
+    /// expressible form, computed at insert/update by
+    /// ChannelProjection so the Guide can fetch pages with a
+    /// FetchDescriptor instead of materialising every channel.
+    /// Defaults keep SwiftData lightweight migration working;
+    /// rows stored before these existed are backfilled by
+    /// PlaylistLoader.backfillChannelProjections (and any
+    /// refresh update recomputes them — see channelChanged).
+    var isPlayable: Bool = false
+    /// Categories as a padded key string (";News;Sports;") for
+    /// exact-match predicate tests.
+    var categoryKeys: String = ""
+    /// Lowercased name, for search predicates.
+    var nameSearch: String = ""
+    /// Tvg-id normalised as EPG channel ids are stored, for
+    /// programme-title search matching.
+    var tvgKey: String = ""
     var fetchedAt: Date
 
     /// All origins, best first. Falls back to the single stored
@@ -391,6 +409,24 @@ final class GuideChannel {
                 : origins)
         self.hasGuideData = hasGuideData
         self.fetchedAt = fetchedAt
+        self.isPlayable = ChannelProjection.isPlayable(
+            streamURL: streamURL, originsJSON: self.originsJSON)
+        self.categoryKeys = ChannelProjection.categoryKeys(categories: categories)
+        self.nameSearch = ChannelProjection.nameSearch(name: name)
+        self.tvgKey = ChannelProjection.tvgKey(tvgId: tvgId)
+    }
+
+    /// Recompute the stored projection from the row's current
+    /// fields. Called by every update path that rewrites a
+    /// channel's fields (the refresh diff, duplicate-origin
+    /// merges) and by the one-time backfill for rows stored
+    /// before the projection existed.
+    func refreshProjection() {
+        isPlayable = ChannelProjection.isPlayable(
+            streamURL: streamURL, originsJSON: originsJSON)
+        categoryKeys = ChannelProjection.categoryKeys(categoriesJoined: categoriesJoined)
+        nameSearch = ChannelProjection.nameSearch(name: name)
+        tvgKey = ChannelProjection.tvgKey(tvgId: tvgId)
     }
 }
 
