@@ -51,6 +51,16 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
     @Published private(set) var diagnostic: PlayDiagnostic?
     private var currentDiagnostic: PlayDiagnostic?
 
+    /// The B1 bridge probe's verdict for the origin now
+    /// playing (see NativePlayerBridge.swift) — advisory in
+    /// this milestone: it fills the sheet's "Native player
+    /// handoff" line and a diagnostic step, and changes no
+    /// playback behaviour.
+    @Published private(set) var bridgeVerdict: BridgeVerdict?
+    private var probeTask: Task<Void, Never>?
+    private var probedOriginIndex: Int?
+    private var currentPlayURL: URL?
+
     private var mediaPlayer: VLCMediaPlayer?
     private weak var drawableView: UIView?
     private var origins: [StreamOrigin] = []
@@ -170,6 +180,7 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
             errorMessage = "The local proxy isn't running, so the film can't be relayed."
             return
         }
+        currentPlayURL = url
         let player = VLCMediaPlayer()
         player.delegate = self
         player.drawable = drawableView
@@ -183,6 +194,11 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
     /// resume point — the same contract as the AVPlayer film
     /// player.
     func stop() {
+        probeTask?.cancel()
+        probeTask = nil
+        probedOriginIndex = nil
+        bridgeVerdict = nil
+        currentPlayURL = nil
         saveResume()
         mediaPlayer?.stop()
         mediaPlayer?.delegate = nil
@@ -193,6 +209,29 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
         if let sessionId {
             LocalProxyServer.shared.endSession(sessionId)
             self.sessionId = nil
+        }
+    }
+
+    // MARK: Bridge probe (B1)
+
+    /// Probe the playing origin's stream for the native-
+    /// player handoff verdict, once per origin (a fall-through
+    /// to a new origin re-probes: the verdict describes the
+    /// stream actually playing). Advisory only — the result
+    /// fills the sheet's handoff line and a diagnostic step;
+    /// it never affects playback, and a failed probe simply
+    /// records its cannotBridge reason.
+    private func startBridgeProbeIfNeeded() {
+        guard probedOriginIndex != originIndex, let url = currentPlayURL else { return }
+        probedOriginIndex = originIndex
+        bridgeVerdict = nil
+        probeTask?.cancel()
+        let probedIndex = originIndex
+        probeTask = Task { [weak self] in
+            let verdict = await VlcMediaProbe.probe(url: url)
+            guard let self, !Task.isCancelled, self.originIndex == probedIndex else { return }
+            self.bridgeVerdict = verdict
+            self.recordStep("Native player handoff", verdict.line)
         }
     }
 
@@ -329,6 +368,7 @@ extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
                     self.statusMessage = nil
                 }
                 self.seekToResumeIfNeeded()
+                self.startBridgeProbeIfNeeded()
             case .ended:
                 // Watched to the end: the resume save below
                 // deletes the row (position within 10 seconds
@@ -493,6 +533,11 @@ struct VlcPlayerView: View {
             Text("This title plays in the VLC player. VLC playback can't be sent to AirPlay, and there's no mini-player for it — closing this sheet stops the film. Your place is saved either way.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let verdict = viewModel.bridgeVerdict {
+                Label("Native player handoff: \(verdict.line)", systemImage: "airplayvideo")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let diagnostic = viewModel.diagnostic {
                 DisclosureGroup("Details — what happened") {
                     ScrollView {
@@ -554,6 +599,14 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
     @Published private(set) var triedOrigins: Int = 0
     @Published private(set) var diagnostic: PlayDiagnostic?
     private var currentDiagnostic: PlayDiagnostic?
+
+    /// The B1 bridge probe's verdict for the origin now
+    /// playing (see NativePlayerBridge.swift) — advisory in
+    /// this milestone, exactly as in the film player.
+    @Published private(set) var bridgeVerdict: BridgeVerdict?
+    private var probeTask: Task<Void, Never>?
+    private var probedOriginIndex: Int?
+    private var currentPlayURL: URL?
 
     private var mediaPlayer: VLCMediaPlayer?
     private weak var drawableView: UIView?
@@ -656,6 +709,7 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
             errorMessage = "The local proxy isn't running, so the stream can't be relayed."
             return
         }
+        currentPlayURL = url
         let player = VLCMediaPlayer()
         player.delegate = self
         player.drawable = drawableView
@@ -666,6 +720,11 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
 
     /// Stop playback and end the proxy session.
     func stop() {
+        probeTask?.cancel()
+        probeTask = nil
+        probedOriginIndex = nil
+        bridgeVerdict = nil
+        currentPlayURL = nil
         mediaPlayer?.stop()
         mediaPlayer?.delegate = nil
         mediaPlayer = nil
@@ -675,6 +734,24 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
         if let sessionId {
             LocalProxyServer.shared.endSession(sessionId)
             self.sessionId = nil
+        }
+    }
+
+    /// Probe the playing origin's stream for the native-
+    /// player handoff verdict, once per origin — the film
+    /// player's contract, mirrored (see
+    /// VlcVodPlayerViewModel.startBridgeProbeIfNeeded).
+    private func startBridgeProbeIfNeeded() {
+        guard probedOriginIndex != originIndex, let url = currentPlayURL else { return }
+        probedOriginIndex = originIndex
+        bridgeVerdict = nil
+        probeTask?.cancel()
+        let probedIndex = originIndex
+        probeTask = Task { [weak self] in
+            let verdict = await VlcMediaProbe.probe(url: url)
+            guard let self, !Task.isCancelled, self.originIndex == probedIndex else { return }
+            self.bridgeVerdict = verdict
+            self.recordStep("Native player handoff", verdict.line)
         }
     }
 
@@ -726,6 +803,7 @@ extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
                     self.statusMessage = nil
                 }
                 self.recordRecentlyWatched()
+                self.startBridgeProbeIfNeeded()
             case .error:
                 self.handleFailure()
             case .opening, .buffering:
@@ -874,6 +952,11 @@ struct VlcLivePlayerView: View {
             Text("This channel plays in the VLC player (its stream is a raw .ts file, which the native player can't decode). VLC playback can't be sent to AirPlay, and there's no mini-player for it — closing this sheet stops the stream.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let verdict = viewModel.bridgeVerdict {
+                Label("Native player handoff: \(verdict.line)", systemImage: "airplayvideo")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let diagnostic = viewModel.diagnostic {
                 DisclosureGroup("Details — what happened") {
                     ScrollView {
