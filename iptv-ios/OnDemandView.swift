@@ -169,6 +169,48 @@ enum OnDemandResumeSignature {
     }
 }
 
+/// Rail stability for one tab visit (Eric, Dec 8: rail
+/// contents changed under him while he was looking at them —
+/// items appearing, swapping, reshuffling as catalog pages
+/// landed, enrichment batches applied, TMDB lists arrived).
+///
+/// The rule: once a rail is on screen, its composition (item
+/// set and order) is stable until a natural boundary. A
+/// rebuild may replace the rails only when:
+///   - the visit key changed (the film-load filter
+///     signature: sources, mode, toggles — a filter change
+///     is a boundary the user caused), or
+///   - a load SEQUENCE is in progress — the appearance
+///     gate's reload, pull-to-refresh (refreshAll), or the
+///     missing-sources load: the boundaries at which new
+///     composition is expected.
+/// Every other rebuild (a deferred enrichment batch landing,
+/// a TMDB list arriving outside a sequence, a resume-driven
+/// rebuild) keeps the on-screen rails exactly as they are.
+/// NOT frozen, by design: the visible film list itself (the
+/// A–Z grid and search read it), and Continue Watching —
+/// the one rail that must update when the user comes back
+/// from watching something. Posters still load
+/// asynchronously inside a frozen rail; only the item set
+/// and order are pinned.
+struct RailFreeze: Equatable {
+    private(set) var appliedKey: String?
+    private(set) var inSequence = false
+
+    mutating func beginSequence() { inSequence = true }
+    mutating func endSequence() { inSequence = false }
+
+    /// Whether a rebuild under `visitKey` may replace the
+    /// rails; records the application when it may.
+    mutating func shouldApplyRails(visitKey: String) -> Bool {
+        if inSequence || appliedKey != visitKey {
+            appliedKey = visitKey
+            return true
+        }
+        return false
+    }
+}
+
 struct OnDemandView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
@@ -408,6 +450,10 @@ struct OnDemandView: View {
     /// for (see applySearch) — the search-side twin of
     /// lastDerivedKey.
     @State private var lastSearchKey = ""
+    /// Rail stability for this tab visit (see RailFreeze):
+    /// the frozen rail groups in rebuildDerived are replaced
+    /// only at a boundary.
+    @State private var railFreeze = RailFreeze()
     /// Bumped when film rows change in place without any count
     /// changing — genre enrichment writing genres onto stored
     /// films, a refresh updating rows in place — so the cache
@@ -612,16 +658,27 @@ struct OnDemandView: View {
             }
             return nil
         }
-        derivedGenreRails = buildGenreRails(from: visible)
-        derivedDecadeRails = buildDecadeRails(from: visible)
-        derivedNewlyAddedRail = buildNewlyAddedRail(from: visible)
-        derivedHighestRatedRail = buildHighestRatedRail(from: visible)
-        derivedTrendingItems = buildTrendingItems(from: visible)
-        var curated: [String: [TmdbRailItem]] = [:]
-        for list in curatedLists {
-            curated[list.rawValue] = buildCuratedItems(for: list, from: visible)
+        // The rail groups are FROZEN between boundaries (see
+        // RailFreeze): a rebuild triggered by a background
+        // arrival — an enrichment batch, a TMDB list landing
+        // outside a load sequence — must not reorder or
+        // insert into rails already on screen. The visible
+        // list and Continue Watching (both assigned above,
+        // outside this freeze) always update: Continue
+        // Watching is the named exception — it must reflect
+        // what was just watched.
+        if railFreeze.shouldApplyRails(visitKey: filmLoadFilter.signature) {
+            derivedGenreRails = buildGenreRails(from: visible)
+            derivedDecadeRails = buildDecadeRails(from: visible)
+            derivedNewlyAddedRail = buildNewlyAddedRail(from: visible)
+            derivedHighestRatedRail = buildHighestRatedRail(from: visible)
+            derivedTrendingItems = buildTrendingItems(from: visible)
+            var curated: [String: [TmdbRailItem]] = [:]
+            for list in curatedLists {
+                curated[list.rawValue] = buildCuratedItems(for: list, from: visible)
+            }
+            derivedCuratedItems = curated
         }
-        derivedCuratedItems = curated
     }
 
     /// Apply the search text on top of the cached visible
@@ -888,8 +945,14 @@ struct OnDemandView: View {
                 let appearanceKey = derivedKey
                 guard appearanceGate.shouldLoad(forKey: appearanceKey) else { return }
                 defer {
+                    railFreeze.endSequence()
                     if !Task.isCancelled { appearanceGate.markLoaded(appearanceKey) }
                 }
+                // A gated appearance reload is a rail boundary
+                // (see RailFreeze): the loads below may replace
+                // the rails; rebuilds after this task ends may
+                // not.
+                railFreeze.beginSequence()
                 // Backfill the film projection for
                 // pre-projection rows FIRST (the catalog load's
                 // filters read the stored projection fields, so
@@ -2367,6 +2430,10 @@ struct OnDemandView: View {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
         defer { isLoadingMissing = false }
+        // A user-started missing-sources load is a rail
+        // boundary (see RailFreeze) for its whole run.
+        railFreeze.beginSequence()
+        defer { railFreeze.endSequence() }
         // "Missing" is any source whose first load never
         // finished (lastFetchedAt still nil) — including one
         // with films already stored from an interrupted load:
@@ -2426,6 +2493,10 @@ struct OnDemandView: View {
         loadError = nil
         refreshMessage = nil
         defer { isLoading = false }
+        // Pull-to-refresh / explicit reload is a rail
+        // boundary (see RailFreeze) for its whole run.
+        railFreeze.beginSequence()
+        defer { railFreeze.endSequence() }
         // The playlist refresh runs as the tracked job: the
         // progress bar's Cancel button stops it (see cancelRefresh),
         // and a newer refresh joins the one still running instead
