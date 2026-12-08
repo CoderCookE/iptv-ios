@@ -343,7 +343,8 @@ final class GuideChannel {
     /// FetchDescriptor instead of materialising every channel.
     /// Defaults keep SwiftData lightweight migration working;
     /// rows stored before these existed are backfilled by
-    /// PlaylistLoader.backfillChannelProjections (and any
+    /// ProjectionBackfillStore (on a background context — see
+    /// ProjectionBackfill.swift; and any
     /// refresh update recomputes them — see channelChanged).
     var isPlayable: Bool = false
     /// Categories as a padded key string (";News;Sports;") for
@@ -677,7 +678,8 @@ final class VodFilm {
     /// Demand's filters need, stored in predicate-expressible
     /// form. Defaults keep lightweight migration working; rows
     /// stored before these existed are backfilled by
-    /// PlaylistLoader.backfillFilmProjections.
+    /// ProjectionBackfillStore (on a background context — see
+    /// ProjectionBackfill.swift).
     var isPlayableStored: Bool = false
     var isWebmOnlyStored: Bool = false
     /// Canonical genres as a padded key string (";Drama;").

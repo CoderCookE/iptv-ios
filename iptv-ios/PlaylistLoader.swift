@@ -644,59 +644,7 @@ enum PlaylistLoader {
         }
     }
 
-    /// One-time backfill of the stored filter projection (see
-    /// CatalogProjection.swift) for channels stored before the
-    /// projection fields existed: those rows carry the defaults
-    /// (nameSearch ""), which no real channel produces — even an
-    /// empty name lowercases to "", so the pass also simply
-    /// recomputes rows whose name is empty; it converges because
-    /// refreshed rows are rewritten by the diff anyway, and this
-    /// pass is only run until a fetch finds no stale rows.
-    /// Batched (5,000 rows per save, yielding between batches)
-    /// and called from the Guide's load task — never during
-    /// first render. Scoped to one playlist when `slug` is
-    /// given, or every stored channel when it is nil.
-    @MainActor
-    static func backfillChannelProjections(for slug: String? = nil, context: ModelContext) async {
-        var descriptor = FetchDescriptor<GuideChannel>(
-            predicate: #Predicate { $0.nameSearch == "" && $0.name != "" }
-        )
-        if let slug {
-            descriptor.predicate = #Predicate { $0.playlistSlug == slug && $0.nameSearch == "" && $0.name != "" }
-        }
-        descriptor.fetchLimit = ingestBatchSize
-        while let batch = try? context.fetch(descriptor), !batch.isEmpty {
-            for channel in batch {
-                channel.refreshProjection()
-            }
-            try? context.save()
-            if batch.count < ingestBatchSize { break }
-            await Task.yield()
-        }
-    }
-
-    /// One-time backfill of the stored film projection (see
-    /// FilmProjection) for films stored before it existed —
-    /// same contract as backfillChannelProjections: batched,
-    /// yielding, run from On Demand's first task, never during
-    /// first render.
-    @MainActor
-    static func backfillFilmProjections(context: ModelContext) async {
-        var descriptor = FetchDescriptor<VodFilm>(
-            predicate: #Predicate { $0.nameSearch == "" && $0.title != "" }
-        )
-        descriptor.fetchLimit = ingestBatchSize
-        while let batch = try? context.fetch(descriptor), !batch.isEmpty {
-            for film in batch {
-                film.refreshProjection()
-            }
-            try? context.save()
-            if batch.count < ingestBatchSize { break }
-            await Task.yield()
-        }
-    }
-
-    /// The backfills above, run through the single-flight
+    /// The projection backfills, run through the single-flight
     /// coordinator: the launch preload (see AppPreload) runs
     /// them behind the profile picker, and the tabs' appearance
     /// tasks call these same entry points — whichever runs
@@ -705,17 +653,31 @@ enum PlaylistLoader {
     /// pass, both are no-ops (the stale-row fetch finds
     /// nothing), so a tab calling in after the preload absorbed
     /// the work pays one bounded fetch, not a spike.
+    ///
+    /// The work itself NO LONGER runs here or on the caller's
+    /// context: it lives in ProjectionBackfillStore, on a
+    /// background ModelContext, diffed per field (see
+    /// ProjectionBackfill.swift). These entry points only take
+    /// the container from the passed context — the caller's
+    /// context is never fetched from, written to, or saved.
+    /// (The previous shape ran the whole pass @MainActor on
+    /// the view's main context in the same task chain that
+    /// paged the catalog in: 14.65 s of main thread in
+    /// sqlite inserts/index maintenance in Eric's Dec 8
+    /// Instruments capture.)
     @MainActor
     static func backfillChannelProjectionsShared(context: ModelContext) async {
+        let container = context.container
         await BackfillCoordinator.shared.runOnce(kind: "channels") {
-            await backfillChannelProjections(context: context)
+            _ = await ProjectionBackfillStores.store(for: container).backfillChannels()
         }
     }
 
     @MainActor
     static func backfillFilmProjectionsShared(context: ModelContext) async {
+        let container = context.container
         await BackfillCoordinator.shared.runOnce(kind: "films") {
-            await backfillFilmProjections(context: context)
+            _ = await ProjectionBackfillStores.store(for: container).backfillFilms()
         }
     }
 
