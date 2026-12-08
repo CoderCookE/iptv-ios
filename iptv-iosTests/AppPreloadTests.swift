@@ -76,9 +76,9 @@ struct AppPreloadTests {
                 log.record("guidePage")
                 return []
             },
-            filmPage: { _ in
+            filmPage: { _, _ in
                 log.record("filmPage")
-                return []
+                return FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true)
             }
         )
     }
@@ -162,9 +162,14 @@ struct AppPreloadTests {
         #expect(taken.pageKeyCount == 2)
         // One-shot: a second take gets nothing.
         #expect(preload.takeGuidePreload(matching: defaultFilter) == nil)
-        // The film page is taken once too.
-        #expect(preload.takeFilmFirstPage() != nil)
-        #expect(preload.takeFilmFirstPage() == nil)
+        // The film slice is taken once too, under the filter
+        // signature the preload warmed it with — the one the
+        // builder computes for this store.
+        let filmSignature = FilmPreloadBuilder.loadFilter(context: context).signature
+        #expect(preload.takeFilmPreload(matching: filmSignature) != nil)
+        #expect(preload.takeFilmPreload(matching: filmSignature) == nil)
+        // A different signature takes nothing.
+        #expect(preload.takeFilmPreload(matching: "other|signature") == nil)
     }
 
     @Test func preloadMismatchIsNotAdoptedAndNotConsumed() async throws {
@@ -190,7 +195,7 @@ struct AppPreloadTests {
     @Test func missingPreloadFallsBack() {
         let preload = AppPreload(work: fakeWork(log: CallLog()))
         #expect(preload.takeGuidePreload(matching: defaultFilter) == nil)
-        #expect(preload.takeFilmFirstPage() == nil)
+        #expect(preload.takeFilmPreload(matching: "any") == nil)
     }
 
     // MARK: - Live seam, end to end over the local store
@@ -214,8 +219,13 @@ struct AppPreloadTests {
         let taken = try #require(preload.takeGuidePreload(matching: defaultFilter))
         #expect(taken.scan.keys == ["a", "b"])
         #expect(taken.page.map(\.key) == ["a", "b"])
-        let films = try #require(preload.takeFilmFirstPage())
-        #expect(films.map(\.key) == ["f1"])
+        // The warmed film slice is the tab's own filtered load
+        // in miniature: the fixture film (slug-less source,
+        // Movies mode) passes the builder's default filter.
+        let filmSignature = FilmPreloadBuilder.loadFilter(context: context).signature
+        let films = try #require(preload.takeFilmPreload(matching: filmSignature))
+        #expect(films.films.map(\.key) == ["f1"])
+        #expect(films.isComplete)
     }
 
     @Test func builderReadsTheSettingsCountry() throws {
@@ -269,6 +279,17 @@ struct AppPreloadTests {
         }
     }
 
+    @Test func entryCapIsSixSeconds() {
+        // Eric's number: the post-picker loading screen may
+        // hold entry for up to ~6 seconds while the preload
+        // lands. The cap is a maximum, not a fixed wait — the
+        // wait still ends the moment the preload is ready (see
+        // the fast-preload test below) — and the anti-flash
+        // minimum is unchanged.
+        #expect(AppPreload.entryCap == .seconds(6))
+        #expect(AppPreload.entryMinimum == .milliseconds(300))
+    }
+
     @Test func entryWaitEntersWhenPreloadIsFast() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
@@ -276,12 +297,12 @@ struct AppPreloadTests {
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
 
         let sleeps = SleepLog()
-        await preload.waitForEntry(cap: .seconds(3), minimum: .milliseconds(300)) { duration in
+        await preload.waitForEntry(cap: AppPreload.entryCap, minimum: .milliseconds(300)) { duration in
             sleeps.record(duration)
         }
         // It waited (the race ran: cap + minimum sleeps were
         // both started) and the preload is there to adopt.
-        #expect(sleeps.durations.contains(.seconds(3)))
+        #expect(sleeps.durations.contains(.seconds(6)))
         #expect(sleeps.durations.contains(.milliseconds(300)))
         #expect(preload.takeGuidePreload(matching: defaultFilter) != nil)
     }
@@ -298,15 +319,15 @@ struct AppPreloadTests {
                 return GuideScanResult()
             },
             guidePage: { _, _ in [] },
-            filmPage: { _ in [] }
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) }
         )
         let preload = AppPreload(work: slowWork)
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
 
         // The cap sleep fires at once; the minimum sleep never
         // returns — only the cap can end this wait.
-        await preload.waitForEntry(cap: .seconds(3), minimum: .milliseconds(300)) { duration in
-            if duration == .seconds(3) { return }
+        await preload.waitForEntry(cap: .seconds(6), minimum: .milliseconds(300)) { duration in
+            if duration == .seconds(6) { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }
@@ -328,13 +349,13 @@ struct AppPreloadTests {
                 return GuideScanResult()
             },
             guidePage: { _, _ in [] },
-            filmPage: { _ in [] }
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) }
         )
         let preload = AppPreload(work: cancellableWork)
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
         preload.cancel()
 
-        await preload.waitForEntry(cap: .seconds(3), minimum: .milliseconds(300)) { _ in }
+        await preload.waitForEntry(cap: .seconds(6), minimum: .milliseconds(300)) { _ in }
         // No error, and whatever state exists is partial at
         // most: an empty scan, or nothing to take at all.
         if let taken = preload.takeGuidePreload(matching: defaultFilter) {
@@ -352,7 +373,7 @@ struct AppPreloadTests {
                 GuideScanResult(keys: [filter.slugs.first ?? "?"], total: 1)
             },
             guidePage: { _, _ in [] },
-            filmPage: { _ in [] }
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) }
         )
         let preload = AppPreload(work: work)
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)

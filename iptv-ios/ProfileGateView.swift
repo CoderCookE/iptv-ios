@@ -26,7 +26,7 @@
 // for the CHOSEN profile's preload — the picker's preload when
 // he picks the active profile, a fresh one started at the tap
 // when he picks a different profile — but only up to a hard cap
-// (AppPreload.entryCap, ~3 seconds; see waitForEntry there).
+// (AppPreload.entryCap, ~6 seconds; see waitForEntry there).
 // When the cap expires first, the app enters anyway with
 // whatever has landed; the views adopt what exists and finish
 // the rest with their normal paths.

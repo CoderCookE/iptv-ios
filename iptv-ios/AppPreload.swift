@@ -19,22 +19,29 @@
 //
 // LOCAL ONLY, by construction: the preload can only call the
 // three reads in PreloadWork — GuideCatalog.scan, the stage-2
-// page fetch, FilmCatalog's first page. It never starts a
-// playlist refresh, never fetches EPG, never calls TMDB: a
-// source whose first load never finished is still only OFFERED
-// in the Guide / On Demand, exactly as before (see the offer
-// bars there). The seam exists so the tests can prove that call
-// set (see AppPreloadTests).
+// page fetch, FilmCatalog's first filtered slice. It never
+// starts a playlist refresh, never fetches EPG, never calls
+// TMDB: a source whose first load never finished is still only
+// OFFERED in the Guide / On Demand, exactly as before (see the
+// offer bars there). The seam exists so the tests can prove
+// that call set (see AppPreloadTests).
+//
+// The film slice is warmed under the SAME Settings filter the
+// tab will load with (see FilmPreloadBuilder / FilmLoadFilter):
+// the preload applies the enabled sources, the Movies/TV mode
+// and the Settings toggles up front, exactly as the tab's own
+// load does, so what is warmed is what the tab shows.
 //
 // Adoption is a one-shot, pure shortcut. GuideView takes the
 // guide preload only on its FIRST rebuild, and only when the
 // stored signature matches the filter that rebuild computed;
-// OnDemandView takes the film page only while its catalog is
-// still empty. Any mismatch, stale result or missing preload
-// leaves the views doing exactly what they did before this
-// file existed. A preload still in flight when Eric enters is
-// NOT adopted later: the views do their own first build, and
-// the landed preload is simply never taken.
+// OnDemandView takes the film slice only when its signature
+// matches the filter its catalog is loading under. Any
+// mismatch, stale result or missing preload leaves the views
+// doing exactly what they did before this file existed. A
+// preload still in flight when Eric enters is NOT adopted
+// later: the views do their own first build, and the landed
+// preload is simply never taken.
 
 import Combine
 import Foundation
@@ -142,6 +149,58 @@ enum GuidePreloadBuilder {
     }
 }
 
+/// What the preload's film read produces: the first filtered
+/// slice of On Demand's catalog (see FilmCatalog's
+/// fetchFilteredPage), plus where the tab's own load resumes
+/// the scan when the slice did not reach the end of the store.
+struct FilmPreloadResult {
+    var films: [VodFilm]
+    var toggleHiddenCount: Int
+    var nextOffset: Int
+    var isComplete: Bool
+}
+
+/// Builds the FilmLoadFilter the On Demand tab will load
+/// under, from the store and the persisted settings — the same
+/// inputs OnDemandView reads (its playlists / archive-sources
+/// / profiles queries and its @AppStorage toggles), read here
+/// through the gate's context because OnDemandView does not
+/// exist yet. The defaults are the view's declared defaults,
+/// so the signature the preload warms under is the signature
+/// the tab computes for itself, and adoption can key on it.
+enum FilmPreloadBuilder {
+
+    @MainActor
+    static func loadFilter(context: ModelContext, defaults: UserDefaults = .standard) -> FilmLoadFilter {
+        let playlists = (try? context.fetch(
+            FetchDescriptor<UserPlaylist>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        let archiveSources = (try? context.fetch(
+            FetchDescriptor<OnDemandSource>())) ?? []
+        let profiles = (try? context.fetch(
+            FetchDescriptor<ViewingProfile>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        let profile = ProfileStore.activeProfile(profiles: profiles)
+
+        var sourceIds = Set(playlists
+            .filter { ProfileStore.isPlaylistEnabled($0, profile: profile) && $0.kind.isVod }
+            .map(\.slug))
+        sourceIds.formUnion(archiveSources
+            .filter { ProfileStore.isSourceEnabled(id: $0.id, fallback: $0.isEnabled, profile: profile) }
+            .map(\.id))
+
+        func bool(_ key: String, default defaultValue: Bool) -> Bool {
+            defaults.object(forKey: key) as? Bool ?? defaultValue
+        }
+        return FilmLoadFilter(
+            sourceIds: sourceIds,
+            mode: defaults.string(forKey: AppSettingsKey.moviesOrTV) ?? "movies",
+            localOnly: bool(AppSettingsKey.localOnly, default: false),
+            hideWebmOnly: bool(AppSettingsKey.hideWebmOnly, default: false),
+            hideUnplayable: bool(AppSettingsKey.hideUnplayable, default: true),
+            adultVisible: bool(AppSettingsKey.adultVisible, default: false)
+        )
+    }
+}
+
 /// The ONLY work a preload may do: three reads over the local
 /// store. No PlaylistLoader, no EpgLoader, no TmdbService — the
 /// preload cannot start a refresh, an EPG fetch or a TMDB call
@@ -149,7 +208,7 @@ enum GuidePreloadBuilder {
 struct PreloadWork {
     var scan: (GuideFilter, ModelContainer) async -> GuideScanResult
     var guidePage: @MainActor ([String], ModelContext) -> [GuideChannel]
-    var filmPage: @MainActor (ModelContext) -> [VodFilm]
+    var filmPage: @MainActor (FilmLoadFilter, ModelContext) -> FilmPreloadResult
 
     static var live: PreloadWork {
         PreloadWork(
@@ -159,8 +218,13 @@ struct PreloadWork {
             guidePage: { keys, context in
                 GuideCatalog.fetchChannels(keys: keys, in: context)
             },
-            filmPage: { context in
-                FilmCatalog.fetchPage(offset: 0, in: context)
+            filmPage: { filter, context in
+                let slice = FilmCatalog.fetchFilteredPage(filter: filter, offset: 0, in: context)
+                return FilmPreloadResult(
+                    films: slice.films,
+                    toggleHiddenCount: slice.toggleHiddenCount,
+                    nextOffset: slice.nextOffset,
+                    isComplete: slice.isExhausted)
             }
         )
     }
@@ -186,7 +250,7 @@ final class AppPreload: ObservableObject {
     /// at most (see ProfileGateView). A hard bound: when it
     /// expires, the app enters with whatever has landed and the
     /// views finish the rest with their normal paths.
-    static let entryCap: Duration = .seconds(3)
+    static let entryCap: Duration = .seconds(6)
     /// The loading screen's minimum time on screen, so a fast
     /// preload doesn't flash it for a single frame.
     static let entryMinimum: Duration = .milliseconds(300)
@@ -209,8 +273,11 @@ final class AppPreload: ObservableObject {
     /// the slice size, not the object count (see
     /// GuideView.derivedKeysLoaded for why those can differ).
     private(set) var guidePageKeyCount = 0
-    /// On Demand's first catalog page. Nil until landed / taken.
-    private(set) var filmFirstPage: [VodFilm]?
+    /// On Demand's first filtered catalog slice, and the
+    /// FilmLoadFilter signature it was warmed under. Nil until
+    /// landed / taken.
+    private(set) var filmPreload: FilmPreloadResult?
+    private(set) var filmPreloadSignature: String?
 
     init(work: PreloadWork = .live) {
         self.work = work
@@ -231,7 +298,15 @@ final class AppPreload: ObservableObject {
         guideScan = nil
         guideFirstPage = nil
         guidePageKeyCount = 0
-        filmFirstPage = nil
+        filmPreload = nil
+        filmPreloadSignature = nil
+        // The film slice is warmed under the filter the tab
+        // will load with, built from the same store + settings
+        // (see FilmPreloadBuilder). A different chosen profile
+        // restarts the preload (the guide signature changed),
+        // so this is rebuilt per start, for the profile that
+        // is active now.
+        let filmFilter = FilmPreloadBuilder.loadFilter(context: context)
         let container = context.container
         let work = self.work
         task = Task {
@@ -239,13 +314,14 @@ final class AppPreload: ObservableObject {
             guard !Task.isCancelled else { return }
             let slice = Array(scan.keys.prefix(GuideCatalog.pageSize))
             let page = work.guidePage(slice, context)
-            let films = work.filmPage(context)
+            let films = work.filmPage(filmFilter, context)
             guard !Task.isCancelled else { return }
             self.guideSignature = signature
             self.guideScan = scan
             self.guideFirstPage = page
             self.guidePageKeyCount = slice.count
-            self.filmFirstPage = films
+            self.filmPreload = films
+            self.filmPreloadSignature = filmFilter.signature
         }
     }
 
@@ -331,11 +407,17 @@ final class AppPreload: ObservableObject {
         return taken
     }
 
-    /// Take On Demand's warmed first page, once.
-    func takeFilmFirstPage() -> [VodFilm]? {
-        let page = filmFirstPage
-        filmFirstPage = nil
-        return page
+    /// Take On Demand's warmed film slice, when it was warmed
+    /// under exactly this filter signature. Taking clears it.
+    /// A mismatch takes nothing and leaves the preload stored
+    /// (the tab loads under its own filter instead — the same
+    /// fall-back the guide preload has).
+    func takeFilmPreload(matching signature: String) -> FilmPreloadResult? {
+        guard filmPreloadSignature == signature, let result = filmPreload
+        else { return nil }
+        filmPreload = nil
+        filmPreloadSignature = nil
+        return result
     }
 }
 

@@ -99,6 +99,27 @@ struct OnDemandView: View {
     /// is re-paged (rows may have been deleted in Settings —
     /// a held @State array would otherwise keep dead objects).
     @State private var catalogLoaded = false
+    /// True once the tab's FIRST catalog chunk and the first
+    /// derived rebuild over it have both landed. Until then
+    /// the tab shows its first-load state ("Loading your
+    /// library…"), never the empty state: the empty state may
+    /// only appear when a load has completed and the result
+    /// is genuinely empty. Set inside loadFilmCatalog (see
+    /// completeFirstBuild) — later loads and reloads never
+    /// reset it, so tab switches keep showing cached content.
+    @State private var hasCompletedFirstBuild = false
+    /// Films the current catalog load counted as toggle-hidden
+    /// while paging (see FilmLoadFilter.isToggleHidden). The
+    /// hidden films are never held, so rebuildDerived can no
+    /// longer count them itself; it adds this to its own pass
+    /// count for the "N titles hidden by filters" note.
+    @State private var loadToggleHiddenCount = 0
+    /// The FilmLoadFilter signature the held catalog was
+    /// loaded under. A Settings change (sources, mode, any
+    /// toggle) moves the signature, and the catalog is stale
+    /// until it has been re-paged under the new one (see
+    /// loadFilmCatalog's signature loop).
+    @State private var loadedFilterSignature: String?
     @Query(sort: \VodResume.updatedAt, order: .reverse) private var resumes: [VodResume]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
 
@@ -332,6 +353,24 @@ struct OnDemandView: View {
         Set(enabledVodPlaylists.map(\.slug)).union(enabledArchiveSources.map(\.id))
     }
 
+    /// The Settings state the catalog load applies up front
+    /// (see FilmLoadFilter): this tab's enabled sources, the
+    /// Movies/TV mode and the four toggles, as one value with
+    /// a signature. Built from the same inputs the launch
+    /// preload's FilmPreloadBuilder reads, so the warmed slice
+    /// and this tab's load carry the same signature and the
+    /// slice is adopted. Search is not part of it — search
+    /// stays a view over the loaded catalog.
+    private var filmLoadFilter: FilmLoadFilter {
+        FilmLoadFilter(
+            sourceIds: enabledSourceIds,
+            mode: moviesOrTV,
+            localOnly: localOnly,
+            hideWebmOnly: hideWebmOnly,
+            hideUnplayable: hideUnplayable,
+            adultVisible: adultVisible)
+    }
+
     /// What the derived cache is built from. Cheap to compute
     /// (counts, the newest resume's stamp, the filter signature,
     /// id sums over the small TMDB lists, a rebuild counter) so
@@ -421,7 +460,11 @@ struct OnDemandView: View {
             if hidden { hiddenCount += 1 } else { visible.append(film) }
         }
         derivedVisibleFilms = visible
-        derivedFilterHiddenCount = hiddenCount
+        // The held catalog was already filtered at load time,
+        // so this pass's own hidden count covers only films
+        // whose projection changed under it; the load counted
+        // the rest as it paged (see loadToggleHiddenCount).
+        derivedFilterHiddenCount = loadToggleHiddenCount + hiddenCount
         // Search, applied on top of the toggles.
         if searchText.isEmpty {
             derivedSearchedFilms = visible
@@ -692,14 +735,16 @@ struct OnDemandView: View {
                 defer {
                     if !Task.isCancelled { appearanceGate.markLoaded(appearanceKey) }
                 }
-                // Page the film catalog in first (bounded pages,
-                // yielding between them — never one fault-in of
-                // the whole store), backfill the film projection
-                // for pre-projection rows, then build the derived
-                // catalog so the rail loads below read a current
-                // cache.
-                await loadFilmCatalog()
+                // Backfill the film projection for
+                // pre-projection rows FIRST (the catalog load's
+                // filters read the stored projection fields, so
+                // they must be current before paging), then page
+                // the film catalog in (bounded slices, yielding
+                // between them — never one fault-in of the whole
+                // store), then build the derived catalog so the
+                // rail loads below read a current cache.
                 await PlaylistLoader.backfillFilmProjections(context: modelContext)
+                await loadFilmCatalog()
                 rebuildDerived()
                 await loadTrending()
                 await loadCurated()
@@ -757,14 +802,28 @@ struct OnDemandView: View {
                 }
             }
             .onChange(of: hideUnplayable) { _, _ in
+                // The toggle is part of the load filter now, so
+                // the catalog re-pages under the new signature.
                 // Trending is filtered at display, but For you is
                 // built once in loadSuggestions, so rebuild it when
                 // the toggle changes. Featured's pool follows the
                 // same rule, so re-pick it too.
                 Task {
+                    await reloadFilmCatalog()
                     await loadSuggestions()
                     await loadFeatured()
                 }
+            }
+            .onChange(of: localOnly) { _, _ in
+                // Load-filter change (see filmLoadFilter): the
+                // catalog re-pages under the new signature.
+                Task { await reloadFilmCatalog() }
+            }
+            .onChange(of: hideWebmOnly) { _, _ in
+                Task { await reloadFilmCatalog() }
+            }
+            .onChange(of: adultVisible) { _, _ in
+                Task { await reloadFilmCatalog() }
             }
     }
 
@@ -773,6 +832,10 @@ struct OnDemandView: View {
         bodyWithSourceChanges
             .onChange(of: moviesOrTV) { _, _ in
                 Task {
+                    // The mode is part of the load filter: the
+                    // catalog re-pages under the new signature
+                    // before the rails reload against it.
+                    await reloadFilmCatalog()
                     await loadTrending()
                     await loadCurated()
                     await loadFeatured()
@@ -873,7 +936,9 @@ struct OnDemandView: View {
     /// same type-check reason. No layout or behaviour change.
     private var catalogContent: some View {
         Group {
-            if !hasAnySource {
+            if !hasCompletedFirstBuild {
+                firstLoadView
+            } else if !hasAnySource {
                 noFilmsView
             } else if !hasEnabledSource {
                 sourcesOffView
@@ -885,6 +950,19 @@ struct OnDemandView: View {
                 catalogScroll
             }
         }
+    }
+
+    /// The first-load state: shown until the first catalog
+    /// chunk and the first derived rebuild have landed (see
+    /// hasCompletedFirstBuild). The tab used to fall through
+    /// to the empty "No titles to show" state for that window
+    /// and then pop the catalog in; now the empty states above
+    /// can only appear once a load has completed and found
+    /// nothing. First appearance only — the flag is never
+    /// reset, so returning to the tab shows cached content.
+    private var firstLoadView: some View {
+        ProgressView("Loading your library…")
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var noFilmsView: some View {
@@ -1988,48 +2066,96 @@ struct OnDemandView: View {
     /// shows them and Cancel stops them (see refreshAll). A
     /// cancel records no error: the old films stay and the
     /// offer returns.
-    /// Page the whole film catalog into `films`, one bounded
-    /// fetch at a time, yielding between pages so the tab stays
-    /// interactive while a large catalog arrives. Runs once;
-    /// reloadFilmCatalog resets it after changes that can
-    /// delete rows (source changes, finished refreshes).
+    /// Page the film catalog into `films` under the current
+    /// Settings filter (see FilmLoadFilter), one bounded
+    /// filtered slice at a time, yielding between slices so
+    /// the tab stays interactive while a large catalog
+    /// arrives. Only films passing the filter are ever held,
+    /// so the derived rebuild and its rails run over the
+    /// visible set only.
+    ///
+    /// The load is keyed by the filter's signature: it runs
+    /// when the catalog is not loaded, or not loaded under
+    /// the current signature (a Settings change — sources,
+    /// mode, a toggle — reloads exactly once under the new
+    /// filter). If the settings change again WHILE a pass is
+    /// paging, the loop goes once more under the newest
+    /// filter rather than leaving a stale set held.
     private func loadFilmCatalog() async {
-        guard !catalogLoaded, !isCatalogLoading else { return }
+        guard !isCatalogLoading else { return }
+        if catalogLoaded, loadedFilterSignature == filmLoadFilter.signature { return }
         isCatalogLoading = true
         defer { isCatalogLoading = false }
-        var loaded: [VodFilm] = []
-        // Adopt the launch preload's first page when it landed
-        // behind the profile picker (see AppPreload.swift): the
-        // catalog then continues paging from its end, over the
-        // same title sort the preload's page used. A missing or
-        // already-taken preload changes nothing — paging starts
-        // from the beginning exactly as before.
-        if let adopted = preload.takeFilmFirstPage(), !adopted.isEmpty {
-            loaded = adopted
-            films = loaded
-            if adopted.count < FilmCatalog.pageSize {
-                catalogLoaded = true
-                return
-            }
-        }
-        var offset = loaded.count
         while true {
-            let page = FilmCatalog.fetchPage(offset: offset, in: modelContext)
-            if page.isEmpty { break }
-            loaded.append(contentsOf: page)
-            films = loaded
-            if page.count < FilmCatalog.pageSize { break }
-            offset += page.count
-            await Task.yield()
+            let filter = filmLoadFilter
+            await pageInCatalog(filter: filter)
+            loadedFilterSignature = filter.signature
+            catalogLoaded = true
+            if filmLoadFilter.signature == filter.signature { break }
+            catalogLoaded = false
         }
-        catalogLoaded = true
     }
 
-    /// Drop the held catalog and page it in again (see
-    /// loadFilmCatalog for why a reset is needed at all).
+    /// One full filtered pass over the store for `filter`,
+    /// assigning `films` as slices land (the first chunk
+    /// completes the tab's first build — see
+    /// completeFirstBuild). The previous catalog stays on
+    /// screen until the first slice of the new pass replaces
+    /// it: a filter-change reload never blanks the tab.
+    private func pageInCatalog(filter: FilmLoadFilter) async {
+        var loaded: [VodFilm] = []
+        var hidden = 0
+        var offset = 0
+        // Adopt the launch preload's warmed slice when it was
+        // built under this same filter (see AppPreload.swift):
+        // the scan then continues from where the preload's
+        // slice stopped, over the same title sort. A missing,
+        // already-taken or differently-filtered preload
+        // changes nothing — paging starts from the beginning.
+        if let adopted = preload.takeFilmPreload(matching: filter.signature) {
+            loaded = adopted.films
+            hidden = adopted.toggleHiddenCount
+            offset = adopted.nextOffset
+            films = loaded
+            loadToggleHiddenCount = hidden
+            completeFirstBuild()
+            if adopted.isComplete { return }
+        }
+        while true {
+            let slice = FilmCatalog.fetchFilteredPage(filter: filter, offset: offset, in: modelContext)
+            loaded.append(contentsOf: slice.films)
+            hidden += slice.toggleHiddenCount
+            offset = slice.nextOffset
+            films = loaded
+            loadToggleHiddenCount = hidden
+            completeFirstBuild()
+            if slice.isExhausted { break }
+            await Task.yield()
+        }
+        // An exhausted pass over an empty result still
+        // completes the first build: the empty state is only
+        // honest once a load has actually run.
+        completeFirstBuild()
+    }
+
+    /// The tab's first build: the first derived rebuild over
+    /// the first loaded chunk. Until it has run, the tab
+    /// shows its first-load state instead of the empty state
+    /// (see hasCompletedFirstBuild). Runs at most once.
+    private func completeFirstBuild() {
+        guard !hasCompletedFirstBuild else { return }
+        rebuildDerived()
+        hasCompletedFirstBuild = true
+    }
+
+    /// Re-page the held catalog (see loadFilmCatalog for why
+    /// a reset is needed at all: source changes, finished
+    /// refreshes, filter changes). The old catalog is NOT
+    /// cleared first — it stays on screen until the new
+    /// pass's first slice replaces it.
     private func reloadFilmCatalog() async {
         catalogLoaded = false
-        films = []
+        loadedFilterSignature = nil
         await loadFilmCatalog()
         derivedEpoch += 1
     }
