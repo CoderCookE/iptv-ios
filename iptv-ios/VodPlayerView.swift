@@ -36,6 +36,10 @@ struct VodPlayerView: View {
     let film: VodFilm
     /// Saved position to resume from, or nil to start from the beginning.
     let resumeFrom: Double?
+    /// The source the user tapped in the film detail's sources
+    /// section, tried first by the player. Nil = the film's
+    /// ranked order (the ordinary Play / Resume buttons).
+    var preferredSourceURL: String? = nil
 
     /// The shared film player (ContentView owns it): the same
     /// view model On Demand's mini-player reads, so the sheet
@@ -78,7 +82,7 @@ struct VodPlayerView: View {
                 // channel that is playing.
                 if viewModel.currentKey != film.key {
                     livePlayer.stop()
-                    await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext)
+                    await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext, preferredSourceURL: preferredSourceURL)
                 }
             }
         }
@@ -97,7 +101,7 @@ struct VodPlayerView: View {
                 Button("Play again") {
                     stopped = false
                     Task {
-                        await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext)
+                        await viewModel.play(film: film, resumeFrom: resumeFrom, context: modelContext, preferredSourceURL: preferredSourceURL)
                     }
                 }
                 .buttonStyle(.borderedProminent)

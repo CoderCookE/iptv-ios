@@ -43,16 +43,31 @@ enum PlaylistKind: String, Codable, CaseIterable {
 /// URL, not by guessing from the name or group:
 /// - a direct video file (mp4, m4v, mov, webm, ogv, mkv, mpg, mpeg,
 ///   avi) is a film;
+/// - an Xtream VOD URL (a /movie/ path — see isXtreamMovie) is a
+///   film WHATEVER its extension, including .m3u8, .ts and no
+///   extension at all: on an Xtream panel /movie/ is unambiguously
+///   video on demand, never a live channel;
 /// - anything else — an HLS .m3u8 playlist, a stream URL with no file
 ///   extension, any other URL — is a live channel.
-/// That means in a `both` playlist an .m3u8 entry is ALWAYS a live
-/// channel, even if it points at a VOD HLS file: a VOD HLS file
-/// belongs in a pure `vod` playlist, where VodParser still treats
-/// .m3u8 as a film source. A live entry never appears as a film and
-/// a film never appears as a channel.
+/// That means in a `both` playlist a NON-Xtream .m3u8 entry is
+/// ALWAYS a live channel, even if it points at a VOD HLS file: a
+/// VOD HLS file belongs in a pure `vod` playlist, where VodParser
+/// still treats .m3u8 as a film source. A live entry never appears
+/// as a film and a film never appears as a channel.
 enum PlaylistEntryClassifier {
     static func isFilm(urlString: String) -> Bool {
-        VodFilmCoding.isVideoFile(urlString) && VodFilmCoding.format(of: urlString) != "m3u8"
+        if isXtreamMovie(urlString: urlString) { return true }
+        return VodFilmCoding.isVideoFile(urlString) && VodFilmCoding.format(of: urlString) != "m3u8"
+    }
+
+    /// True for an Xtream-panel VOD URL: its path contains a
+    /// `movie` component (…/movie/<user>/<pass>/<id>[.ext], the
+    /// shape Xtream's get.php emits for films). Live Xtream URLs
+    /// have no /movie/ component (…/<user>/<pass>/<id> or
+    /// …/live/…), so this never reclassifies a live stream.
+    static func isXtreamMovie(urlString: String) -> Bool {
+        guard let path = URL(string: urlString)?.path else { return false }
+        return path.split(separator: "/").contains { $0.lowercased() == "movie" }
     }
 }
 
@@ -611,7 +626,15 @@ struct VodFilmSource: Codable, Equatable, Hashable, Sendable {
     /// without any transcoding. WEBM/OGV/MKV are not natively
     /// playable — there is no on-device transcode in this build.
     var isNativelyPlayable: Bool {
-        ["mp4", "m3u8", "mov", "m4v"].contains(format)
+        if ["mp4", "m3u8", "mov", "m4v"].contains(format) { return true }
+        // Extensionless Xtream VOD: the panel serves the file
+        // (in practice an MP4) at a /movie/ URL with no
+        // extension, and AVPlayer resolves it by content type.
+        // Without this, an Xtream film whose URL carries no
+        // extension counted as unplayable and its detail offered
+        // no Play at all. A bare .ts is NOT counted: AVPlayer
+        // cannot play a raw transport-stream file.
+        return format == "other" && PlaylistEntryClassifier.isXtreamMovie(urlString: url)
     }
 }
 

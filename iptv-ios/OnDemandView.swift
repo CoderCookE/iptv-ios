@@ -2783,6 +2783,10 @@ struct FilmDetailView: View {
 
     @State private var showPlayer = false
     @State private var playFrom: Double? = nil
+    /// The source tapped in the playable-sources section below,
+    /// tried first by the player; nil for the ordinary Play /
+    /// Resume buttons (the film's ranked order).
+    @State private var preferredSourceURL: String? = nil
     @State private var tmdbDetails: TmdbDetails?
     @State private var watchProviders: [WatchProviderEntry] = []
     @State private var relatedTitles: [TmdbTitle] = []
@@ -2870,6 +2874,7 @@ struct FilmDetailView: View {
         NavigationStack {
             List {
                 detailSection
+                playableSourcesSection
                 if resume != nil {
                     removeFromContinueWatchingSection
                 }
@@ -2893,7 +2898,7 @@ struct FilmDetailView: View {
                 FilmDetailView(film: related)
             }
             .fullScreenCover(isPresented: $showPlayer) {
-                VodPlayerView(film: film, resumeFrom: playFrom)
+                VodPlayerView(film: film, resumeFrom: playFrom, preferredSourceURL: preferredSourceURL)
             }
             .onChange(of: showPlayer) { _, isPresented in
                 // Minimized while playing: the cover went away
@@ -3025,6 +3030,7 @@ struct FilmDetailView: View {
         } else if film.isPlayableInApp {
             if let resume {
                 Button {
+                    preferredSourceURL = nil
                     playFrom = resume.positionSeconds
                     showPlayer = true
                 } label: {
@@ -3033,6 +3039,7 @@ struct FilmDetailView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 Button {
+                    preferredSourceURL = nil
                     playFrom = nil
                     showPlayer = true
                 } label: {
@@ -3042,6 +3049,7 @@ struct FilmDetailView: View {
                 .buttonStyle(.bordered)
             } else {
                 Button {
+                    preferredSourceURL = nil
                     playFrom = nil
                     showPlayer = true
                 } label: {
@@ -3096,6 +3104,58 @@ struct FilmDetailView: View {
         }
         .buttonStyle(.plain)
         .disabled(item.libraryFilm == nil)
+    }
+
+    /// The film's OWN playable sources — the section Where to
+    /// watch never had. One "Play — <playlist>" row per
+    /// natively playable source on a switched-on playlist,
+    /// above the TMDB providers, so a title the library carries
+    /// (an Xtream playlist's films above all) can be played from
+    /// its own source, not just looked up elsewhere. Tapping a
+    /// row plays THAT source first (the player's ranked order
+    /// remains the fallback order). VPN-only sources with no
+    /// VPN detected are left out — the detail already shows
+    /// the lock message for the all-locked case.
+    @ViewBuilder
+    private var playableSourcesSection: some View {
+        let playable = film.sources.filter { source in
+            guard source.isNativelyPlayable else { return false }
+            if source.playlistSlug.isEmpty { return true }
+            guard enabledSourceIds.contains(source.playlistSlug) else { return false }
+            if let playlist = playlists.first(where: { $0.slug == source.playlistSlug }),
+               playlist.vpnOnly, !vpnMonitor.isVpnDetected { return false }
+            return true
+        }
+        if !playable.isEmpty {
+            Section("Play from your library") {
+                ForEach(playable, id: \.url) { source in
+                    Button {
+                        preferredSourceURL = source.url
+                        playFrom = resume?.positionSeconds
+                        showPlayer = true
+                    } label: {
+                        HStack {
+                            Label("Play — \(sourceLabel(for: source))", systemImage: "play.circle.fill")
+                            Spacer()
+                            Text(source.format.uppercased())
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// The display name for one of the film's sources: its
+    /// playlist's name, falling back to the URL's host.
+    private func sourceLabel(for source: VodFilmSource) -> String {
+        if !source.playlistSlug.isEmpty,
+           let playlist = playlists.first(where: { $0.slug == source.playlistSlug }) {
+            return playlist.name
+        }
+        if let host = URL(string: source.url)?.host, !host.isEmpty { return host }
+        return "Library source"
     }
 
     private var sourcesSection: some View {

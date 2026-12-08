@@ -92,7 +92,7 @@ final class VodPlayerViewModel: ObservableObject {
     /// is the film's best-ranked source. Sources with no slug are
     /// rows stored before per-source slugs existed; there is no
     /// source to check them against, so they are always tried.
-    func play(film: VodFilm, resumeFrom: Double?, context: ModelContext) async {
+    func play(film: VodFilm, resumeFrom: Double?, context: ModelContext, preferredSourceURL: String? = nil) async {
         stop()
         self.film = film
         self.filmKey = film.key
@@ -108,7 +108,17 @@ final class VodPlayerViewModel: ObservableObject {
         // rows stored before per-source slugs existed; there is no
         // playlist to check them against, so they are always tried.
         .filter { !lockedSlugs.contains($0.playlistSlug) }
-        self.origins = sources.map {
+        // A per-source Play (the film detail's sources section)
+        // names the source the user tapped: try it FIRST, then
+        // the film's ranked order as usual. An unknown or
+        // filtered-out URL changes nothing.
+        var orderedSources = sources
+        if let preferredSourceURL,
+           let preferredIndex = orderedSources.firstIndex(where: { $0.url == preferredSourceURL }) {
+            let preferred = orderedSources.remove(at: preferredIndex)
+            orderedSources.insert(preferred, at: 0)
+        }
+        self.origins = orderedSources.map {
             StreamOrigin(url: $0.url, referer: $0.referer, userAgent: $0.userAgent, authorization: $0.authorization)
         }
         self.modelContext = context

@@ -157,8 +157,19 @@ enum VodParser {
                 let fileURL = line
                 // No playable video file: never shown as playable.
                 // In a `both` playlist, .m3u8 is a live channel, not a film.
-                if !p.title.isEmpty, VodFilmCoding.isVideoFile(fileURL),
-                   !(excludeHls && VodFilmCoding.format(of: fileURL) == "m3u8") {
+                // Xtream exception (PlaylistEntryClassifier): a
+                // /movie/ URL is VOD whatever its extension —
+                // .m3u8, .ts, or none — in either playlist kind.
+                // In a pure `vod` playlist an extensionless /
+                // unknown-format URL also counts (format "other"):
+                // the playlist declares itself VOD, so an entry
+                // with no recognised extension is a film file the
+                // panel serves by content type, not a channel.
+                let entryFormat = VodFilmCoding.format(of: fileURL)
+                let isAcceptedFilm = PlaylistEntryClassifier.isXtreamMovie(urlString: fileURL)
+                    || (VodFilmCoding.isVideoFile(fileURL) && !(excludeHls && entryFormat == "m3u8"))
+                    || (!excludeHls && entryFormat == "other")
+                if !p.title.isEmpty, isAcceptedFilm {
                     let format = VodFilmCoding.format(of: fileURL)
                     let source = VodFilmSource(
                         url: fileURL, format: format, playlistSlug: input.slug,
