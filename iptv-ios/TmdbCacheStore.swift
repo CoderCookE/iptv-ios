@@ -166,13 +166,14 @@ actor TmdbCacheStore {
     /// TTL-fresh rows are returned.
     func cachedDetails(forKeys keys: Set<String>, ttlDays: Double) -> [String: TmdbDetails] {
         guard !keys.isEmpty else { return [:] }
+        let scoped = Set(keys.map { Self.storageKey(key: $0, kind: "metadata") })
         let rows = (try? modelContext.fetch(FetchDescriptor<TmdbCacheEntry>(
             predicate: #Predicate { $0.kind == "metadata" }
         ))) ?? []
         var out: [String: TmdbDetails] = [:]
-        for row in rows where keys.contains(row.key) && row.isFresh(ttlDays: ttlDays) {
+        for row in rows where scoped.contains(row.key) && row.isFresh(ttlDays: ttlDays) {
             if let details: TmdbDetails = decode(row) {
-                out[row.key] = details
+                out[Self.originalKey(row.key, kind: "metadata")] = details
             }
         }
         return out
@@ -183,13 +184,14 @@ actor TmdbCacheStore {
     /// provider priming (see TmdbService).
     func cachedProviderResponses(forKeys keys: Set<String>, ttlDays: Double) -> [String: TmdbWatchProvidersResponse] {
         guard !keys.isEmpty else { return [:] }
+        let scoped = Set(keys.map { Self.storageKey(key: $0, kind: "providers") })
         let rows = (try? modelContext.fetch(FetchDescriptor<TmdbCacheEntry>(
             predicate: #Predicate { $0.kind == "providers" }
         ))) ?? []
         var out: [String: TmdbWatchProvidersResponse] = [:]
-        for row in rows where keys.contains(row.key) && row.isFresh(ttlDays: ttlDays) {
+        for row in rows where scoped.contains(row.key) && row.isFresh(ttlDays: ttlDays) {
             if let response: TmdbWatchProvidersResponse = decode(row) {
-                out[row.key] = response
+                out[Self.originalKey(row.key, kind: "providers")] = response
             }
         }
         return out
@@ -207,7 +209,8 @@ actor TmdbCacheStore {
             entry.json = json
             entry.fetchedAt = Date()
         } else {
-            modelContext.insert(TmdbCacheEntry(key: key, kind: kind, json: json))
+            modelContext.insert(TmdbCacheEntry(
+                key: Self.storageKey(key: key, kind: kind), kind: kind, json: json))
         }
         try? modelContext.save()
     }
@@ -222,6 +225,16 @@ actor TmdbCacheStore {
         for entry in doomed { modelContext.delete(entry) }
         try? modelContext.save()
         return doomed.count
+    }
+
+    /// Cache health for Settings: how many responses are
+    /// stored, and the newest / oldest fetch stamps — enough
+    /// to see at a glance that the cache is alive and being
+    /// written. One fetch, values only.
+    func stats() -> (count: Int, newest: Date?, oldest: Date?) {
+        let rows = (try? modelContext.fetch(FetchDescriptor<TmdbCacheEntry>())) ?? []
+        let stamps = rows.map(\.fetchedAt)
+        return (rows.count, stamps.max(), stamps.min())
     }
 
     // MARK: Provider preferences
@@ -268,9 +281,40 @@ actor TmdbCacheStore {
 
     // MARK: Private
 
+    /// The STORAGE key for one cached response: the kind,
+    /// prefixed to the caller's key. This scoping is load-
+    /// bearing, not cosmetic: TmdbCacheEntry.key is
+    /// @Attribute(.unique) across ALL kinds, while the service
+    /// deliberately keys three kinds by the same title key
+    /// (details / watch providers / recommendations for one
+    /// title+year). Stored unscoped, the second kind's write
+    /// inserted a second row with the same unique key, the
+    /// save failed (silently — write() swallows save errors),
+    /// and the phantom insert then wedged every later save in
+    /// this context: nothing cached ever persisted, which is
+    /// exactly the "TMDB data isn't loading / caching isn't
+    /// working" failure this fixes. Callers keep using their
+    /// plain keys everywhere; only the stored form is scoped.
+    /// (Rows written before this change carry the unscoped key
+    /// and simply miss from now on — one refetch per entry,
+    /// then they are rewritten scoped. Clear cache removes
+    /// them.)
+    private static func storageKey(key: String, kind: String) -> String {
+        "\(kind)|\(key)"
+    }
+
+    /// The caller's key for a stored row (inverse of
+    /// storageKey), for the batch reads that key their output
+    /// by the caller's keys.
+    private static func originalKey(_ stored: String, kind: String) -> String {
+        let prefix = "\(kind)|"
+        return stored.hasPrefix(prefix) ? String(stored.dropFirst(prefix.count)) : stored
+    }
+
     private func fetchEntry(key: String, kind: String) -> TmdbCacheEntry? {
-        try? modelContext.fetch(FetchDescriptor<TmdbCacheEntry>(
-            predicate: #Predicate { $0.key == key && $0.kind == kind }
+        let scoped = Self.storageKey(key: key, kind: kind)
+        return try? modelContext.fetch(FetchDescriptor<TmdbCacheEntry>(
+            predicate: #Predicate { $0.key == scoped && $0.kind == kind }
         )).first
     }
 

@@ -453,6 +453,13 @@ enum TmdbService {
 
     // MARK: - Cache maintenance
 
+    /// Cache health for the Settings TMDB cache section: the
+    /// stored-response count and the newest / oldest fetch
+    /// stamps, read from the cache store. Read-only.
+    static func cacheStats(container: ModelContainer) async -> (count: Int, newest: Date?, oldest: Date?) {
+        await TmdbCacheStores.store(for: container).stats()
+    }
+
     /// Delete cached TMDB responses, optionally only of the
     /// given kinds ("metadata", "providers", "recommendations",
     /// "trending", "curated", "search", "directory"). Returns

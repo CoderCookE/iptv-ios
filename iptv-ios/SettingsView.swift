@@ -147,6 +147,11 @@ struct SettingsView: View {
     /// playlists, or resume positions.
     @State private var showingClearCacheConfirm = false
     @State private var cacheClearMessage: String?
+    /// Read-only cache health line for the TMDB cache section
+    /// (stored count + newest/oldest fetch), loaded when the
+    /// section appears and after a clear — so a dead cache is
+    /// visible at a glance instead of inferred from empty rails.
+    @State private var tmdbCacheStatsText: String?
 
     /// The active viewing profile: profiles share the playlists,
     /// a profile only decides which sources are switched on for it
@@ -993,6 +998,11 @@ struct SettingsView: View {
                 }
 
                 Section {
+                    if let tmdbCacheStatsText {
+                        Text(tmdbCacheStatsText)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
                     Button("Clear TMDB cache") { showingClearCacheConfirm = true }
                     if let cacheClearMessage {
                         Text(cacheClearMessage)
@@ -1285,7 +1295,10 @@ struct SettingsView: View {
                 }
             }
             .navigationTitle("Settings")
-            .task { await loadProviders() }
+            .task {
+                await loadProviders()
+                await refreshTmdbCacheStats()
+            }
             .confirmationDialog("Clear TMDB cache?", isPresented: $showingClearCacheConfirm, titleVisibility: .visible) {
                 Button("Clear cache", role: .destructive) { Task { await clearTmdbCache() } }
                 Button("Cancel", role: .cancel) {}
@@ -1364,9 +1377,24 @@ struct SettingsView: View {
         cacheClearMessage = count == 0
             ? "TMDB cache was already empty — nothing to clear."
             : "Cleared \(count) cached TMDB response\(count == 1 ? "" : "s"). Details and Where to watch will load fresh next time a film is opened."
+        await refreshTmdbCacheStats()
         directoryLoaded = false
         directoryError = nil
         await loadProviders()
+    }
+
+    /// Load the read-only cache health line for the TMDB
+    /// cache section: stored-response count plus the newest
+    /// and oldest fetch stamps.
+    private func refreshTmdbCacheStats() async {
+        let stats = await TmdbService.cacheStats(container: modelContext.container)
+        guard stats.count > 0, let newest = stats.newest, let oldest = stats.oldest else {
+            tmdbCacheStatsText = "Cache is empty — nothing stored yet."
+            return
+        }
+        let newestText = newest.formatted(date: .abbreviated, time: .shortened)
+        let oldestText = oldest.formatted(date: .abbreviated, time: .shortened)
+        tmdbCacheStatsText = "\(stats.count) cached response\(stats.count == 1 ? "" : "s") · newest \(newestText) · oldest \(oldestText)"
     }
 
     /// Load the TMDB provider directory (cached 7 days) and make sure
