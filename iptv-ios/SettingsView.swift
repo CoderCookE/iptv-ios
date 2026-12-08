@@ -84,6 +84,14 @@ struct SettingsView: View {
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    /// The Guide's country, chosen here in Settings (the Guide
+    /// has no country control of its own). Stored per profile
+    /// via the settings snapshot, like the toggles above.
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry: String = ""
+    /// Country codes present in the store, for the Guide
+    /// section's Country picker (loaded in a task, light rows
+    /// only — see GuideCatalog.countryCodes).
+    @State private var guideCountryCodes: [String] = []
     @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails: Bool = true
     @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
     @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
@@ -1147,6 +1155,23 @@ struct SettingsView: View {
                     Toggle("Favorites only", isOn: $favoritesOnly)
                     Toggle("Only guide data", isOn: $onlyGuideData)
                     Toggle("Show adult playlists", isOn: $adultVisible)
+                    // The Guide's only country control lives
+                    // here: the Guide reads this stored default
+                    // (part of the active profile's settings) on
+                    // every rebuild. "" is All countries, "xx" is
+                    // channels with no country stored — the
+                    // long-standing encoding (see
+                    // GuideSettingsCountry).
+                    Picker("Country", selection: $defaultGuideCountry) {
+                        Text("All countries").tag("")
+                        Text("Unknown").tag("xx")
+                        ForEach(guideCountryCodes.filter { !$0.isEmpty }, id: \.self) { code in
+                            Text(code.uppercased()).tag(code)
+                        }
+                    }
+                }
+                .task {
+                    guideCountryCodes = GuideCatalog.countryCodes(in: modelContext)
                 }
 
                 // Recently Watched — the live channels played most

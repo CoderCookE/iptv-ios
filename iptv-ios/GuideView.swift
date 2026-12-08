@@ -17,14 +17,17 @@
 // "Unknown" when its playlist declares no guide. Nothing is faked:
 // a channel with no programme data says so, and "Only guide data"
 // hides exactly those channels.
-// Checkpoint 8: the Guide's filtering is complete — country and
-// category chips derived from the loaded channels (with counts,
-// tap again to clear), search over channel names and programme
-// titles, and the four toggles (Favorites only, Only guide data,
-// Show adult channels, Hide channels with no playable source) all
-// persisted and all applied together. The Guide opens with the
-// default country/category from Settings; an empty result names
-// every active filter and offers a one-tap "Show everything".
+// Checkpoint 8: the Guide's filtering is complete — search over
+// channel names and programme titles, and the four toggles
+// (Favorites only, Only guide data, Show adult channels, Hide
+// channels with no playable source) all persisted and all
+// applied together.
+// Guide redesign: categories moved from chips across the top
+// into a drawer on the left (toolbar button, counts from the
+// stage-1 scan), and the country control left the Guide
+// entirely — the Guide's country is the Settings-chosen one
+// (see settingsCountry). There is no "Show everything" reset:
+// the empty state names the active filters in plain text only.
 // Guide scroll fix: the grid is one vertical scroll view — each row
 // is its channel cell plus its programme row — so the column and the
 // programmes scroll together by construction. Time scrolls
@@ -88,12 +91,15 @@ struct GuideView: View {
     @AppStorage(AppSettingsKey.defaultGuideCategory) private var defaultGuideCategory: String = ""
 
     @State private var searchText: String = ""
-    /// The active country/category filters. nil means all; "" as a
-    /// country means channels with no country stored ("Unknown").
-    /// Session state, seeded once from the Settings defaults — the
-    /// user can change them freely from the Guide itself.
-    @State private var selectedCountry: String?
+    /// The active category filter, picked in the categories
+    /// drawer. nil means all categories. Session state, seeded
+    /// once from the Settings default — the user can change it
+    /// freely from the drawer. (Country is NOT session state:
+    /// the Guide's country is the Settings-chosen one, read from
+    /// the stored default on every rebuild — see settingsCountry.)
     @State private var selectedCategory: String?
+    /// Whether the categories drawer is open. View state only.
+    @State private var showingCategoryDrawer = false
     @State private var didSeedDefaultFilters = false
     @State private var isLoading: Bool = false
     @State private var isEpgLoading: Bool = false
@@ -289,11 +295,22 @@ struct GuideView: View {
     /// taken, so it can never overwrite fresher state.
     @State private var didFirstDerivedBuild = false
 
+    /// The Guide's country filter: the Settings-chosen country
+    /// (the stored default, part of the active profile's
+    /// settings), mapped by GuideSettingsCountry. There is no
+    /// country control in the Guide any more; changing the
+    /// country in Settings changes this value, which changes
+    /// filterSignature / derivedKey, which rescans — the same
+    /// invalidation path as any other filter change.
+    private var settingsCountry: String? {
+        GuideSettingsCountry.filterValue(forDefaultCountry: defaultGuideCountry)
+    }
+
     /// The current filters as a catalog value (see GuideCatalog).
     private var guideFilter: GuideFilter {
         GuideFilter(
             slugs: livePlaylists.map(\.slug),
-            country: selectedCountry,
+            country: settingsCountry,
             category: selectedCategory,
             favoritesOnly: favoritesOnly,
             favoriteKeys: Array(favoriteKeys),
@@ -460,7 +477,7 @@ struct GuideView: View {
         var parts: [String] = []
         let query = searchText.trimmingCharacters(in: .whitespaces)
         if !query.isEmpty { parts.append("search “\(query)”") }
-        if let country = selectedCountry { parts.append("country \(countryLabel(for: country))") }
+        if let country = settingsCountry { parts.append("country \(countryLabel(for: country))") }
         if let category = selectedCategory { parts.append("category \(category)") }
         if favoritesOnly { parts.append("Favorites only") }
         if onlyGuideData { parts.append("Only guide data") }
@@ -475,35 +492,13 @@ struct GuideView: View {
 
     private var hasActiveFilters: Bool { !activeFilterDescriptions.isEmpty }
 
-    /// One tap restores the whole Guide, like the web app's "Show
-    /// everything": search, country and category cleared, the Guide
-    /// toggles off, adult channels shown again. Hide-no-playable is
-    /// the same shared setting as in Settings / On Demand, so it is
-    /// turned off here too and can be re-enabled there.
-    private func clearAllFilters() {
-        searchText = ""
-        selectedCountry = nil
-        selectedCategory = nil
-        favoritesOnly = false
-        onlyGuideData = false
-        adultVisible = true
-        hideUnplayable = false
-    }
-
-    /// Seed the session filters from the Settings defaults, once.
-    /// A default naming a country/category that hasn't loaded yet is
-    /// retried when channels arrive; once applied (or when there is
-    /// no default) the user's own picks are never overridden.
+    /// Seed the session category from the Settings default, once.
+    /// (Country needs no seeding: it is read from the stored
+    /// default on every rebuild — see settingsCountry.) A default
+    /// naming a category that hasn't loaded yet is retried when
+    /// channels arrive; once applied (or when there is no default)
+    /// the user's own drawer pick is never overridden.
     private func seedDefaultFilters() {
-        if !defaultGuideCountry.isEmpty {
-            if defaultGuideCountry == "xx" {
-                if selectedCountry == nil { selectedCountry = "" }
-            } else if availableCountries.contains(where: { $0.code == defaultGuideCountry }) {
-                if selectedCountry == nil { selectedCountry = defaultGuideCountry }
-            } else {
-                return // Not loaded yet — try again when channels change.
-            }
-        }
         if !defaultGuideCategory.isEmpty {
             if availableCategories.contains(where: { $0.name == defaultGuideCategory }) {
                 if selectedCategory == nil { selectedCategory = defaultGuideCategory }
@@ -517,7 +512,7 @@ struct GuideView: View {
     /// A change to any filter restarts the Guide at its first row,
     /// like the web app resetting its page on a filter change.
     private var filterSignature: String {
-        "\(selectedCountry ?? "-")|\(selectedCategory ?? "-")|\(searchText)"
+        "\(settingsCountry ?? "-")|\(selectedCategory ?? "-")|\(searchText)"
             + "|\(favoritesOnly)|\(onlyGuideData)|\(adultVisible)|\(hideUnplayable)"
     }
 
@@ -549,15 +544,17 @@ struct GuideView: View {
                     } description: {
                         Text(emptyReason)
                     } actions: {
-                        if hasActiveFilters, loadError == nil {
-                            Button("Show everything") { clearAllFilters() }
-                        }
+                        // No reset action here by design: the
+                        // empty state names the active filters in
+                        // its text (see emptyReason), and the
+                        // controls behind them live where they
+                        // live — category in the drawer, the
+                        // toggles and the country in Settings.
                         if loadError != nil {
                             Button("Try again") { Task { await refreshAll() } }
                         }
                     }
                 } else {
-                    filterBar
                     if let guideExportMessage {
                         Text(guideExportMessage)
                             .font(.caption)
@@ -607,6 +604,13 @@ struct GuideView: View {
             .navigationTitle("Guide")
             .searchable(text: $searchText, prompt: "Search channels and programmes")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        showingCategoryDrawer = true
+                    } label: {
+                        Label(selectedCategory ?? "Categories", systemImage: "line.3.horizontal.decrease")
+                    }
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Toggle("Favorites only", isOn: $favoritesOnly)
@@ -631,6 +635,10 @@ struct GuideView: View {
                     .disabled(isLoading)
                 }
             }
+            .overlay {
+                categoryDrawerOverlay
+            }
+            .animation(.easeInOut(duration: 0.2), value: showingCategoryDrawer)
             .task {
                 // One-time projection backfill for rows stored
                 // before the projection existed (batched, in a
@@ -792,56 +800,68 @@ struct GuideView: View {
         return "This playlist loaded but has no channels stored yet. Pull to refresh to try again."
     }
 
-    // MARK: - Filter bar
+    // MARK: - Categories drawer
 
-    /// Country and category chips, derived from the loaded channels
-    /// (never hard-coded), with loaded counts — like the web app's
-    /// filter panel. Tapping a selected chip clears it; "Show
-    /// everything" clears every filter at once.
-    private var filterBar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            if !availableCountries.isEmpty {
-                chipRow(title: "Country") {
-                    ForEach(availableCountries, id: \.code) { country in
-                        FilterChip(
-                            label: "\(countryLabel(for: country.code)) · \(country.count)",
-                            isSelected: selectedCountry == country.code
-                        ) {
-                            selectedCountry = selectedCountry == country.code ? nil : country.code
+    /// The categories drawer: slides in from the leading edge
+    /// over a dimmed scrim (tapping the scrim dismisses it). The
+    /// categories and their counts are the stage-1 scan's counts
+    /// (availableCategories — the same numbers the old chips
+    /// showed; no new computation over full objects). Tapping a
+    /// category applies it and closes the drawer; "All
+    /// categories" clears it. Drawer state is view state only.
+    @ViewBuilder
+    private var categoryDrawerOverlay: some View {
+        if showingCategoryDrawer {
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.3)
+                    .ignoresSafeArea()
+                    .onTapGesture { showingCategoryDrawer = false }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Categories")
+                        .font(.headline)
+                        .padding(16)
+                    List {
+                        Button {
+                            selectCategory(nil)
+                        } label: {
+                            HStack {
+                                Text("All categories")
+                                Spacer()
+                                if selectedCategory == nil {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        ForEach(availableCategories, id: \.name) { category in
+                            Button {
+                                selectCategory(category.name)
+                            } label: {
+                                HStack {
+                                    Text(category.name)
+                                    Spacer()
+                                    Text("\(category.count)")
+                                        .foregroundStyle(.secondary)
+                                    if selectedCategory == category.name {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
                         }
                     }
+                    .listStyle(.plain)
                 }
+                .frame(width: 280)
+                .frame(maxHeight: .infinity)
+                .background(Color(.systemBackground))
             }
-            if !availableCategories.isEmpty {
-                chipRow(title: "Category") {
-                    ForEach(availableCategories, id: \.name) { category in
-                        FilterChip(
-                            label: "\(category.name) · \(category.count)",
-                            isSelected: selectedCategory == category.name
-                        ) {
-                            selectedCategory = selectedCategory == category.name ? nil : category.name
-                        }
-                    }
-                }
-            }
-            if hasActiveFilters {
-                Button("Show everything") { clearAllFilters() }
-                    .font(.subheadline)
-            }
+            .transition(.move(edge: .leading))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 4)
     }
 
-    private func chipRow<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) { content() }
-            }
-        }
+    /// Apply a drawer pick (nil = All categories) and close.
+    private func selectCategory(_ name: String?) {
+        selectedCategory = name
+        showingCategoryDrawer = false
     }
 
     // MARK: - Programme lookup
@@ -1612,7 +1632,7 @@ private struct ChannelProgrammeRow: View {
         guard !allMatching.isEmpty else {
             let loaded = totalLiveChannels
             guideExportAlert = hasActiveFilters
-                ? "Nothing to export — no channels match the current filters (\(loaded) channel\(loaded == 1 ? "" : "s") loaded). Clear a filter or tap “Show everything” first."
+                ? "Nothing to export — no channels match the current filters (\(loaded) channel\(loaded == 1 ? "" : "s") loaded)."
                 : "Nothing to export — no channels are loaded yet. Add a playlist in Settings, or pull to refresh."
             return
         }
@@ -1701,26 +1721,6 @@ extension GuideView.GuideGridView: Equatable {
     }
 }
 
-/// One filter chip: accent-filled while its filter is on, plain
-/// otherwise. Tapping a selected chip clears that filter.
-private struct FilterChip: View {
-    let label: String
-    let isSelected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(.subheadline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(isSelected ? Color.accentColor : Color.secondary.opacity(0.15))
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                .clipShape(Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-}
 
 /// Channel details, with a Play button that opens the native player
 /// (Checkpoint 3). The stream plays through the local proxy on the

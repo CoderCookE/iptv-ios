@@ -44,9 +44,11 @@ import SwiftData
 /// matches a GuideFilter when that filter is the one the
 /// Guide's first rebuild builds: the active profile's enabled
 /// live slugs, the persisted Guide toggles, every favourite key,
-/// and NO country / category / search — the Guide seeds its
-/// default country/category only after its first rebuild, so
-/// its first scan never carries them.
+/// the Settings-chosen country (the Guide reads it from the
+/// stored default from its first rebuild — see
+/// GuideSettingsCountry), and NO category / search — the Guide
+/// seeds its default category only after its first rebuild, so
+/// its first scan never carries one.
 struct GuidePreloadSignature: Equatable {
     /// The profile the preload was warmed for. Informational:
     /// two profiles with identical visible settings produce the
@@ -54,6 +56,7 @@ struct GuidePreloadSignature: Equatable {
     /// is what decides adoption, not this id.
     var profileId: String?
     var slugs: [String]
+    var country: String? = nil
     var favoritesOnly: Bool
     var onlyGuideData: Bool
     var hideUnplayable: Bool
@@ -63,7 +66,7 @@ struct GuidePreloadSignature: Equatable {
     /// True when `filter` is exactly the first-rebuild filter
     /// this preload was computed for.
     func matches(_ filter: GuideFilter) -> Bool {
-        filter.country == nil
+        filter.country == country
             && filter.category == nil
             && filter.searchQuery.isEmpty
             && filter.programmeTvgKeys.isEmpty
@@ -84,7 +87,7 @@ struct GuidePreloadSignature: Equatable {
 enum GuidePreloadBuilder {
 
     @MainActor
-    static func defaultFilter(context: ModelContext) -> (filter: GuideFilter, signature: GuidePreloadSignature)? {
+    static func defaultFilter(context: ModelContext, defaults: UserDefaults = .standard) -> (filter: GuideFilter, signature: GuidePreloadSignature)? {
         guard let playlists = try? context.fetch(
                 FetchDescriptor<UserPlaylist>(sortBy: [SortDescriptor(\.createdAt)])),
               let profiles = try? context.fetch(
@@ -100,7 +103,6 @@ enum GuidePreloadBuilder {
 
         // The Guide's @AppStorage toggles, with the same
         // defaults GuideView declares.
-        let defaults = UserDefaults.standard
         func bool(_ key: String, default defaultValue: Bool) -> Bool {
             defaults.object(forKey: key) as? Bool ?? defaultValue
         }
@@ -109,10 +111,14 @@ enum GuidePreloadBuilder {
         let adultVisible = bool(AppSettingsKey.adultVisible, default: false)
         let hideUnplayable = bool(AppSettingsKey.hideUnplayable, default: true)
         let favoriteKeys = favorites.map(\.key)
+        // The Settings-chosen country, exactly as the Guide's
+        // first rebuild reads it (see GuideSettingsCountry).
+        let country = GuideSettingsCountry.filterValue(
+            forDefaultCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? "")
 
         let filter = GuideFilter(
             slugs: slugs,
-            country: nil,
+            country: country,
             category: nil,
             favoritesOnly: favoritesOnly,
             favoriteKeys: favoriteKeys,
@@ -125,6 +131,7 @@ enum GuidePreloadBuilder {
         let signature = GuidePreloadSignature(
             profileId: profile?.id,
             slugs: slugs,
+            country: country,
             favoritesOnly: favoritesOnly,
             onlyGuideData: onlyGuideData,
             hideUnplayable: hideUnplayable,

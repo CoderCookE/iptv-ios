@@ -87,6 +87,21 @@ struct GuideScanResult {
     var matchingCount: Int { keys.count }
 }
 
+/// The Guide's country filter, sourced from Settings: the
+/// stored default country (AppSettingsKey.defaultGuideCountry,
+/// part of the profile's settings) is the Guide's only country
+/// control — the Guide itself has no country picker any more.
+/// The stored value's long-standing encoding: "" means no
+/// default (all countries), "xx" means channels with no country
+/// stored, anything else is a country code.
+enum GuideSettingsCountry {
+    static func filterValue(forDefaultCountry raw: String) -> String? {
+        if raw.isEmpty { return nil }
+        if raw == "xx" { return "" }
+        return raw
+    }
+}
+
 enum GuideCatalog {
 
     /// Full objects per stage-2 page.
@@ -267,6 +282,30 @@ enum GuideCatalog {
             predicate: #Predicate { slugs.contains($0.playlistSlug) }
         )
         return (try? context.fetchCount(descriptor)) ?? 0
+    }
+
+    /// The distinct country codes present in the store, for the
+    /// Settings country picker. Light rows only (the country
+    /// property), chunked like the scan; "" (no country stored)
+    /// is included when present — the picker labels it.
+    @MainActor
+    static func countryCodes(in context: ModelContext) -> [String] {
+        var descriptor = FetchDescriptor<GuideChannel>(
+            sortBy: [SortDescriptor(\.key)]
+        )
+        descriptor.propertiesToFetch = [\.country]
+        var codes = Set<String>()
+        var offset = 0
+        while true {
+            descriptor.fetchOffset = offset
+            descriptor.fetchLimit = scanChunkSize
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if rows.isEmpty { break }
+            for row in rows { codes.insert(row.country) }
+            offset += rows.count
+            if rows.count < scanChunkSize { break }
+        }
+        return codes.sorted()
     }
 
     /// A single channel by key (the mini-player reopen lookup —
