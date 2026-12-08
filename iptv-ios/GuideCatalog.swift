@@ -1,19 +1,45 @@
 // GuideCatalog.swift
 //
-// Paged, predicate-based fetching for the Guide — the data layer
-// behind GuideView. The view builds a GuideFilter from its
-// toggles, chips and search text; EVERYTHING predicate-shaped
-// lives here, so the view stays thin and the filter semantics
-// live in exactly one place (and one test file:
-// GuideCatalogTests).
+// The data layer behind GuideView, in two stages. The view
+// builds a GuideFilter from its toggles, chips and search text;
+// EVERYTHING fetch-shaped lives here, so the view stays thin
+// and the filter semantics live in exactly one place (and one
+// test file: GuideCatalogTests).
 //
-// Why: the Guide used to load every stored channel through
-// @Query and filter in memory (see CatalogProjection.swift).
-// Now the visible list is fetched in pages (pageSize rows,
-// sorted by name as the old @Query was), counts come from a
-// light projection fetch (only the properties the counts need),
-// and totals from fetchCount. First open touches one page of
-// full rows, not the whole store.
+// Why two stages: the Guide used to load every stored channel
+// through @Query and filter in memory; milestone 2 replaced
+// that with ONE #Predicate carrying every filter clause — and
+// that predicate never compiled. The single-expression version
+// timed out Swift's type checker in the macro expansion, the
+// staged version (combining Predicate values with &&) is
+// invalid Swift in this toolchain ("Cannot convert value of
+// type 'Predicate<GuideChannel>' to expected argument type
+// 'Bool'"), and the simplified single predicate (d8d51212)
+// timed out again on Eric's rebuild of 9b0be7a2 — the nested
+// Conjunction expression tree itself is the problem, not any
+// one construct inside it. So there is no multi-condition
+// #Predicate anywhere in this file any more:
+//
+//   Stage 1 — scan(filter:in:): a background pass over LIGHT
+//   rows (propertiesToFetch: only the projection fields the
+//   filters read), fetched in chunks with a FetchDescriptor
+//   whose only predicate is the enabled-slugs test. Every
+//   remaining filter is applied in plain Swift over the light
+//   values — no macro, no expression tree — and the pass also
+//   produces the filter bar's counts, exactly as the old
+//   in-memory pass computed them. Result: the matching
+//   channels' KEYS, ordered by name.
+//
+//   Stage 2 — fetchChannels(keys:in:): the grid pages over the
+//   cached key list; each page fetches its full GuideChannel
+//   objects with a descriptor whose only predicate is
+//   `pageKeys.contains(key)`, then orders them by the key
+//   list. Only ~one page of full objects ever materialises.
+//
+// The scan never runs on the main actor and never during first
+// render: GuideView calls it from the same .task(id:) that
+// used to run the in-memory rebuild, and the grid shows its
+// cached pages meanwhile.
 
 import Foundation
 import SwiftData
@@ -36,142 +62,211 @@ struct GuideFilter {
     var programmeTvgKeys: Set<String> = []
 }
 
+/// The result of one stage-1 scan: the filtered key list plus
+/// every count the filter bar and the empty states need, all
+/// computed in the same pass over the same light rows.
+struct GuideScanResult {
+    /// Keys of the channels matching the FULL filter, ordered
+    /// by name (ties by key, so paging is stable).
+    var keys: [String] = []
+    /// Channels held by the enabled playlists, before filters.
+    var total: Int = 0
+    /// Per-country counts over the base set, with the adult
+    /// rule applied while counting — exactly the old counts
+    /// pass: a hidden adult channel contributes to NEITHER
+    /// dictionary, but still sets hasAdultChannels below.
+    var countryCounts: [String: Int] = [:]
+    var categoryCounts: [String: Int] = [:]
+    /// The base set contains at least one exact-"Adult"
+    /// channel / at least one unplayable channel (the
+    /// empty-state copy names a toggle only when it actually
+    /// hides something).
+    var hasAdultChannels: Bool = false
+    var hasUnplayableChannels: Bool = false
+
+    var matchingCount: Int { keys.count }
+}
+
 enum GuideCatalog {
 
+    /// Full objects per stage-2 page.
     static let pageSize = 300
+    /// Light rows per stage-1 chunk.
+    static let scanChunkSize = 5000
 
-    /// The full-filter predicate. Each condition is the exact
-    /// equivalent of the old in-memory test in rebuildDerived:
-    ///   country    — channel.country == selected
-    ///   category   — categories contains selected (EXACT, via
-    ///                the padded categoryKeys string)
-    ///   favourites — key in the favourite keys
-    ///   guide data — hasGuideData
-    ///   playable   — the stored isPlayable projection
-    ///   adult      — hidden unless visible: categories does
-    ///                NOT contain exactly "Adult"
-    ///   search     — name contains (via nameSearch) OR the
-    ///                channel's tvgKey is in the programme set
-    static func predicate(for filter: GuideFilter) -> Predicate<GuideChannel> {
-        // ONE #Predicate, deliberately kept cheap to type-check.
-        // History: the first version timed out the compiler in
-        // the macro expansion; the staged fix (combining
-        // Predicate values with &&) does not compile at all —
-        // "Cannot convert value of type 'Predicate<GuideChannel>'
-        // to expected argument type 'Bool'" (Eric's build,
-        // 2026-12-08): && does not combine Predicate values in
-        // this toolchain. So: a single predicate whose cost is
-        // cut by simplifying the CONSTRUCTS inside it —
-        //   * every captured value is precomputed OUTSIDE the
-        //     macro into a plain local constant (arrays, never
-        //     Sets; the padded needle; the lowercased search
-        //     needle; optionals flattened to a flag + a value);
-        //   * inside, only equality and String/Array contains
-        //     against stored, non-optional fields, flat and
-        //     explicitly parenthesised — no interpolation, no
-        //     ternaries, no function calls beyond contains;
-        //   * the flag pattern: an inactive filter's clause is
-        //     trivially true, so one predicate covers every
-        //     combination, exactly as the original did.
-        // Semantics are unchanged; GuideCatalogTests still
-        // compare every combination against the old in-memory
-        // filter and are the check on that.
+    /// The values stage 1 reads off one channel — copied out
+    /// of the fault inside the chunk's autoreleasepool, so the
+    /// pass works on plain values and the faults can go away.
+    private struct LightChannel {
+        let key: String
+        let name: String
+        let nameSearch: String
+        let country: String
+        let categoryKeys: String
+        let hasGuideData: Bool
+        let isPlayable: Bool
+        let tvgKey: String
+
+        init(_ channel: GuideChannel) {
+            key = channel.key
+            name = channel.name
+            nameSearch = channel.nameSearch
+            country = channel.country
+            categoryKeys = channel.categoryKeys
+            hasGuideData = channel.hasGuideData
+            isPlayable = channel.isPlayable
+            tvgKey = channel.tvgKey
+        }
+    }
+
+    // MARK: - Stage 1: the background scan
+
+    /// Scan the enabled playlists' channels on a BACKGROUND
+    /// ModelContext and return the filtered, name-ordered key
+    /// list plus the counts. Runs off the main actor (the
+    /// function is nonisolated; it builds its own context from
+    /// the container and touches no main-context objects).
+    ///
+    /// The fetch itself is chunked (scanChunkSize light rows
+    /// at a time, an autoreleasepool per chunk, sorted by key
+    /// so chunk boundaries are stable), and its descriptor's
+    /// ONLY predicate is the enabled-slugs test — one
+    /// condition, the shape every other fetch in this app
+    /// already uses without incident.
+    ///
+    /// Cancellation: the chunk loop checks Task.isCancelled
+    /// between chunks; a cancelled scan returns whatever it
+    /// had gathered, and the caller (GuideView.rebuildDerived)
+    /// checks Task.isCancelled after the await and discards a
+    /// superseded result, so a partial scan is never assigned.
+    nonisolated static func scan(
+        _ filter: GuideFilter, in container: ModelContainer
+    ) async -> GuideScanResult {
+        let context = ModelContext(container)
         let slugs = filter.slugs
-        let hasCountry = filter.country != nil
-        let countryValue = filter.country ?? ""
-        let hasCategory = filter.category != nil
-        let categoryNeedle = CatalogProjection.needle(filter.category ?? "")
-        let favoritesOnly = filter.favoritesOnly
-        let favoriteKeys = filter.favoriteKeys
-        let onlyGuideData = filter.onlyGuideData
-        let hideUnplayable = filter.hideUnplayable
-        let adultVisible = filter.adultVisible
-        let adultNeedle = CatalogProjection.needle("Adult")
+        var descriptor = FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { slugs.contains($0.playlistSlug) },
+            sortBy: [SortDescriptor(\.key)]
+        )
+        descriptor.propertiesToFetch = [
+            \.key, \.name, \.nameSearch, \.country, \.categoryKeys,
+            \.hasGuideData, \.isPlayable, \.tvgKey,
+        ]
+
+        // Filter values, precomputed once — the loop below is
+        // plain Swift, clause for clause the old in-memory
+        // filter (see GuideCatalogTests.oldVisible).
+        let favoriteKeys = Set(filter.favoriteKeys)
         let hasSearch = !filter.searchQuery.isEmpty
         let searchNeedle = filter.searchQuery.lowercased()
-        let programmeKeys = Array(filter.programmeTvgKeys)
-        return #Predicate<GuideChannel> { channel in
-            (slugs.contains(channel.playlistSlug))
-                && (!hasCountry || channel.country == countryValue)
-                && (!hasCategory || channel.categoryKeys.contains(categoryNeedle))
-                && (!favoritesOnly || favoriteKeys.contains(channel.key))
-                && (!onlyGuideData || channel.hasGuideData)
-                && (!hideUnplayable || channel.isPlayable)
-                && (adultVisible || !channel.categoryKeys.contains(adultNeedle))
-                && (!hasSearch || channel.nameSearch.contains(searchNeedle) || programmeKeys.contains(channel.tvgKey))
-        }
-    }
 
-    /// Base predicate for counts: live channels of the enabled
-    /// playlists, before every filter (the old counts were taken
-    /// over exactly this set, with the adult rule applied while
-    /// counting).
-    static func basePredicate(slugs: [String]) -> Predicate<GuideChannel> {
-        let slugs = slugs
-        return #Predicate<GuideChannel> { channel in
-            slugs.contains(channel.playlistSlug)
-        }
-    }
+        var result = GuideScanResult()
+        var matched: [(name: String, key: String)] = []
 
-    /// One page of the visible list, sorted by name (the old
-    /// @Query sort), starting at `offset`.
-    @MainActor
-    static func fetchPage(
-        _ filter: GuideFilter, offset: Int, limit: Int = pageSize,
-        in context: ModelContext
-    ) -> [GuideChannel] {
-        var descriptor = FetchDescriptor<GuideChannel>(
-            predicate: predicate(for: filter),
-            sortBy: [SortDescriptor(\.name)]
-        )
-        descriptor.fetchLimit = limit
-        descriptor.fetchOffset = offset
-        return (try? context.fetch(descriptor)) ?? []
-    }
-
-    /// Every row matching the filter, fetched in pages — for
-    /// one-shot consumers (the guide.m3u export) that genuinely
-    /// need the whole filtered set, without one giant fetch.
-    @MainActor
-    static func fetchAll(_ filter: GuideFilter, in context: ModelContext) -> [GuideChannel] {
-        var all: [GuideChannel] = []
         var offset = 0
-        while true {
-            let page = fetchPage(filter, offset: offset, limit: 1000, in: context)
-            all.append(contentsOf: page)
-            if page.count < 1000 { break }
-            offset += page.count
+        while !Task.isCancelled {
+            let chunk: [LightChannel] = autoreleasepool {
+                descriptor.fetchOffset = offset
+                descriptor.fetchLimit = scanChunkSize
+                let rows = (try? context.fetch(descriptor)) ?? []
+                return rows.map(LightChannel.init)
+            }
+            if chunk.isEmpty { break }
+            for row in chunk {
+                // Counts, over the whole base set — the old
+                // lightRows pass, clause for clause.
+                result.total += 1
+                let cats = row.categoryKeys
+                    .split(separator: ";").map { String($0) }
+                let isAdult = cats.contains("Adult")
+                if isAdult { result.hasAdultChannels = true }
+                if !row.isPlayable { result.hasUnplayableChannels = true }
+                if filter.adultVisible || !isAdult {
+                    result.countryCounts[row.country, default: 0] += 1
+                    for category in cats {
+                        result.categoryCounts[category, default: 0] += 1
+                    }
+                }
+
+                // The full filter — the old in-memory clauses.
+                if !filter.adultVisible, isAdult { continue }
+                if filter.favoritesOnly, !favoriteKeys.contains(row.key) { continue }
+                if filter.onlyGuideData, !row.hasGuideData { continue }
+                if filter.hideUnplayable, !row.isPlayable { continue }
+                if let country = filter.country, row.country != country { continue }
+                if let category = filter.category,
+                   !CatalogProjection.containsKey(row.categoryKeys, category) { continue }
+                if hasSearch {
+                    let nameMatch = row.nameSearch.contains(searchNeedle)
+                    let programmeMatch = filter.programmeTvgKeys.contains(row.tvgKey)
+                    if !nameMatch && !programmeMatch { continue }
+                }
+                matched.append((name: row.name, key: row.key))
+            }
+            offset += chunk.count
+            if chunk.count < scanChunkSize { break }
+            await Task.yield()
+        }
+
+        // Name order, as the Guide has always shown; key as the
+        // tie-break so the order — and therefore the paging —
+        // is deterministic even when two channels share a name.
+        matched.sort { a, b in
+            if a.name != b.name { return a.name < b.name }
+            return a.key < b.key
+        }
+        result.keys = matched.map(\.key)
+        return result
+    }
+
+    // MARK: - Stage 2: paging over the key list
+
+    /// Fetch the full objects for one slice of the key list
+    /// and return them IN KEY-LIST ORDER. The descriptor's
+    /// only predicate is the key test — one condition. Keys
+    /// with no stored row (a channel deleted between the scan
+    /// and the page fetch) are skipped; the next rebuild's
+    /// scan rebuilds the list from the store as it then is.
+    @MainActor
+    static func fetchChannels(keys: [String], in context: ModelContext) -> [GuideChannel] {
+        guard !keys.isEmpty else { return [] }
+        let pageKeys = keys
+        let descriptor = FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { pageKeys.contains($0.key) }
+        )
+        let rows = (try? context.fetch(descriptor)) ?? []
+        let byKey = Dictionary(uniqueKeysWithValues: rows.map { ($0.key, $0) })
+        return keys.compactMap { byKey[$0] }
+    }
+
+    /// Every object for a whole key list, fetched in chunks —
+    /// for one-shot consumers (the guide.m3u export) that
+    /// genuinely need the whole filtered set, without one
+    /// giant fetch.
+    @MainActor
+    static func fetchAll(keys: [String], in context: ModelContext) -> [GuideChannel] {
+        var all: [GuideChannel] = []
+        var index = 0
+        while index < keys.count {
+            let end = min(index + 1000, keys.count)
+            all.append(contentsOf: fetchChannels(keys: Array(keys[index..<end]), in: context))
+            index = end
         }
         return all
     }
 
-    /// How many rows match the full filter (fetchCount — the
-    /// rows themselves are never materialised).
-    @MainActor
-    static func count(_ filter: GuideFilter, in context: ModelContext) -> Int {
-        let descriptor = FetchDescriptor<GuideChannel>(predicate: predicate(for: filter))
-        return (try? context.fetchCount(descriptor)) ?? 0
-    }
+    // MARK: - Single-row and total lookups
 
     /// How many channels the enabled playlists hold in total.
+    /// Its descriptor's only predicate is the same
+    /// enabled-slugs test stage 1 fetches with.
     @MainActor
     static func totalCount(slugs: [String], in context: ModelContext) -> Int {
-        let descriptor = FetchDescriptor<GuideChannel>(predicate: basePredicate(slugs: slugs))
+        let slugs = slugs
+        let descriptor = FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { slugs.contains($0.playlistSlug) }
+        )
         return (try? context.fetchCount(descriptor)) ?? 0
-    }
-
-    /// Light rows for the country/category counts: only the
-    /// properties the counts pass reads are fetched
-    /// (propertiesToFetch), so the pass walks lightweight faults,
-    /// not full channel objects. Still one row per live channel —
-    /// SwiftData has no GROUP BY — but each row is a fraction of
-    /// the full object's cost, and this is the ONLY remaining
-    /// whole-set pass in the Guide.
-    @MainActor
-    static func lightRows(slugs: [String], in context: ModelContext) -> [GuideChannel] {
-        var descriptor = FetchDescriptor<GuideChannel>(predicate: basePredicate(slugs: slugs))
-        descriptor.propertiesToFetch = [\.country, \.categoryKeys, \.isPlayable]
-        return (try? context.fetch(descriptor)) ?? []
     }
 
     /// A single channel by key (the mini-player reopen lookup —

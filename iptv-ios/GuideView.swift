@@ -250,12 +250,12 @@ struct GuideView: View {
     @State private var derivedVersion = 0
     @State private var derivedCountries: [(code: String, count: Int)] = []
     @State private var derivedCategories: [(name: String, count: Int)] = []
-    /// Total channels held by the enabled playlists (fetchCount,
-    /// from the last rebuild) — the "N channels loaded" figure
+    /// Total channels held by the enabled playlists (from the
+    /// last rebuild's scan) — the "N channels loaded" figure
     /// and the nothing-stored test, without holding the rows.
     @State private var totalLiveChannels = 0
-    /// How many rows match the full filter (fetchCount from the
-    /// last rebuild); the paging end test compares the loaded
+    /// How many rows match the full filter (the last rebuild's
+    /// key-list count); the paging end test compares the loaded
     /// pages against it.
     @State private var matchingCount = 0
     /// Whether another page exists beyond the loaded ones.
@@ -265,6 +265,19 @@ struct GuideView: View {
     /// evaluation).
     @State private var hasAdultChannels = false
     @State private var hasUnplayableChannels = false
+    /// The stage-1 scan's key list for the current filter (see
+    /// GuideCatalog): every matching channel's key, in display
+    /// order. The grid pages over THIS — derivedVisibleChannels
+    /// holds only the pages fetched so far — so a rebuild never
+    /// materialises more than a page of full channel objects.
+    @State private var derivedKeys: [String] = []
+    /// How many of derivedKeys' entries the loaded pages have
+    /// consumed. Tracked separately from
+    /// derivedVisibleChannels.count: a channel deleted between
+    /// the scan and its page fetch makes the page shorter than
+    /// the slice, and the next page must still start after the
+    /// consumed keys, not after the returned objects.
+    @State private var derivedKeysLoaded = 0
 
     /// The current filters as a catalog value (see GuideCatalog).
     private var guideFilter: GuideFilter {
@@ -306,42 +319,38 @@ struct GuideView: View {
         "\(totalLiveChannels)|\(refreshProgress?.completed ?? -1)|\(searchProgrammesEpoch)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
     }
 
-    /// Rebuild the cached derived lists from the current @Query
-    /// data and filters. Same logic the computed properties used
-    /// to run per body evaluation, now run once per data change.
-    /// Runs on the main actor (via .task(id: derivedKey)), but
-    /// once per change instead of once per progress tick.
-    private func rebuildDerived() {
-        // The paged replacement for the old whole-store pass.
-        // Counts come from ONE pass over light projection rows
-        // (country + categoryKeys + isPlayable only — see
-        // GuideCatalog.lightRows); the visible list is ONE page
-        // of full rows fetched by predicate; totals are
-        // fetchCount. Nothing here touches more than a page of
-        // full GuideChannel objects, however large the store is.
-        // The filter semantics are the old ones, clause for
-        // clause (see GuideCatalog.predicate and its tests).
+    /// Rebuild the cached derived lists from the current store
+    /// and filters. Same logic the computed properties used to
+    /// run per body evaluation, now run once per data change
+    /// (via .task(id: derivedKey)) instead of once per progress
+    /// tick.
+    private func rebuildDerived() async {
+        // Two stages (see GuideCatalog): the scan runs on a
+        // background context over light rows — only the
+        // projection fields, chunked — and applies every filter
+        // in plain Swift, producing the counts AND the ordered
+        // key list; then ONE page of full objects is fetched
+        // for those keys. Nothing here touches more than a
+        // page of full GuideChannel objects, however large the
+        // store is, and the scan itself never runs on the main
+        // actor or during first render — this task is also
+        // where the On Demand tab's first build happens, the
+        // pattern the Guide now matches. The filter semantics
+        // are the old ones, clause for clause (see
+        // GuideCatalog.scan and its tests).
         let filter = guideFilter
+        let result = await GuideCatalog.scan(filter, in: modelContext.container)
+        // The .task(id:) is cancelled and restarted when
+        // derivedKey changes, so a scan that finishes after a
+        // newer rebuild started belongs to a stale filter —
+        // discard it rather than overwrite the newer state.
+        guard !Task.isCancelled else { return }
 
-        let rows = GuideCatalog.lightRows(slugs: filter.slugs, in: modelContext)
-        totalLiveChannels = rows.count
-        var countryCounts: [String: Int] = [:]
-        var categoryCounts: [String: Int] = [:]
-        var sawAdult = false
-        var sawUnplayable = false
-        for row in rows {
-            let cats = row.categoryKeys
-                .split(separator: ";").map { String($0) }
-            let isAdult = cats.contains("Adult")
-            if isAdult { sawAdult = true }
-            if !row.isPlayable { sawUnplayable = true }
-            if adultVisible || !isAdult {
-                countryCounts[row.country, default: 0] += 1
-                for category in cats { categoryCounts[category, default: 0] += 1 }
-            }
-        }
-        hasAdultChannels = sawAdult
-        hasUnplayableChannels = sawUnplayable
+        totalLiveChannels = result.total
+        hasAdultChannels = result.hasAdultChannels
+        hasUnplayableChannels = result.hasUnplayableChannels
+        let countryCounts = result.countryCounts
+        let categoryCounts = result.categoryCounts
         derivedCountries = countryCounts.keys.sorted { a, b in
             if a.isEmpty { return false }
             if b.isEmpty { return true }
@@ -351,10 +360,12 @@ struct GuideView: View {
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             .map { (name: $0, count: categoryCounts[$0] ?? 0) }
 
-        matchingCount = GuideCatalog.count(filter, in: modelContext)
-        let page = GuideCatalog.fetchPage(filter, offset: 0, in: modelContext)
-        derivedVisibleChannels = page
-        hasMorePages = page.count < matchingCount
+        derivedKeys = result.keys
+        matchingCount = result.matchingCount
+        let firstSlice = Array(result.keys.prefix(GuideCatalog.pageSize))
+        derivedKeysLoaded = firstSlice.count
+        derivedVisibleChannels = GuideCatalog.fetchChannels(keys: firstSlice, in: modelContext)
+        hasMorePages = derivedKeysLoaded < matchingCount
         derivedVersion += 1
         // A rebuild triggered by a filter change restarts the
         // Guide at its first row, like the web app resetting its
@@ -374,19 +385,19 @@ struct GuideView: View {
 
     /// Fetch and append the next page of the visible list (the
     /// grid calls this as its last row appears — infinite scroll
-    /// at the data layer). A filter change resets to page one via
-    /// rebuildDerived, so appends always continue the current
-    /// filter's ordering.
+    /// at the data layer). Pages are slices of the scan's key
+    /// list, so appends always continue the current filter's
+    /// ordering; a filter change resets to page one via
+    /// rebuildDerived.
     private func loadMoreGuidePage() {
-        guard hasMorePages else { return }
-        let page = GuideCatalog.fetchPage(
-            guideFilter, offset: derivedVisibleChannels.count, in: modelContext)
-        guard !page.isEmpty else {
-            hasMorePages = false
-            return
-        }
+        guard hasMorePages, derivedKeysLoaded < derivedKeys.count else { return }
+        let end = min(derivedKeysLoaded + GuideCatalog.pageSize, derivedKeys.count)
+        let slice = Array(derivedKeys[derivedKeysLoaded..<end])
+        derivedKeysLoaded = end
+        let page = GuideCatalog.fetchChannels(keys: slice, in: modelContext)
+        hasMorePages = derivedKeysLoaded < matchingCount
+        guard !page.isEmpty else { return }
         derivedVisibleChannels.append(contentsOf: page)
-        hasMorePages = derivedVisibleChannels.count < matchingCount
         derivedVersion += 1
     }
 
@@ -638,7 +649,7 @@ struct GuideView: View {
                         return
                     }
                 }
-                rebuildDerived()
+                await rebuildDerived()
             }
             .task(id: searchText) {
                 // Programme-title search matches: one bounded
@@ -1555,10 +1566,15 @@ private struct ChannelProgrammeRow: View {
     /// instead of an empty file.
     private func exportGuide() {
         // The export covers the whole filtered set, as it did
-        // when the Guide held every channel: fetch it in pages
-        // (see GuideCatalog.fetchAll) rather than exporting only
-        // the pages the grid has loaded so far.
-        let allMatching = GuideCatalog.fetchAll(guideFilter, in: modelContext)
+        // when the Guide held every channel: materialise the
+        // scan's full key list in chunks (see
+        // GuideCatalog.fetchAll) rather than exporting only the
+        // pages the grid has loaded so far. The key list is the
+        // latest rebuild's, so an export tapped in the first
+        // moments after a filter change — before that rebuild's
+        // scan lands — sees the previous filter's list, exactly
+        // as the grid does.
+        let allMatching = GuideCatalog.fetchAll(keys: derivedKeys, in: modelContext)
         guard !allMatching.isEmpty else {
             let loaded = totalLiveChannels
             guideExportAlert = hasActiveFilters

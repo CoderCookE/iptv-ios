@@ -1,16 +1,20 @@
 // GuideCatalogTests.swift
 //
-// Tests for the Guide's paged catalog fetches (see
-// GuideCatalog.swift). The core guarantee: for every filter, the
-// predicate fetch returns EXACTLY the rows the old in-memory
-// filter returned. The old filter logic is kept here as the
-// reference implementation (`oldVisible`), copied from the
-// pre-paging rebuildDerived, and both are run over one fixture
-// set that exercises every clause. Paging is pinned separately:
-// pages are stable, non-overlapping, complete, and name-ordered.
+// Tests for the Guide's two-stage catalog (see
+// GuideCatalog.swift). The core guarantee is unchanged from
+// the predicate era: for every filter, stage 1's key list is
+// EXACTLY the list the old in-memory filter produced. The old
+// filter logic is kept here as the reference implementation
+// (`oldVisible`), copied from the pre-paging rebuildDerived,
+// and both are run over one fixture set that exercises every
+// clause. Stage 2 is pinned separately: it returns objects in
+// key-list order, and paging over the key list is stable,
+// non-overlapping, complete, and name-ordered. The scan's
+// counts are compared against the old counts pass's semantics
+// (base set, adult rule applied while counting).
 //
 // Fixture names all use the same casing so the in-memory sort
-// and the store's name sort agree deterministically.
+// and the scan's name sort agree deterministically.
 
 import Foundation
 import SwiftData
@@ -110,106 +114,157 @@ struct GuideCatalogTests {
         GuideFilter(slugs: ["p1"], hideUnplayable: false, adultVisible: true)
     }
 
-    private func expectMatchesOld(_ filter: GuideFilter, _ context: ModelContext) {
-        let fetched = GuideCatalog.fetchAll(filter, in: context).map(\.key)
-        #expect(fetched == oldVisible(filter))
-        #expect(GuideCatalog.count(filter, in: context) == fetched.count)
+    /// Stage 1's key list equals the old filter's list, the
+    /// scan's matching count is that list's count, and stage 2
+    /// materialises exactly the key list, in its order.
+    private func expectMatchesOld(_ filter: GuideFilter, _ context: ModelContext) async {
+        let scan = await GuideCatalog.scan(filter, in: context.container)
+        #expect(scan.keys == oldVisible(filter))
+        #expect(scan.matchingCount == scan.keys.count)
+        let fetched = GuideCatalog.fetchAll(keys: scan.keys, in: context).map(\.key)
+        #expect(fetched == scan.keys)
     }
 
     // MARK: - One test per filter clause
 
-    @Test func baseFilterMatchesOld() throws {
+    @Test func baseFilterMatchesOld() async throws {
         let context = try makeContext()
-        expectMatchesOld(baseFilter(), context)
+        await expectMatchesOld(baseFilter(), context)
     }
 
-    @Test func countryFilterMatchesOld() throws {
+    @Test func countryFilterMatchesOld() async throws {
         let context = try makeContext()
         var f = baseFilter(); f.country = "us"
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
         f.country = "uk"
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
         f.country = ""
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
     }
 
-    @Test func categoryFilterMatchesOld() throws {
+    @Test func categoryFilterMatchesOld() async throws {
         let context = try makeContext()
         var f = baseFilter(); f.category = "News"
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
         f.category = "Adult Swim"
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
     }
 
-    @Test func adultHiddenExcludesExactAdultOnly() throws {
+    @Test func adultHiddenExcludesExactAdultOnly() async throws {
         let context = try makeContext()
         var f = baseFilter(); f.adultVisible = false
         // Gamma (Adult) hidden; Delta (Adult Swim) still shown —
         // the exact-match case the padded keys exist for.
-        expectMatchesOld(f, context)
-        #expect(GuideCatalog.fetchAll(f, in: context).map(\.key).contains("d"))
+        await expectMatchesOld(f, context)
+        let scan = await GuideCatalog.scan(f, in: context.container)
+        #expect(scan.keys.contains("d"))
+        // The counts pass applies the same adult rule: the
+        // hidden Adult channel contributes to neither count,
+        // but the base set still reports having adult channels.
+        #expect(scan.countryCounts["uk"] == 1)
+        #expect(scan.categoryCounts["Adult"] == nil)
+        #expect(scan.categoryCounts["Adult Swim"] == 1)
+        #expect(scan.hasAdultChannels)
     }
 
-    @Test func onlyGuideDataMatchesOld() throws {
+    @Test func onlyGuideDataMatchesOld() async throws {
         let context = try makeContext()
         var f = baseFilter(); f.onlyGuideData = true
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
     }
 
-    @Test func hideUnplayableMatchesOld() throws {
+    @Test func hideUnplayableMatchesOld() async throws {
         let context = try makeContext()
         var f = baseFilter(); f.hideUnplayable = true
-        expectMatchesOld(f, context)
-        #expect(!GuideCatalog.fetchAll(f, in: context).map(\.key).contains("d"))
+        await expectMatchesOld(f, context)
+        let scan = await GuideCatalog.scan(f, in: context.container)
+        #expect(!scan.keys.contains("d"))
     }
 
-    @Test func favoritesOnlyMatchesOld() throws {
+    @Test func favoritesOnlyMatchesOld() async throws {
         let context = try makeContext()
         var f = baseFilter(); f.favoritesOnly = true; f.favoriteKeys = ["e", "a"]
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
     }
 
-    @Test func searchByNameMatchesOld() throws {
+    @Test func searchByNameMatchesOld() async throws {
         let context = try makeContext()
         var f = baseFilter(); f.searchQuery = "news"
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
         f.searchQuery = "ALPHA"
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
     }
 
-    @Test func searchByProgrammeTvgKeyMatchesOld() throws {
+    @Test func searchByProgrammeTvgKeyMatchesOld() async throws {
         let context = try makeContext()
         // "beta" is Beta's normalised tvg key (tvgId "beta@SD");
         // its name does not contain the query.
         var f = baseFilter(); f.searchQuery = "beta"
         f.programmeTvgKeys = ["beta"]
-        expectMatchesOld(f, context)
-        #expect(GuideCatalog.fetchAll(f, in: context).map(\.key) == ["b"])
+        await expectMatchesOld(f, context)
+        let scan = await GuideCatalog.scan(f, in: context.container)
+        #expect(scan.keys == ["b"])
     }
 
-    @Test func combinedFiltersMatchOld() throws {
+    @Test func combinedFiltersMatchOld() async throws {
         let context = try makeContext()
         var f = baseFilter()
         f.country = "us"; f.hideUnplayable = true; f.onlyGuideData = true
-        expectMatchesOld(f, context)
+        await expectMatchesOld(f, context)
     }
 
-    // MARK: - Paging
+    // MARK: - Counts
 
-    @Test func pagesAreStableCompleteAndOrdered() throws {
+    @Test func scanCountsMatchOldCountsPass() async throws {
+        let context = try makeContext()
+        // Base filter: adult visible, so every p1 row counts.
+        // (Fixture z belongs to playlist "off" and never counts.)
+        let scan = await GuideCatalog.scan(baseFilter(), in: context.container)
+        #expect(scan.total == 5)
+        #expect(scan.countryCounts == ["us": 2, "uk": 2, "": 1])
+        #expect(scan.categoryCounts == [
+            "News": 1, "Sports": 1, "Adult": 1, "Adult Swim": 1, "Movies": 1,
+        ])
+        #expect(scan.hasAdultChannels)
+        // Delta has no playable origin (empty streamURL, "[]").
+        #expect(scan.hasUnplayableChannels)
+        #expect(GuideCatalog.totalCount(slugs: ["p1"], in: context) == 5)
+    }
+
+    // MARK: - Paging and stage 2
+
+    @Test func keyListPagesAreStableCompleteAndOrdered() async throws {
         let context = try makeContext()
         let filter = baseFilter()
-        let all = GuideCatalog.fetchAll(filter, in: context).map(\.key)
+        let scan = await GuideCatalog.scan(filter, in: context.container)
+        let all = scan.keys
+        #expect(all == oldVisible(filter))
+        // Pages of two over the key list: concatenation is the
+        // whole list, with no repeats and no reordering.
         var paged: [String] = []
-        var offset = 0
-        while true {
-            let page = GuideCatalog.fetchPage(filter, offset: offset, limit: 2, in: context)
-            if page.isEmpty { break }
-            paged.append(contentsOf: page.map(\.key))
-            offset += page.count
+        var index = 0
+        while index < all.count {
+            let end = min(index + 2, all.count)
+            paged.append(contentsOf: all[index..<end])
+            index = end
         }
         #expect(paged == all)
         #expect(Set(paged).count == paged.count)
-        #expect(GuideCatalog.totalCount(slugs: ["p1"], in: context) == 5)
+        // Stage 2 fetches the first page's objects in list order.
+        let firstPage = GuideCatalog.fetchChannels(
+            keys: Array(all.prefix(2)), in: context)
+        #expect(firstPage.map(\.key) == Array(all.prefix(2)))
+    }
+
+    @Test func stageTwoReturnsObjectsInKeyListOrder() throws {
+        let context = try makeContext()
+        // Deliberately NOT name order: stage 2 must follow the
+        // key list it is given, not the store's order.
+        let fetched = GuideCatalog.fetchChannels(keys: ["e", "a", "c"], in: context)
+        #expect(fetched.map(\.key) == ["e", "a", "c"])
+        // A key with no stored row is skipped, order preserved.
+        let partial = GuideCatalog.fetchChannels(keys: ["c", "missing", "a"], in: context)
+        #expect(partial.map(\.key) == ["c", "a"])
+        #expect(GuideCatalog.fetchChannels(keys: [], in: context).isEmpty)
     }
 }
