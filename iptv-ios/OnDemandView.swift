@@ -113,6 +113,54 @@ import SwiftData
 /// Watching entries hold the live VodResume rows, so a
 /// film's progress and the rail's order read current
 /// values without a rebuild.
+/// The two keys the derived catalog is guarded by (see
+/// OnDemandView.rebuildDerived / applySearch):
+///
+///  - `catalog` — every input the derived catalog itself
+///    (visible list, Continue Watching, the rails) is built
+///    from. Deliberately WITHOUT the search text.
+///  - `full` — the catalog key plus the search text: the
+///    identity of the derived data as a whole, still what
+///    `.task(id:)` and the appearance gate key on.
+///
+/// Why two: searchText used to be an element of the single
+/// derivedKey, so every keystroke changed the key and
+/// rebuildDerived rebuilt EVERYTHING — the visible pass,
+/// Continue Watching, the genre/decade/curated rails — on
+/// the main actor, though the text can only change which
+/// visible films the search list shows. With the split, a
+/// keystroke changes only `full`; the catalog rebuild
+/// no-ops on its unchanged key, and applySearch re-filters
+/// the visible list — one pass, no rails. A catalog change
+/// changes both keys, so the search is always reapplied to
+/// the new visible list. Pure value building, so the
+/// relationships are testable without the view.
+struct OnDemandDerivedKeys: Equatable {
+    let catalog: String
+    let full: String
+
+    static func build(
+        filmsCount: Int, resumesCount: Int, importedCount: Int,
+        resumeSignature: String, mode: String, searchText: String,
+        adultVisible: Bool, hideUnplayable: Bool, hideWebmOnly: Bool,
+        localOnly: Bool, sourceSignature: String,
+        trendingCount: Int, trendingIdSum: Int,
+        curatedSignature: String, epoch: Int
+    ) -> OnDemandDerivedKeys {
+        let catalog = [
+            "\(filmsCount)", "\(resumesCount)", "\(importedCount)",
+            resumeSignature, mode,
+            adultVisible ? "1" : "0", hideUnplayable ? "1" : "0",
+            hideWebmOnly ? "1" : "0", localOnly ? "1" : "0",
+            sourceSignature,
+            "\(trendingCount)", "\(trendingIdSum)",
+            curatedSignature, "\(epoch)"
+        ].joined(separator: "|")
+        return OnDemandDerivedKeys(
+            catalog: catalog, full: catalog + "|q|" + searchText)
+    }
+}
+
 enum OnDemandResumeSignature {
     static func value(newestFirstKeys: [String]) -> String {
         let newest = newestFirstKeys.first ?? ""
@@ -343,11 +391,15 @@ struct OnDemandView: View {
     @State private var derivedHighestRatedRail: GenreRail?
     @State private var derivedTrendingItems: [TmdbRailItem] = []
     @State private var derivedCuratedItems: [String: [TmdbRailItem]] = [:]
-    /// The derivedKey the cache was built for (see derivedKey).
-    /// rebuildDerived is a no-op while it is unchanged, so the
-    /// loaders that read the cache can call it first to be sure
-    /// they are reading current data.
+    /// The catalogKey the derived catalog was built for (see
+    /// OnDemandDerivedKeys). rebuildDerived is a no-op while
+    /// it is unchanged, so the loaders that read the cache can
+    /// call it first to be sure they are reading current data.
     @State private var lastDerivedKey = ""
+    /// The full derivedKey the search list was last filtered
+    /// for (see applySearch) — the search-side twin of
+    /// lastDerivedKey.
+    @State private var lastSearchKey = ""
     /// Bumped when film rows change in place without any count
     /// changing — genre enrichment writing genres onto stored
     /// films, a refresh updating rows in place — so the cache
@@ -431,29 +483,43 @@ struct OnDemandView: View {
     /// evaluating it per body run costs nothing; the expensive
     /// rebuild only runs when it changes, via .task(id:) (see
     /// bodyWithTasks) or a loader calling rebuildDerived first.
-    private var derivedKey: String {
+    private var derivedKeys: OnDemandDerivedKeys {
         let curatedSignature = curatedTitles.keys.sorted()
             .map { key in "\(key):\(curatedTitles[key]?.count ?? 0):\(curatedTitles[key]?.reduce(0) { $0 &+ $1.id } ?? 0)" }
             .joined(separator: ",")
-        return [
-            "\(films.count)", "\(resumes.count)", "\(importedVideos.count)",
-            OnDemandResumeSignature.value(newestFirstKeys: resumes.map(\.key)),
-            moviesOrTV, searchText,
-            adultVisible ? "1" : "0", hideUnplayable ? "1" : "0",
-            hideWebmOnly ? "1" : "0", localOnly ? "1" : "0",
-            enabledSourceIds.sorted().joined(separator: ","),
-            "\(trendingTitles.count)", "\(trendingTitles.reduce(0) { $0 &+ $1.id })",
-            curatedSignature,
-            "\(derivedEpoch)"
-        ].joined(separator: "|")
+        return OnDemandDerivedKeys.build(
+            filmsCount: films.count, resumesCount: resumes.count,
+            importedCount: importedVideos.count,
+            resumeSignature: OnDemandResumeSignature.value(newestFirstKeys: resumes.map(\.key)),
+            mode: moviesOrTV, searchText: searchText,
+            adultVisible: adultVisible, hideUnplayable: hideUnplayable,
+            hideWebmOnly: hideWebmOnly, localOnly: localOnly,
+            sourceSignature: enabledSourceIds.sorted().joined(separator: ","),
+            trendingCount: trendingTitles.count,
+            trendingIdSum: trendingTitles.reduce(0) { $0 &+ $1.id },
+            curatedSignature: curatedSignature,
+            epoch: derivedEpoch)
     }
+
+    /// The catalog key alone (see OnDemandDerivedKeys):
+    /// rebuildDerived guards on this, so a search keystroke —
+    /// which changes only the full key — never rebuilds the
+    /// catalog or its rails.
+    private var catalogKey: String { derivedKeys.catalog }
+
+    /// The full key: `.task(id:)` and the appearance gate key
+    /// on it, exactly as before the split, so any input change
+    /// (search included) still re-enters those paths — where
+    /// the guards inside decide what actually rebuilds.
+    private var derivedKey: String { derivedKeys.full }
 
     /// Films that survive the mode and the toggles, before
     /// search — the cached list (see rebuildDerived).
     private var visibleFilms: [VodFilm] { derivedVisibleFilms }
 
     /// Rebuild the derived catalog from the current @Query data
-    /// and filters, once per derivedKey change. It runs on the
+    /// and filters, once per catalogKey change (the search
+    /// text is NOT one of its inputs — see applySearch). It runs on the
     /// main actor — the @Model rows it reads live on the main
     /// context — but never inside a body evaluation: the first
     /// build runs in the .task in bodyWithTasks, after the tab
@@ -486,7 +552,7 @@ struct OnDemandView: View {
     /// (WEBM-only, Local only) decode at most once per film per
     /// rebuild, and only when their toggle is on.
     private func rebuildDerived() {
-        let key = derivedKey
+        let key = catalogKey
         guard key != lastDerivedKey else { return }
         lastDerivedKey = key
         // Pass 1: the visible list and the toggle-hidden count
@@ -519,14 +585,10 @@ struct OnDemandView: View {
         // whose projection changed under it; the load counted
         // the rest as it paged (see loadToggleHiddenCount).
         derivedFilterHiddenCount = loadToggleHiddenCount + hiddenCount
-        // Search, applied on top of the toggles.
-        if searchText.isEmpty {
-            derivedSearchedFilms = visible
-        } else {
-            derivedSearchedFilms = visible.filter {
-                $0.title.localizedCaseInsensitiveContains(searchText)
-            }
-        }
+        // Search is NOT applied here: it is the one derived
+        // list the search text can change, so it is rebuilt
+        // separately (see applySearch) — a keystroke must not
+        // pay for this whole pass plus every rail below.
         // Continue Watching: resume rows whose film is visible,
         // or whose imported video still exists, newest first
         // (resumes is already sorted newest first).
@@ -552,6 +614,37 @@ struct OnDemandView: View {
             curated[list.rawValue] = buildCuratedItems(for: list, from: visible)
         }
         derivedCuratedItems = curated
+    }
+
+    /// Apply the search text on top of the cached visible
+    /// list — the only derived list the text can change (see
+    /// OnDemandDerivedKeys for why the keys are split).
+    /// Guarded by the FULL key (catalog + text): a catalog
+    /// rebuild changes the catalog half, so the current text
+    /// is reapplied to the new visible list; a keystroke
+    /// changes only the text half, so this one filter pass is
+    /// the whole cost of typing. Same filter as the old
+    /// in-rebuild search, same results.
+    private func applySearch() {
+        let key = derivedKey
+        guard key != lastSearchKey else { return }
+        lastSearchKey = key
+        if searchText.isEmpty {
+            derivedSearchedFilms = derivedVisibleFilms
+        } else {
+            derivedSearchedFilms = derivedVisibleFilms.filter {
+                $0.title.localizedCaseInsensitiveContains(searchText)
+            }
+        }
+    }
+
+    /// The entry point the tasks and loaders call: rebuild
+    /// the catalog if its inputs changed, then (re)apply the
+    /// search on top. Either half no-ops when its key is
+    /// current.
+    private func refreshDerived() {
+        rebuildDerived()
+        applySearch()
     }
 
     /// Titles that exist in a switched-on source and match the
@@ -804,7 +897,7 @@ struct OnDemandView: View {
                 // already filled when it isn't.
                 await PlaylistLoader.backfillFilmProjectionsShared(context: modelContext)
                 await loadFilmCatalog()
-                rebuildDerived()
+                refreshDerived()
                 await loadTrending()
                 await loadCurated()
                 await loadFeatured()
@@ -834,7 +927,7 @@ struct OnDemandView: View {
                         return
                     }
                 }
-                rebuildDerived()
+                refreshDerived()
             }
     }
 
@@ -1692,7 +1785,7 @@ struct OnDemandView: View {
         let kind = moviesOrTV == "tv" ? "tv" : "movie"
         // Read the derived cache, built first if it is stale
         // (a no-op when it is current — see rebuildDerived).
-        rebuildDerived()
+        refreshDerived()
         let visible = visibleFilms
         var pool: [FeaturedSnapshot] = []
         var seenTitles: Set<String> = []
@@ -1934,7 +2027,7 @@ struct OnDemandView: View {
         guard !isLoadingSuggestions else { return }
         // Read the derived cache, built first if it is stale
         // (a no-op when it is current — see rebuildDerived).
-        rebuildDerived()
+        refreshDerived()
         let seeds = Array(continueWatching.prefix(3).compactMap(\.film))
         guard !seeds.isEmpty else {
             suggestionItems = []
@@ -2237,7 +2330,7 @@ struct OnDemandView: View {
     /// (see hasCompletedFirstBuild). Runs at most once.
     private func completeFirstBuild() {
         guard !hasCompletedFirstBuild else { return }
-        rebuildDerived()
+        refreshDerived()
         hasCompletedFirstBuild = true
     }
 
