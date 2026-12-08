@@ -80,6 +80,47 @@
 import SwiftUI
 import SwiftData
 
+/// The resume element of OnDemandView's derivedKey — a
+/// STABLE signature of the Continue Watching set: the
+/// newest resume's key plus the sorted set of resume keys.
+///
+/// Why not the newest resume's `updatedAt`, which is what
+/// used to sit here: VodPlayerViewModel.saveResume stamps
+/// `updatedAt = Date()` about once a second while a film
+/// plays, and once more at stop(). As a derivedKey input
+/// that volatile timestamp did two kinds of damage:
+///
+///  - `.task(id: derivedKey)` restarted on every tick, so
+///    rebuildDerived ran its full-catalog pass up to once
+///    a second for as long as anything played (the 2-second
+///    debounce only applies while a load is running) —
+///    sustained main-thread work behind the catalog, worst
+///    right after closing the player.
+///  - The appearance gate keys on the same derivedKey, and
+///    a sheet dismissal is an appearance (see
+///    AppearanceLoadGate.swift): after any playback the
+///    gate's key was always stale, so closing a film
+///    detail re-ran the WHOLE appearance load — backfill,
+///    catalog check, and all four TMDB rail loads — which
+///    is the spike and the rail spinners on modal dismiss.
+///
+/// This signature changes only when the resume SET
+/// changes (a first play adds a row; finishing a film or
+/// removing it from Continue Watching deletes one) or a
+/// DIFFERENT film becomes the newest — each exactly once
+/// per watch session, never per position tick. That is
+/// also all the derived catalog needs: its Continue
+/// Watching entries hold the live VodResume rows, so a
+/// film's progress and the rail's order read current
+/// values without a rebuild.
+enum OnDemandResumeSignature {
+    static func value(newestFirstKeys: [String]) -> String {
+        let newest = newestFirstKeys.first ?? ""
+        let all = newestFirstKeys.sorted().joined(separator: ",")
+        return "\(newest)#\(all)"
+    }
+}
+
 struct OnDemandView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
@@ -383,8 +424,10 @@ struct OnDemandView: View {
     }
 
     /// What the derived cache is built from. Cheap to compute
-    /// (counts, the newest resume's stamp, the filter signature,
-    /// id sums over the small TMDB lists, a rebuild counter) so
+    /// (counts, a stable signature of the resume set — see
+    /// OnDemandResumeSignature for why it is NOT the newest
+    /// resume's timestamp — the filter signature, id sums
+    /// over the small TMDB lists, a rebuild counter) so
     /// evaluating it per body run costs nothing; the expensive
     /// rebuild only runs when it changes, via .task(id:) (see
     /// bodyWithTasks) or a loader calling rebuildDerived first.
@@ -394,7 +437,7 @@ struct OnDemandView: View {
             .joined(separator: ",")
         return [
             "\(films.count)", "\(resumes.count)", "\(importedVideos.count)",
-            "\(resumes.first?.updatedAt.timeIntervalSinceReferenceDate ?? 0)",
+            OnDemandResumeSignature.value(newestFirstKeys: resumes.map(\.key)),
             moviesOrTV, searchText,
             adultVisible ? "1" : "0", hideUnplayable ? "1" : "0",
             hideWebmOnly ? "1" : "0", localOnly ? "1" : "0",
