@@ -1,28 +1,46 @@
 // TmdbService.swift
 //
-// TMDB v3 client — Checkpoint 5.
+// TMDB v3 client — Checkpoint 5, moved off the main actor.
 //
-// Cache-first, always: every read checks SwiftData before any network
-// call, and every response is cached before it is shown. TTLs: 30 days
-// for title metadata and search responses, 7 days for watch providers, the provider
-// directory, and recommendations, 24 hours for trending and curated
-// lists. A stale cache row is still returned when TMDB is unreachable, so a film that
-// loaded before keeps showing its details offline. Requests are throttled (at least
-// 250 ms apart), in-flight requests for the same key are deduped, and
-// a 429 backs off once, retries through the throttle, and then
-// returns cached data (or a plain rate-limit error) instead of
-// hammering the API.
+// Cache-first, always: every read checks SwiftData before any
+// network call, and every response is cached before it is
+// shown. TTLs: 30 days for title metadata and search
+// responses, 7 days for watch providers, the provider
+// directory, and recommendations, 24 hours for trending and
+// curated lists. A stale cache row is still returned when
+// TMDB is unreachable, so a film that loaded before keeps
+// showing its details offline. Requests are throttled (at
+// least 250 ms apart), in-flight requests for the same key
+// are deduped, and a 429 backs off once, retries through the
+// throttle, and then returns cached data (or a plain
+// rate-limit error) instead of hammering the API.
 //
-// The key comes from the Keychain — the user enters it in Settings.
-// It is sent to api.themoviedb.org only, as TMDB's documented v3
-// api_key query parameter. It is never written to a file, a log, or
-// the cache.
+// WHERE THE WORK RUNS (the loading-spike fix): none of this
+// touches the view's main ModelContext or the main actor any
+// more. The cache lives in TmdbCacheStore — a background
+// ModelContext on its own actor (see TmdbCacheStore.swift) —
+// and the network runs through the TmdbNetwork actor. Callers
+// pass plain values (title / year / media kind, or a TMDB id)
+// and the container, never a film or a context, so nothing
+// here can fault a main-context model or decode a cached
+// payload on the main thread. The functions used to be
+// @MainActor statics taking the view's context; an enrichment
+// pass over the visible catalog was then one main-context
+// fetch + JSON decode per film, and the On Demand appearance
+// path ran five of these loads back to back — the spike that
+// landed right before the TMDB rails appeared.
 //
-// Title matching mirrors the web app's fix for paid providers going
-// missing: playlist titles are cleaned (quotes, credits, and suffixes
-// stripped, year taken from the title itself) and TMDB is tried with
-// the title year, then the playlist year, then no year — searching
-// raw playlist titles verbatim is what produced all the no_match rows.
+// The key comes from the Keychain — the user enters it in
+// Settings. It is sent to api.themoviedb.org only, as TMDB's
+// documented v3 api_key query parameter. It is never written
+// to a file, a log, or the cache.
+//
+// Title matching mirrors the web app's fix for paid providers
+// going missing: playlist titles are cleaned (quotes, credits,
+// and suffixes stripped, year taken from the title itself) and
+// TMDB is tried with the title year, then the playlist year,
+// then no year — searching raw playlist titles verbatim is
+// what produced all the no_match rows.
 
 import Foundation
 import SwiftData
@@ -60,135 +78,157 @@ enum TmdbService {
     static let directoryTTL: Double = 7
     static let trendingTTL: Double = 1
 
-    private static let baseURL = "https://api.themoviedb.org/3"
-    private static let minInterval: TimeInterval = 0.25
-    private static var lastRequestAt: Date?
-    private static var inFlight: [String: Task<Data, Error>] = [:]
-
     // MARK: - Public API (all cache-first)
 
-    /// Full details for a film: synopsis, cast, director, genres,
-    /// rating, poster. Returns nil when there is no key or no match —
-    /// the caller shows the playlist data alone in that case.
-    @MainActor
-    static func details(for film: VodFilm, context: ModelContext) async -> TmdbDetails? {
+    /// Full details for a title: synopsis, cast, director,
+    /// genres, rating, poster. Returns nil when there is no
+    /// key or no match — the caller shows the playlist data
+    /// alone in that case.
+    static func details(title: String, year: Int, mediaKind: String, container: ModelContainer) async -> TmdbDetails? {
         guard KeychainHelper.tmdbAPIKey != nil else { return nil }
-        let key = cacheKey(title: film.title, year: film.year)
-        if let cached: TmdbDetails = readCache(key: key, kind: "metadata", ttlDays: metadataTTL, context: context) {
+        let store = TmdbCacheStores.store(for: container)
+        let key = cacheKey(title: title, year: year)
+        if let cached: TmdbDetails = await store.read(key: key, kind: "metadata", ttlDays: metadataTTL) {
             return cached
         }
         do {
-            guard let match = try await search(title: film.title, year: film.year, mediaKind: film.mediaKind, context: context) else {
+            guard let match = try await search(title: title, year: year, mediaKind: mediaKind, store: store) else {
                 return nil
             }
-            let details = try await fetchDetails(id: match.id, mediaKind: match.mediaKind, context: context)
+            let details = try await fetchDetails(id: match.id, mediaKind: match.mediaKind)
             if let details {
-                writeCache(key: key, kind: "metadata", value: details, context: context)
+                await store.write(key: key, kind: "metadata", value: details)
             }
             return details
         } catch {
-            // Offline / rate-limited with an expired cache row: show
-            // the saved details instead of nothing.
-            if let stale: TmdbDetails = readCacheIgnoringTTL(key: key, kind: "metadata", context: context) {
+            // Offline / rate-limited with an expired cache row:
+            // show the saved details instead of nothing.
+            if let stale: TmdbDetails = await store.readIgnoringTTL(key: key, kind: "metadata") {
                 return stale
             }
             return nil
         }
     }
 
-    /// Genres for a film from the TMDB metadata cache only — no
-    /// network call. Used by the On Demand genre rails to populate
-    /// instantly from details already cached (e.g. from a film the
-    /// user opened). Empty when nothing is cached for this title.
-    @MainActor
-    static func cachedGenres(for film: VodFilm, context: ModelContext) -> [String] {
-        let key = cacheKey(title: film.title, year: film.year)
-        guard let cached: TmdbDetails = readCache(key: key, kind: "metadata", ttlDays: metadataTTL, context: context) else {
+    /// Genres for a title from the TMDB metadata cache only —
+    /// no network call. Used by the On Demand genre rails to
+    /// populate instantly from details already cached (e.g.
+    /// from a film the user opened). Empty when nothing is
+    /// cached for this title.
+    static func cachedGenres(title: String, year: Int, container: ModelContainer) async -> [String] {
+        let store = TmdbCacheStores.store(for: container)
+        let key = cacheKey(title: title, year: year)
+        guard let cached: TmdbDetails = await store.read(key: key, kind: "metadata", ttlDays: metadataTTL) else {
             return []
         }
         return VodFilmGenres.canonicalNames((cached.genres ?? []).map(\.name))
     }
 
-    /// Where-to-watch entries for a film, grouped by category, with
-    /// providers the user turned off already removed. Empty when
-    /// there is no key, no match, or no provider data for the title.
-    @MainActor
-    static func watchProviders(for film: VodFilm, context: ModelContext) async -> [WatchProviderEntry] {
+    /// Genres for MANY titles from the cache, in one store
+    /// pass: one fetch of the metadata kind, decodes on the
+    /// store's executor, keyed by cache key. This is the
+    /// cache-hit half of genre enrichment and of the preload
+    /// warm-up — the old shape called cachedGenres once per
+    /// film, which was one main-context fetch + decode per
+    /// film over the whole visible catalog.
+    static func cachedGenresBatch(films: [(title: String, year: Int)], container: ModelContainer) async -> [String: [String]] {
+        guard !films.isEmpty else { return [:] }
+        let store = TmdbCacheStores.store(for: container)
+        let keys = Set(films.map { cacheKey(title: $0.title, year: $0.year) })
+        let cached = await store.cachedDetails(forKeys: keys, ttlDays: metadataTTL)
+        var out: [String: [String]] = [:]
+        for (key, details) in cached {
+            let genres = VodFilmGenres.canonicalNames((details.genres ?? []).map(\.name))
+            if !genres.isEmpty { out[key] = genres }
+        }
+        return out
+    }
+
+    /// Where-to-watch entries for a title, grouped by
+    /// category, with providers the user turned off already
+    /// removed. Empty when there is no key, no match, or no
+    /// provider data for the title.
+    static func watchProviders(title: String, year: Int, mediaKind: String, container: ModelContainer) async -> [WatchProviderEntry] {
         guard KeychainHelper.tmdbAPIKey != nil else { return [] }
-        let key = cacheKey(title: film.title, year: film.year)
-        if let cached: TmdbWatchProvidersResponse = readCache(key: key, kind: "providers", ttlDays: providersTTL, context: context) {
-            return entries(from: cached, context: context)
+        let store = TmdbCacheStores.store(for: container)
+        let key = cacheKey(title: title, year: year)
+        if let cached: TmdbWatchProvidersResponse = await store.read(key: key, kind: "providers", ttlDays: providersTTL) {
+            return await entries(from: cached, store: store)
         }
         do {
-            guard let match = try await search(title: film.title, year: film.year, mediaKind: film.mediaKind, context: context) else {
+            guard let match = try await search(title: title, year: year, mediaKind: mediaKind, store: store) else {
                 return []
             }
-            let response = try await fetchWatchProviders(id: match.id, mediaKind: match.mediaKind, context: context)
+            let response = try await fetchWatchProviders(id: match.id, mediaKind: match.mediaKind)
             if let response {
-                writeCache(key: key, kind: "providers", value: response, context: context)
+                await store.write(key: key, kind: "providers", value: response)
             }
             guard let response else { return [] }
-            return entries(from: response, context: context)
+            return await entries(from: response, store: store)
         } catch {
-            // Offline / rate-limited with an expired cache row: show
-            // the saved providers instead of an empty Where to watch.
-            if let stale: TmdbWatchProvidersResponse = readCacheIgnoringTTL(key: key, kind: "providers", context: context) {
-                return entries(from: stale, context: context)
+            // Offline / rate-limited with an expired cache row:
+            // show the saved providers instead of an empty
+            // Where to watch.
+            if let stale: TmdbWatchProvidersResponse = await store.readIgnoringTTL(key: key, kind: "providers") {
+                return await entries(from: stale, store: store)
             }
             return []
         }
     }
 
-    /// "You might also like": TMDB recommendations/similar for the
-    /// film, as plain titles. Empty when there is no key, no match,
-    /// or TMDB has nothing related — the caller hides the rail.
-    @MainActor
-    static func recommendations(for film: VodFilm, context: ModelContext) async -> [TmdbTitle] {
+    /// "You might also like": TMDB recommendations/similar
+    /// for the title, as plain titles. Empty when there is no
+    /// key, no match, or TMDB has nothing related — the caller
+    /// hides the rail.
+    static func recommendations(title: String, year: Int, mediaKind: String, container: ModelContainer) async -> [TmdbTitle] {
         guard KeychainHelper.tmdbAPIKey != nil else { return [] }
-        let key = cacheKey(title: film.title, year: film.year)
-        if let cached: TmdbSearchResponse = readCache(key: key, kind: "recommendations", ttlDays: recommendationsTTL, context: context) {
+        let store = TmdbCacheStores.store(for: container)
+        let key = cacheKey(title: title, year: year)
+        if let cached: TmdbSearchResponse = await store.read(key: key, kind: "recommendations", ttlDays: recommendationsTTL) {
             return cached.results
         }
         do {
-            guard let match = try await search(title: film.title, year: film.year, mediaKind: film.mediaKind, context: context) else {
+            guard let match = try await search(title: title, year: year, mediaKind: mediaKind, store: store) else {
                 return []
             }
             let path = match.mediaKind == "tv"
                 ? "/tv/\(match.id)/recommendations"
                 : "/movie/\(match.id)/recommendations"
-            let data = try await get(path: path, query: [:])
+            let data = try await TmdbNetwork.shared.get(path: path, query: [:])
             let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
-            writeCache(key: key, kind: "recommendations", value: decoded, context: context)
+            await store.write(key: key, kind: "recommendations", value: decoded)
             return decoded.results
         } catch {
-            // Offline / rate-limited with an expired cache row: show
-            // the saved recommendations instead of hiding the rail.
-            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "recommendations", context: context) {
+            // Offline / rate-limited with an expired cache row:
+            // show the saved recommendations instead of hiding
+            // the rail.
+            if let stale: TmdbSearchResponse = await store.readIgnoringTTL(key: key, kind: "recommendations") {
                 return stale.results
             }
             return []
         }
     }
 
-    /// TMDB trending for the week, for the Movies/TV mode in force.
-    /// Cache-first, 24-hour TTL, keyed by mode. Empty when there is
-    /// no key or TMDB has nothing — the caller says why plainly.
-    /// A stale cache is still returned when TMDB is unreachable.
-    @MainActor
-    static func trending(mediaKind: String, context: ModelContext) async -> [TmdbTitle] {
+    /// TMDB trending for the week, for the Movies/TV mode in
+    /// force. Cache-first, 24-hour TTL, keyed by mode. Empty
+    /// when there is no key or TMDB has nothing — the caller
+    /// says why plainly. A stale cache is still returned when
+    /// TMDB is unreachable.
+    static func trending(mediaKind: String, container: ModelContainer) async -> [TmdbTitle] {
         guard KeychainHelper.tmdbAPIKey != nil else { return [] }
+        let store = TmdbCacheStores.store(for: container)
         let kind = mediaKind == "tv" ? "tv" : "movie"
         let key = "trending|\(kind)"
-        if let cached: TmdbSearchResponse = readCache(key: key, kind: "trending", ttlDays: trendingTTL, context: context) {
+        if let cached: TmdbSearchResponse = await store.read(key: key, kind: "trending", ttlDays: trendingTTL) {
             return cached.results
         }
         do {
-            let data = try await get(path: "/trending/\(kind)/week", query: [:])
+            let data = try await TmdbNetwork.shared.get(path: "/trending/\(kind)/week", query: [:])
             let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
-            writeCache(key: key, kind: "trending", value: decoded, context: context)
+            await store.write(key: key, kind: "trending", value: decoded)
             return decoded.results
         } catch {
-            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "trending", context: context) {
+            if let stale: TmdbSearchResponse = await store.readIgnoringTTL(key: key, kind: "trending") {
                 return stale.results
             }
             return []
@@ -197,11 +237,11 @@ enum TmdbService {
 
     /// TMDB curated lists — Popular / Top rated / Now playing /
     /// Upcoming movies, Popular / Top rated / Airing today /
-    /// On the air TV (the web app's TMDB curated rails). Each list
-    /// is its own On Demand rail, cache-first with the same 24-hour
-    /// TTL as Trending, keyed by list, with a stale fallback when
-    /// TMDB is unreachable. A list that comes back empty renders
-    /// no rail.
+    /// On the air TV (the web app's TMDB curated rails). Each
+    /// list is its own On Demand rail, cache-first with the
+    /// same 24-hour TTL as Trending, keyed by list, with a
+    /// stale fallback when TMDB is unreachable. A list that
+    /// comes back empty renders no rail.
     enum TmdbCuratedList: String, CaseIterable {
         case popularMovie = "popular-movie"
         case topMovie = "top-movie"
@@ -253,73 +293,74 @@ enum TmdbService {
         }
     }
 
-    @MainActor
-    static func curatedList(_ list: TmdbCuratedList, context: ModelContext) async -> [TmdbTitle] {
+    static func curatedList(_ list: TmdbCuratedList, container: ModelContainer) async -> [TmdbTitle] {
         guard KeychainHelper.tmdbAPIKey != nil else { return [] }
+        let store = TmdbCacheStores.store(for: container)
         let key = "curated|\(list.rawValue)"
-        if let cached: TmdbSearchResponse = readCache(key: key, kind: "curated", ttlDays: trendingTTL, context: context) {
+        if let cached: TmdbSearchResponse = await store.read(key: key, kind: "curated", ttlDays: trendingTTL) {
             return cached.results
         }
         do {
-            let data = try await get(path: list.path, query: [:])
+            let data = try await TmdbNetwork.shared.get(path: list.path, query: [:])
             let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
-            writeCache(key: key, kind: "curated", value: decoded, context: context)
+            await store.write(key: key, kind: "curated", value: decoded)
             return decoded.results
         } catch {
-            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "curated", context: context) {
+            if let stale: TmdbSearchResponse = await store.readIgnoringTTL(key: key, kind: "curated") {
                 return stale.results
             }
             return []
         }
     }
 
-    /// Details + Where to watch for a TMDB title picked from a
-    /// Trending / For you rail, where there is no VodFilm to match
-    /// against. Cache-first like the rest: details 30 days,
-    /// providers 7 days, keyed by TMDB id so a title is fetched
-    /// once. Returns nil details / empty providers when there is
-    /// no key or TMDB has nothing — the caller shows the title
-    /// alone instead of inventing anything.
-    @MainActor
-    static func titleDetails(id: Int, mediaKind: String, context: ModelContext) async -> (TmdbDetails?, [WatchProviderEntry]) {
+    /// Details + Where to watch for a TMDB title picked from
+    /// a Trending / For you rail, where there is no library
+    /// film to match against. Cache-first like the rest:
+    /// details 30 days, providers 7 days, keyed by TMDB id so
+    /// a title is fetched once. Returns nil details / empty
+    /// providers when there is no key or TMDB has nothing —
+    /// the caller shows the title alone instead of inventing
+    /// anything.
+    static func titleDetails(id: Int, mediaKind: String, container: ModelContainer) async -> (TmdbDetails?, [WatchProviderEntry]) {
         guard KeychainHelper.tmdbAPIKey != nil else { return (nil, []) }
+        let store = TmdbCacheStores.store(for: container)
         let kind = mediaKind == "tv" ? "tv" : "movie"
         let detailsKey = "tmdb|\(id)|\(kind)|details"
         let providersKey = "tmdb|\(id)|\(kind)|providers"
-        var details: TmdbDetails? = readCache(key: detailsKey, kind: "metadata", ttlDays: metadataTTL, context: context)
+        var details: TmdbDetails? = await store.read(key: detailsKey, kind: "metadata", ttlDays: metadataTTL)
         var providers: [WatchProviderEntry]?
-        if let cached: TmdbWatchProvidersResponse = readCache(key: providersKey, kind: "providers", ttlDays: providersTTL, context: context) {
-            providers = entries(from: cached, context: context)
+        if let cached: TmdbWatchProvidersResponse = await store.read(key: providersKey, kind: "providers", ttlDays: providersTTL) {
+            providers = await entries(from: cached, store: store)
         }
         if details == nil {
             do {
-                details = try await fetchDetails(id: id, mediaKind: kind, context: context)
-                if let details { writeCache(key: detailsKey, kind: "metadata", value: details, context: context) }
+                details = try await fetchDetails(id: id, mediaKind: kind)
+                if let details { await store.write(key: detailsKey, kind: "metadata", value: details) }
             } catch { /* keep nil; the caller shows the title alone */ }
         }
         if providers == nil {
             do {
-                if let response = try await fetchWatchProviders(id: id, mediaKind: kind, context: context) {
-                    writeCache(key: providersKey, kind: "providers", value: response, context: context)
-                    providers = entries(from: response, context: context)
+                if let response = try await fetchWatchProviders(id: id, mediaKind: kind) {
+                    await store.write(key: providersKey, kind: "providers", value: response)
+                    providers = await entries(from: response, store: store)
                 }
             } catch { providers = [] }
         }
         return (details, providers ?? [])
     }
 
-    /// Check whether the saved key is accepted by TMDB, with one
-    /// cheap call (GET /configuration). Returns nil when the key
-    /// works, otherwise the error — most usefully `.invalidKey`
-    /// (401) when the saved value is not a v3 API key. Used by
-    /// Settings right after Save, and by a film detail view when a
-    /// key is saved but nothing came back at all, so a wrong key
-    /// is reported plainly instead of silently showing playlist
-    /// data alone. Never returns or logs the key itself.
-    @MainActor
+    /// Check whether the saved key is accepted by TMDB, with
+    /// one cheap call (GET /configuration). Returns nil when
+    /// the key works, otherwise the error — most usefully
+    /// `.invalidKey` (401) when the saved value is not a v3
+    /// API key. Used by Settings right after Save, and by a
+    /// film detail view when a key is saved but nothing came
+    /// back at all, so a wrong key is reported plainly instead
+    /// of silently showing playlist data alone. Never returns
+    /// or logs the key itself. Deliberately uncached.
     static func checkKey() async -> TmdbError? {
         do {
-            _ = try await get(path: "/configuration", query: [:])
+            _ = try await TmdbNetwork.shared.get(path: "/configuration", query: [:])
             return nil
         } catch let error as TmdbError {
             return error
@@ -328,18 +369,19 @@ enum TmdbService {
         }
     }
 
-    /// The full regional provider directory (movie + TV merged, US),
-    /// for the Settings toggles. Cached 7 days; a stale cache is
-    /// still returned on a rate limit instead of an error.
-    @MainActor
-    static func providerDirectory(context: ModelContext) async -> [TmdbProvider] {
+    /// The full regional provider directory (movie + TV
+    /// merged, US), for the Settings toggles. Cached 7 days;
+    /// a stale cache is still returned on a rate limit
+    /// instead of an error.
+    static func providerDirectory(container: ModelContainer) async -> [TmdbProvider] {
         guard KeychainHelper.tmdbAPIKey != nil else { return [] }
-        if let cached: TmdbProviderDirectoryResponse = readCache(key: "directory", kind: "directory", ttlDays: directoryTTL, context: context) {
+        let store = TmdbCacheStores.store(for: container)
+        if let cached: TmdbProviderDirectoryResponse = await store.read(key: "directory", kind: "directory", ttlDays: directoryTTL) {
             return cached.results
         }
         do {
-            let movies = try await get(path: "/watch/providers/movie", query: ["watch_region": "US"])
-            let tv = try await get(path: "/watch/providers/tv", query: ["watch_region": "US"])
+            let movies = try await TmdbNetwork.shared.get(path: "/watch/providers/movie", query: ["watch_region": "US"])
+            let tv = try await TmdbNetwork.shared.get(path: "/watch/providers/tv", query: ["watch_region": "US"])
             let movieList = try JSONDecoder().decode(TmdbProviderDirectoryResponse.self, from: movies).results
             let tvList = try JSONDecoder().decode(TmdbProviderDirectoryResponse.self, from: tv).results
             var merged: [TmdbProvider] = []
@@ -347,52 +389,109 @@ enum TmdbService {
                 merged.append(provider)
             }
             merged.sort { ($0.displayPriority ?? 99) < ($1.displayPriority ?? 99) }
-            writeCache(key: "directory", kind: "directory", value: TmdbProviderDirectoryResponse(results: merged), context: context)
+            await store.write(key: "directory", kind: "directory", value: TmdbProviderDirectoryResponse(results: merged))
             return merged
         } catch {
-            // Rate limit or offline: fall back to any stale directory
-            // rows rather than an empty Settings list.
-            if let stale: TmdbProviderDirectoryResponse = readCacheIgnoringTTL(key: "directory", kind: "directory", context: context) {
+            // Rate limit or offline: fall back to any stale
+            // directory rows rather than an empty Settings list.
+            if let stale: TmdbProviderDirectoryResponse = await store.readIgnoringTTL(key: "directory", kind: "directory") {
                 return stale.results
             }
             return []
         }
     }
 
-    // MARK: - Provider preferences
+    // MARK: - Cache-only reads (preload warm-up)
+    //
+    // The launch preload may warm On Demand's TMDB rails and
+    // enrichment from the cache, but it must never reach the
+    // network (see AppPreload). These entry points are the
+    // ONLY TMDB reads the preload's work seam is handed: each
+    // is exactly the cache-first read of its networked twin,
+    // with no fall-through — a miss is an empty result, and
+    // the tab's normal post-entry paths fetch as before.
 
-    /// True when the user has this provider turned on (or has never
-    /// set a preference for it — the default is on).
-    @MainActor
-    static func isProviderEnabled(_ providerId: Int, context: ModelContext) -> Bool {
-        guard let pref = try? context.fetch(FetchDescriptor<WatchProviderPref>(
-            predicate: #Predicate { $0.providerId == providerId }
-        )).first else { return true }
-        return pref.isEnabled
+    /// Trending from the cache only (TTL-fresh). Empty on a
+    /// miss — no network, no stale fallback.
+    static func cachedTrending(mediaKind: String, container: ModelContainer) async -> [TmdbTitle] {
+        let store = TmdbCacheStores.store(for: container)
+        let kind = mediaKind == "tv" ? "tv" : "movie"
+        guard let cached: TmdbSearchResponse = await store.read(
+            key: "trending|\(kind)", kind: "trending", ttlDays: trendingTTL)
+        else { return [] }
+        return cached.results
     }
 
-    /// Record that a provider was seen in a category, so Settings can
-    /// group it there. Creates the preference row (on) if missing.
-    @MainActor
-    static func noteProviderSeen(_ provider: TmdbProvider, category: String, context: ModelContext) {
-        if let pref = try? context.fetch(FetchDescriptor<WatchProviderPref>(
-            predicate: #Predicate { $0.providerId == provider.providerId }
-        )).first {
-            if pref.lastSeenCategory != category {
-                pref.lastSeenCategory = category
-            }
-        } else {
-            context.insert(WatchProviderPref(providerId: provider.providerId, name: provider.providerName, lastSeenCategory: category))
+    /// One curated list from the cache only (TTL-fresh).
+    /// Empty on a miss — no network, no stale fallback.
+    static func cachedCuratedList(_ list: TmdbCuratedList, container: ModelContainer) async -> [TmdbTitle] {
+        let store = TmdbCacheStores.store(for: container)
+        guard let cached: TmdbSearchResponse = await store.read(
+            key: "curated|\(list.rawValue)", kind: "curated", ttlDays: trendingTTL)
+        else { return [] }
+        return cached.results
+    }
+
+    /// The cache-only half of provider priming: for each
+    /// title with a cached watch-providers response, record
+    /// the providers' categories (the side effect Settings
+    /// groups by) — batched through the store, no network.
+    /// Returns how many titles had a cached response.
+    static func primeProviderCategoriesFromCache(films: [(title: String, year: Int)], container: ModelContainer) async -> Int {
+        guard !films.isEmpty else { return 0 }
+        let store = TmdbCacheStores.store(for: container)
+        let keys = Set(films.map { cacheKey(title: $0.title, year: $0.year) })
+        let responses = await store.cachedProviderResponses(forKeys: keys, ttlDays: providersTTL)
+        guard !responses.isEmpty else { return 0 }
+        var seen: [(provider: TmdbProvider, category: String)] = []
+        for response in responses.values {
+            seen.append(contentsOf: providerSightings(from: response))
         }
+        await store.noteProvidersSeen(seen)
+        return responses.count
+    }
+
+    // MARK: - Cache maintenance
+
+    /// Delete cached TMDB responses, optionally only of the
+    /// given kinds ("metadata", "providers", "recommendations",
+    /// "trending", "curated", "search", "directory"). Returns
+    /// how many rows were deleted. The next read for a deleted
+    /// row fetches fresh from TMDB, cache-first as usual.
+    static func clearCache(kinds: [String]? = nil, container: ModelContainer) async -> Int {
+        await TmdbCacheStores.store(for: container).clear(kinds: kinds)
+    }
+
+    /// Invalidate the TMDB cache affected by a watch-provider
+    /// change: per-title watch-provider rows, which list the
+    /// providers for a title. Details, search, trending,
+    /// recommendations, and the directory are
+    /// provider-independent and stay. (The Where to watch read
+    /// path also re-filters cached providers against the live
+    /// toggle on every read, so a switched-off provider never
+    /// shows even before this runs — this clears the stale
+    /// rows themselves.)
+    static func invalidateForProviderChange(container: ModelContainer) async -> Int {
+        await clearCache(kinds: ["providers"], container: container)
+    }
+
+    /// Invalidate the TMDB cache affected by an On Demand
+    /// source change: Trending and recommendations are built
+    /// from the library / visible films, so they are rebuilt
+    /// against the new source set instead of showing titles
+    /// from a switched-off source. Details, search, providers,
+    /// and the directory are title / provider data and stay.
+    static func invalidateForSourceChange(container: ModelContainer) async -> Int {
+        await clearCache(kinds: ["trending", "recommendations"], container: container)
     }
 
     // MARK: - Search and fetch
 
-    /// A TMDB match for a playlist title. Tries the title year, then
-    /// the playlist year, then no year — verbatim playlist titles
-    /// with wrong years are what produced the web app's no_match rows.
-    @MainActor
-    private static func search(title: String, year: Int, mediaKind: String, context: ModelContext) async throws -> (id: Int, mediaKind: String)? {
+    /// A TMDB match for a playlist title. Tries the title
+    /// year, then the playlist year, then no year — verbatim
+    /// playlist titles with wrong years are what produced the
+    /// web app's no_match rows.
+    private static func search(title: String, year: Int, mediaKind: String, store: TmdbCacheStore) async throws -> (id: Int, mediaKind: String)? {
         let cleaned = cleanTitle(title)
         guard !cleaned.isEmpty else { return nil }
         let kinds = mediaKind == "tv" ? ["tv", "movie"] : ["movie", "tv"]
@@ -401,7 +500,7 @@ enum TmdbService {
                 var query: [String: String] = ["query": cleaned]
                 if yearAttempt > 0 { query["year"] = String(yearAttempt) }
                 let path = kind == "tv" ? "/search/tv" : "/search/movie"
-                let decoded = try await cachedSearch(path: path, query: query, context: context)
+                let decoded = try await cachedSearch(path: path, query: query, store: store)
                 if let best = bestMatch(in: decoded.results, title: cleaned, year: year) {
                     return (best.id, kind)
                 }
@@ -410,35 +509,36 @@ enum TmdbService {
         return nil
     }
 
-    /// One search query's response, cached 30 days like other title
-    /// metadata. Search is the call every film load repeats — details,
-    /// watch providers, and recommendations each searched the same
-    /// title separately, up to 4 network calls per search and up to 12
-    /// per film open — and none of it was cached. A stale response is
-    /// still used when TMDB is unreachable, so a film that matched
-    /// before keeps matching offline.
-    @MainActor
-    private static func cachedSearch(path: String, query: [String: String], context: ModelContext) async throws -> TmdbSearchResponse {
+    /// One search query's response, cached 30 days like other
+    /// title metadata. Search is the call every film load
+    /// repeats — details, watch providers, and recommendations
+    /// each searched the same title separately, up to 4 network
+    /// calls per search and up to 12 per film open — and none
+    /// of it was cached. A stale response is still used when
+    /// TMDB is unreachable, so a film that matched before
+    /// keeps matching offline.
+    private static func cachedSearch(path: String, query: [String: String], store: TmdbCacheStore) async throws -> TmdbSearchResponse {
         let keyParts = query.sorted(by: { $0.key < $1.key }).map { "\($0.key)=\($0.value.lowercased())" }.joined(separator: "&")
         let key = "search|\(path)|\(keyParts)"
-        if let cached: TmdbSearchResponse = readCache(key: key, kind: "search", ttlDays: metadataTTL, context: context) {
+        if let cached: TmdbSearchResponse = await store.read(key: key, kind: "search", ttlDays: metadataTTL) {
             return cached
         }
         do {
-            let data = try await get(path: path, query: query)
+            let data = try await TmdbNetwork.shared.get(path: path, query: query)
             let decoded = try JSONDecoder().decode(TmdbSearchResponse.self, from: data)
-            writeCache(key: key, kind: "search", value: decoded, context: context)
+            await store.write(key: key, kind: "search", value: decoded)
             return decoded
         } catch {
-            if let stale: TmdbSearchResponse = readCacheIgnoringTTL(key: key, kind: "search", context: context) {
+            if let stale: TmdbSearchResponse = await store.readIgnoringTTL(key: key, kind: "search") {
                 return stale
             }
             throw error
         }
     }
 
-    /// Best match: exact title first, then a title that starts with
-    /// the query, preferring a matching year when one is known.
+    /// Best match: exact title first, then a title that starts
+    /// with the query, preferring a matching year when one is
+    /// known.
     private static func bestMatch(in results: [TmdbTitle], title: String, year: Int) -> TmdbTitle? {
         let wanted = title.lowercased()
         let scored = results.compactMap { result -> (TmdbTitle, Int)? in
@@ -455,29 +555,27 @@ enum TmdbService {
         return scored.max(by: { $0.1 < $1.1 })?.0
     }
 
-    @MainActor
-    private static func fetchDetails(id: Int, mediaKind: String, context: ModelContext) async throws -> TmdbDetails? {
+    private static func fetchDetails(id: Int, mediaKind: String) async throws -> TmdbDetails? {
         let path = mediaKind == "tv" ? "/tv/\(id)" : "/movie/\(id)"
-        let data = try await get(path: path, query: ["append_to_response": "credits"])
+        let data = try await TmdbNetwork.shared.get(path: path, query: ["append_to_response": "credits"])
         return try JSONDecoder().decode(TmdbDetails.self, from: data)
     }
 
-    @MainActor
-    private static func fetchWatchProviders(id: Int, mediaKind: String, context: ModelContext) async throws -> TmdbWatchProvidersResponse? {
+    private static func fetchWatchProviders(id: Int, mediaKind: String) async throws -> TmdbWatchProvidersResponse? {
         let path = mediaKind == "tv" ? "/tv/\(id)/watch/providers" : "/movie/\(id)/watch/providers"
-        let data = try await get(path: path, query: [:])
+        let data = try await TmdbNetwork.shared.get(path: path, query: [:])
         return try JSONDecoder().decode(TmdbWatchProvidersResponse.self, from: data)
     }
 
-    /// Flatten a watch-providers response into per-provider entries
-    /// for the US region, dropping providers the user turned off and
-    /// recording the category each provider was seen in. A provider
-    /// carried as subscription/rent/buy is never also listed as
-    /// free — that is what put Disney+ in the web app's Free to watch.
-    @MainActor
-    private static func entries(from response: TmdbWatchProvidersResponse, context: ModelContext) -> [WatchProviderEntry] {
+    /// Every (provider, category) sighting in a watch-providers
+    /// response for the US region, in display order, with the
+    /// free rule applied: a provider carried as
+    /// subscription/rent/buy is never also listed as free —
+    /// that is what put Disney+ in the web app's Free to watch.
+    /// No preference filtering here — entries() applies the
+    /// user's toggles; provider priming records all sightings.
+    private static func providerSightings(from response: TmdbWatchProvidersResponse) -> [(provider: TmdbProvider, category: String)] {
         guard let region = response.results["US"] ?? response.results.values.first else { return [] }
-        var out: [WatchProviderEntry] = []
         var paidIds: Set<Int> = []
         for list in [region.flatrate, region.rent, region.buy].compactMap({ $0 }) {
             paidIds.formUnion(list.map(\.providerId))
@@ -489,26 +587,50 @@ enum TmdbService {
             ("Rent", region.rent),
             ("Buy", region.buy),
         ]
+        var out: [(provider: TmdbProvider, category: String)] = []
         for (category, list) in groups {
             for provider in list ?? [] {
-                // Free lists must be strictly free/ads: a provider
-                // that also carries the title as paid is not free.
+                // Free lists must be strictly free/ads: a
+                // provider that also carries the title as paid
+                // is not free.
                 if (category == "Free" || category == "Ads"), paidIds.contains(provider.providerId) {
                     continue
                 }
-                guard isProviderEnabled(provider.providerId, context: context) else { continue }
-                noteProviderSeen(provider, category: category, context: context)
-                out.append(WatchProviderEntry(provider: provider, category: category))
+                out.append((provider: provider, category: category))
             }
         }
-        try? context.save()
+        return out
+    }
+
+    /// Flatten a watch-providers response into per-provider
+    /// entries for the US region, dropping providers the user
+    /// turned off and recording the category each provider
+    /// was seen in. Preferences are read ONCE for the whole
+    /// response and the sightings recorded in ONE batched
+    /// store call — the old entries() fetched the preference
+    /// row per provider and saved per response, on the main
+    /// context.
+    private static func entries(from response: TmdbWatchProvidersResponse, store: TmdbCacheStore) async -> [WatchProviderEntry] {
+        let sightings = providerSightings(from: response)
+        guard !sightings.isEmpty else { return [] }
+        let prefs = await store.providerPrefs()
+        var out: [WatchProviderEntry] = []
+        var seen: [(provider: TmdbProvider, category: String)] = []
+        for sighting in sightings {
+            // No preference row means the default: on.
+            guard prefs[sighting.provider.providerId]?.isEnabled ?? true else { continue }
+            seen.append(sighting)
+            out.append(WatchProviderEntry(provider: sighting.provider, category: sighting.category))
+        }
+        await store.noteProvidersSeen(seen)
         return out.sorted { ($0.categoryRank, $0.provider.displayPriority ?? 99) < ($1.categoryRank, $1.provider.displayPriority ?? 99) }
     }
 
     // MARK: - Title cleaning
 
-    /// Strip quotes, credits, and suffixes from a playlist title, and
-    /// take the year from the title itself when it carries one.
+    /// Strip quotes, credits, and suffixes from a playlist
+    /// title, and take the year from the title itself when it
+    /// carries one.
     static func cleanTitle(_ raw: String) -> String {
         var title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         title = title.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
@@ -527,157 +649,5 @@ enum TmdbService {
 
     static func cacheKey(title: String, year: Int) -> String {
         "title|\(cleanTitle(title).lowercased())|\(year)"
-    }
-
-    // MARK: - Cache
-
-    @MainActor
-    private static func readCache<T: Decodable>(key: String, kind: String, ttlDays: Double, context: ModelContext) -> T? {
-        guard let entry = fetchEntry(key: key, kind: kind, context: context),
-              entry.isFresh(ttlDays: ttlDays),
-              let data = entry.json.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(T.self, from: data)
-        else { return nil }
-        return decoded
-    }
-
-    @MainActor
-    private static func readCacheIgnoringTTL<T: Decodable>(key: String, kind: String, context: ModelContext) -> T? {
-        guard let entry = fetchEntry(key: key, kind: kind, context: context),
-              let data = entry.json.data(using: .utf8),
-              let decoded = try? JSONDecoder().decode(T.self, from: data)
-        else { return nil }
-        return decoded
-    }
-
-    @MainActor
-    private static func fetchEntry(key: String, kind: String, context: ModelContext) -> TmdbCacheEntry? {
-        try? context.fetch(FetchDescriptor<TmdbCacheEntry>(
-            predicate: #Predicate { $0.key == key && $0.kind == kind }
-        )).first
-    }
-
-    @MainActor
-    private static func writeCache<T: Encodable>(key: String, kind: String, value: T, context: ModelContext) {
-        guard let data = try? JSONEncoder().encode(value),
-              let json = String(data: data, encoding: .utf8)
-        else { return }
-        if let entry = fetchEntry(key: key, kind: kind, context: context) {
-            entry.json = json
-            entry.fetchedAt = Date()
-        } else {
-            context.insert(TmdbCacheEntry(key: key, kind: kind, json: json))
-        }
-        try? context.save()
-    }
-
-    /// Delete cached TMDB responses, optionally only of the given
-    /// kinds ("metadata", "providers", "recommendations",
-    /// "trending", "curated", "search", "directory"). Returns how many rows
-    /// were deleted. Only TmdbCacheEntry rows are touched — never
-    /// the Keychain (the API key), favourites, playlists, or
-    /// resume positions. The next read for a deleted row fetches
-    /// fresh from TMDB, cache-first as usual.
-    @MainActor
-    static func clearCache(kinds: [String]? = nil, context: ModelContext) -> Int {
-        let all = (try? context.fetch(FetchDescriptor<TmdbCacheEntry>())) ?? []
-        let doomed = kinds == nil ? all : all.filter { kinds!.contains($0.kind) }
-        for entry in doomed { context.delete(entry) }
-        try? context.save()
-        return doomed.count
-    }
-
-    /// Invalidate the TMDB cache affected by a watch-provider
-    /// change: per-title watch-provider rows, which list the
-    /// providers for a title. Details, search, trending,
-    /// recommendations, and the directory are provider-independent
-    /// and stay. (The Where to watch read path also re-filters
-    /// cached providers against the live toggle on every read, so
-    /// a switched-off provider never shows even before this runs —
-    /// this clears the stale rows themselves.)
-    @MainActor
-    static func invalidateForProviderChange(context: ModelContext) -> Int {
-        clearCache(kinds: ["providers"], context: context)
-    }
-
-    /// Invalidate the TMDB cache affected by an On Demand source
-    /// change: Trending and recommendations are built from the
-    /// library / visible films, so they are rebuilt against the
-    /// new source set instead of showing titles from a switched-off
-    /// source. Details, search, providers, and the directory are
-    /// title / provider data and stay.
-    @MainActor
-    static func invalidateForSourceChange(context: ModelContext) -> Int {
-        clearCache(kinds: ["trending", "recommendations"], context: context)
-    }
-
-    // MARK: - Network (throttled, deduped, 429-aware)
-
-    /// GET one TMDB path. Throttles to one request per 250 ms,
-    /// dedupes identical in-flight requests, and retries once after
-    /// a 429 back-off. Throws TmdbError.rateLimited when TMDB is
-    /// still limiting — callers fall back to cached data.
-    private static func get(path: String, query: [String: String]) async throws -> Data {
-        guard let apiKey = KeychainHelper.tmdbAPIKey, !apiKey.isEmpty else {
-            throw TmdbError.noAPIKey
-        }
-        var components = URLComponents(string: baseURL + path)!
-        var items = [URLQueryItem(name: "api_key", value: apiKey)]
-        for (name, value) in query.sorted(by: { $0.key < $1.key }) {
-            items.append(URLQueryItem(name: name, value: value))
-        }
-        components.queryItems = items
-        guard let url = components.url else { throw TmdbError.requestFailed(underlying: URLError(.badURL)) }
-        let cacheKey = url.absoluteString
-        if let existing = inFlight[cacheKey] {
-            return try await existing.value
-        }
-        let task = Task<Data, Error> {
-            try await throttledPerform(url: url)
-        }
-        inFlight[cacheKey] = task
-        defer { inFlight[cacheKey] = nil }
-        do {
-            return try await task.value
-        } catch TmdbError.rateLimited {
-            // One back-off, then one retry; still limited means the
-            // caller falls back to cached data. The retry goes
-            // through the throttle too — the old code called
-            // perform() directly, bypassing the 250 ms throttle
-            // (and the in-flight dedup table) entirely.
-            try await Task.sleep(nanoseconds: 2_000_000_000)
-            return try await throttledPerform(url: url)
-        }
-    }
-
-    /// One request honouring the 250 ms throttle, shared by the
-    /// first attempt and the 429 retry alike.
-    private static func throttledPerform(url: URL) async throws -> Data {
-        if let last = lastRequestAt, Date().timeIntervalSince(last) < minInterval {
-            try await Task.sleep(nanoseconds: UInt64((minInterval - Date().timeIntervalSince(last)) * 1_000_000_000))
-        }
-        lastRequestAt = Date()
-        return try await perform(url: url)
-    }
-
-    private static func perform(url: URL) async throws -> Data {
-        var request = URLRequest(url: url, timeoutInterval: 30)
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await URLSession.shared.data(for: request)
-        } catch {
-            throw TmdbError.requestFailed(underlying: error)
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw TmdbError.requestFailed(underlying: URLError(.badServerResponse))
-        }
-        if http.statusCode == 429 { throw TmdbError.rateLimited }
-        guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 401 { throw TmdbError.invalidKey }
-            if http.statusCode == 404 { throw TmdbError.notFound }
-            throw TmdbError.badStatus(http.statusCode)
-        }
-        return data
     }
 }

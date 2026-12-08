@@ -206,17 +206,21 @@ struct OnDemandView: View {
     @State private var selectedGenreRail: GenreRail?
     /// Whether the Continue Watching View all sheet is open.
     @State private var showAllContinueWatching = false
-    /// Genre enrichment (TMDB) in progress, and the film keys
-    /// already attempted this session, so a no-match film is not
-    /// re-fetched on every appearance.
+    /// Genre enrichment (TMDB) in progress, and which films
+    /// enrichment has already tried — keyed by film, held
+    /// across catalog reloads, so a reload under a new filter
+    /// signature never restarts enrichment from zero (see
+    /// TmdbEnrichment.swift).
     @State private var isEnrichingGenres = false
-    @State private var genreAttempts: Set<String> = []
-    /// Provider-category priming (TMDB) in progress, and the film
-    /// keys already attempted this session — same pattern as genre
-    /// enrichment, so a no-match film is not re-fetched on every
-    /// appearance.
+    @State private var enrichmentAttempts = EnrichmentAttempts()
+    /// The catalog state (filter signature + film count) the
+    /// automatic post-entry enrichment pass last ran for —
+    /// the pass runs once per state, after the first build
+    /// (see EnrichmentGate).
+    @State private var enrichmentAutoRanKey: String?
+    /// Provider-category priming (TMDB) in progress — its
+    /// attempts live in enrichmentAttempts too.
     @State private var isPrimingProviders = false
-    @State private var providerAttempts: Set<String> = []
     @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
     @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
     @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
@@ -750,6 +754,10 @@ struct OnDemandView: View {
                 await loadCurated()
                 await loadFeatured()
                 await loadSuggestions()
+                // Enrichment LAST, and deferred: the tab is
+                // built and interactive before any enrichment
+                // starts (see runDeferredEnrichmentIfNeeded).
+                await runDeferredEnrichmentIfNeeded()
             }
             .task(id: derivedKey) {
                 // Rebuild once per data / filter change (see
@@ -785,7 +793,7 @@ struct OnDemandView: View {
                     // It does NOT auto-load the changed source: a
                     // newly enabled source whose first load never
                     // finished is offered in missingLoadBar instead.
-                    _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                    _ = await TmdbService.invalidateForSourceChange(container: modelContext.container)
                     // The held catalog may reference rows a
                     // deleted source took with it: re-page it.
                     await reloadFilmCatalog()
@@ -795,7 +803,7 @@ struct OnDemandView: View {
             }
             .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
                 Task {
-                    _ = await TmdbService.invalidateForSourceChange(context: modelContext)
+                    _ = await TmdbService.invalidateForSourceChange(container: modelContext.container)
                     await reloadFilmCatalog()
                     await loadTrending()
                     await loadSuggestions()
@@ -1506,7 +1514,7 @@ struct OnDemandView: View {
         guard !isLoadingTrending else { return }
         isLoadingTrending = true
         defer { isLoadingTrending = false }
-        let titles = await TmdbService.trending(mediaKind: moviesOrTV, context: modelContext)
+        let titles = await TmdbService.trending(mediaKind: moviesOrTV, container: modelContext.container)
         trendingTitles = titles
         if titles.isEmpty {
             if let error = await TmdbService.checkKey() {
@@ -1819,7 +1827,7 @@ struct OnDemandView: View {
         defer { isLoadingCurated = false }
         var loaded: [String: [TmdbTitle]] = [:]
         for list in visibleCuratedLists {
-            loaded[list.rawValue] = await TmdbService.curatedList(list, context: modelContext)
+            loaded[list.rawValue] = await TmdbService.curatedList(list, container: modelContext.container)
         }
         curatedTitles = loaded
         if loaded.values.allSatisfy(\.isEmpty) {
@@ -1889,7 +1897,9 @@ struct OnDemandView: View {
             if out.count >= 10 { break }
         }
         for seed in seeds {
-            let recs = await TmdbService.recommendations(for: seed, context: modelContext)
+            let recs = await TmdbService.recommendations(
+                title: seed.title, year: seed.year, mediaKind: seed.mediaKind,
+                container: modelContext.container)
             for title in recs {
                 let item = railItem(for: title, mediaKind: seed.mediaKind == "tv" ? "tv" : "movie", visibleFilms: visible)
                 guard !seenItemIds.contains(item.id) else { continue }
@@ -2267,96 +2277,153 @@ struct OnDemandView: View {
         await loadSuggestions()
     }
 
-    /// Fill in genre rails from TMDB. First applies genres already
-    /// in the TMDB cache (free, no network — e.g. from a film the
-    /// user opened), then fetches details for up to 30 films that
-    /// still have no genre, throttled by TmdbService. A film with
-    /// no TMDB match keeps no genre and stays in All titles only.
-    /// Runs in the background; the rails populate as genres arrive.
-    /// Skipped entirely when every genre rail is switched off (see
-    /// genreRailsHiddenByToggle) — a hidden section fetches
-    /// nothing, and re-enabling a rail re-runs the pass. Ends by
-    /// priming provider categories (see primeProviderCategories),
-    /// so the same pass also teaches Settings which providers are
-    /// free — that still runs with the rails hidden, because
-    /// Settings → Watch providers needs it either way.
+    /// The automatic enrichment pass, run once per catalog
+    /// state at the END of the appearance load — after the
+    /// first build has landed and the rail loads are done, so
+    /// enrichment never runs during first build or first
+    /// appearance. A short idle delay keeps it clear of the
+    /// entry interaction; the pass itself is the same bounded,
+    /// backgrounded enrichGenres the explicit triggers run
+    /// (see TmdbEnrichment.swift). EnrichmentGate keys the
+    /// pass to the catalog state, so a plain tab switch back
+    /// re-runs nothing and passes cannot chain.
+    private func runDeferredEnrichmentIfNeeded() async {
+        guard hasTmdbKey else { return }
+        let key = EnrichmentGate.autoPassKey(
+            signature: filmLoadFilter.signature, filmCount: films.count)
+        guard EnrichmentGate.shouldRunAutoPass(
+            firstBuildDone: hasCompletedFirstBuild,
+            key: key, lastRunKey: enrichmentAutoRanKey)
+        else { return }
+        enrichmentAutoRanKey = key
+        do {
+            try await Task.sleep(nanoseconds: 750_000_000)
+        } catch {
+            return
+        }
+        await enrichGenres()
+    }
+
+    /// Fill in genre rails from TMDB, as background passes
+    /// over value snapshots (see TmdbEnrichment.swift): first
+    /// the genres already in the TMDB cache (one batched
+    /// store pass, no network), then details for up to 30
+    /// films that still have no genre, throttled by
+    /// TmdbService. Results are applied in ONE batch — one
+    /// save, one derived-epoch bump, one rebuild — not per
+    /// film. A film with no TMDB match keeps no genre and
+    /// stays in All titles only.
+    ///
+    /// Attempts are claimed through enrichmentAttempts,
+    /// keyed by film and held across catalog reloads: a film
+    /// already checked (cache or network) is never re-claimed
+    /// because the catalog re-paged under a new signature.
+    ///
+    /// Skipped entirely when every genre rail is switched off
+    /// (see genreRailsHiddenByToggle) — a hidden section
+    /// fetches nothing, and re-enabling a rail re-runs the
+    /// pass. Ends by priming provider categories (see
+    /// primeProviderCategories), so the same pass also teaches
+    /// Settings which providers are free — that still runs
+    /// with the rails hidden, because Settings → Watch
+    /// providers needs it either way.
     private func enrichGenres() async {
         guard !isEnrichingGenres else { return }
         guard hasTmdbKey else { return }
         isEnrichingGenres = true
         defer { isEnrichingGenres = false }
         if !genreRailsHiddenByToggle {
-            var changed = false
-            for film in films where film.genres.isEmpty {
-                let cached = await TmdbService.cachedGenres(for: film, context: modelContext)
-                if !cached.isEmpty {
-                    film.setGenres(cached)
-                    changed = true
-                }
+            let container = modelContext.container
+            // Snapshot on the main actor; the passes touch no
+            // model objects.
+            let genreless = films.filter { $0.genres.isEmpty }
+            let inputs = genreless.map {
+                FilmEnrichmentInput(key: $0.key, title: $0.title, year: $0.year, mediaKind: $0.mediaKind)
             }
-            if changed { try? modelContext.save() }
-            var fetched = 0
-            for film in films where film.genres.isEmpty {
-                guard fetched < 30 else { break }
-                if Task.isCancelled { break }
-                guard !genreAttempts.contains(film.key) else { continue }
-                genreAttempts.insert(film.key)
-                guard let details = await TmdbService.details(for: film, context: modelContext) else { continue }
-                let genres = VodFilmGenres.canonicalNames(details.genresList)
-                guard !genres.isEmpty else { continue }
-                film.setGenres(genres)
-                fetched += 1
+            // Cache-hit half: claim first (a film checked once
+            // is not re-checked on the next pass or the next
+            // catalog reload), then ONE batched store read.
+            let cacheClaimed = enrichmentAttempts.claimCacheChecks(inputs)
+            let cached = await TmdbEnrichment.cachedGenresPass(films: cacheClaimed, container: container)
+            applyEnrichedGenres(cached)
+            // Network half: films still genre-less after the
+            // cache half, claimed up to the per-pass cap. The
+            // pool is every genre-less input the cache results
+            // did not cover — including films whose cache check
+            // was claimed on an earlier pass (a miss then; the
+            // claim exists so the cache is not re-walked, not
+            // to block their one network fetch, which the
+            // fetch claim below meters across passes).
+            let stillGenreless = inputs.filter { cached[$0.key] == nil }
+            let fetchClaimed = enrichmentAttempts.claimGenreFetches(
+                stillGenreless, limit: TmdbEnrichment.genreFetchCap)
+            if !fetchClaimed.isEmpty {
+                let fetched = await TmdbEnrichment.fetchGenresPass(films: fetchClaimed, container: container)
+                applyEnrichedGenres(fetched)
             }
-            // Save ONCE at the end. The old code saved after every film,
-            // and every save invalidated the @Query films list, which
-            // re-rendered the whole tab and rebuilt every genre rail —
-            // up to 30 full re-renders per enrichment pass.
-            if fetched > 0 { try? modelContext.save() }
-            // The genres were written onto stored rows in place —
-            // no count changed, so bump the derived epoch or the
-            // cached rails would keep the pre-enrichment genres.
-            if changed || fetched > 0 { derivedEpoch += 1 }
         }
         await primeProviderCategories()
     }
 
-    /// Learn provider categories in the background, so Settings →
-    /// Watch providers can group providers by type (Free, Ads,
-    /// Subscription, Rent, Buy) even for providers the user has
-    /// never opened a title on. TMDB's provider directory carries
-    /// no category — the only place a category is learned is a
-    /// title's watch-providers response, and until now that only
-    /// happened when the user opened a film. So a free provider
-    /// like Hoopla (TMDB provider 212, in the US Free list for
-    /// e.g. Barton Fink and Night of the Living Dead) sat under
-    /// "Other" in Settings until a Hoopla title was opened, and
-    /// looked absent as a free source.
-    /// This pass fetches watch providers for up to 30 films per
-    /// pass (same cap as genre enrichment) and throws the entries
-    /// away — the point is the side effect: TmdbService records
-    /// each provider's category (noteProviderSeen), which is what
-    /// Settings groups by. Cache-first (search 30 days, providers
-    /// 7 days) and throttled by TmdbService, so repeat passes cost
-    /// no network; a film is tried once per app run. No category
-    /// is ever invented — only what TMDB returns for that title.
+    /// Apply one enrichment pass's results to the held films
+    /// in a single batch: every genre written, ONE save, ONE
+    /// derived-epoch bump (one rebuild) — however many films
+    /// the pass enriched. The old per-film shape saved after
+    /// every film and re-rendered the whole tab each time.
+    private func applyEnrichedGenres(_ genresByKey: [String: [String]]) {
+        guard !genresByKey.isEmpty else { return }
+        var applied = false
+        for film in films {
+            guard let genres = genresByKey[film.key], film.genres.isEmpty else { continue }
+            film.setGenres(genres)
+            applied = true
+        }
+        guard applied else { return }
+        try? modelContext.save()
+        // The genres were written onto stored rows in place —
+        // no count changed, so bump the derived epoch or the
+        // cached rails would keep the pre-enrichment genres.
+        derivedEpoch += 1
+    }
+
+    /// Learn provider categories in the background, so
+    /// Settings → Watch providers can group providers by type
+    /// (Free, Ads, Subscription, Rent, Buy) even for providers
+    /// the user has never opened a title on. TMDB's provider
+    /// directory carries no category — the only place a
+    /// category is learned is a title's watch-providers
+    /// response, and until now that only happened when the
+    /// user opened a film. So a free provider like Hoopla
+    /// (TMDB provider 212, in the US Free list for e.g.
+    /// Barton Fink and Night of the Living Dead) sat under
+    /// "Other" in Settings until a Hoopla title was opened,
+    /// and looked absent as a free source.
+    /// This pass fetches watch providers for up to 30 films
+    /// per pass (same cap as genre enrichment) and throws the
+    /// entries away — the point is the side effect:
+    /// TmdbService records each provider's category, which is
+    /// what Settings groups by. Cache-first (search 30 days,
+    /// providers 7 days) and throttled by TmdbService, so
+    /// repeat passes cost no network; a film is tried once
+    /// per app run (attempts are keyed by film — see
+    /// enrichmentAttempts). No category is ever invented —
+    /// only what TMDB returns for that title.
     /// Hoopla itself is not an in-app playable source (library
-    /// card + DRM, its own app only) — this only makes it show up
-    /// under Free in Where to watch and Settings, linking out to
-    /// Hoopla's own title search.
+    /// card + DRM, its own app only) — this only makes it show
+    /// up under Free in Where to watch and Settings, linking
+    /// out to Hoopla's own title search.
     private func primeProviderCategories() async {
         guard !isPrimingProviders else { return }
         guard hasTmdbKey else { return }
         isPrimingProviders = true
         defer { isPrimingProviders = false }
-        var fetched = 0
-        for film in films {
-            guard fetched < 30 else { break }
-            if Task.isCancelled { break }
-            guard !providerAttempts.contains(film.key) else { continue }
-            providerAttempts.insert(film.key)
-            _ = await TmdbService.watchProviders(for: film, context: modelContext)
-            fetched += 1
+        let inputs = films.map {
+            FilmEnrichmentInput(key: $0.key, title: $0.title, year: $0.year, mediaKind: $0.mediaKind)
         }
+        let claimed = enrichmentAttempts.claimProviderPrimes(
+            inputs, limit: TmdbEnrichment.providerPrimeCap)
+        guard !claimed.isEmpty else { return }
+        _ = await TmdbEnrichment.primeProvidersPass(films: claimed, container: modelContext.container)
     }
 
     // MARK: - Resume helpers
@@ -2854,7 +2921,7 @@ struct TmdbTitleSheet: View {
         guard !loaded else { return }
         loaded = true
         guard item.tmdbId > 0 else { return }
-        let (fetchedDetails, fetchedProviders) = await TmdbService.titleDetails(id: item.tmdbId, mediaKind: item.mediaKind, context: modelContext)
+        let (fetchedDetails, fetchedProviders) = await TmdbService.titleDetails(id: item.tmdbId, mediaKind: item.mediaKind, container: modelContext.container)
         details = fetchedDetails
         providers = fetchedProviders
         if fetchedDetails == nil, fetchedProviders.isEmpty,
@@ -3480,9 +3547,9 @@ struct FilmDetailView: View {
         tmdbLoaded = true
         tmdbLoadedForKey = keyNow
         tmdbError = nil
-        async let details = TmdbService.details(for: film, context: modelContext)
-        async let providers = TmdbService.watchProviders(for: film, context: modelContext)
-        async let recommendations = TmdbService.recommendations(for: film, context: modelContext)
+        async let details = TmdbService.details(title: film.title, year: film.year, mediaKind: film.mediaKind, container: modelContext.container)
+        async let providers = TmdbService.watchProviders(title: film.title, year: film.year, mediaKind: film.mediaKind, container: modelContext.container)
+        async let recommendations = TmdbService.recommendations(title: film.title, year: film.year, mediaKind: film.mediaKind, container: modelContext.container)
         tmdbDetails = await details
         watchProviders = await providers
         relatedTitles = await recommendations

@@ -166,7 +166,7 @@ struct SettingsView: View {
                 // A source change rebuilds Trending / recommendations
                 // against the new source set, so stale rail titles
                 // from a switched-off source do not keep showing.
-                Task { _ = await TmdbService.invalidateForSourceChange(context: self.modelContext) }
+                Task { _ = await TmdbService.invalidateForSourceChange(container: self.modelContext.container) }
             }
         )
     }
@@ -183,7 +183,7 @@ struct SettingsView: View {
                     source.isEnabled = newValue
                     try? self.modelContext.save()
                 }
-                Task { _ = await TmdbService.invalidateForSourceChange(context: self.modelContext) }
+                Task { _ = await TmdbService.invalidateForSourceChange(container: self.modelContext.container) }
             }
         )
     }
@@ -583,7 +583,7 @@ struct SettingsView: View {
                                         for source in archiveSources { source.isEnabled = turnOn }
                                         try? modelContext.save()
                                     }
-                                    Task { _ = await TmdbService.invalidateForSourceChange(context: modelContext) }
+                                    Task { _ = await TmdbService.invalidateForSourceChange(container: modelContext.container) }
                                 }
                                 .font(.subheadline)
                             }
@@ -1130,7 +1130,7 @@ struct SettingsView: View {
                                             // per-title Where to watch rows, so a
                                             // switched-off provider's stale entries
                                             // do not keep showing.
-                                            Task { _ = await TmdbService.invalidateForProviderChange(context: modelContext) }
+                                            Task { _ = await TmdbService.invalidateForProviderChange(container: modelContext.container) }
                                         }
                                     ))
                                 }
@@ -1142,7 +1142,7 @@ struct SettingsView: View {
                                         let turnOn = !group.prefs.allSatisfy(\.isEnabled)
                                         for pref in group.prefs { pref.isEnabled = turnOn }
                                         try? modelContext.save()
-                                        Task { _ = await TmdbService.invalidateForProviderChange(context: modelContext) }
+                                        Task { _ = await TmdbService.invalidateForProviderChange(container: modelContext.container) }
                                     }
                                     .font(.subheadline)
                                 }
@@ -1327,7 +1327,7 @@ struct SettingsView: View {
     /// reloaded afterwards instead of sitting on a stale in-memory
     /// copy; the next film opened fetches its details fresh.
     private func clearTmdbCache() async {
-        let count = await TmdbService.clearCache(context: modelContext)
+        let count = await TmdbService.clearCache(container: modelContext.container)
         cacheClearMessage = count == 0
             ? "TMDB cache was already empty — nothing to clear."
             : "Cleared \(count) cached TMDB response\(count == 1 ? "" : "s"). Details and Where to watch will load fresh next time a film is opened."
@@ -1341,7 +1341,7 @@ struct SettingsView: View {
     private func loadProviders() async {
         guard hasTmdbKey, !directoryLoaded else { return }
         directoryLoaded = true
-        let providers = await TmdbService.providerDirectory(context: modelContext)
+        let providers = await TmdbService.providerDirectory(container: modelContext.container)
         directoryProviders = providers
         if providers.isEmpty {
             directoryError = "Couldn't load providers from TMDB — check the key and try again later."
@@ -1705,7 +1705,7 @@ struct PlaylistDetailView: View {
                                 playlist.isEnabled = newValue
                                 try? modelContext.save()
                             }
-                            Task { _ = await TmdbService.invalidateForSourceChange(context: modelContext) }
+                            Task { _ = await TmdbService.invalidateForSourceChange(container: modelContext.container) }
                         }
                     ))
                     if let error = playlist.lastFetchError {
