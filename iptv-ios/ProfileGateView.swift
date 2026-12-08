@@ -6,20 +6,24 @@
 #if os(iOS)
 // ProfileGateView.swift
 //
-// First-launch profile picker.
+// The profile picker, shown at every cold launch.
 //
-// On first launch — when no profile has been chosen yet — the app
-// shows the profile picker before the Guide / tab UI, so the user
-// picks a profile before entering the app. Once a profile is
-// chosen, the choice is persisted (AppSettingsKey.profileChosen)
-// and later launches go straight into ContentView as before; the
-// picker is never shown again.
+// The picker used to be a first-launch-only gate: once a
+// profile had been chosen, later launches went straight into
+// ContentView. It now shows on EVERY cold launch — fresh
+// install, upgrade and normal launches alike — with the
+// currently active profile checkmarked; one tap on any profile
+// enters the app with that profile active (the same
+// ProfileStore.switchProfile Settings uses), and the Add
+// profile flow is unchanged.
 //
-// An upgrade is not a first launch: a profile was already active
-// before this feature existed, so that counts as the choice and
-// the picker is skipped silently — the user is never prompted for
-// a decision they already made. The flag is local-only and not
-// synced: a fresh install on another device asks again.
+// The picker doubles as the launch warm-up screen: while it is
+// up, the gate starts the app preload for the active profile
+// (see AppPreload.swift) — the Guide's first scan and page and
+// On Demand's first film page, all read from the local store.
+// Entering never waits for it: a finished preload is adopted by
+// the views, an in-flight one is discarded and the views do
+// their normal first build.
 //
 // Deliberately separate from ContentView: the tab shell keeps
 // working exactly as before, and profile switching in Settings
@@ -29,55 +33,73 @@
 import SwiftUI
 import SwiftData
 
+/// The gate's routing decision, kept as a tiny pure function
+/// so the tests can pin it: every cold launch — whatever state
+/// the install is in — routes to the picker.
+enum ProfileGatePolicy {
+    static func showsPicker(profileChosen: Bool, hasActiveProfile: Bool) -> Bool {
+        true
+    }
+}
+
 struct ProfileGateView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppSettingsKey.profileChosen) private var profileChosen = false
-    @State private var needsPicker = false
+    /// The launch preload, warmed behind the picker and handed
+    /// to ContentView (and through it to the Guide / On Demand)
+    /// via the environment.
+    @StateObject private var preload = AppPreload()
+    @State private var ready = false
+    @State private var entered = false
 
     var body: some View {
         Group {
-            if profileChosen {
+            if entered {
                 ContentView()
-            } else if needsPicker {
+            } else if ready {
                 ProfilePickerView {
                     profileChosen = true
+                    entered = true
                 }
             } else {
                 ProgressView("Loading…")
             }
         }
+        .environmentObject(preload)
         .task {
-            resolveGate()
+            prepare()
         }
     }
 
-    /// Decide once, at launch, whether this is a first launch.
-    /// Runs on the main actor (a .task on a View is main-actor
-    /// isolated), so the UserDefaults reads and the profile
-    /// creation below are safe here.
+    /// Prepare the launch, once: make sure a profile exists to
+    /// pick, show the picker, and start the preload for the
+    /// active profile. Runs on the main actor (a .task on a View
+    /// is main-actor isolated), so the UserDefaults reads and
+    /// the profile creation below are safe here.
     @MainActor
-    private func resolveGate() {
-        guard !profileChosen else { return }
-        if ProfileStore.activeProfileId != nil {
-            // A profile was already active — an upgrade, or a
-            // profile restored before this gate ran. That is the
-            // choice: record it and go straight in, no prompt.
-            profileChosen = true
-            return
-        }
-        // Fresh install: no profile was ever active. Make sure the
-        // Default profile exists so the picker always has at
-        // least one row, then show it.
+    private func prepare() {
+        guard !ready else { return }
+        // Fresh install: no profile was ever active — create the
+        // Default profile so the picker always has at least one
+        // row. Upgrade / normal launch: a profile is already
+        // active (ensureDefaultProfile also restores the active
+        // id if it was ever lost). Either way the picker shows.
         ProfileStore.ensureDefaultProfile(context: modelContext)
-        needsPicker = true
+        ready = true
+        // Warm the Guide's first scan/page and On Demand's first
+        // page for the ACTIVE profile, behind the picker. Local
+        // reads only (see AppPreload); entry never waits for it.
+        if let built = GuidePreloadBuilder.defaultFilter(context: modelContext) {
+            preload.start(filter: built.filter, signature: built.signature, context: modelContext)
+        }
     }
 }
 
-/// The first-launch picker itself: the profiles, a tap to choose
-/// one, and the same "Add profile…" flow Settings has. Choosing
-/// switches to that profile (ProfileStore.switchProfile, the same
-/// call Settings uses) and the gate records the choice, so the
-/// app opens on that profile from then on.
+/// The picker itself: the profiles, a tap to choose one, and
+/// the same "Add profile…" flow Settings has. Choosing switches
+/// to that profile (ProfileStore.switchProfile, the same call
+/// Settings uses) and the gate records the choice, so the app
+/// opens on that profile from then on.
 struct ProfilePickerView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]

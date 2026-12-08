@@ -143,6 +143,11 @@ struct GuideView: View {
     /// mini-player reads this same view model, so the bar and the
     /// full player sheet are two views of one session.
     @EnvironmentObject private var playerViewModel: PlayerViewModel
+    /// The launch preload (see AppPreload.swift), warmed behind
+    /// the profile picker. The first rebuild takes its scan and
+    /// first page when they were computed for exactly the filter
+    /// that rebuild uses; anything else scans as before.
+    @EnvironmentObject private var preload: AppPreload
     /// Whether the mini-player is collapsed (hidden) after a
     /// scroll down; a scroll up brings it back. The Guide grid
     /// reports the scroll direction through its binding.
@@ -278,6 +283,11 @@ struct GuideView: View {
     /// the slice, and the next page must still start after the
     /// consumed keys, not after the returned objects.
     @State private var derivedKeysLoaded = 0
+    /// True once the first rebuildDerived has run. The launch
+    /// preload may only be adopted by that first rebuild (see
+    /// rebuildDerived): a preload that lands later is never
+    /// taken, so it can never overwrite fresher state.
+    @State private var didFirstDerivedBuild = false
 
     /// The current filters as a catalog value (see GuideCatalog).
     private var guideFilter: GuideFilter {
@@ -339,13 +349,38 @@ struct GuideView: View {
         // are the old ones, clause for clause (see
         // GuideCatalog.scan and its tests).
         let filter = guideFilter
+        // First rebuild only: adopt the launch preload (warmed
+        // behind the profile picker, see AppPreload.swift) when
+        // it was computed for exactly this filter. The take is
+        // one-shot and a pure shortcut — a preload that is
+        // missing, mismatched, or still in flight falls through
+        // to the normal scan below, and no later rebuild ever
+        // adopts, so a landed preload can never overwrite
+        // fresher state.
+        if !didFirstDerivedBuild {
+            didFirstDerivedBuild = true
+            if let adopted = preload.takeGuidePreload(matching: filter) {
+                applyScanResult(adopted.scan, firstPage: adopted.page,
+                                pageKeyCount: adopted.pageKeyCount)
+                return
+            }
+        }
         let result = await GuideCatalog.scan(filter, in: modelContext.container)
         // The .task(id:) is cancelled and restarted when
         // derivedKey changes, so a scan that finishes after a
         // newer rebuild started belongs to a stale filter —
         // discard it rather than overwrite the newer state.
         guard !Task.isCancelled else { return }
+        let firstSlice = Array(result.keys.prefix(GuideCatalog.pageSize))
+        let firstPage = GuideCatalog.fetchChannels(keys: firstSlice, in: modelContext)
+        applyScanResult(result, firstPage: firstPage, pageKeyCount: firstSlice.count)
+    }
 
+    /// Assign one scan's results (and its first page) to the
+    /// derived cache. Shared by the normal rebuild path and the
+    /// launch-preload adoption, so both produce exactly the
+    /// same state for the same scan.
+    private func applyScanResult(_ result: GuideScanResult, firstPage: [GuideChannel], pageKeyCount: Int) {
         totalLiveChannels = result.total
         hasAdultChannels = result.hasAdultChannels
         hasUnplayableChannels = result.hasUnplayableChannels
@@ -362,9 +397,8 @@ struct GuideView: View {
 
         derivedKeys = result.keys
         matchingCount = result.matchingCount
-        let firstSlice = Array(result.keys.prefix(GuideCatalog.pageSize))
-        derivedKeysLoaded = firstSlice.count
-        derivedVisibleChannels = GuideCatalog.fetchChannels(keys: firstSlice, in: modelContext)
+        derivedKeysLoaded = pageKeyCount
+        derivedVisibleChannels = firstPage
         hasMorePages = derivedKeysLoaded < matchingCount
         derivedVersion += 1
         // A rebuild triggered by a filter change restarts the
@@ -1830,6 +1864,7 @@ struct ChannelDetailView: View {
     GuideView()
         .environmentObject(PlayerViewModel())
         .environmentObject(VodPlayerViewModel())
+        .environmentObject(AppPreload())
         .modelContainer(for: [UserPlaylist.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ViewingProfile.self], inMemory: true)
 }
 

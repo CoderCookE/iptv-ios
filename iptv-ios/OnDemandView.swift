@@ -162,6 +162,10 @@ struct OnDemandView: View {
     /// mini-player reads this same view model, so the bar and the
     /// full player sheet are two views of one session.
     @EnvironmentObject private var vodPlayerViewModel: VodPlayerViewModel
+    /// The launch preload (see AppPreload.swift), warmed behind
+    /// the profile picker. The catalog load takes its first
+    /// page when one has landed; otherwise it pages as before.
+    @EnvironmentObject private var preload: AppPreload
     /// Whether the mini-player is collapsed (hidden) after a
     /// scroll down; a scroll up brings it back. Written from the
     /// catalog scroll offset (see catalogScroll).
@@ -1973,7 +1977,21 @@ struct OnDemandView: View {
         isCatalogLoading = true
         defer { isCatalogLoading = false }
         var loaded: [VodFilm] = []
-        var offset = 0
+        // Adopt the launch preload's first page when it landed
+        // behind the profile picker (see AppPreload.swift): the
+        // catalog then continues paging from its end, over the
+        // same title sort the preload's page used. A missing or
+        // already-taken preload changes nothing — paging starts
+        // from the beginning exactly as before.
+        if let adopted = preload.takeFilmFirstPage(), !adopted.isEmpty {
+            loaded = adopted
+            films = loaded
+            if adopted.count < FilmCatalog.pageSize {
+                catalogLoaded = true
+                return
+            }
+        }
+        var offset = loaded.count
         while true {
             let page = FilmCatalog.fetchPage(offset: offset, in: modelContext)
             if page.isEmpty { break }
@@ -3546,6 +3564,7 @@ struct FilmPosterURL: View {
     OnDemandView()
         .environmentObject(PlayerViewModel())
         .environmentObject(VodPlayerViewModel())
+        .environmentObject(AppPreload())
         .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, ViewingProfile.self], inMemory: true)
 }
 
