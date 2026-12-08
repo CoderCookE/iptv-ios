@@ -162,7 +162,26 @@ enum GuideEmptyState {
     }
 }
 
+/// Records the executor a piece of work ran on, for the
+/// tests: a ModelContext is not a thread, so the performance
+/// suites assert against this probe (recorded inside the
+/// work) rather than against which context object was used.
+final class ExecutionProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private(set) var lastRunOnMainThread: Bool?
+    func record() {
+        let value = Thread.isMainThread
+        lock.lock()
+        lastRunOnMainThread = value
+        lock.unlock()
+    }
+}
+
 enum GuideCatalog {
+
+    /// Executor probe for countryCodes below — recorded at
+    /// its entry, asserted off-main by GuideCatalogTests.
+    nonisolated static let countryScanProbe = ExecutionProbe()
 
     /// Full objects per stage-2 page.
     static let pageSize = 300
@@ -355,8 +374,16 @@ enum GuideCatalog {
     /// Settings country picker. Light rows only (the country
     /// property), chunked like the scan; "" (no country stored)
     /// is included when present — the picker labels it.
-    @MainActor
-    static func countryCodes(in context: ModelContext) -> [String] {
+    ///
+    /// nonisolated + async, on its own background context: the
+    /// chunked walk pages EVERY stored channel, and as a
+    /// @MainActor function on the caller's context it did that
+    /// on Thread 1 when Settings opened (the audit's suspect
+    /// 6). Same rows, same chunking, same sorted result —
+    /// only the executor and the context changed.
+    nonisolated static func countryCodes(in container: ModelContainer) async -> [String] {
+        countryScanProbe.record()
+        let context = ModelContext(container)
         var descriptor = FetchDescriptor<GuideChannel>(
             sortBy: [SortDescriptor(\.key)]
         )

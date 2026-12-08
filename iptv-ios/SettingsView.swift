@@ -1218,7 +1218,7 @@ struct SettingsView: View {
                     // do, and re-running this chunked light fetch
                     // on every Settings appearance is waste.
                     if guideCountryCodes.isEmpty {
-                        guideCountryCodes = GuideCatalog.countryCodes(in: modelContext)
+                        guideCountryCodes = await GuideCatalog.countryCodes(in: modelContext.container)
                     }
                 }
 

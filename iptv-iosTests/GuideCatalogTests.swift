@@ -375,6 +375,19 @@ struct GuideCatalogTests {
             guideDataBlockedCount: 10, loadInFlight: false) == .plain)
     }
 
+    /// The Settings country scan: sorted unique codes (""
+    /// included — the picker labels it), gathered OFF the
+    /// main thread even when requested from this @MainActor
+    /// suite — the executor probe is recorded inside the
+    /// scan, so a regression to a @MainActor walk over the
+    /// caller's context fails here.
+    @Test func countryCodesAreSortedUniqueAndOffMain() async throws {
+        let context = try makeContext()
+        let codes = await GuideCatalog.countryCodes(in: context.container)
+        #expect(codes == ["", "uk", "us"])
+        #expect(GuideCatalog.countryScanProbe.lastRunOnMainThread == false)
+    }
+
     @Test func emptyStateLoadVariantHiddenWhileLoadInFlight() {
         // (d, decision half) While the load the button would
         // start is already running, the variant is plain — the
