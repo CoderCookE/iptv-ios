@@ -124,10 +124,24 @@ struct OnDemandView: View {
     @State private var refreshTask: Task<Void, Never>?
     @State private var refreshGeneration = 0
     /// A missing-titles load is already running (see
-    /// loadMissingFilms): the tab's .task and .onAppear both call
-    /// it, and without this guard a return to the tab would
+    /// loadMissingFilms): without this guard two Load taps would
     /// re-fetch every missing source twice.
     @State private var isLoadingMissing: Bool = false
+    /// Set when the user dismisses the "sources not loaded yet"
+    /// offer for this visit (see missingLoadBar). The offer comes
+    /// back on the next launch if the load is still missing.
+    @State private var missingLoadDismissed = false
+    /// True when an enabled VOD playlist or Archive / API source
+    /// has never finished loading — its first load was never run,
+    /// or was interrupted (the app was killed or crashed mid-load,
+    /// so lastFetchedAt stayed nil). Such sources are NOT
+    /// auto-loaded when the tab opens any more; the tab shows
+    /// what is already stored and offers the load (see
+    /// missingLoadBar) — the same pattern the Guide uses.
+    private var hasUnloadedSources: Bool {
+        enabledVodPlaylists.contains { $0.lastFetchedAt == nil }
+            || enabledArchiveSources.contains { $0.lastFetchedAt == nil }
+    }
     @State private var selectedFilm: VodFilm?
     @State private var selectedImportedVideo: ImportedVideo?
     @State private var playingImportedVideo: ImportedVideo?
@@ -494,6 +508,7 @@ struct OnDemandView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 topControls
+                missingLoadBar
                 refreshProgressBar
                 if let refreshMessage {
                     Text(refreshMessage)
@@ -521,23 +536,30 @@ struct OnDemandView: View {
         }
     }
 
-    /// Stage 2: the initial loads and the retry-on-return.
+    /// Stage 2: the TMDB rail loads. Opening the tab starts
+    /// NOTHING that touches the film store: loadMissingFilms and
+    /// enrichGenres used to run here (and loadMissingFilms again
+    /// on every .onAppear return), so tapping the tab auto-started
+    /// a resume of any interrupted source load — for the large
+    /// Xtream playlist, tens of thousands of films ingested in
+    /// 5,000-row saves, each invalidating the films query while
+    /// the catalog recomputed over the growing store — and an
+    /// enrichment pass that walked the whole catalog twice,
+    /// decoding every film's genres. The tab froze before it was
+    /// usable, the same failure the Guide's launch fix removed.
+    /// Now the tab opens from the stored cache; a source whose
+    /// first load never finished is offered in missingLoadBar and
+    /// loads only when the user taps Load, and enrichment runs
+    /// after that load (or from pull-to-refresh). The TMDB rail
+    /// loads stay: they read the TMDB cache / network into @State
+    /// and never write the film store.
     private var bodyWithTasks: some View {
         bodyBase
             .task {
-                await loadMissingFilms()
-                await enrichGenres()
                 await loadTrending()
                 await loadCurated()
                 await loadFeatured()
                 await loadSuggestions()
-            }
-            .onAppear {
-                // A load that failed (or ran before a source existed)
-                // used to be stuck: .task runs once per view lifetime
-                // and TabView keeps this view alive, so revisiting the
-                // tab never retried it. Retry on every return.
-                Task { await loadMissingFilms() }
             }
     }
 
@@ -546,9 +568,11 @@ struct OnDemandView: View {
         bodyWithTasks
             .onChange(of: enabledVodPlaylists.map(\.slug)) { _, _ in
                 Task {
-                    await loadMissingFilms()
                     // A source change rebuilds the TMDB rails against
                     // the new source set (see invalidateForSourceChange).
+                    // It does NOT auto-load the changed source: a
+                    // newly enabled source whose first load never
+                    // finished is offered in missingLoadBar instead.
                     _ = await TmdbService.invalidateForSourceChange(context: modelContext)
                     await loadTrending()
                     await loadSuggestions()
@@ -556,7 +580,6 @@ struct OnDemandView: View {
             }
             .onChange(of: enabledArchiveSources.map(\.id)) { _, _ in
                 Task {
-                    await loadMissingFilms()
                     _ = await TmdbService.invalidateForSourceChange(context: modelContext)
                     await loadTrending()
                     await loadSuggestions()
@@ -1700,6 +1723,42 @@ struct OnDemandView: View {
         .padding(.horizontal)
     }
 
+    /// The missing-load offer: shown when a source has never
+    /// finished loading (see hasUnloadedSources) and no load is
+    /// running. Opening the tab never starts a load by itself —
+    /// a tens-of-thousands-of-films first load that was
+    /// interrupted used to restart inside the tab's .task (and
+    /// again on every return to the tab) and freeze it before it
+    /// could be used. The stored films — including a partial
+    /// first load — are already on screen; tapping Load runs the
+    /// same tracked, cancellable job the progress bar shows, and
+    /// the refresh diffs against the stored rows, so a resumed
+    /// load keeps what is already there. Genre enrichment runs
+    /// after the load, as it did after the old auto-load.
+    private var missingLoadBar: some View {
+        Group {
+            if hasUnloadedSources, !missingLoadDismissed,
+               refreshProgress == nil, !isLoading {
+                HStack(spacing: 12) {
+                    Text("Some sources haven't finished loading yet.")
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    Spacer()
+                    Button("Load") {
+                        Task {
+                            await loadMissingFilms()
+                            await enrichGenres()
+                        }
+                    }
+                    Button("Not now") { missingLoadDismissed = true }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemBackground))
+            }
+        }
+    }
+
     /// A refresh in flight: phase, counts, and Cancel. Shown under
     /// the top controls so it is visible while the catalog is still
     /// loading — a large Xtream refresh used to show nothing but a
@@ -1735,39 +1794,34 @@ struct OnDemandView: View {
     // MARK: - Loading
 
     /// Fetch any enabled VOD playlist or Archive / API source
-    /// that has no stored films yet. A source whose last load
-    /// failed still qualifies (its lastFetchedAt is still nil),
-    /// so a failed load is retried on the next return to the tab
-    /// instead of sitting at 0 titles forever. Guarded against
-    /// concurrent runs: .task and .onAppear both call this.
-    /// The playlist refreshes run as the tracked job, so the
-    /// progress bar shows them and Cancel stops them (see
-    /// refreshAll). A cancel records no error: the old films stay
-    /// and a re-visit retries.
+    /// whose first load never finished. Called only when the
+    /// user taps Load on the offer bar (see missingLoadBar) —
+    /// never automatically when the tab opens. The playlist
+    /// refreshes run as the tracked job, so the progress bar
+    /// shows them and Cancel stops them (see refreshAll). A
+    /// cancel records no error: the old films stay and the
+    /// offer returns.
     private func loadMissingFilms() async {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
         defer { isLoadingMissing = false }
-        // The has-a-film test is answered from each film's
-        // stored sourcesJSON string (hasSource(fromSlug:) — the
-        // helper 1ee49e1b added for exactly this path), NOT by
-        // decoding film.sources: `sources` builds a fresh
-        // JSONDecoder per access, and the old check decoded every
-        // stored film's sources per candidate playlist/source —
-        // and for a genuinely missing source (the case this
-        // function exists for) there is no early exit, so it
-        // decoded the whole ~100k-film catalog, per source, on
-        // every tab open and every return to the tab.
-        let missing = enabledVodPlaylists.filter { playlist in
-            !films.contains { $0.hasSource(fromSlug: playlist.slug) }
-                && playlist.lastFetchedAt == nil
-        }
-        let missingSources = enabledArchiveSources.filter { source in
-            !films.contains { $0.hasSource(fromSlug: source.id) }
-                && source.lastFetchedAt == nil
-        }
+        // "Missing" is any source whose first load never
+        // finished (lastFetchedAt still nil) — including one
+        // with films already stored from an interrupted load:
+        // the refresh diffs against the stored rows, so resuming
+        // keeps them and only applies what changed (see
+        // PlaylistRefreshDiff). The old test — no stored film
+        // from the source AND lastFetchedAt nil — hid exactly
+        // the interrupted case this now resumes, and answering
+        // it scanned the whole film catalog per candidate source.
+        let missing = enabledVodPlaylists.filter { $0.lastFetchedAt == nil }
+        let missingSources = enabledArchiveSources.filter { $0.lastFetchedAt == nil }
         guard !missing.isEmpty || !missingSources.isEmpty else { return }
-        isLoading = true
+        // The full-screen loading state only when there is
+        // nothing stored to show: a resumed load keeps the
+        // stored films on screen, with the progress bar above
+        // them, instead of blanking the catalog.
+        isLoading = films.isEmpty
         defer { isLoading = false }
         refreshTask?.cancel()
         refreshGeneration += 1
