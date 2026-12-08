@@ -199,8 +199,23 @@ enum VlcMediaProbe {
 
     static func probe(url: URL) async -> BridgeVerdict {
         let media = VLCMedia(url: url)
-        _ = media.parse(withOptions: .fetchNetwork,
-                        timeout: Int32(timeoutSeconds * 1000))
+        // The real MobileVLCKit 3.7 Swift surface (Eric's
+        // build, Dec 8 — two diagnostics on this one call):
+        // the method's Swift name is parse(options:timeout:)
+        // — there is no `withOptions` label — and
+        // VLCMediaParsingOptions' cases keep their full C
+        // names in the Swift interface (VLCMediaParseNetwork,
+        // VLCMediaFetchNetwork), so there is no leading-dot
+        // .fetchNetwork member for the compiler to infer.
+        // The mask is therefore built from the documented
+        // raw values: VLCMediaParseNetwork (0x01 — parse
+        // media even if it's a network file) |
+        // VLCMediaFetchNetwork (0x04 — fetch meta using
+        // network resources). Track info comes from the
+        // parse itself.
+        _ = media.parse(
+            options: VLCMediaParsingOptions(rawValue: 0x01 | 0x04),
+            timeout: Int32(timeoutSeconds * 1000))
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
             if Task.isCancelled {
