@@ -1063,14 +1063,15 @@ struct GuideView: View {
         let now = Date()
         let cutoff = now.addingTimeInterval(-2 * 3600)
         let horizon = now.addingTimeInterval(14 * 3600)
-        var descriptor = FetchDescriptor<EpgProgramme>(
-            predicate: #Predicate {
-                $0.end > cutoff && $0.start < horizon
-                    && $0.title.localizedStandardContains(query)
-            })
-        descriptor.propertiesToFetch = [\.channelId]
-        let matches = (try? modelContext.fetch(descriptor)) ?? []
-        let ids = Set(matches.map(\.channelId))
+        // The fetch itself runs on a background context (see
+        // GuideProgrammeWindow.searchMatchingChannelIds): it
+        // used to run here, on the view's main context, once
+        // per debounced keystroke. Same predicate, same
+        // window, same channelId-only fetch — only the
+        // executor changed; the results are values.
+        let ids = await GuideProgrammeWindow.searchMatchingChannelIds(
+            query: query, windowStart: cutoff, windowEnd: horizon,
+            in: modelContext.container)
         if ids != searchProgrammeChannelIds {
             searchProgrammeChannelIds = ids
             searchProgrammesEpoch += 1

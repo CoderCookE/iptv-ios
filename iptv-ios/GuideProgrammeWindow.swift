@@ -192,6 +192,37 @@ enum GuideProgrammeWindow {
         }
         return grouped
     }
+
+    /// Executor probe for the search fetch below — recorded
+    /// at its entry, asserted off-main by
+    /// GuideProgrammeWindowTests.
+    nonisolated static let searchProbe = ExecutionProbe()
+
+    /// The Guide's programme-title search fetch: the channel
+    /// ids (as stored — the caller normalises) with a
+    /// programme whose title matches `query` in the window.
+    /// It ran on GuideView's MAIN context once per debounced
+    /// keystroke; the predicate, the window and the
+    /// channelId-only property fetch are unchanged — only
+    /// the executor and the context moved. Results are
+    /// values, so nothing crosses back but the id set.
+    nonisolated static func searchMatchingChannelIds(
+        query: String,
+        windowStart: Date,
+        windowEnd: Date,
+        in container: ModelContainer
+    ) async -> Set<String> {
+        searchProbe.record()
+        let context = ModelContext(container)
+        var descriptor = FetchDescriptor<EpgProgramme>(
+            predicate: #Predicate {
+                $0.end > windowStart && $0.start < windowEnd
+                    && $0.title.localizedStandardContains(query)
+            })
+        descriptor.propertiesToFetch = [\.channelId]
+        let matches = (try? context.fetch(descriptor)) ?? []
+        return Set(matches.map(\.channelId))
+    }
 }
 
 /// The grid's held window: the fetched values plus the

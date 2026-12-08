@@ -201,5 +201,26 @@ struct GuideProgrammeWindowTests {
         #expect(unknown == .unknown)
         #expect(unknown.emptyLabel == "Unknown")
     }
+
+    /// The programme-title search fetch (moved off the view's
+    /// main context): matching is by title within the window
+    /// — a programme outside the window does not match even
+    /// when its title does — and the fetch records its
+    /// executor as off-main even though this suite is
+    /// @MainActor.
+    @Test func searchFetchMatchesTitlesInWindowOffMain() async throws {
+        let container = try seededContainer()
+        let windowEnd = at(12)
+        let early = await GuideProgrammeWindow.searchMatchingChannelIds(
+            query: "Early", windowStart: windowStart, windowEnd: windowEnd, in: container)
+        #expect(early == ["a"])
+        let before = await GuideProgrammeWindow.searchMatchingChannelIds(
+            query: "Before", windowStart: windowStart, windowEnd: windowEnd, in: container)
+        #expect(before.isEmpty)
+        let none = await GuideProgrammeWindow.searchMatchingChannelIds(
+            query: "No Such Show", windowStart: windowStart, windowEnd: windowEnd, in: container)
+        #expect(none.isEmpty)
+        #expect(GuideProgrammeWindow.searchProbe.lastRunOnMainThread == false)
+    }
 }
 #endif
