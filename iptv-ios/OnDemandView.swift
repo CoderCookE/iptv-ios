@@ -286,7 +286,15 @@ struct OnDemandView: View {
     /// catalog scroll offset (see catalogScroll).
     @State private var miniPlayerCollapsed = false
     /// Last vertical scroll offset, for the collapse direction.
-    @State private var lastScrollOffset: CGFloat = 0
+    /// Last scroll offset for the mini-player collapse, held
+    /// in a reference box (the Guide's ScrollOffsetBox
+    /// pattern): the scroll handler writes it EVERY scroll
+    /// tick, and as plain @State each write invalidated the
+    /// tab's body mid-scroll even when nothing else changed.
+    /// The collapse binding itself is written only on change
+    /// (MiniPlayerScrollCollapse.update), so the box is the
+    /// only per-tick write left — and it is not view state.
+    @State private var scrollOffsetBox = ScrollOffsetBox()
     /// The film whose full player sheet the mini-player reopens.
     /// Set from the playing session's key, so tapping the bar
     /// reopens the same film without restarting it.
@@ -1286,7 +1294,7 @@ struct OnDemandView: View {
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, newOffset in
             MiniPlayerScrollCollapse.update(
                 collapsed: $miniPlayerCollapsed,
-                lastOffset: &lastScrollOffset,
+                lastOffset: &scrollOffsetBox.lastOffset,
                 offsetY: newOffset)
         }
     }

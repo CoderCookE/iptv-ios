@@ -1045,9 +1045,9 @@ struct GuideView: View {
 /// GuideGridView.scrollOffsetBox): a class so that writing the
 /// offset is not a view-state write and cannot invalidate the
 /// grid's body.
-private final class ScrollOffsetBox {
-    var lastOffset: CGFloat = 0
-}
+/// (ScrollOffsetBox lives in MiniPlayerView.swift — it is
+/// shared with OnDemandView's scroll handler, which has the
+/// same per-tick write problem this box solves here.)
 
 struct GuideGridView: View {
     let channels: [GuideChannel]

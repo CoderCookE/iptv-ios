@@ -98,6 +98,18 @@ struct MiniPlayerView: View {
 /// Demand catalog so both lists collapse the same way. A few
 /// points of dead band (8pt) keeps a finger's jitter from
 /// flickering the bar; reaching the top always expands it.
+/// Reference box for a scroll handler's last-offset memory:
+/// a class, so writing the offset is NOT a view-state write.
+/// Held in @State by the Guide and by On Demand — both
+/// scroll handlers run per scroll tick, and as a @State
+/// CGFloat each tick's write invalidated the whole tab body
+/// mid-scroll even when the collapse state itself did not
+/// change (MiniPlayerScrollCollapse.update already writes
+/// the collapse binding only on change).
+final class ScrollOffsetBox {
+    var lastOffset: CGFloat = 0
+}
+
 enum MiniPlayerScrollCollapse {
     static func update(collapsed: Binding<Bool>, lastOffset: inout CGFloat, offsetY: CGFloat) {
         let delta = offsetY - lastOffset
