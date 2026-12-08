@@ -724,7 +724,12 @@ struct GuideView: View {
                 // task — never during first render), then a
                 // rebuild so the paged fetches see the filled
                 // values. A no-op fetch once every row is filled.
-                await PlaylistLoader.backfillChannelProjections(context: modelContext)
+                // The SHARED entry point: the launch preload
+                // runs this same backfill behind the profile
+                // picker (see AppPreload), so this call joins
+                // that run if it's still going, and finds the
+                // rows already filled when it isn't.
+                await PlaylistLoader.backfillChannelProjectionsShared(context: modelContext)
                 refreshEpoch += 1
                 if !Task.isCancelled { launchGate.markLoaded("launch") }
                 // Launch does no heavy work: seeding the filters is

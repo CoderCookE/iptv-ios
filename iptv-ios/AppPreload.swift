@@ -20,19 +20,21 @@
 // TMDB rails and cached genres included.
 //
 // LOCAL ONLY, by construction: the preload can only call
-// the reads in PreloadWork — GuideCatalog.scan, the stage-2
-// page fetch, FilmCatalog's first filtered slice, and the
-// TMDB warm step. It never starts a playlist refresh and
-// never fetches EPG. The TMDB warm step is CACHE-ONLY by
-// construction: it is handed only TmdbService's cache-read
-// entry points (cachedTrending / cachedCuratedList /
-// cachedGenresBatch / primeProviderCategoriesFromCache),
-// which have no network fall-through — a cache miss warms
-// nothing, and the tab's normal post-entry paths fetch as
-// before. A source whose first load never finished is still
-// only OFFERED in the Guide / On Demand, exactly as before
-// (see the offer bars there). The seam exists so the tests
-// can prove that call set (see AppPreloadTests).
+// the reads in PreloadWork — the projection backfills (local
+// store maintenance via the shared single-flight entry
+// points), GuideCatalog.scan, the stage-2 page fetch,
+// FilmCatalog's first filtered slice, and the TMDB warm step.
+// It never starts a playlist refresh and never fetches EPG.
+// The TMDB warm step is CACHE-ONLY by construction: it is
+// handed only TmdbService's cache-read entry points
+// (cachedTrending / cachedCuratedList / cachedGenresBatch /
+// primeProviderCategoriesFromCache), which have no network
+// fall-through — a cache miss warms nothing, and the tab's
+// normal post-entry paths fetch as before. A source whose
+// first load never finished is still only OFFERED in the
+// Guide / On Demand, exactly as before (see the offer bars
+// there). The seam exists so the tests can prove that call
+// set (see AppPreloadTests).
 //
 // The film slice is warmed under the SAME Settings filter the
 // tab will load with (see FilmPreloadBuilder / FilmLoadFilter):
@@ -46,10 +48,11 @@
 // OnDemandView takes the film slice only when its signature
 // matches the filter its catalog is loading under. Any
 // mismatch, stale result or missing preload leaves the views
-// doing exactly what they did before this file existed. A
-// preload still in flight when Eric enters is NOT adopted
-// later: the views do their own first build, and the landed
-// preload is simply never taken.
+// doing exactly what they did before this file existed.
+// Pieces are stored as they land (see start), so a preload
+// still in flight when Eric enters leaves its FINISHED pieces
+// adoptable; the unfinished piece is simply never taken, and
+// the views do that piece's work themselves.
 
 import Combine
 import Foundation
@@ -232,11 +235,20 @@ struct TmdbWarmResult {
 }
 
 /// The ONLY work a preload may do: local store reads, plus
-/// the cache-only TMDB warm. No PlaylistLoader, no EpgLoader,
-/// and no networked TmdbService entry point — the preload
-/// cannot start a refresh, an EPG fetch or a TMDB network
-/// call because it is never handed those entry points.
+/// the cache-only TMDB warm. No PlaylistLoader refresh, no
+/// EpgLoader, and no networked TmdbService entry point — the
+/// preload cannot start a refresh, an EPG fetch or a TMDB
+/// network call because it is never handed those entry points.
+/// (The backfill step calls PlaylistLoader's backfill entry
+/// points only — local store maintenance, no fetch.)
 struct PreloadWork {
+    /// The projection backfills (channels, then films), via
+    /// the shared single-flight entry points — the tabs call
+    /// the same ones, so whoever runs first does the work and
+    /// the other joins or finds it done. Runs FIRST in the
+    /// preload: the scan and the film slice read the
+    /// projections the backfills fill.
+    var backfill: @MainActor (ModelContext) async -> Void = { _ in }
     var scan: (GuideFilter, ModelContainer) async -> GuideScanResult
     var guidePage: @MainActor ([String], ModelContext) -> [GuideChannel]
     var filmPage: @MainActor (FilmLoadFilter, ModelContext) -> FilmPreloadResult
@@ -247,6 +259,10 @@ struct PreloadWork {
 
     static var live: PreloadWork {
         PreloadWork(
+            backfill: { context in
+                await PlaylistLoader.backfillChannelProjectionsShared(context: context)
+                await PlaylistLoader.backfillFilmProjectionsShared(context: context)
+            },
             scan: { filter, container in
                 await GuideCatalog.scan(filter, in: container)
             },
@@ -309,6 +325,27 @@ struct PreloadWork {
                 return result
             }
         )
+    }
+}
+
+/// The entry ready set as plain values: every piece of local
+/// work the gate can absorb before entry, so entry never lands
+/// on a page that still owes it. Computed fresh at tap time
+/// (see AppPreload.pendingWork) — a piece is pending iff it
+/// has not actually been done for the chosen profile: a stale
+/// projection row in the store makes a backfill pending
+/// however it got there (including a previous session dying
+/// mid-backfill), and a preload piece is pending until it has
+/// landed for the started signature.
+struct PreloadPendingWork: Equatable {
+    var channelBackfill: Bool = false
+    var filmBackfill: Bool = false
+    var guideScan: Bool = false
+    var filmSlice: Bool = false
+    var tmdbWarm: Bool = false
+
+    var isEmpty: Bool {
+        !channelBackfill && !filmBackfill && !guideScan && !filmSlice && !tmdbWarm
     }
 }
 
@@ -401,11 +438,33 @@ final class AppPreload: ObservableObject {
         let container = context.container
         let work = self.work
         task = Task {
+            // The ready set, in dependency order (see
+            // PreloadPendingWork): the projection backfills
+            // first — the scan and the film slice read the
+            // projections they fill — then the scan, its first
+            // page, the film slice, and the cache-only TMDB
+            // warm step over that slice. Each piece is STORED
+            // as it lands, not all at the end: if the entry cap
+            // releases entry mid-warm, the finished pieces are
+            // still adoptable, and only the unfinished piece
+            // falls back to the tab's normal path. (The
+            // all-or-nothing landing used to throw the finished
+            // work away in exactly that case.)
+            await work.backfill(context)
+            guard !Task.isCancelled else { return }
             let scan = await work.scan(filter, container)
             guard !Task.isCancelled else { return }
             let slice = Array(scan.keys.prefix(GuideCatalog.pageSize))
             let page = work.guidePage(slice, context)
+            guard !Task.isCancelled else { return }
+            self.guideSignature = signature
+            self.guideScan = scan
+            self.guideFirstPage = page
+            self.guidePageKeyCount = slice.count
             let films = work.filmPage(filmFilter, context)
+            guard !Task.isCancelled else { return }
+            self.filmPreload = films
+            self.filmPreloadSignature = filmFilter.signature
             // The TMDB warm step runs last, over the film
             // slice: cache-only rail data + cached enrichment
             // (see PreloadWork.tmdbWarm). It is part of the
@@ -415,12 +474,6 @@ final class AppPreload: ObservableObject {
             // partial state when it is slow.
             let warm = await work.tmdbWarm(filmFilter, films.films, context)
             guard !Task.isCancelled else { return }
-            self.guideSignature = signature
-            self.guideScan = scan
-            self.guideFirstPage = page
-            self.guidePageKeyCount = slice.count
-            self.filmPreload = films
-            self.filmPreloadSignature = filmFilter.signature
             self.tmdbWarm = warm
             self.tmdbWarmSignature = filmFilter.signature
         }
@@ -436,6 +489,37 @@ final class AppPreload: ObservableObject {
     /// (or been cancelled). The app itself never waits.
     func awaitCompletion() async {
         await task?.value
+    }
+
+    /// The pending entry work for the CURRENTLY STARTED
+    /// signature, computed from the store + the landed pieces
+    /// at call time — the gate computes this at tap time (after
+    /// start() has keyed the running task to the chosen
+    /// profile), so the entry decision is made from the actual
+    /// pending set for that profile, never from a flag an
+    /// earlier, narrower run set. Backfill pendings read the
+    /// store with the backfills' own stale-row predicates (an
+    /// existence fetch, limit 1): a previous session that died
+    /// mid-backfill leaves stale rows, so the backfill reads as
+    /// pending here and runs behind the picker — it is part of
+    /// the ready set, not post-entry cleanup. Piece pendings
+    /// read the landed state above: a piece that hasn't landed
+    /// for the started signature is pending.
+    @MainActor
+    func pendingWork(context: ModelContext) -> PreloadPendingWork {
+        var pending = PreloadPendingWork()
+        var channelCheck = FetchDescriptor<GuideChannel>(
+            predicate: #Predicate { $0.nameSearch == "" && $0.name != "" })
+        channelCheck.fetchLimit = 1
+        pending.channelBackfill = ((try? context.fetchCount(channelCheck)) ?? 0) > 0
+        var filmCheck = FetchDescriptor<VodFilm>(
+            predicate: #Predicate { $0.nameSearch == "" && $0.title != "" })
+        filmCheck.fetchLimit = 1
+        pending.filmBackfill = ((try? context.fetchCount(filmCheck)) ?? 0) > 0
+        pending.guideScan = guideScan == nil
+        pending.filmSlice = filmPreload == nil
+        pending.tmdbWarm = tmdbWarm == nil
+        return pending
     }
 
     /// What the post-picker loading screen waits for: the

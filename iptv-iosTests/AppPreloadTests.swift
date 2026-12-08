@@ -17,8 +17,8 @@
 //    is not taken and does not consume the preload, and a
 //    missing preload falls back (nil takes).
 //  - Locality: the preload's whole call set is the local
-//    reads in its PreloadWork seam — scan, guide page, film
-//    page, and the TMDB warm step. The holder is never handed
+//    work in its PreloadWork seam — the projection backfills,
+//    scan, guide page, film page, and the TMDB warm step. The holder is never handed
 //    a refresh / EPG / networked-TMDB entry point, so it
 //    cannot call one; the warm step's live implementation is
 //    handed only TmdbService's cache-read entry points, which
@@ -72,6 +72,9 @@ struct AppPreloadTests {
 
     private func fakeWork(log: CallLog) -> PreloadWork {
         PreloadWork(
+            backfill: { _ in
+                log.record("backfill")
+            },
             scan: { _, _ in
                 log.record("scan")
                 return GuideScanResult(
@@ -166,7 +169,7 @@ struct AppPreloadTests {
         // calls, in order — no refresh, EPG or networked-TMDB
         // entry point exists in its seam, so none can have
         // been called; the warm step is the cache-only one.
-        #expect(log.calls == ["scan", "guidePage", "filmPage", "tmdbWarm"])
+        #expect(log.calls == ["backfill", "scan", "guidePage", "filmPage", "tmdbWarm"])
 
         let taken = try #require(preload.takeGuidePreload(matching: defaultFilter))
         #expect(taken.scan.keys == ["a", "b"])
@@ -424,7 +427,7 @@ struct AppPreloadTests {
         let preload = AppPreload(work: fakeWork(log: log))
         preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
         await preload.waitForEntry(cap: AppPreload.entryCap, minimum: .milliseconds(300)) { _ in }
-        #expect(log.calls == ["scan", "guidePage", "filmPage", "tmdbWarm"])
+        #expect(log.calls == ["backfill", "scan", "guidePage", "filmPage", "tmdbWarm"])
         let filmSignature = FilmPreloadBuilder.loadFilter(context: context).signature
         #expect(preload.takeTmdbWarm(matching: filmSignature) != nil)
     }
@@ -495,5 +498,131 @@ struct AppPreloadTests {
         let warm = try #require(preload.takeTmdbWarm(matching: filmSignature))
         #expect(warm.trending.map(\.id) == [7])
         #expect(warm.genresApplied == 1)
+    }
+
+    // MARK: - The entry ready set: backfills + pending work
+
+    @Test func pendingWorkIncludesBackfillsWhenStaleRowsExist() throws {
+        // A store with pre-projection rows — including the
+        // state a previous session dying mid-backfill leaves
+        // behind: the rows are simply still stale at launch.
+        // A FRESH preload holder (this launch) must read both
+        // backfills as pending work-to-do, alongside the
+        // not-yet-started preload pieces.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        context.insert(GuideChannel(key: "a", playlistSlug: "p1", name: "Alpha News",
+                                    tvgId: "alpha.us", categories: ["News"], country: "us",
+                                    streamURL: "https://x/a.m3u8", hasGuideData: true))
+        context.insert(VodFilm(key: "f1", title: "Film One", fileURL: "https://x/1.mp4"))
+        try context.save()
+
+        let preload = AppPreload(work: fakeWork(log: CallLog()))
+        let pending = preload.pendingWork(context: context)
+        #expect(pending.channelBackfill)
+        #expect(pending.filmBackfill)
+        #expect(pending.guideScan)
+        #expect(pending.filmSlice)
+        #expect(pending.tmdbWarm)
+        #expect(!pending.isEmpty)
+    }
+
+    @Test func pendingWorkEmptiesAfterBackfillsAndPreloadLand() async throws {
+        // The same stale store, after the live backfill step
+        // and a full preload run: nothing is pending — entry
+        // owes no page any work.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        context.insert(GuideChannel(key: "a", playlistSlug: "p1", name: "Alpha News",
+                                    tvgId: "alpha.us", categories: ["News"], country: "us",
+                                    streamURL: "https://x/a.m3u8", hasGuideData: true))
+        context.insert(VodFilm(key: "f1", title: "Film One", fileURL: "https://x/1.mp4"))
+        try context.save()
+
+        await PreloadWork.live.backfill(context)
+        let preload = AppPreload(work: fakeWork(log: CallLog()))
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        await preload.awaitCompletion()
+        let pending = preload.pendingWork(context: context)
+        #expect(!pending.channelBackfill)
+        #expect(!pending.filmBackfill)
+        #expect(pending.isEmpty)
+    }
+
+    @Test func pendingWorkFollowsTheStartedSignature() async throws {
+        // Profile switch at the picker: the landed set for the
+        // first profile says nothing about the second — after
+        // the restart, its pieces read pending again until the
+        // new preload lands.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let preload = AppPreload(work: fakeWork(log: CallLog()))
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        await preload.awaitCompletion()
+        #expect(preload.pendingWork(context: context).isEmpty)
+
+        var otherSignature = defaultSignature
+        otherSignature.slugs = ["p2"]
+        var otherFilter = defaultFilter
+        otherFilter.slugs = ["p2"]
+        preload.start(filter: otherFilter, signature: otherSignature, context: context)
+        let pending = preload.pendingWork(context: context)
+        #expect(pending.guideScan)
+        #expect(pending.filmSlice)
+        #expect(pending.tmdbWarm)
+        await preload.awaitCompletion()
+        #expect(preload.pendingWork(context: context).isEmpty)
+    }
+
+    @Test func piecesLandProgressivelyBeforeTheWarmStep() async throws {
+        // Cap-release honesty: with the warm step hanging, the
+        // pieces that DID finish — guide scan/page and the film
+        // slice — are stored and adoptable, not thrown away
+        // with the unfinished piece.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let work = PreloadWork(
+            scan: { _, _ in GuideScanResult(keys: ["a"], total: 1) },
+            guidePage: { _, _ in [] },
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) },
+            tmdbWarm: { filter, _, _ in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return TmdbWarmResult(mode: filter.mode)
+            }
+        )
+        let preload = AppPreload(work: work)
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        // Bounded poll for the film slice to land (the warm
+        // step never does).
+        for _ in 0..<100 where preload.filmPreload == nil {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        #expect(preload.takeGuidePreload(matching: defaultFilter) != nil)
+        let filmSignature = FilmPreloadBuilder.loadFilter(context: context).signature
+        #expect(preload.takeFilmPreload(matching: filmSignature) != nil)
+        #expect(preload.takeTmdbWarm(matching: filmSignature) == nil)
+        preload.cancel()
+    }
+
+    @Test func backfillCoordinatorJoinsInFlightRun() async {
+        // Single-flight across gate and tab: two callers for
+        // the same kind while a run is in flight share ONE
+        // execution; a caller after it finished starts a fresh
+        // (no-op) run — done-ness is the store's state, not a
+        // cached flag.
+        let coordinator = BackfillCoordinator()
+        let counter = CallLog()
+        let work: @MainActor () async -> Void = {
+            counter.record("run")
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        async let first: Void = coordinator.runOnce(kind: "channels", work)
+        async let second: Void = coordinator.runOnce(kind: "channels", work)
+        _ = await (first, second)
+        #expect(counter.calls == ["run"])
+        await coordinator.runOnce(kind: "channels", work)
+        #expect(counter.calls == ["run", "run"])
     }
 }

@@ -98,6 +98,18 @@ struct ProfileGateView: View {
         if let built = GuidePreloadBuilder.defaultFilter(context: modelContext) {
             preload.start(filter: built.filter, signature: built.signature, context: modelContext)
         }
+        // The wait below is for the pending set computed NOW,
+        // for the chosen profile (see AppPreload.pendingWork):
+        // start() has keyed the running task to that profile,
+        // and the task executes exactly this set — backfills,
+        // scan, film slice, warm — in dependency order. The set
+        // is computed from the store and the landed pieces, not
+        // from any earlier run's flag: a session that died
+        // mid-backfill shows the backfill pending here, and an
+        // instant tap shows everything pending. When the set is
+        // empty the task has already finished and the wait is
+        // the anti-flash minimum only.
+        _ = preload.pendingWork(context: modelContext)
         await preload.waitForEntry()
         entered = true
     }

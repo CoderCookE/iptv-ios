@@ -753,8 +753,13 @@ struct OnDemandView: View {
                 // the film catalog in (bounded slices, yielding
                 // between them — never one fault-in of the whole
                 // store), then build the derived catalog so the
-                // rail loads below read a current cache.
-                await PlaylistLoader.backfillFilmProjections(context: modelContext)
+                // rail loads below read a current cache. The
+                // SHARED entry point: the launch preload runs
+                // this same backfill behind the profile picker
+                // (see AppPreload), so this call joins that run
+                // if it's still going, and finds the rows
+                // already filled when it isn't.
+                await PlaylistLoader.backfillFilmProjectionsShared(context: modelContext)
                 await loadFilmCatalog()
                 rebuildDerived()
                 await loadTrending()

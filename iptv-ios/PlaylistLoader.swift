@@ -696,6 +696,29 @@ enum PlaylistLoader {
         }
     }
 
+    /// The backfills above, run through the single-flight
+    /// coordinator: the launch preload (see AppPreload) runs
+    /// them behind the profile picker, and the tabs' appearance
+    /// tasks call these same entry points — whichever runs
+    /// first does the work, the other JOINS it instead of
+    /// starting a second pass over the same rows. After the
+    /// pass, both are no-ops (the stale-row fetch finds
+    /// nothing), so a tab calling in after the preload absorbed
+    /// the work pays one bounded fetch, not a spike.
+    @MainActor
+    static func backfillChannelProjectionsShared(context: ModelContext) async {
+        await BackfillCoordinator.shared.runOnce(kind: "channels") {
+            await backfillChannelProjections(context: context)
+        }
+    }
+
+    @MainActor
+    static func backfillFilmProjectionsShared(context: ModelContext) async {
+        await BackfillCoordinator.shared.runOnce(kind: "films") {
+            await backfillFilmProjections(context: context)
+        }
+    }
+
     // MARK: - On Demand (Checkpoint 4)
 
     /// Fetch one VOD playlist's films and store them, merging with
@@ -1060,6 +1083,34 @@ enum PlaylistLoader {
             throw PlaylistValidationError.notAPlaylist
         }
         return text
+    }
+}
+
+/// Single-flight coordinator for the projection backfills:
+/// one run per kind at a time, app-wide. A second caller while
+/// a run is in flight awaits the SAME run; a caller after it
+/// finished starts a fresh one (which finds no stale rows and
+/// returns). This is what lets the launch preload and the tabs
+/// share the backfills without ever running them twice at
+/// once — and without a "done" flag that could go stale when
+/// new stale rows arrive (a refresh storing pre-projection
+/// rows is rewritten by the diff anyway; the fetch is the
+/// test, not a boolean).
+@MainActor
+final class BackfillCoordinator {
+    static let shared = BackfillCoordinator()
+
+    private var tasks: [String: Task<Void, Never>] = [:]
+
+    func runOnce(kind: String, _ work: @escaping @MainActor () async -> Void) async {
+        if let inFlight = tasks[kind] {
+            await inFlight.value
+            return
+        }
+        let task = Task { await work() }
+        tasks[kind] = task
+        await task.value
+        tasks[kind] = nil
     }
 }
 
