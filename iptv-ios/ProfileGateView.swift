@@ -221,6 +221,17 @@ struct ProfileGateView: View {
         // ensure gives the v1 picker.
         if let rebuildContainer {
             ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
+            // The demo seed (Dec 9, 2026 decision,
+            // docs/REBUILD.md): two sample sources on a
+            // completely empty v2 store, so a fresh
+            // install has something to test with. Fired
+            // off here — entry never waits for it; the
+            // seed is two row inserts, and the tabs'
+            // load bars cover the samples like any
+            // not-yet-loaded source.
+            Task {
+                _ = await SampleSeedService(container: rebuildContainer).seedIfEmpty()
+            }
         }
         ready = true
         // Warm the Guide's first scan/page and On Demand's first
