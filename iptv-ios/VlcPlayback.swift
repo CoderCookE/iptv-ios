@@ -64,7 +64,8 @@ enum VlcPlayerStateClass: String {
 /// .stopped / .ended as no-ops, ignored play()'s return
 /// value, and had no timeout, so a silent startup failure
 /// had no path to the fall-through logic at all. The rules:
-/// - play() returning false is an immediate failure.
+/// - MobileVLCKit's play() returns nothing, so a silently
+///   refused play can only be caught by the timeout below.
 /// - .stopped or .ended before the first .playing is a
 ///   failed open (libvlc reports some failed opens as a
 ///   stop, not an error).
@@ -262,14 +263,12 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
         media.delegate = self
         player.media = media
         mediaPlayer = player
-        let started = player.play()
-        recordStep("Player start requested", started
-            ? "play() accepted — waiting for the playing state"
-            : "play() refused the media — no state change will follow")
-        if !started {
-            handleFailure()
-            return
-        }
+        player.play()
+        // MobileVLCKit's play() returns nothing — a play
+        // libvlc silently refuses produces no state change
+        // and no error, which is exactly what the startup
+        // watchdog below exists to catch.
+        recordStep("Player start requested", "play() called — waiting for the playing state")
         startStartupWatchdog(generation: playGeneration)
     }
 
@@ -916,14 +915,12 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
         media.delegate = self
         player.media = media
         mediaPlayer = player
-        let started = player.play()
-        recordStep("Player start requested", started
-            ? "play() accepted — waiting for the playing state"
-            : "play() refused the media — no state change will follow")
-        if !started {
-            handleFailure()
-            return
-        }
+        player.play()
+        // MobileVLCKit's play() returns nothing — a play
+        // libvlc silently refuses produces no state change
+        // and no error, which is exactly what the startup
+        // watchdog below exists to catch.
+        recordStep("Player start requested", "play() called — waiting for the playing state")
         startStartupWatchdog(generation: playGeneration)
     }
 

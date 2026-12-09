@@ -1,14 +1,15 @@
 // VlcStartupPolicyTests.swift
 //
 // Tests for the VLC startup-failure decision (see
-// VlcPlayback.swift). The "2 Guns" failure — play()
-// accepted, no .playing, no .error, sheet loading forever —
-// came from three gaps the policy closes: play()'s return
-// value ignored, .stopped / .ended before the first
-// .playing treated as no-ops, and no startup timeout. The
-// return-value and watchdog plumbing is Task/delegate code
-// (not unit-testable without a player); the DECISION is
-// pure, and is what these tests pin.
+// VlcPlayback.swift). The "2 Guns" failure — play() called,
+// no .playing, no .error, sheet loading forever — came from
+// the gaps the policy closes: .stopped / .ended before the
+// first .playing treated as no-ops, and no startup timeout
+// (MobileVLCKit's play() returns nothing, so a refused play
+// is silent by construction and only the timeout catches
+// it). The watchdog plumbing is Task/delegate code (not
+// unit-testable without a player); the DECISION is pure,
+// and is what these tests pin.
 
 import Foundation
 import Testing
