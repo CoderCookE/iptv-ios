@@ -1038,6 +1038,34 @@ test stops the line).
   zero v1 logic change.*
 - **M8 — EPG:** EpgIngestService, channel-index coverage,
   window + search on ProgrammeV2.
+  *Amendments recorded while building M8: (1) The parser's
+  channel-id normalisation IS `IngestProjection.tvgKey`
+  (M8a): one spelling of the rule for guide ids and stored
+  channel keys alike, pinned by a drift-guard test, so
+  coverage and programme matching cannot drift apart.
+  (2) The ingest service stamps the playlist row's guide
+  facts itself (M8b): coverage is marked from the guide's
+  channel index BEFORE programmes are stored and stands
+  even if the programme ingest then fails (it describes
+  coverage, not stored programmes); the programme delete
+  is scoped to the playlist's own channel-id set and runs
+  only after a successful fetch + parse, so a failed
+  refresh never wipes stored programmes. (3) The guide
+  phase lives in GuideLoadRunner (M8c), after the channel
+  phase of both flows — never-loaded guides in the
+  missing flow, forced in a full refresh — with stale
+  programmes pruned once per phase and guide-stage
+  progress reported into the load centre. Its eligibility
+  is read fresh off the rows, and channels-loaded is
+  required in both flows: an ingest over zero channels
+  would store nothing yet stamp the guide as loaded.
+  Guide failures stay on the playlist row (and the load
+  bar's failed count); they do NOT set the runner's
+  loadError, which remains the channel stage's surface.
+  (4) B.7's "window + search on ProgrammeV2" needed no
+  new code in M8: the read side was GuideCatalogService's
+  in M3; M8 is the write side that finally feeds it, and
+  the Guide's loads no longer rest at guidePending.*
 - **M9 — TMDB + imported videos:** cache store (namespaced
   keys, TTLs), enrichment sequenced after dedupe, watch
   providers, YouTube/Vimeo incl. the B.5 VLC fallback.
