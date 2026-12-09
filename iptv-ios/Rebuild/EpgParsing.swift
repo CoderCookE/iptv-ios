@@ -1,0 +1,309 @@
+// EpgParsing.swift
+//
+// XMLTV guide parsing for the v2 store — Milestone 8 of
+// the rebuild (docs/REBUILD.md B.7): the pure half of the
+// EPG layer, v1's EpgParser ported rule for rule (Part
+// A.6's EPG semantics, which carry over verbatim):
+//
+//   - a <programme> carries start / stop / channel
+//     attributes and <title> / <desc> children;
+//   - the channel id is normalised by stripping any "@…"
+//     suffix, so a guide's "ABC.us@SD" matches a channel
+//     whose tvg-id is "ABC.us";
+//   - only the useful window is kept — programmes that
+//     ended within the last hour or start within the next
+//     12 hours — so a full guide's tens of thousands of
+//     programmes never sit in memory or in the store;
+//   - the channel-index pass stream-parses ONLY the
+//     <channel> elements and aborts at the first
+//     <programme> (XMLTV declares its channels first), so
+//     coverage is known from the head of the file alone;
+//   - guides are often gzip files: the magic bytes are
+//     detected and the data inflated with the system zlib
+//     (the same call v1 made — if Xcode ever reports it
+//     cannot find the zlib module, add libz.tbd under the
+//     target's "Link Binary With Libraries").
+//
+// Everything here is a pure function of bytes and a
+// clock: no store, no network. The ingest service
+// (EpgIngestService) is the half that fetches and stores.
+// The one deliberate difference from v1's spelling: the
+// normalisation rule itself is NOT spelled a second time
+// here — normalizeChannelId IS IngestProjection.tvgKey,
+// the one spelling of the rule in the v2 layer (M2's
+// comment: "M8's ingest must use the same rule"), so the
+// parser's ids and the channels' stored tvgKey can never
+// drift apart.
+
+import Foundation
+import zlib
+
+/// One programme from an XMLTV guide, ready to store.
+struct EpgProgrammeEntryV2: Equatable, Sendable {
+    /// Channel id normalised (any "@…" suffix stripped).
+    var channelId: String
+    var title: String
+    var desc: String
+    var start: Date
+    var end: Date
+}
+
+enum EpgParserV2 {
+
+    /// Parse XMLTV data into programmes in the useful
+    /// window. `data` may be plain XML or gzip; gzip is
+    /// detected by its magic bytes and decompressed first.
+    /// Returns an empty array (never throws) when the data
+    /// is not a usable guide.
+    static func parse(data: Data, now: Date = Date()) -> [EpgProgrammeEntryV2] {
+        let xml: Data
+        if isGzip(data) {
+            guard let unzipped = gunzip(data) else { return [] }
+            xml = unzipped
+        } else {
+            xml = data
+        }
+        let delegate = EpgXmlDelegateV2(now: now)
+        let parser = XMLParser(data: xml)
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = false
+        parser.shouldReportNamespacePrefixes = false
+        guard parser.parse() else { return [] }
+        return delegate.programmes
+    }
+
+    /// The channel-index pass: stream-parse ONLY the
+    /// XMLTV <channel> elements and return the set of
+    /// channel ids the guide covers, normalised exactly
+    /// as programme matching normalises them
+    /// (normalizeChannelId). XMLTV lists its channels
+    /// before its programmes, so the delegate aborts the
+    /// parse at the first <programme> — the pass reads the
+    /// head of the file only, holds nothing but a
+    /// Set<String>, and never builds a DOM. Gzip is
+    /// handled the same way as the programme parse (magic
+    /// bytes, system zlib). Returns an empty set (never
+    /// throws) when the data is not a usable guide.
+    static func parseChannelIds(data: Data) -> Set<String> {
+        let xml: Data
+        if isGzip(data) {
+            guard let unzipped = gunzip(data) else { return [] }
+            xml = unzipped
+        } else {
+            xml = data
+        }
+        let delegate = EpgChannelIndexDelegateV2()
+        let parser = XMLParser(data: xml)
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = false
+        parser.shouldReportNamespacePrefixes = false
+        // The delegate aborts at the first <programme>,
+        // which makes parse() return false — that is the
+        // success path here, so the return value is
+        // deliberately ignored and whatever the head of
+        // the file declared is the answer.
+        _ = parser.parse()
+        return delegate.channelIds
+    }
+
+    /// XMLTV timestamps look like "20261206000000 +0000" —
+    /// 14 digits plus an optional numeric zone offset.
+    /// Returns nil when the string does not parse.
+    static func parseTimestamp(_ string: String) -> Date? {
+        let trimmed = string.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        return timestampFormatter.date(from: trimmed)
+            ?? noZoneFormatter.date(from: trimmed)
+    }
+
+    /// Channel id with any "@…" suffix stripped, so a
+    /// guide's "ABC.us@SD" matches a channel whose tvg-id
+    /// is "ABC.us". This is IngestProjection.tvgKey — the
+    /// one spelling of the rule in the v2 layer, shared
+    /// with the channel ingest that stamps ChannelV2.tvgKey.
+    static func normalizeChannelId(_ raw: String) -> String {
+        IngestProjection.tvgKey(tvgId: raw)
+    }
+
+    // MARK: - Gzip
+
+    static func isGzip(_ data: Data) -> Bool {
+        data.count > 2 && data[0] == 0x1f && data[1] == 0x8b
+    }
+
+    /// Gunzip with the system zlib. windowBits 47 asks
+    /// inflate to auto-detect a gzip or zlib wrapper, so
+    /// no header parsing of our own is needed. Returns nil
+    /// on any decode failure.
+    static func gunzip(_ data: Data) -> Data? {
+        guard isGzip(data) else { return data }
+        var output = Data()
+        let chunkSize = 1 << 16
+        var chunk = [UInt8](repeating: 0, count: chunkSize)
+        let ok: Bool = data.withUnsafeBytes { srcRaw in
+            guard let src = srcRaw.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return false
+            }
+            var stream = z_stream()
+            stream.next_in = UnsafeMutablePointer(mutating: src)
+            stream.avail_in = uInt(data.count)
+            guard inflateInit2_(&stream, 47, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+                return false
+            }
+            defer { inflateEnd(&stream) }
+            while true {
+                var produced = 0
+                var status: Int32 = Z_OK
+                chunk.withUnsafeMutableBufferPointer { outBuf in
+                    guard let base = outBuf.baseAddress else { return }
+                    stream.next_out = base
+                    stream.avail_out = uInt(chunkSize)
+                    status = inflate(&stream, Z_NO_FLUSH)
+                    produced = chunkSize - Int(stream.avail_out)
+                    if produced > 0 {
+                        output.append(base, count: produced)
+                    }
+                }
+                if status == Z_STREAM_END { return true }
+                if status != Z_OK && status != Z_BUF_ERROR { return false }
+                // No progress and no input left, or a buffer
+                // error with no progress: the stream is
+                // truncated or corrupt.
+                if produced == 0 && (stream.avail_in == 0 || status == Z_BUF_ERROR) { return false }
+            }
+        }
+        return ok ? output : nil
+    }
+
+    // MARK: - Timestamp formatters
+
+    /// "yyyyMMddHHmmss Z" parses "20261206000000 +0000",
+    /// honouring the zone offset. One shared formatter:
+    /// DateFormatter is not cheap to build, and this runs
+    /// once per programme.
+    private static let timestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyyMMddHHmmss Z"
+        return formatter
+    }()
+
+    /// Fallback for timestamps with no zone offset — read
+    /// as UTC.
+    private static let noZoneFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMddHHmmss"
+        return formatter
+    }()
+}
+
+/// Streaming channel-index parser: collects the
+/// normalised id of every <channel> element, then aborts
+/// at the first <programme> (XMLTV declares its channels
+/// first). Ids only — a Set<String> is all this pass ever
+/// holds.
+private final class EpgChannelIndexDelegateV2: NSObject, XMLParserDelegate {
+    private(set) var channelIds = Set<String>()
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        if elementName == "programme" {
+            parser.abortParsing()
+        } else if elementName == "channel",
+                  let id = attributeDict["id"], !id.isEmpty {
+            channelIds.insert(EpgParserV2.normalizeChannelId(id))
+        }
+    }
+}
+
+/// Streaming XMLTV parser: only <programme> elements are
+/// kept, and only ones inside the useful window, so a
+/// 60k-programme guide never has to sit in memory whole.
+private final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
+    private let now: Date
+    private let windowStart: Date
+    private let windowEnd: Date
+    private(set) var programmes: [EpgProgrammeEntryV2] = []
+
+    private var currentChannel = ""
+    private var currentStart: Date?
+    private var currentEnd: Date?
+    private var currentTitle = ""
+    private var currentDesc = ""
+    private var capturing: String?
+
+    init(now: Date) {
+        self.now = now
+        self.windowStart = now.addingTimeInterval(-3600)
+        self.windowEnd = now.addingTimeInterval(12 * 3600)
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didStartElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?,
+        attributes attributeDict: [String: String] = [:]
+    ) {
+        if elementName == "programme" {
+            currentChannel = EpgParserV2.normalizeChannelId(attributeDict["channel"] ?? "")
+            currentStart = attributeDict["start"].flatMap(EpgParserV2.parseTimestamp)
+            currentEnd = attributeDict["stop"].flatMap(EpgParserV2.parseTimestamp)
+            currentTitle = ""
+            currentDesc = ""
+            capturing = nil
+        } else if elementName == "title" || elementName == "desc" {
+            capturing = elementName
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        guard let capturing else { return }
+        if capturing == "title" {
+            currentTitle += string
+        } else if capturing == "desc" {
+            currentDesc += string
+        }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        if elementName == "title" || elementName == "desc" {
+            capturing = nil
+        } else if elementName == "programme" {
+            defer {
+                currentChannel = ""
+                currentStart = nil
+                currentEnd = nil
+                currentTitle = ""
+                currentDesc = ""
+                capturing = nil
+            }
+            guard let start = currentStart,
+                  let end = currentEnd,
+                  !currentChannel.isEmpty,
+                  end > windowStart, start < windowEnd
+            else { return }
+            let title = currentTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !title.isEmpty else { return }
+            programmes.append(EpgProgrammeEntryV2(
+                channelId: currentChannel,
+                title: title,
+                desc: currentDesc.trimmingCharacters(in: .whitespacesAndNewlines),
+                start: start,
+                end: end
+            ))
+        }
+    }
+}
