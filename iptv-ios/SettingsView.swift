@@ -32,7 +32,15 @@ struct SettingsView: View {
     @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
     @Query(sort: \WatchProviderPref.providerId) private var providerPrefs: [WatchProviderPref]
     @Query(sort: \ImportedVideo.importedAt) private var importedVideos: [ImportedVideo]
-    @Query(sort: \VodFilm.title) private var films: [VodFilm]
+    /// Per-source title counts and the decades list, computed
+    /// off-main by SettingsCatalogCountsStore and cached
+    /// here. This view used to hold `@Query films: [VodFilm]`
+    /// over the whole catalog and decode every film's
+    /// sources in body getters — the Dec 8 Settings freeze
+    /// (29.8s of main-thread hangs in body evaluation). Nil
+    /// until the first pass lands: unknown counts render as
+    /// "counting", never as a wrong zero.
+    @State private var catalogCounts: SettingsCatalogCounts?
     /// Live channels played most recently, newest first — the
     /// Recently Watched list below (see RecentlyWatchedStore).
     /// Films and imported videos are not here: their history is
@@ -222,13 +230,10 @@ struct SettingsView: View {
     /// list is stable while browsing; a decade that only appears
     /// in the other mode simply hides nothing until it does.
     private var decadesPresent: [String] {
-        var counts: [Int: Int] = [:]
-        for film in films where film.year > 0 {
-            counts[(film.year / 10) * 10, default: 0] += 1
-        }
-        return counts.keys.sorted(by: >)
-            .filter { counts[$0, default: 0] >= 4 }
-            .map { "\($0)s" }
+        // From the cached counts pass (see catalogCounts) —
+        // this used to bucket every stored film's year in a
+        // body getter, over the whole-catalog @Query.
+        catalogCounts?.decadesPresent ?? []
     }
 
     /// The 10 Archive / API On Demand sources from the web app's
@@ -251,14 +256,20 @@ struct SettingsView: View {
     /// ones "Load missing titles" loads. Profile-aware, like the
     /// On Demand tab's own missing-titles load.
     private var unloadedEnabledSources: [OnDemandSource] {
-        archiveSources.filter { source in
+        // While the counts pass hasn't landed, "no titles"
+        // is unknown, not zero — listing every enabled
+        // source as unloaded for a moment would flash the
+        // Load-missing-titles section with the wrong rows.
+        guard catalogCounts != nil else { return [] }
+        return archiveSources.filter { source in
             ProfileStore.isSourceEnabled(id: source.id, fallback: source.isEnabled, profile: activeProfile)
                 && (vodTitleCounts[source.id] ?? 0) == 0
         }
     }
 
     private var unloadedEnabledVodPlaylists: [UserPlaylist] {
-        vodPlaylists.filter { playlist in
+        guard catalogCounts != nil else { return [] }
+        return vodPlaylists.filter { playlist in
             ProfileStore.isPlaylistEnabled(playlist, profile: activeProfile)
                 && (vodTitleCounts[playlist.slug] ?? 0) == 0
         }
@@ -326,35 +337,53 @@ struct SettingsView: View {
         playlists.filter { $0.kind.isVod }
     }
 
-    /// Titles stored per On Demand source, computed ONCE per render.
-    /// The old code scanned every stored film for every source row
-    /// on every render — O(sources × films) — so toggling anything
-    /// in Settings stalled while it re-counted.
+    /// Titles stored per On Demand source, from the cached
+    /// counts pass (see catalogCounts / SettingsCatalogCounts).
+    /// The pass tallies the stored sourceSlugs projection on a
+    /// background context; nothing here touches a film.
     private var vodTitleCounts: [String: Int] {
-        var counts: [String: Int] = [:]
-        for film in films {
-            for slug in Set(film.sources.map(\.playlistSlug)) {
-                counts[slug, default: 0] += 1
-            }
-        }
-        return counts
+        catalogCounts?.titleCounts ?? [:]
     }
 
-    /// Titles stored from one On Demand source: films with at least
-    /// one source from this playlist. A film merged from several
-    /// sources counts for each of them.
-    private func vodTitleCount(for playlist: UserPlaylist) -> Int {
-        vodTitleCounts[playlist.slug] ?? 0
+    /// Titles stored from one On Demand source: films with at
+    /// least one source from this playlist. A film merged from
+    /// several sources counts for each of them. Nil while the
+    /// first counts pass is still running — the subtitles
+    /// render that as "counting", not as zero titles.
+    private func vodTitleCount(for playlist: UserPlaylist) -> Int? {
+        catalogCounts?.titleCounts[playlist.slug]
     }
 
     /// Titles stored from one Archive / API On Demand source:
     /// films with at least one source from this source. A film
     /// merged from several sources counts for each of them.
-    private func archiveTitleCount(for source: OnDemandSource) -> Int {
-        // Same once-per-render counts as the M3U sources: the old
-        // code scanned every stored film for every archive source
-        // row on every render.
-        vodTitleCounts[source.id] ?? 0
+    private func archiveTitleCount(for source: OnDemandSource) -> Int? {
+        catalogCounts?.titleCounts[source.id]
+    }
+
+    /// The counts pass's refresh boundary: the source set plus
+    /// each source's last-load stamp. A load anywhere in the
+    /// app stamps lastFetchedAt when it completes, so
+    /// returning to Settings after loading titles elsewhere
+    /// re-runs the pass exactly once; ordinary body passes
+    /// never do.
+    private var countsSignature: String {
+        let playlistPart = playlists.map {
+            "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
+        }.joined(separator: ",")
+        let archivePart = archiveSources.map {
+            "\($0.id)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
+        }.joined(separator: ",")
+        return playlistPart + "|" + archivePart
+    }
+
+    /// Run one counts pass and cache its values. The store
+    /// is an actor with its own background context — this
+    /// await never decodes or faults a film on the main
+    /// thread.
+    private func reloadCatalogCounts() async {
+        let counts = await SettingsCatalogCountsStore(container: modelContext.container).load()
+        catalogCounts = counts
     }
 
     /// Second line under an Archive / API source's name: its kind
@@ -362,14 +391,15 @@ struct SettingsView: View {
     /// shown plainly instead of a bare zero.
     private func archiveSubtitle(for source: OnDemandSource) -> String {
         let count = archiveTitleCount(for: source)
-        let titles = "\(count) title\(count == 1 ? "" : "s")"
+        let titles = count.map { "\($0) title\($0 == 1 ? "" : "s")" }
         if source.lastFetchedAt == nil {
             return "\(source.kindLabel) · Not loaded yet — tap “Load missing titles” below or open the On Demand tab"
         }
         if let error = source.lastFetchError {
-            return "\(source.kindLabel) · \(titles) · last load failed: \(error)"
+            let titlesPart = titles.map { "\($0) · " } ?? ""
+            return "\(source.kindLabel) · \(titlesPart)last load failed: \(error)"
         }
-        return "\(source.kindLabel) · \(titles)"
+        return "\(source.kindLabel) · \(titles ?? "Counting titles…")"
     }
 
     /// Archive / API On Demand sources by type, for the
@@ -460,14 +490,15 @@ struct SettingsView: View {
     /// are appended, so nothing the old Sources list showed is lost.
     private func vodSubtitle(for playlist: UserPlaylist) -> String {
         let count = vodTitleCount(for: playlist)
-        let titles = "\(count) title\(count == 1 ? "" : "s")"
+        let titles = count.map { "\($0) title\($0 == 1 ? "" : "s")" }
         var base: String
         if playlist.lastFetchedAt == nil {
             base = "Not loaded yet — tap “Load missing titles” below or open the On Demand tab"
         } else if let error = playlist.lastFetchError {
-            base = "\(titles) · last load failed: \(error)"
+            base = titles.map { "\($0) · last load failed: \(error)" }
+                ?? "Last load failed: \(error)"
         } else {
-            base = titles
+            base = titles ?? "Counting titles…"
         }
         // A load in flight right now (see SourceLoadStatus) —
         // the one state the row's stored fields can't show.
@@ -1298,6 +1329,9 @@ struct SettingsView: View {
             .task {
                 await loadProviders()
                 await refreshTmdbCacheStats()
+            }
+            .task(id: countsSignature) {
+                await reloadCatalogCounts()
             }
             .confirmationDialog("Clear TMDB cache?", isPresented: $showingClearCacheConfirm, titleVisibility: .visible) {
                 Button("Clear cache", role: .destructive) { Task { await clearTmdbCache() } }

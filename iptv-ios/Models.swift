@@ -804,6 +804,15 @@ final class VodFilm {
     var genreKeys: String = ""
     /// Lowercased title, for search predicates.
     var nameSearch: String = ""
+    /// Source playlist slugs / Archive source ids as a
+    /// padded key string (see FilmProjection.sourceSlugs),
+    /// maintained with the other projection fields. "" means
+    /// not yet stamped (rows stored before this field
+    /// existed) or genuinely slugless — the projection
+    /// backfill stamps the former; the counts pass treats
+    /// both as "no source", which is the correct count
+    /// either way.
+    var sourceSlugs: String = ""
     var fetchedAt: Date
 
     /// Genres stored on this film, canonical names only.
@@ -831,6 +840,7 @@ final class VodFilm {
         genreKeys = FilmProjection.genreKeys(genres: genres)
         nameSearch = FilmProjection.nameSearch(title: title)
         kindStored = FilmProjection.kind(title: title, group: group, sources: list)
+        sourceSlugs = FilmProjection.sourceSlugs(sources: list)
     }
 
     var sources: [VodFilmSource] {
@@ -984,6 +994,7 @@ final class VodFilm {
         self.genreKeys = FilmProjection.genreKeys(genres: genres)
         self.nameSearch = FilmProjection.nameSearch(title: title)
         self.kindStored = FilmProjection.kind(title: title, group: group, sources: effectiveSources)
+        self.sourceSlugs = FilmProjection.sourceSlugs(sources: effectiveSources)
         self.fetchedAt = fetchedAt
     }
 

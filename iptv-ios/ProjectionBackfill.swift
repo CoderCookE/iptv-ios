@@ -167,6 +167,12 @@ actor ProjectionBackfillStore {
         outcome.batches += kinds.batches
         outcome.touchedRows += kinds.touchedRows
         outcome.saves += kinds.saves
+        // Same for the source-slugs projection (added later
+        // still — see backfillFilmSourceSlugs).
+        let slugs = await backfillFilmSourceSlugs(batchSize: batchSize)
+        outcome.batches += slugs.batches
+        outcome.touchedRows += slugs.touchedRows
+        outcome.saves += slugs.saves
         return outcome
     }
 
@@ -185,7 +191,50 @@ actor ProjectionBackfillStore {
         if film.nameSearch != search { film.nameSearch = search; changed = true }
         let kind = FilmProjection.kind(title: film.title, group: film.group, sources: list)
         if film.kindStored != kind { film.kindStored = kind; changed = true }
+        let slugs = FilmProjection.sourceSlugs(sources: list)
+        if film.sourceSlugs != slugs { film.sourceSlugs = slugs; changed = true }
         return changed
+    }
+
+    /// Stamp the stored source slugs on rows the passes
+    /// above cannot select: every row stored before the
+    /// sourceSlugs field existed carries "", whatever its
+    /// sources. Same batched contract as backfillFilmKinds,
+    /// with the main pass's no-advance stop: a genuinely
+    /// slugless film (fileURL-fallback source only) computes
+    /// "" forever, so a batch that stamps nothing ends the
+    /// pass instead of re-fetching the same rows.
+    func backfillFilmSourceSlugs(batchSize: Int = ProjectionBackfillStore.batchSize) async -> ProjectionBackfillOutcome {
+        var outcome = ProjectionBackfillOutcome()
+        var descriptor = FetchDescriptor<VodFilm>(
+            predicate: #Predicate { $0.sourceSlugs == "" }
+        )
+        descriptor.fetchLimit = batchSize
+        while !Task.isCancelled {
+            guard let batch = try? modelContext.fetch(descriptor), !batch.isEmpty else { break }
+            outcome.batches += 1
+            var batchTouched = 0
+            for film in batch {
+                let slugs = FilmProjection.sourceSlugs(sources: film.sources)
+                if !slugs.isEmpty {
+                    film.sourceSlugs = slugs
+                    batchTouched += 1
+                }
+            }
+            outcome.touchedRows += batchTouched
+            if batchTouched > 0 {
+                do {
+                    try modelContext.save()
+                    outcome.saves += 1
+                } catch {
+                    break
+                }
+            } else {
+                break
+            }
+            if batch.count < batchSize { break }
+        }
+        return outcome
     }
 
     /// Stamp the stored kind on rows the pass above cannot

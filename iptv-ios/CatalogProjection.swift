@@ -60,6 +60,14 @@ enum CatalogProjection {
         guard !value.isEmpty else { return false }
         return padded.contains(needle(value))
     }
+
+    /// The values inside a padded key string, in stored
+    /// order — the inverse of paddedKeys, for counts passes
+    /// that read the stored string without decoding the
+    /// row's JSON (Settings' per-source title counts).
+    static func keys(in padded: String) -> [String] {
+        padded.split(separator: ";").map { String($0) }.filter { !$0.isEmpty }
+    }
 }
 
 /// Projection values for a GuideChannel row.
@@ -126,6 +134,20 @@ enum FilmProjection {
 
     static func genreKeys(genres: [String]) -> String {
         CatalogProjection.paddedKeys(genres)
+    }
+
+    /// The film's source playlist slugs / Archive source
+    /// ids as a padded key string — stored so Settings'
+    /// per-source title counts can be tallied from this
+    /// field alone, never by decoding sourcesJSON on a view
+    /// path (the Dec 8 Settings freeze). Sorted before
+    /// joining so the stored value is deterministic (the
+    /// backfill's per-field diff compares it textually).
+    /// Empty slugs (the fileURL-fallback source) contribute
+    /// nothing, exactly as the old counts ignored them —
+    /// no source row has an empty slug or id.
+    static func sourceSlugs(sources: [VodFilmSource]) -> String {
+        CatalogProjection.paddedKeys(Set(sources.map(\.playlistSlug)).sorted())
     }
 
     static func nameSearch(title: String) -> String {
