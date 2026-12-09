@@ -1,0 +1,524 @@
+// EpgIngestService.swift
+//
+// The write side of v2 EPG — Milestone 8 of the rebuild
+// (docs/REBUILD.md B.7): one playlist's XMLTV guide,
+// fetched, coverage-marked and stored as ProgrammeV2
+// records, following the project law (B.3): an actor with
+// its own contexts, value results with an executor probe,
+// single-flight per slug (B.3.4 — the B.3 inventory's
+// EpgIngestService.ingest row, probe suite EpgProbeTests).
+//
+// The semantics are v1's EpgLoader, carried over (Part
+// A.6, verbatim):
+//   - the guide URL is the playlist's own declared
+//     epgURL; a playlist with none has no guide data, and
+//     a channel with no tvg-id can never get any;
+//   - BOTH parse passes run over the same downloaded
+//     bytes: the channel index first (coverage), then the
+//     programmes in the useful window;
+//   - coverage is marked FIRST, from the guide's own
+//     <channel> list, scoped to this playlist's channels:
+//     hasGuideData means "the playlist's guide lists this
+//     channel's id". The marks stand even if the programme
+//     ingest below then fails — they describe coverage,
+//     not stored programmes;
+//   - programmes are stored ONLY for this playlist's
+//     stored channel ids: a provider guide lists
+//     programmes for channels the playlist may not even
+//     carry, and unknown ids are skipped at ingest, never
+//     stored. Only this playlist's channel ids lose their
+//     old programmes (another playlist's guide may list
+//     the same id — the delete is scoped to the id set,
+//     exactly as v1 scoped it);
+//   - ingest is all-or-nothing per playlist (minus
+//     unknown ids): the delete happens only after a
+//     successful fetch + parse, so a failed fetch never
+//     wipes stored programmes — the old rows stay and the
+//     error is recorded on the playlist row;
+//   - automatic refreshes are throttled to once per 30
+//     minutes per playlist; `force` ignores the throttle
+//     (pull-to-refresh);
+//   - stale programmes (ended over an hour ago) are
+//     pruned on refresh — pruneStaleProgrammes, which the
+//     load flow calls once per guide phase, as v1's
+//     refreshAll did.
+//
+// What is different from v1 is the shape, per Part B:
+// v1's loader was a @MainActor entry point over
+// @concurrent helpers with the stamps written on the
+// caller's context; here the whole ingest is one actor
+// job on contexts the actor creates, and the service
+// stamps the playlist row's guide facts itself
+// (epgLastFetchedAt / epgLastFetchError) — the loaders
+// are the only writers of load state (GuideLoadCenter's
+// ownership rule), and the guide stage's facts are this
+// loader's. The Authorization header is resolved at
+// fetch time from the playlist's auth kind + username
+// and the Keychain secret (B.8.2) — it exists only in
+// the request, never on a stored row.
+//
+// Fetching is a seam (the EpgDataFetcher closure), so the
+// tests drive the whole ingest with a stub — no network
+// in the test target (the GuideLoadRunner's fetchText
+// precedent). The production fetcher is EpgGuideFetch
+// below: v1's fetchData rules, unchanged.
+
+import Foundation
+import SwiftData
+
+/// EPG ingest constants. `nonisolated static let`:
+/// immutable constants read from the service's background
+/// executor (the project's companion-trap rule, A.2).
+enum EpgIngestConstants {
+    /// Automatic refreshes skip a playlist fetched this
+    /// recently (v1: EpgLoader.autoRefreshInterval).
+    nonisolated static let autoRefreshInterval: TimeInterval = 30 * 60
+    /// Rows per save while deleting / inserting
+    /// programmes (v1: ingestBatchSize).
+    nonisolated static let batchSize = 5_000
+    /// Channel ids per IN-predicate chunk — one IN list
+    /// for a very large playlist can exceed SQLite's
+    /// variable limit and fail the fetch (v1: idChunks).
+    nonisolated static let idChunkSize = 5_000
+}
+
+/// What one guide ingest needs, as plain values — the
+/// playlist's declared guide URL and its sign-in shape.
+/// The secret is NOT part of the input: it is resolved
+/// from the Keychain at fetch time (B.8.2).
+struct EpgIngestInput: Sendable {
+    var slug: String
+    var epgURL: String
+    var authKind: PlaylistAuthKind
+    var authUsername: String
+
+    init(slug: String, epgURL: String,
+         authKind: PlaylistAuthKind = .none, authUsername: String = "") {
+        self.slug = slug
+        self.epgURL = epgURL
+        self.authKind = authKind
+        self.authUsername = authUsername
+    }
+
+    init(playlist: PlaylistV2) {
+        self.init(
+            slug: playlist.slug,
+            epgURL: playlist.epgURL,
+            authKind: playlist.authKind,
+            authUsername: playlist.authUsername)
+    }
+}
+
+/// In-flight counts from one ingest, reported as they
+/// land: coverage first (channels the guide covers),
+/// then the running stored-programme count per batch.
+/// The load flow turns these into the load centre's
+/// guide-stage progress (see GuideLoadRunner).
+struct EpgIngestProgress: Equatable, Sendable {
+    var coveredChannels: Int = 0
+    var programmesStored: Int = 0
+}
+
+/// The outcome of one ingest, as plain values.
+struct EpgIngestReport: Equatable, Sendable {
+    /// False when the ingest did not run: the playlist
+    /// declares no guide URL, or the 30-minute throttle
+    /// skipped it (and the call did not force).
+    var didRun = false
+    /// Programmes stored by this ingest.
+    var programmesStored = 0
+    /// This playlist's channels the guide covers (their
+    /// hasGuideData mark is true after the pass).
+    var channelsCovered = 0
+    /// Executor probe: recorded inside the ingest's own
+    /// passes; the service is a background actor, so a
+    /// correct run always reports false — asserted by
+    /// EpgProbeTests (B.3.2).
+    var ranOnMainThread = false
+}
+
+/// Guide-load failures, in plain language (v1's EpgError,
+/// verbatim — the text is what lands on the playlist row
+/// and in the load centre's failure label).
+enum EpgErrorV2: LocalizedError {
+    case invalidURL
+    case requestFailed(underlying: Error)
+    case badStatus(Int)
+    case emptyGuide
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL:
+            return "The guide URL isn't a valid web address."
+        case .requestFailed(let underlying):
+            return "Couldn't download the guide: \(underlying.localizedDescription)"
+        case .badStatus(let code):
+            return "The guide host answered \(code)."
+        case .emptyGuide:
+            return "The guide host sent an empty file."
+        }
+    }
+}
+
+/// Downloads one URL's bytes for the ingest. The
+/// production implementation is EpgGuideFetch.fetchData;
+/// the tests substitute a stub.
+typealias EpgDataFetcher = @Sendable (
+    _ urlString: String, _ authorization: String?
+) async throws -> Data
+
+/// The production guide fetcher: v1's fetchData rules —
+/// the URL must be a valid http(s) address, the request
+/// carries the app's user agent and the playlist's
+/// Authorization header when it has one, the download
+/// goes through AuthenticatedFetch (its delegate re-adds
+/// Authorization on a same-host redirect, which
+/// URLSession.shared strips), and the answer must be
+/// HTTP 200 with a non-empty body. Network only — no
+/// store — and @concurrent so its synchronous segments
+/// run on the global executor whoever calls it (v1's
+/// EpgLoader background-pass pattern).
+enum EpgGuideFetch {
+
+    @concurrent
+    nonisolated static func fetchData(urlString: String, authorization: String? = nil) async throws -> Data {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else {
+            throw EpgErrorV2.invalidURL
+        }
+        var request = URLRequest(url: url, timeoutInterval: 60)
+        request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        if let authorization, !authorization.isEmpty {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await AuthenticatedFetch.data(for: request)
+        } catch {
+            throw EpgErrorV2.requestFailed(underlying: error)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw EpgErrorV2.requestFailed(underlying: URLError(.badServerResponse))
+        }
+        guard http.statusCode == 200 else {
+            throw EpgErrorV2.badStatus(http.statusCode)
+        }
+        guard !data.isEmpty else {
+            throw EpgErrorV2.emptyGuide
+        }
+        return data
+    }
+}
+
+// MARK: - The service
+
+actor EpgIngestService {
+    private let container: ModelContainer
+    let probe = ExecutorProbe()
+    private let fetchData: EpgDataFetcher
+    private var inFlight: [String: (task: Task<EpgIngestReport, Error>, token: UUID)] = [:]
+
+    init(container: ModelContainer,
+         fetchData: @escaping EpgDataFetcher = { urlString, authorization in
+             try await EpgGuideFetch.fetchData(
+                 urlString: urlString, authorization: authorization)
+         }) {
+        self.container = container
+        self.fetchData = fetchData
+    }
+
+    // MARK: Ingest (single-flight per slug)
+
+    /// Ingest one playlist's guide. A second caller for a
+    /// slug already in flight joins the running ingest and
+    /// awaits its report (B.3.4) — guides are megabytes,
+    /// and two parses of the same one help no one. Only
+    /// the job itself clears its registry entry
+    /// (token-checked, in its own defer). A caller that
+    /// stops waiting only abandons the wait; the ingest
+    /// keeps going, as the channel ingest's does.
+    ///
+    /// Throws on a fetch failure (the error is also
+    /// stamped on the playlist row); a throttled or
+    /// guide-less playlist returns a report with
+    /// didRun == false instead of throwing.
+    func ingest(
+        input: EpgIngestInput,
+        force: Bool = false,
+        progress: (@Sendable (EpgIngestProgress) -> Void)? = nil
+    ) async throws -> EpgIngestReport {
+        if let running = inFlight[input.slug], !running.task.isCancelled {
+            return try await running.task.value
+        }
+        let token = UUID()
+        let job = Task<EpgIngestReport, Error> { [weak self] in
+            defer {
+                Task { [weak self] in
+                    await self?.clearInFlight(slug: input.slug, token: token)
+                }
+            }
+            guard let self else { throw CancellationError() }
+            return try await self.runIngest(input: input, force: force, progress: progress)
+        }
+        inFlight[input.slug] = (task: job, token: token)
+        return try await job.value
+    }
+
+    private func clearInFlight(slug: String, token: UUID) {
+        if inFlight[slug]?.token == token {
+            inFlight[slug] = nil
+        }
+    }
+
+    private func runIngest(
+        input: EpgIngestInput,
+        force: Bool,
+        progress: (@Sendable (EpgIngestProgress) -> Void)?
+    ) async throws -> EpgIngestReport {
+        probe.record()
+        var report = EpgIngestReport(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        guard !input.epgURL.isEmpty else { return report }
+
+        let slug = input.slug
+        let context = ModelContext(container)
+        let row = playlistRow(slug: slug, in: context)
+
+        // The 30-minute throttle, read off the row itself
+        // (the freshest stamp, not the caller's snapshot).
+        if !force,
+           let last = row?.epgLastFetchedAt,
+           Date().timeIntervalSince(last) < EpgIngestConstants.autoRefreshInterval {
+            return report
+        }
+
+        do {
+            // The guide URL belongs to this playlist, so
+            // it gets the playlist's sign-in too — resolved
+            // here, at fetch time (B.8.2).
+            let authorization = KeychainHelper.authorizationHeader(
+                kind: input.authKind,
+                username: input.authUsername,
+                secret: KeychainHelper.playlistSecret(forSlug: slug))
+
+            // Download + parse BOTH passes from the same
+            // bytes. The ".gz"-stripped retry triggers only
+            // when NEITHER pass found anything (v1's rule:
+            // some guides serve plain XML at the stripped
+            // address; a usable guide whose programmes all
+            // fell outside the window must not retry).
+            let now = Date()
+            var data = try await fetchData(input.epgURL, authorization)
+            var coveredIds = EpgParserV2.parseChannelIds(data: data)
+            var entries = EpgParserV2.parse(data: data, now: now)
+            if coveredIds.isEmpty && entries.isEmpty && input.epgURL.hasSuffix(".gz") {
+                data = try await fetchData(
+                    String(input.epgURL.dropLast(".gz".count)), authorization)
+                coveredIds = EpgParserV2.parseChannelIds(data: data)
+                entries = EpgParserV2.parse(data: data, now: now)
+            }
+
+            // INDEX PASS FIRST: mark coverage on this
+            // playlist's channels now — the Guide's
+            // guide-data filter and badges are correct from
+            // the start of the load, and the marks stand
+            // even if the programme ingest below fails.
+            let covered = markCoverage(coveredIds: coveredIds, slug: slug, in: context)
+            report.channelsCovered = covered
+            progress?(EpgIngestProgress(coveredChannels: covered, programmesStored: 0))
+
+            // Only this playlist's channels lose their old
+            // programmes, and only programmes for those
+            // channels are stored (unknown ids skipped).
+            let knownIds = channelIds(slug: slug, in: context)
+            deleteProgrammes(forChannelIds: knownIds, in: context)
+            let toStore = entries.filter { knownIds.contains($0.channelId) }
+            var stored = 0
+            for start in stride(from: 0, to: toStore.count, by: EpgIngestConstants.batchSize) {
+                try Task.checkCancellation()
+                probe.record()
+                let end = min(start + EpgIngestConstants.batchSize, toStore.count)
+                for entry in toStore[start..<end] {
+                    context.insert(ProgrammeV2(
+                        channelId: entry.channelId,
+                        title: entry.title,
+                        desc: entry.desc,
+                        start: entry.start,
+                        end: entry.end,
+                        fetchedAt: now))
+                }
+                try context.save()
+                stored = end
+                progress?(EpgIngestProgress(
+                    coveredChannels: covered, programmesStored: stored))
+            }
+
+            // Success stamps: the guide stage's facts, on
+            // the row this service fetched at the start.
+            if let row {
+                row.epgLastFetchedAt = now
+                row.epgLastFetchError = nil
+                try? context.save()
+            }
+            report.didRun = true
+            report.programmesStored = stored
+            report.ranOnMainThread = probe.lastRunOnMainThread ?? true
+            return report
+        } catch {
+            // A stopped load is not a failed one: no error
+            // is recorded (the stored programmes and the
+            // coverage marks stay as they are).
+            if error is CancellationError { throw error }
+            stampGuideError(slug: slug, message: error.localizedDescription)
+            throw error
+        }
+    }
+
+    // MARK: Prune
+
+    /// Drop programmes that ended more than an hour ago,
+    /// so the store does not grow with every refresh —
+    /// bounded batches (fetch-limit, delete, save, repeat),
+    /// never one whole-stale-set fetch. Returns how many
+    /// were pruned. Called once per guide phase by the
+    /// load flow, as v1's refreshAll pruned before its
+    /// per-playlist refreshes.
+    @discardableResult
+    func pruneStaleProgrammes() async -> Int {
+        probe.record()
+        let context = ModelContext(container)
+        let cutoff = Date().addingTimeInterval(-3600)
+        var pruned = 0
+        while true {
+            var descriptor = FetchDescriptor<ProgrammeV2>(
+                predicate: #Predicate { $0.end < cutoff })
+            descriptor.fetchLimit = EpgIngestConstants.batchSize
+            let stored = (try? context.fetch(descriptor)) ?? []
+            if stored.isEmpty { break }
+            for programme in stored {
+                context.delete(programme)
+            }
+            try? context.save()
+            pruned += stored.count
+            if stored.count < EpgIngestConstants.batchSize { break }
+        }
+        return pruned
+    }
+
+    // MARK: Passes (the actor's own context)
+
+    private func playlistRow(slug: String, in context: ModelContext) -> PlaylistV2? {
+        (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            predicate: #Predicate { $0.slug == slug })))?.first
+    }
+
+    /// Coverage marking, scoped to the playlist's own
+    /// channels: a channel's mark becomes "the guide's
+    /// index lists its id" — a channel the guide no longer
+    /// lists loses a stale mark, and another playlist's
+    /// channels are never touched. Only rows whose value
+    /// changes are written; saved per chunk so the marks
+    /// are visible before the programme ingest that
+    /// follows. The comparison reads the channel's stored
+    /// tvgKey — M2 already stamped the normalised id with
+    /// the same rule the parser normalises guide ids by,
+    /// so no re-normalisation happens here. Returns the
+    /// covered count.
+    private func markCoverage(
+        coveredIds: Set<String>, slug: String, in context: ModelContext
+    ) -> Int {
+        probe.record()
+        var descriptor = FetchDescriptor<ChannelV2>(
+            predicate: #Predicate { $0.playlistSlug == slug },
+            sortBy: [SortDescriptor(\.key)])
+        descriptor.propertiesToFetch = [\.tvgKey, \.hasGuideData]
+        var covered = 0
+        var offset = 0
+        while true {
+            descriptor.fetchOffset = offset
+            descriptor.fetchLimit = EpgIngestConstants.batchSize
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if rows.isEmpty { break }
+            var dirty = false
+            for channel in rows {
+                let value = coveredIds.contains(channel.tvgKey)
+                if value { covered += 1 }
+                if channel.hasGuideData != value {
+                    channel.hasGuideData = value
+                    dirty = true
+                }
+            }
+            if dirty { try? context.save() }
+            offset += rows.count
+            if rows.count < EpgIngestConstants.batchSize { break }
+        }
+        return covered
+    }
+
+    /// This playlist's stored channel ids, as stored —
+    /// the tvgKey column, which is already the normalised
+    /// id (an empty tvgKey belongs to a channel with no
+    /// tvg-id: it can never match a programme, so it is
+    /// left out of the set). Light rows, paged.
+    private func channelIds(slug: String, in context: ModelContext) -> Set<String> {
+        var descriptor = FetchDescriptor<ChannelV2>(
+            predicate: #Predicate { $0.playlistSlug == slug },
+            sortBy: [SortDescriptor(\.key)])
+        descriptor.propertiesToFetch = [\.tvgKey]
+        var ids = Set<String>()
+        var offset = 0
+        while true {
+            descriptor.fetchOffset = offset
+            descriptor.fetchLimit = EpgIngestConstants.batchSize
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if rows.isEmpty { break }
+            for row in rows where !row.tvgKey.isEmpty {
+                ids.insert(row.tvgKey)
+            }
+            offset += rows.count
+            if rows.count < EpgIngestConstants.batchSize { break }
+        }
+        return ids
+    }
+
+    /// Delete stored programmes for a set of channel ids,
+    /// in id chunks (see idChunkSize) with a save per
+    /// chunk — the fetch is predicate-bounded to those
+    /// ids, never a whole-guide-store scan.
+    private func deleteProgrammes(forChannelIds ids: Set<String>, in context: ModelContext) {
+        for chunk in Self.idChunks(ids) {
+            guard let stored = try? context.fetch(FetchDescriptor<ProgrammeV2>(
+                predicate: #Predicate { chunk.contains($0.channelId) }
+            )) else { continue }
+            if stored.isEmpty { continue }
+            for programme in stored {
+                context.delete(programme)
+            }
+            try? context.save()
+        }
+    }
+
+    /// Record a guide failure on the playlist row — on a
+    /// fresh context, so the stamp lands even when the
+    /// ingest's own context is the thing that failed.
+    private func stampGuideError(slug: String, message: String) {
+        let context = ModelContext(container)
+        guard let row = playlistRow(slug: slug, in: context) else { return }
+        row.epgLastFetchError = message
+        try? context.save()
+    }
+
+    /// A channel-id set split into chunks small enough
+    /// for one predicate IN list each (v1: idChunks).
+    private static func idChunks(_ ids: Set<String>) -> [Set<String>] {
+        guard ids.count > EpgIngestConstants.idChunkSize else {
+            return ids.isEmpty ? [] : [ids]
+        }
+        let list = Array(ids)
+        return stride(from: 0, to: list.count, by: EpgIngestConstants.idChunkSize).map {
+            Set(list[$0..<min($0 + EpgIngestConstants.idChunkSize, list.count)])
+        }
+    }
+}
