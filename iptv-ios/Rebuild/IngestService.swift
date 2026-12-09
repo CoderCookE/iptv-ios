@@ -678,11 +678,20 @@ actor FilmIngestSession {
             film.genreKeys = unionedGenres
             changed = true
         }
-        let before = (film.kind, film.isPlayable, film.isWebmOnly,
-                      film.primaryURL, film.primaryFormat, film.posterURL, film.durationSec)
+        let beforeKind = film.kind
+        let beforePlayable = film.isPlayable
+        let beforeWebmOnly = film.isWebmOnly
+        let beforePrimaryURL = film.primaryURL
+        let beforePrimaryFormat = film.primaryFormat
+        let beforePosterURL = film.posterURL
+        let beforeDurationSec = film.durationSec
         recomputeRollUps(film, sources: sourcesByKey[film.key] ?? kept)
-        if (film.kind, film.isPlayable, film.isWebmOnly,
-            film.primaryURL, film.primaryFormat, film.posterURL, film.durationSec) != before {
+        if film.kind != beforeKind || film.isPlayable != beforePlayable
+            || film.isWebmOnly != beforeWebmOnly
+            || film.primaryURL != beforePrimaryURL
+            || film.primaryFormat != beforePrimaryFormat
+            || film.posterURL != beforePosterURL
+            || film.durationSec != beforeDurationSec {
             changed = true
         }
         guard changed else { return false }
