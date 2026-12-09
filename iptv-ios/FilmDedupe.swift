@@ -244,6 +244,67 @@ actor FilmDedupeStore {
         }
 
         let entries = FilmDedupe.canonicalEntries(for: identities)
+
+        // BULK READS (trace fix, Dec 8): this pass used to
+        // fetch PER ENTRY — the member rows, a holder row,
+        // two resume fetches — thousands of small fetches on
+        // a first pass, and Eric's Time Profiler export showed
+        // the cost was exactly that pattern: the background
+        // thread's 34,395ms had no dominant stack, just
+        // diffuse per-fetch SQLite/CoreData churn spread
+        // everywhere (dedupe()'s own inclusive time was only
+        // 4,435ms of it). Now every read the apply phase
+        // needs happens ONCE, up front, in key chunks: all
+        // member rows, all rows holding a canonical key, and
+        // all resume rows the migration can touch. The apply
+        // phase below is then pure in-memory work over those
+        // results, with the holder set maintained as entries
+        // are applied (deletes remove keys, re-keys move
+        // them), so sequential visibility between entries of
+        // one pass matches the per-entry fetches it replaces.
+        func fetchFilmsByKeys(_ keys: [String]) -> [VodFilm] {
+            var out: [VodFilm] = []
+            var index = 0
+            while index < keys.count {
+                let end = min(index + 5000, keys.count)
+                let chunk = Set(keys[index..<end])
+                let rows = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
+                    predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+                out.append(contentsOf: rows)
+                index = end
+            }
+            return out
+        }
+        func fetchResumesByKeys(_ keys: [String]) -> [VodResume] {
+            var out: [VodResume] = []
+            var index = 0
+            while index < keys.count {
+                let end = min(index + 5000, keys.count)
+                let chunk = Set(keys[index..<end])
+                let rows = (try? modelContext.fetch(FetchDescriptor<VodResume>(
+                    predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+                out.append(contentsOf: rows)
+                index = end
+            }
+            return out
+        }
+        let allMemberKeys = Array(Set(entries.flatMap(\.memberKeys)))
+        let memberRows = fetchFilmsByKeys(allMemberKeys)
+        let rowsByKey = Dictionary(uniqueKeysWithValues: memberRows.map { ($0.key, $0) })
+        // Keys currently held by ANY row — the re-key holder
+        // check. Only final keys are fetched, not the table.
+        let allFinalKeys = Array(Set(entries.map(\.finalKey)))
+        var holderKeys = Set(fetchFilmsByKeys(allFinalKeys).map(\.key))
+        // Resume rows the migration can touch: rows on any
+        // away key (a member key that will stop existing) and
+        // rows already on a final key (the kept-row contest).
+        var resumeKeys = Set(allMemberKeys)
+        resumeKeys.formUnion(allFinalKeys)
+        var resumesByKey: [String: [VodResume]] = [:]
+        for resume in fetchResumesByKeys(Array(resumeKeys)) {
+            resumesByKey[resume.key, default: []].append(resume)
+        }
+
         // Batched-save bookkeeping: `dirty` is set by every
         // entry that changed anything; saves happen every
         // saveBatchSize entries and once at the end (see the
@@ -252,10 +313,8 @@ actor FilmDedupeStore {
         var entriesSinceSave = 0
         for entry in entries {
             if Task.isCancelled { break }
-            let memberKeySet = Set(entry.memberKeys)
-            let rows = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
-                predicate: #Predicate { memberKeySet.contains($0.key) }))) ?? []
-            guard let survivor = rows.first(where: { $0.key == entry.survivorKey }) else { continue }
+            let rows = entry.memberKeys.compactMap { rowsByKey[$0] }
+            guard let survivor = rowsByKey[entry.survivorKey] else { continue }
             // A single-member entry exists ONLY for its
             // re-key (see canonicalEntries: singles come back
             // when their key differs from the final key) —
@@ -269,13 +328,12 @@ actor FilmDedupeStore {
             // fully re-processed (member fetch, source/genre
             // unions, projection refresh, a save) on EVERY
             // pass, forever: idempotent in result, never in
-            // cost. With it, a blocked entry costs one holder
-            // fetch per pass and no writes.
-            if entry.memberKeys.count == 1, survivor.key != entry.finalKey {
-                let canonicalKey = entry.finalKey
-                let holders = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
-                    predicate: #Predicate { $0.key == canonicalKey }))) ?? []
-                if !holders.isEmpty { continue }
+            // cost. With it, a blocked entry costs the pass
+            // nothing at all — the holder set is already in
+            // memory.
+            if entry.memberKeys.count == 1, survivor.key != entry.finalKey,
+               holderKeys.contains(entry.finalKey) {
+                continue
             }
             // Union the sources by URL, best rank first.
             var seenURLs = Set<String>()
@@ -313,12 +371,13 @@ actor FilmDedupeStore {
                 // a series of the same name and year share a
                 // mergeKey while staying separate entries).
                 // The merge above still stands; only the
-                // canonicalisation of the key is skipped.
-                let canonicalKey = entry.finalKey
-                let holders = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
-                    predicate: #Predicate { $0.key == canonicalKey }))) ?? []
-                if holders.isEmpty {
+                // canonicalisation of the key is skipped. The
+                // holder test reads the bulk-fetched set,
+                // maintained as this pass applies entries.
+                if !holderKeys.contains(entry.finalKey) {
+                    holderKeys.remove(survivor.key)
                     survivor.key = entry.finalKey
+                    holderKeys.insert(entry.finalKey)
                 }
             }
             survivor.refreshProjection()
@@ -332,11 +391,10 @@ actor FilmDedupeStore {
             // re-keyed.
             let awayKeys = Set(entry.memberKeys.filter { $0 != survivorFinalKey })
             if !awayKeys.isEmpty {
-                let resumes = (try? modelContext.fetch(FetchDescriptor<VodResume>(
-                    predicate: #Predicate { awayKeys.contains($0.key) }))) ?? []
-                let existing = (try? modelContext.fetch(FetchDescriptor<VodResume>(
-                    predicate: #Predicate { $0.key == survivorFinalKey }))) ?? []
-                var kept = existing.first
+                // From the bulk fetch: every resume on an away
+                // key, and the row already on the final key.
+                let resumes = awayKeys.flatMap { resumesByKey[$0] ?? [] }
+                var kept = resumesByKey[survivorFinalKey]?.first
                 for resume in resumes {
                     if let keptResume = kept {
                         // Both have a row: the newer wins.
@@ -357,6 +415,7 @@ actor FilmDedupeStore {
                 // key may have just been rewritten.
                 for row in rows where row !== survivor {
                     modelContext.delete(row)
+                    holderKeys.remove(row.key)
                     outcome.rowsDeleted += 1
                 }
             }
