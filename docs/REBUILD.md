@@ -756,6 +756,19 @@ between chunks, and every whole-table pass runs inside an
 `autoreleasepool` per chunk (the v1 chunk shape — it was the
 executor, not the chunking, that was wrong).
 
+**Offset bookkeeping is per row processed** (M3 amendment,
+found while porting the film paging): a filtered slice's
+`nextOffset` counts the raw rows the slice actually
+processed, so a slice that fills mid-page resumes exactly
+there. v1's scan advanced its offset by the whole raw page
+before walking it, so a mid-page fill skipped that page's
+unprocessed tail in every later slice — those films never
+appeared, and v1's own paging test expected them (the two
+could not both hold; the bookkeeping was the wrong side).
+Filter *semantics* port verbatim; the bookkeeping is
+corrected, and M3's tests pin completeness / non-overlap
+including the mid-page-fill case.
+
 ## B.3 Concurrency rules (project law)
 
 1. **Every store-touching entry point callable from a view is
