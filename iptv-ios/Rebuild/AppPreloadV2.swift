@@ -12,11 +12,12 @@
 //     (FilmCatalogService), warmed behind the profile
 //     picker. It never starts a playlist refresh, never
 //     fetches EPG, and — unlike v1's — has NO TMDB warm
-//     step: TMDB is M9, and the warm's slot in the
-//     sequence below stays empty until then rather than
-//     being improvised here. There is also no backfill
-//     step: v2 computes its projections at ingest (M2),
-//     so there is nothing to backfill.
+//     step in the preload itself: the warm lives in the
+//     post-entry sequence below (B.3.5), cache-only,
+//     where M9's EnrichmentService fills the slot.
+//     There is also no backfill step: v2 computes its
+//     projections at ingest (M2), so there is nothing
+//     to backfill.
 //   - The film slice is warmed under the SAME
 //     FilmLoadFilterV2 the tab will load with (see
 //     V2PreloadBuilder), so what is warmed is what the
@@ -30,9 +31,10 @@
 //     made the cap cosmetic).
 //   - Store-writing passes run AFTER entry, sequenced
 //     (B.3.5): dedupe → enrichment → TMDB cache-only
-//     warm. In M5 the last two are slots (M9 builds
-//     them); the sequence's ORDER is fixed and tested
-//     now, so M9 fills slots instead of re-sequencing.
+//     warm. M5 fixed the sequence's ORDER and tested it
+//     with the last two steps as slots; M9 filled the
+//     slots with EnrichmentService (see
+//     runPostEntrySequence).
 //
 // The holder also owns the v2 load plumbing the host
 // shares between tabs — one GuideLoadCenter, one
@@ -230,9 +232,9 @@ struct PreloadWorkV2 {
 /// can drive with recorders: dedupe first, enrichment
 /// second (it awaits dedupe — the two store-writing
 /// passes never run concurrently), the TMDB cache-only
-/// warm last. In M5 the dedupe step is real and the
-/// other two are the slots M9 fills; the ORDER is the
-/// contract, and it is pinned now.
+/// warm last. M5 pinned the ORDER with the last two as
+/// slots; M9's holder wiring fills them with the real
+/// EnrichmentService steps (see AppPreloadV2).
 struct PostEntrySequenceV2 {
     var dedupe: () async -> FilmDedupeOutcomeV2
     var enrichment: () async -> Void
@@ -371,6 +373,11 @@ final class AppPreloadV2: ObservableObject {
     /// The one dedupe service for the app (single-flight
     /// lives inside it, B.3.4).
     let dedupeService: DedupeService
+    /// The one enrichment service for the app (M9):
+    /// the post-entry sequence's enrichment step runs
+    /// it after dedupe, and On Demand's boundary
+    /// enrichment shares its film-key claims.
+    let enrichmentService: EnrichmentService
     /// Where dedupe outcomes are published for the
     /// views' RailFreeze boundaries.
     let dedupeCompletion: FilmDedupeCompletionV2
@@ -419,6 +426,7 @@ final class AppPreloadV2: ObservableObject {
         runner.onPlaylistLoaded = { _ in events.recordPlaylistLoaded() }
         loadRunner = runner
         dedupeService = DedupeService(container: container)
+        enrichmentService = EnrichmentService(container: container)
     }
 
     /// Start warming, once per signature pair. Runs the
@@ -567,21 +575,38 @@ final class AppPreloadV2: ObservableObject {
 
     // MARK: - The post-entry sequence
 
-    /// The B.3 post-entry sequence with M5's real steps:
-    /// the dedupe pass (this holder's single-flight
-    /// service), then the enrichment and TMDB-warm slots
-    /// — empty in M5, filled by M9's EnrichmentService,
-    /// whose own single-flight run will await the same
-    /// dedupe. The dedupe outcome is recorded on the
-    /// completion signal, so a pass that merged rows
-    /// republishes On Demand's rails at a RailFreeze
-    /// boundary.
+    /// The B.3 post-entry sequence, all three steps
+    /// real since M9: the dedupe pass (this holder's
+    /// single-flight service), then EnrichmentService's
+    /// run — which awaits the same dedupe through the
+    /// sequence's order, so the two store-writing
+    /// passes never overlap — then the TMDB cache-only
+    /// warm over the film slice the preload warmed.
+    /// The warm's inputs are snapshotted here, as
+    /// values: the mode the tab opens in, and the
+    /// warmed slice's films. When On Demand has
+    /// already taken the slice the warm runs over no
+    /// films — the tab warms its own held rows at its
+    /// boundary instead. The dedupe outcome is recorded
+    /// on the completion signal, so a pass that merged
+    /// rows republishes On Demand's rails at a
+    /// RailFreeze boundary.
     func runPostEntrySequence() async {
         let dedupe = dedupeService
+        let enrichment = enrichmentService
+        let warmMode = UserDefaults.standard.string(
+            forKey: AppSettingsKey.moviesOrTV) ?? "movies"
+        let warmFilms = (filmPreload?.rows ?? []).map {
+            TmdbFilmInputV2(
+                key: $0.key, title: $0.title,
+                year: $0.year, kind: $0.kind)
+        }
         let sequence = PostEntrySequenceV2(
             dedupe: { await dedupe.run() },
-            enrichment: {},
-            tmdbWarm: {}
+            enrichment: { _ = await enrichment.run() },
+            tmdbWarm: {
+                _ = await enrichment.warm(mode: warmMode, films: warmFilms)
+            }
         )
         let outcome = await sequence.run()
         dedupeCompletion.record(outcome: outcome)
