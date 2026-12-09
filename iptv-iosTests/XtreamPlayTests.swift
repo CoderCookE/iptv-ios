@@ -82,7 +82,7 @@ struct XtreamPlayTests {
 
     // MARK: - VodParser: vod vs both for Xtream entries
 
-    private func parse(_ text: String, excludeHls: Bool) -> [ParsedFilm] {
+    private func parse(_ text: String, excludeHls: Bool) -> [VodParser.ParsedFilm] {
         let playlist = UserPlaylist(slug: "xtream", name: "Xtream", url: "http://panel.example/get.php", kind: .vod)
         return VodParser.parse(text: text, playlist: playlist, excludeHls: excludeHls)
     }
