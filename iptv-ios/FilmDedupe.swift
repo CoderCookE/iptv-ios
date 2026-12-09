@@ -32,13 +32,16 @@
 // series of the same name and year apart.
 //
 // The pass runs on a background actor (FilmDedupeStore)
-// after playlist refreshes and in the launch preload's
-// backfill chain: it rewrites the STORE, so the rails, the
-// A–Z list and their counts all read the deduped catalog —
-// nothing is hidden at display time. Resume rows pointing
-// at a merged-away key are re-keyed to the survivor (the
-// newest row wins when both have one), so Continue Watching
-// survives the merge.
+// after playlist refreshes and once after entry at launch
+// (see ProfileGateView.beginEntry) — deliberately NOT
+// inside the launch preload: a first pass over a large
+// catalog is minutes of store work, and entry must never
+// wait on hygiene. It rewrites the STORE, so the rails,
+// the A–Z list and their counts all read the deduped
+// catalog — nothing is hidden at display time. Resume
+// rows pointing at a merged-away key are re-keyed to the
+// survivor (the newest row wins when both have one), so
+// Continue Watching survives the merge.
 
 import Foundation
 import SwiftData
@@ -162,6 +165,10 @@ struct FilmDedupeOutcome: Equatable {
     var entriesMerged: Int = 0
     var rowsDeleted: Int = 0
     var resumesRekeyed: Int = 0
+    /// Saves performed — batched (see
+    /// FilmDedupeStore.saveBatchSize): a pass that changed
+    /// nothing saves zero times, however large the catalog.
+    var saves: Int = 0
     /// Executor probe (see FilmSliceValues.ranOnMainThread).
     var ranOnMainThread: Bool = false
 }
@@ -172,12 +179,21 @@ struct FilmDedupeOutcome: Equatable {
 /// and for each entry that needs work: unions the members'
 /// sources onto the survivor (by URL, best rank first),
 /// unions genres, sets the canonical year and key, migrates
-/// resume rows, deletes the merged rows, saves. A catalog
-/// with no duplicates costs one light scan and no writes.
+/// resume rows, deletes the merged rows — saving in batches
+/// (see saveBatchSize), not per entry: on a first pass over
+/// an Xtream-variant catalog the entry count runs to the
+/// thousands, and a save per entry (each one an SQLite
+/// commit against the whole store) dominated the pass's
+/// cost. A catalog with no duplicates costs one light scan
+/// and no writes.
 actor FilmDedupeStore {
 
     private let modelContext: ModelContext
     private static let scanPageSize = 5000
+    /// Entries merged between saves. One save per batch and
+    /// one at the end (only when something changed) bounds
+    /// the pass's commit count at entries/batch + 1.
+    private static let saveBatchSize = 50
 
     init(container: ModelContainer) {
         modelContext = ModelContext(container)
@@ -228,12 +244,39 @@ actor FilmDedupeStore {
         }
 
         let entries = FilmDedupe.canonicalEntries(for: identities)
+        // Batched-save bookkeeping: `dirty` is set by every
+        // entry that changed anything; saves happen every
+        // saveBatchSize entries and once at the end (see the
+        // actor's doc comment).
+        var dirty = false
+        var entriesSinceSave = 0
         for entry in entries {
             if Task.isCancelled { break }
             let memberKeySet = Set(entry.memberKeys)
             let rows = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
                 predicate: #Predicate { memberKeySet.contains($0.key) }))) ?? []
             guard let survivor = rows.first(where: { $0.key == entry.survivorKey }) else { continue }
+            // A single-member entry exists ONLY for its
+            // re-key (see canonicalEntries: singles come back
+            // when their key differs from the final key) —
+            // the merge work below is all no-ops for one row.
+            // When the canonical key is already held by a row
+            // outside the entry (the kind-twin case: mergeKey
+            // carries no kind, so a film and a series of the
+            // same name and year share one), the re-key will
+            // be skipped — so skip the whole entry, before
+            // any write. Without this, such an entry was
+            // fully re-processed (member fetch, source/genre
+            // unions, projection refresh, a save) on EVERY
+            // pass, forever: idempotent in result, never in
+            // cost. With it, a blocked entry costs one holder
+            // fetch per pass and no writes.
+            if entry.memberKeys.count == 1, survivor.key != entry.finalKey {
+                let canonicalKey = entry.finalKey
+                let holders = (try? modelContext.fetch(FetchDescriptor<VodFilm>(
+                    predicate: #Predicate { $0.key == canonicalKey }))) ?? []
+                if !holders.isEmpty { continue }
+            }
             // Union the sources by URL, best rank first.
             var seenURLs = Set<String>()
             var merged: [VodFilmSource] = []
@@ -318,7 +361,33 @@ actor FilmDedupeStore {
                 }
             }
             outcome.entriesMerged += 1
-            try? modelContext.save()
+            dirty = true
+            entriesSinceSave += 1
+            if entriesSinceSave >= Self.saveBatchSize {
+                do {
+                    try modelContext.save()
+                    outcome.saves += 1
+                    dirty = false
+                    entriesSinceSave = 0
+                } catch {
+                    // A failed save leaves this batch's
+                    // merges uncommitted in the context; stop
+                    // rather than pile more unsaved work onto
+                    // a store that just refused a commit. The
+                    // next pass re-derives the remaining
+                    // entries from the store.
+                    break
+                }
+            }
+        }
+        if dirty {
+            do {
+                try modelContext.save()
+                outcome.saves += 1
+            } catch {
+                // As above: uncommitted merges are
+                // re-derived by the next pass.
+            }
         }
         return outcome
     }

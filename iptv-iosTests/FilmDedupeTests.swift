@@ -113,6 +113,10 @@ struct FilmDedupeTests {
         #expect(outcome.entriesMerged == 1)
         #expect(outcome.rowsDeleted == 2)
         #expect(outcome.resumesRekeyed == 1)
+        // Batched saves: one merge entry is far below the
+        // batch size, so the whole pass is ONE final save —
+        // not a save per entry.
+        #expect(outcome.saves == 1)
 
         let films = try context.fetch(FetchDescriptor<VodFilm>())
         #expect(films.count == 2)
@@ -139,8 +143,57 @@ struct FilmDedupeTests {
         let second = await store.dedupe()
         #expect(second.entriesMerged == 0)
         #expect(second.rowsDeleted == 0)
+        #expect(second.saves == 0)
         let films = try context.fetch(FetchDescriptor<VodFilm>())
         #expect(films.count == 1)
         #expect(Set(films[0].sources.map(\.url)) == ["https://x/1.mp4", "https://x/2.mp4"])
+    }
+
+    /// The kind-twin collision: mergeKey carries no kind, so
+    /// a film and a series of the same name and year share a
+    /// canonical key. The movie below (sloppy double-space
+    /// title, so its stored key is the un-normalised one)
+    /// can never take the canonical key — the series already
+    /// holds it — so its re-key is blocked. The pass must
+    /// TERMINATE on this shape and, once blocked, do no work
+    /// for the entry at all: no merge counted, no writes, no
+    /// save — on the first pass and on every later one. (It
+    /// used to re-process the entry fully, save included,
+    /// on every pass forever.)
+    @Test func kindTwinBlockedRekeyIsSkippedWithoutWrites() async throws {
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        // The movie: kind "movies" (group "Action"), stored
+        // under the key a parse of its sloppy title produced.
+        context.insert(VodFilm(
+            key: VodParser.mergeKey(title: "Name  X", year: 2008),
+            title: "Name  X", year: 2008, group: "Action",
+            fileURL: "https://x/m.mp4", format: "mp4",
+            sources: [VodFilmSource(url: "https://x/m.mp4", format: "mp4", playlistSlug: "v1")]))
+        // The series twin: kind "tv" (group "TV"), clean
+        // title — it legitimately holds the canonical key.
+        context.insert(VodFilm(
+            key: VodParser.mergeKey(title: "Name X", year: 2008),
+            title: "Name X", year: 2008, group: "TV",
+            fileURL: "https://x/t.mp4", format: "mp4",
+            sources: [VodFilmSource(url: "https://x/t.mp4", format: "mp4", playlistSlug: "v1")]))
+        try context.save()
+
+        let store = FilmDedupeStores.store(for: container)
+        for _ in 0..<2 {
+            let outcome = await store.dedupe()
+            #expect(outcome.entriesMerged == 0)
+            #expect(outcome.rowsDeleted == 0)
+            #expect(outcome.saves == 0)
+            let films = try context.fetch(FetchDescriptor<VodFilm>())
+            #expect(films.count == 2)
+            // Neither row moved: the movie keeps its sloppy
+            // key and its one source; the series is untouched.
+            let movie = films.first { $0.group == "Action" }
+            #expect(movie?.key == VodParser.mergeKey(title: "Name  X", year: 2008))
+            #expect(movie?.sources.map(\.url) == ["https://x/m.mp4"])
+            let series = films.first { $0.group == "TV" }
+            #expect(series?.key == VodParser.mergeKey(title: "Name X", year: 2008))
+        }
     }
 }
