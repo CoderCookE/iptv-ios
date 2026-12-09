@@ -1,0 +1,985 @@
+# The Rebuild: design contract and institutional memory
+
+**Status:** active. **Branch:** `rebuild`, created 2026-12-08 from
+`main` at `4624f202`.
+**Decision:** Eric, Dec 8, 2026, 23:03 EST — after four days of
+performance-tuning rounds on the first architecture: *"create a
+branch on this repo, write a detailed document with everything
+we've learned and the design, and let's start over, making better
+decisions for scale and performance."*
+
+This document is the rebuild's contract. Part A is everything the
+first build (v1, on `main`) taught us, each lesson with the
+evidence that taught it, in the codebase's own terms. Part B is
+the new design — decisions, not options. A future session, or
+Eric, should be able to build from Part B without the
+conversation that produced it, and Part A exists so the new build
+never has to re-learn any of it the expensive way.
+
+`main` stays untouched as the working reference build for the
+whole rebuild. All rebuild work lands on `rebuild`, in small
+incremental commits, one milestone at a time (Part B.7). The
+v2 types carry a `V2` suffix in code (`FilmV2`, `FilmSourceV2`, …)
+because they must coexist with the v1 types in one module until
+cutover; the suffix is permanent — it is honest versioning of the
+store schema, and the v2 store file is named for it.
+
+---
+
+# Part A — Everything we've learned
+
+## A.0 Scale facts (the ground every lesson stands on)
+
+- Eric's main playlist is an Xtream panel export of **~103,000
+  entries**, kind `both`. A partial load put **29,379 channels**
+  in the store; the film catalog is **~30,000 films**. Design
+  numbers: **100k playlist entries, 30k films, 30k channels**,
+  several sources per film. Anything O(catalog) is O(30k–100k);
+  anything O(catalog) *per view render* is a freeze.
+- The catalog is a **cache of remote data**: every channel, film,
+  source and programme can be re-imported from the user's
+  playlists. The user data actually worth preserving across a
+  rebuild is small and key-addressable: **playlists, favourites,
+  resume positions, recently-watched, profiles, settings**
+  (Part B.6 builds the replacement strategy on this).
+- The app is local-only by Eric's standing rule: no custom
+  server, no server-side proxy or transcode for iOS. The only
+  network the data layer touches is the user's own playlist /
+  EPG / TMDB endpoints, plus Apple iCloud Key-Value sync for
+  settings and profiles (never credentials, never catalog data).
+
+## A.1 SwiftData lessons
+
+**L1. `@Model` objects are individually observable; materialising
+the catalog on the main context is the original sin.** v1's first
+Guide and On Demand loaded *every* `GuideChannel` / `VodFilm`
+through `@Query` — 100k+ observable objects faulted in on the
+main context — and filtered them in memory. No amount of caching
+fixed first open: the fault-in itself was the cost. Every later
+freeze (A.3) is this lesson recurring in a new place. Rule:
+catalog tables are read only by background actors, in pages,
+through `propertiesToFetch` limited to the fields the pass needs,
+and cross the actor boundary as **plain value structs**.
+
+**L2. Predicates are a straitjacket; design for it, don't fight
+it.** Multi-condition `#Predicate` expressions timed out Eric's
+type-checker, and `&&` does not combine `Predicate` values in
+this toolchain. Working code uses **single-condition predicates
+plus plain-Swift filtering over light projections**. A
+`#Predicate` may compare only against **scalar values captured as
+constants** — never against a property of a captured non-model
+struct. That one bit hard: `FilmDedupe` compared
+`$0.key == entry.finalKey` (a key path into a captured struct)
+and produced a predicate the store could not evaluate; the fix
+(`cd026e43`) hoisted the value to a local `let` first. A full-repo
+sweep (86 files, 49 predicate sites) found exactly one instance —
+it is a class of bug you grep for, not one you remember.
+
+**L3. Indexes are not optional on the big tables.** `VodFilm`
+had no index on `title`; the catalog's paging sorts by title, so
+every 2,000-film page forced SQLite to sort the whole ~30k table
+through a temporary sorter B-tree — on the main thread. Eric's
+Instruments capture showed it plainly: `sqlite3BtreeInsert`
+4.57s under `FilmCatalog.fetchPage`, Main Thread 14.63s of
+14.66s, Severe Hang. The "inserts" were the sorter's. Fix
+(`ef692278` + `#Index<VodFilm>([\.title])`): the scan moved to a
+background actor (`FilmCatalogStore`) returning keys, and the
+index lets the sort read in index order. `EpgProgramme` carries
+`#Index([\.channelId, \.start])` for the same reason: the
+programme window fetch walks each channel's programmes in start
+order instead of scanning the table. Adding an index is a
+lightweight, non-destructive schema evolution — Core Data builds
+it in place over the existing store.
+
+**L4. A unique key that isn't namespaced will collide silently.**
+`TmdbCacheEntry.key` was `@Attribute(.unique)` across *all*
+cache kinds, while three kinds (metadata, providers, trending)
+share one title key. The second kind's insert failed *silently*
+and wedged later saves; trending and curated data never
+persisted, and the symptom (rails empty on relaunch) pointed
+nowhere near the cause. Fix (`92ba4ebc`): the stored key is
+`"<kind>|<key>"`. Rule: **a unique key encodes every dimension
+of its identity, from the first schema, not after the collision.**
+
+**L5. A `ModelContext` is not a thread.** v1's audit spent a
+round on "is this context the main one?" before Instruments
+refuted it: `ProjectionBackfillStore` was a proper actor all
+along, and the freeze was the unindexed sort (L3). The questions
+that matter are (a) is the worker an *actor* (own executor) or a
+plain class called synchronously, and (b) is the function
+`@concurrent` / `nonisolated async` (generic executor). Tests
+therefore assert **executors** — work records
+`Thread.isMainThread` in an `ExecutionProbe`, tests assert it is
+`false` — never context identity. (A.2 is this lesson's sharp
+edge.)
+
+**L6. Small tables are not the enemy.** Playlists, profiles,
+favourites, resume rows and provider prefs are bounded by user
+actions, not by playlist size. `@Query` over *those* was never
+indicted by any trace. The discipline in Part B is scoped to
+catalog-scale tables; banning `@Query` everywhere would be
+superstition, not engineering.
+
+**L7. Model-layer hygiene.** Two v1 smells the rebuild does not
+repeat: `UserPlaylist.hasAuthSecret` performs a **Keychain call
+inside a model getter** (a side effect hiding in a property —
+harmless at playlist scale, wrong in principle), and two catalog
+models persist a **credential-derived value**: `StreamOrigin`
+and `VodFilmSource` each carry an `authorization` field — the
+playlist's `Authorization` header value, copied into every
+stored channel origin (`originsJSON`) and film source
+(`sourcesJSON`). That contradicts the app's own stated contract
+on `PlaylistAuthKind` — *"the password / token lives in the
+Keychain, never in SwiftData, never in a file"* — in spirit if
+not in letter: the raw secret stays in the Keychain, but a value
+that *is* a bearer credential for the panel sits in the catalog
+store, once per source, at 100k-row scale. Part B reverses it
+(B.8.2): catalog rows carry no credential material; playback
+resolves auth from the playlist + Keychain at play time.
+
+## A.2 The executor trap (the Dec 8 headline)
+
+The project builds with **`SWIFT_DEFAULT_ACTOR_ISOLATION =
+MainActor`** (app and test targets, in `project.pbxproj`) and
+`SWIFT_VERSION = 5.0` language mode under a Swift 6.2 compiler —
+which means **SE-0461 semantics**: under default MainActor
+isolation, a merely `nonisolated` async function called from a
+MainActor context **inherits the caller's executor**. Only
+**`@concurrent`** forces the global concurrent executor.
+
+Evidence, from Eric's second Guide trace (Dec 8, 22:36 EST,
+~27s, 53,797 samples, recorded on the post-`238d9292` build):
+18 hangs totalling **20.3s**, in a metronome of 0.6–1.3s pulses.
+The main thread's top chain was `GuideView.body` →
+`GuideView.rebuildDerived()` (6,393ms) → `GuideCatalog.scan`
+(6,364ms) → the scan's chunk closure inside `autoreleasepool`
+(6,064ms): `scan` was declared `nonisolated static func … async`
+— verified at an older head and trusted — and its 5,000-row
+chunk mapping ran **on the main thread**, one chunk ≈ one hang.
+The scan had no `ExecutionProbe`, which is why the trap went
+unnoticed; neighbouring functions (`countryCodes`, the
+programme search) had probes and were genuinely off-main.
+
+Fix (`bb47b09b`): `@concurrent` on `GuideCatalog.scan`,
+`GuideCatalog.countryCodes`, `GuideProgrammeWindow.fetch` /
+`searchMatchingChannelIds`, and all five `EpgLoader` background
+ingest functions — the same trap, in every place a "background"
+function was one keyword short. Each gained a probe, and the
+tests call them **from `@MainActor` suites** and assert the probe
+read `false`, mirroring the real callers.
+
+Companion trap, same project setting: statics on default-isolated
+types can't be referenced from nonisolated contexts. The Dec 8
+compile-error family (`AppPreload` 'live', `FilmCatalog`
+'pageSize', `GuideProgrammeWindow` 'chunkSize') was one class —
+the fix pattern is `nonisolated static let` for constants, never
+dragging call sites onto the MainActor (which would re-create
+the freezes at compile time's invitation).
+
+## A.3 View discipline (three trace-indicted instances)
+
+The rule, bought three times: **no whole-catalog work on any
+body / getter path — ever.** Views render cached plain values
+held in `@State`; every derivation happens in a background actor
+at a load boundary.
+
+1. **FilmDetailView related films — 7,396ms on the main thread**
+   (Dec 8 trace, 38s run). The detail view held an `@Query` over
+   all ~30k `VodFilm`s and re-filtered the whole library *inside
+   body evaluation*, per pass — decoding each film's sources JSON
+   and calling the string-matching `mediaKind` getter per film.
+   Fixed (`1e89afa3`) by `RelatedFilmsStore`, a background actor
+   returning plain values; the view caches `[RelatedItem]` in
+   `@State`.
+2. **GuideCatalog.scan chunk mapping — 6,064ms on main** (A.2).
+3. **SettingsView title counts — two hangs totalling 29.8s of a
+   35s trace** (Dec 8, 22:50 EST). `SettingsView.body` →
+   `unloadedEnabledSources` (10,876ms) → `vodTitleCounts`
+   (10,870ms) → `films` (7,037ms) → `VodFilm.sources` getter →
+   `VodFilmSource.init(from:)` (1,549ms): Settings materialised
+   the whole catalog through an `@Query` and **JSON-decoded every
+   film's sources inside a body getter**, on every body pass.
+   Fixed (`16d6d236`) by a stored projection
+   (`VodFilm.sourceSlugs`) plus `SettingsCatalogCountsStore`, an
+   actor doing one paged pass over stored fields — no decodes.
+
+Supporting rules from the same rounds:
+
+- **A state-writing change signature must exclude per-keystroke
+  inputs.** GuideView's `onChange(of: filterSignature)` embedded
+  the search text, so every keystroke wrote `@State` and reset
+  the grid. Fixed (`56dd9f17`) with `GuideFilterSignature` — the
+  signature minus search text drives resets; search drives only
+  fetches.
+- **Derived keys must never include the rebuild's own outputs.**
+  `applyScanResult` assigned `totalLiveChannels`, which was
+  itself an input to `derivedKey` — every rebuild re-keyed
+  itself and **scanned twice**. A favourite toggle in the detail
+  sheet likewise changed `favorites.count` and forced a full
+  rescan on dismissal with the favourites filter off. Fixed
+  (`4d3a569e`) by removing outputs from the key and adding
+  `GuideScanCache`, keyed by the scan's *true* input set
+  (favourite keys included only when `favoritesOnly` is on).
+- **Appearance-load gating.** Tab switches and sheet dismissals
+  must never re-run catalog work: `AppearanceLoadGate`
+  (`a00c5a6c`, `b359dfc2`) runs appearance loads once per
+  data-version; reloads never blank content already on screen.
+- **Equatable gating for grids** (`8ba65ff2`): grid content is
+  wrapped so progress ticks and unrelated state changes don't
+  re-evaluate every cell.
+- **Frozen rails (RailFreeze, `6cf7e0c4`) were right and are
+  kept** (B.4): the six rail groups freeze once on screen;
+  background arrivals apply only at load-sequence boundaries.
+  Named exceptions: the visible A–Z list and Continue Watching
+  read live.
+
+## A.4 The sourcesJSON lesson
+
+`VodFilm.sourcesJSON` and `GuideChannel.originsJSON` store each
+row's sources as a JSON-encoded string, decoded by a computed
+getter (`var sources: [VodFilmSource]`) that builds a **fresh
+`JSONDecoder` on every access**. For one film on a detail page
+that is nothing. As a habit it became the app's most expensive
+one: every catalog-scale question — playable? which playlist?
+which slugs for the counts? — was answered by decoding JSON in a
+loop, or by working around the decode:
+
+- `hasSource(fromSlug:)` answers by **substring-matching the
+  serialised JSON** for `"playlistSlug":"<slug>"`. It works only
+  because the stock `JSONEncoder` emits no spaces — a query
+  mechanism built on a serialisation detail. Any encoder change
+  silently breaks filtering everywhere.
+- The projection era (CatalogProjection.swift) patched the blob
+  with stored scalar fields computed at write time — padded key
+  strings (`;News;Sports;`, where the padding is what makes a
+  `contains` test exact), `kindStored`, `sourceSlugs`,
+  `isPlayableStored`, `nameSearch` — plus a backfill actor to
+  stamp rows stored before each field existed. It worked, and it
+  is a cache maintained by discipline next to a source of truth
+  that fights every query.
+
+The lesson, as a schema rule: **a JSON blob per row is fine for
+one row and a tax on every catalog question. If a value is
+computed from decoded JSON in a loop, the schema is wrong.**
+Sources are queried per-source, per-playlist, per-format and
+per-engine at catalog scale — so in v2, sources are records
+(B.1), and the only blobs left are ones no code path ever needs
+to look inside for more than one row at a time (B.1, "What stays
+a blob").
+
+## A.5 Loading discipline
+
+Eric's principle (Dec 8, 11:18 EST): *"make sure we are using
+that loading time if there is any work to do — we seem to skip
+it sometimes then land on a page that has a CPU spike and
+loading that needs to be done."* Entry must never land on a page
+that still owes load work the preload could have absorbed.
+
+- **An entry cap must be a real race.** `AppPreload.waitForEntry`
+  raced the preload inside a `withTaskGroup` — and **a task
+  group cannot exit until every child completes**, so the 6s cap
+  was cosmetic: entry waited for the entire preload, and Eric's
+  loading screen hung on "Loading your guide…" indefinitely.
+  Fixed (`a45847d7`) with a continuation race (`EntryWaitRace`):
+  nothing awaits the preload on the way out; the test uses a
+  fake step that *never returns and ignores cancellation* and
+  asserts entry still releases at the cap.
+- **Preload does local reads only.** The gate behind the profile
+  picker runs: projection backfill → Guide scan → first Guide
+  page → first film page → **cache-only** TMDB warm
+  (`ba31d80e` — cache-only *by construction*, the warm step has
+  no network path). Adoption is signature-keyed; the gate never
+  delays entry past its cap.
+- **Store-writing passes are sequenced, single-flight, and run
+  after entry.** Dedupe had crept into the awaited preload chain
+  as step one — invisible to `pendingWork()` — thousands of
+  merges, each with fetches and **its own `save()`**. It now runs
+  after entry (`a45847d7`), saves are batched (1 per 50 entries,
+  zero for a no-op pass, `af001587`), and the deferred TMDB
+  enrichment pass **awaits the single-flight dedupe** before
+  `enrichGenres()` (`1fd1faeb`) — two store-writing passes never
+  run concurrently. Refresh is single-flight per slug
+  (`runOncePerSlug` / `BackfillCoordinator.runOnce`).
+- **Dedupe completion is a load-sequence boundary.** A dedupe
+  pass that merged rows now republishes (re-page + rebuild
+  inside a RailFreeze begin/end sequence, `53bbfd3a`'s
+  `FilmDedupeCompletion`): duplicates self-correct in the same
+  visit instead of only on next launch.
+- **Progress is published on a leash.** `SourceLoadCenter`
+  publishes at most once per 0.25s per source, change-only, with
+  stage changes immediate (`310b3d9b`); the Guide's load bar and
+  Settings' per-source labels read the same centre. The Dec 8
+  trace cleared the load-status machinery as a freeze cause —
+  ≤4 body passes/sec against an Equatable-gated grid — *because*
+  of the leash, not by luck.
+
+## A.6 Data semantics (keep these verbatim — they are correct)
+
+**Film identity and merge.** A film's key is
+`VodParser.mergeKey`: `"vod|<lowercased title>|<year>"` plus an
+episode-marker suffix when the title carries one. Dedupe groups
+by **normalised title + media kind** (`groupKey`: whitespace
+collapsed, lowercased), then resolves years: a year-0 row (no
+year metadata) joins the title's known-year entry **only when
+the title has exactly one known year** — a 1989 and a 2008
+series of the same name stay separate, and the year-0 row stays
+its own entry between them. Survivor preference, in order:
+**canonical year → whitespace-clean title → most sources →
+smallest key**. Sources union by URL; genres union; `VodResume`
+rows migrate to the survivor, newest position wins. Kind keeps a
+film and a series of the same name and year apart. Episodes are
+never dedupe candidates: the marker is in the merge key.
+
+**Kind classification** (`FilmProjection.kind`, `238d9292`) —
+decided once, stored, read everywhere. Precedence:
+1. **URL structure** — any `/series/` source → `tv`; any
+   `/movie/` source → `movies`; series wins disagreements.
+2. **Group metadata** — label contains tv / series / show /
+   episode / season → `tv`.
+3. **Title heuristics** — episode marker, contiguous (`S01E04`)
+   or spaced (`S01 E04`) → `tv`.
+4. **Fallback `movies`** — the named error direction: a
+   signalless series is shelved as a film (visible, playable,
+   wrong tab) rather than films leaking into TV on a guess.
+The bug this fixed: "A Pillow Case of Mystery" episodes —
+spaced markers, an "Adventure" genre group, `/series/` URLs
+nobody read — were classified as films, filled the Movies tab,
+and read as duplicates.
+
+**Episode markers live at the END of titles.**
+`VodParser.episodeLabel(in:)` extracts the display label
+(canonical `"S01 E04"`) from spaced or contiguous markers; it
+is **display-only** — FilmCard's meta line leads with it (the
+card's 2-line truncation was cutting the marker, which is what
+made five episodes look like five copies of one film,
+`53bbfd3a`). Identity functions are untouched by it.
+
+**EPG.** Channels and programmes are separate loads. Programmes
+come from the playlist's XMLTV URL, matched by **normalised
+tvg-id** (`EpgParser.normalizeChannelId` — "@…" suffix stripped).
+A channel with no tvg-id can never get guide data. Since the
+channel-index pass (`c41b3817`, `EpgParser.parseChannelIds`),
+coverage is known up front: `hasGuideData` means *the playlist's
+guide lists this channel's id*, and programmes with unknown ids
+are **skipped at ingest**, never stored. Ingest is
+all-or-nothing per playlist (minus unknown ids); a failed fetch
+never wipes stored programmes; refresh is throttled (30 min);
+only the useful window is stored (started within the last hour,
+starting within the next 12 hours), stale programmes pruned on
+refresh.
+
+**Playlist kinds.** `live` / `vod` / `both`
+(`PlaylistEntryClassifier`, `042c68dc`, `9b0be7a2`): a `both`
+playlist's entries split by URL — a direct video file is a film;
+an Xtream `/movie/` URL is a film *whatever its extension*
+(including `.m3u8`, `.ts`, extensionless); anything else is a
+live channel (so a non-Xtream `.m3u8` in a `both` playlist is
+always a channel). One switch per playlist, shared by Guide and
+On Demand. Xtream specifics: `get.php` URLs are recognised
+(credentials in the query, no Basic header needed); a bare
+server URL + Basic sign-in constructs the `get.php` URL
+(`a94c0e54`); `player_api.php` is rejected plainly (JSON API
+parsing was never built). Auth re-adds the `Authorization`
+header on **same-host redirects only**, never cross-host
+(`AuthenticatedFetch`) — deliberate, keep it.
+
+**Refresh and dedupe fetch patterns.** Refresh is an
+**incremental diff keyed by stable identity**: unchanged rows
+are never re-created, so favourites and resume survive a
+refresh; each refresh still downloads and parses the whole file
+(no delta feed exists). Dedupe's first implementation fetched
+per entry (members + holders + resumes, ×2 each) — in the Dec 8
+trace it was ~30s of diffuse small operations across a
+background thread. Fixed (`c76c64c0`): **bulk chunked reads up
+front** (5,000-key chunks: all member rows, all canonical-key
+holders, all resumable rows), the apply phase in memory with the
+holder set maintained as entries apply (kind-twin skip
+semantics identical), same batched saves. The diff sessions are
+actors with their own contexts and a `ranOnMainThread` result
+field asserted false in tests (`d8a080c3`).
+
+
+## A.7 Playback lessons
+
+**The local proxy is the playback foundation; keep its contract
+exactly.** `LocalProxyServer` (loopback only) exists because
+browsers/AVPlayer can't set Referer/User-Agent and some origins
+gate on them. Proven rules: playlist fetches **never forward a
+Range header** (the Range-probe fix, `73ad5d2e` — forwarding it
+broke channel starts); Pluto's jmp2.uk gets a **414 retry with
+the query stripped once**, and a CODECS-less master gets its
+**CODECS sniffed from the first segment** (`9a29a8b8`); every 502
+is logged; the proxy log holds the last 200 entries and is
+user-visible in Settings → Tools. Playback goes through proxy
+URLs only, with per-origin fall-through and a per-play
+`PlayDiagnostic` record ("Details — what happened" + Copy
+diagnostics in both player sheets; `-16848` in a play means
+proxy HTTP 502).
+
+**One routing table, one "playable" definition.**
+`PlaybackRouting` (Models.swift) decides film sources:
+AVPlayer for `mp4 / m3u8 / mov / m4v` plus extensionless Xtream
+`/movie/` URLs; VLC for `mkv / ts / avi / mpg / mpeg / webm`;
+neither for `ogv` / unknown. `LivePlaybackRouting` decides live:
+path ends `.ts` → VLC, else AVPlayer — **path only**, query
+tokens can't flip it. Every surface (load filter, detail Play
+rows, the not-playable note, the stored `isPlayable` projection)
+reads the same verdict, so they can never disagree. AVPlayer
+keeps full native AirPlay video; that is a product feature, not
+an implementation detail.
+
+**VLC facts (MobileVLCKit 3.7.5, landed Dec 8: VOD `5fbe9fcd`,
+live `.ts` `5ec00b4a`).**
+- `VLCMediaPlayer.play()` returns **Void**. Reading it as a Bool
+  refusal signal was Eric's `VlcPlayback.swift:269` compile
+  error, fixed in `4624f202` — the last commit on `main` and
+  this branch's base.
+- **No `addOption` anywhere** in the playing path (audit,
+  `56f6b828`): no forced codec, no vout override, no deinterlace,
+  no network-caching override. libvlc defaults → VideoToolbox
+  hardware decode whenever codec/profile is supported. The codec
+  probe (B1, below) is a separate `VLCMedia.parse`, never an
+  option on playing media.
+- **Software decode is the ~300% CPU suspect class.** H.264 is
+  hardware everywhere; HEVC Main/Main10 on A10+ (exotic profiles
+  can fall back); AV1 hardware only on A17 Pro / M3+ (Eric's
+  iPhone 15 Pro has the silicon; libvlc 3.7's VideoToolbox
+  routing for AV1 is uncertain); **VP9 is software on most
+  devices**; MPEG-4 Part 2 / VP8 software but usually low
+  bitrate. When a title spikes, its B1 probe line names the
+  codec and settles hardware-vs-software — no player tuning
+  fixes a software-decoded codec; the remedy is the native
+  handoff where bridgeable (B2/B3, still Eric's open decision).
+- **No AirPlay video API exists in MobileVLCKit** — it renders
+  into its own drawable; there is no `allowsExternalPlayback`
+  equivalent. VLC-routed titles reach a TV only by iOS Screen
+  Mirroring. (Metal has the same wall: AirPlay video is an
+  AVFoundation feature; FFmpegKit was retired in early 2025.)
+  TVVLCKit 3.7.5 gives the Apple TV app its own VLC player
+  (live only), which is why phone AirPlay for VLC titles matters
+  less.
+- **VLC cannot resolve YouTube page URLs** in MobileVLCKit (no
+  Lua resolvers). It *can* play a direct resolved
+  `googlevideo.com` stream URL, including VP9/WEBM. The designed
+  fallback order — resolve → AVPlayer → VLC (resolved but
+  AVPlayer-incompatible) → embed (resolution itself failed) —
+  is Part B.5's carry-over design, not yet built.
+- **Startup discipline** (`f3fb9f53`, from the "2 Guns"
+  diagnostics paste: a record that ended at "Trying source 1 of
+  1" with no origin attempt, no error, no state step): fall-
+  through was driven *exclusively* by `.error`, but libvlc
+  reports some failed opens as `.stopped` / `.ended`. The pure
+  `VlcStartupPolicy` now decides: `.stopped` / `.ended` *before*
+  the first `.playing` is a startup failure and falls through;
+  after real playback they keep their old meaning. A per-origin
+  **30s watchdog** (generation-guarded, cancelled by `.playing`)
+  fails a stalled origin through the same path. **Every** player
+  state change is a diagnostics step, media parse results are
+  steps, and the record's proxy-log section stays current
+  *during* the play — the next failing play is self-explaining
+  from one paste. The AVPlayer view models share the older,
+  thinner diagnostics pattern; the Dec 8 sweep flagged that gap
+  and Part B closes it.
+- **Resume parity for VLC:** the VLC film player saves
+  `VodResume` on a cadence (throttled to 5s periodic, with
+  `stop()` force-saving so exit points are exact — the original
+  ~1/sec fetch+save on the view's *main* context for the whole
+  playback was itself indicted and fixed in `56f6b828`), seeks
+  on Resume, and deletes the row within 10s of the end. Imported
+  YouTube/Vimeo videos reuse the same rows under `yt|…` /
+  `vimeo|…` keys. No double-writers: one model owns each row's
+  writes.
+
+**The bridge (B1 landed; B2/B3 not built).** `NativePlayerBridge`
+probes a VLC-routed title's codecs and classifies a verdict —
+`.nativeCopy` (h264/hevc video + aac audio), `.audioTranscode`
+(audio is ac3/eac3/dts/mp3), `.cannotBridge(reason)` — surfaced
+as a "Native player handoff" line in the VLC sheets' Details.
+B2/B3 (actually remuxing into AVPlayer) are **stopped**:
+MobileVLCKit 3.7 has no documented stream-output API (VideoLAN
+scopes sout to macOS VLCKit); the only conceivable route is the
+undocumented `addOption(":sout=…")`. Whether to attempt it is
+**Eric's open decision** — this document does not settle it
+(B.9).
+
+## A.8 Process lessons
+
+- **Small incremental commits, reported SHAs, tests per
+  milestone** — Eric's standing rule since Dec 6, restated Dec 8
+  with "natural commit milestones" and "add some testing". New
+  machinery goes in its own well-named files; views stay thin;
+  tests land in the existing `iptv-iosTests` target in the
+  existing style (Swift Testing, `@Suite(.serialized)`,
+  `@MainActor` suites for executor assertions); **never weaken a
+  test to make it pass by inspection** — a red test in Eric's
+  Xcode means stop and report.
+- **Traces over guesses.** Two Instruments exports (Dec 8)
+  decided what three code audits couldn't: the unindexed title
+  sort, the detail view's `@Query`, the executor inheritance.
+  The export workflow is `xctrace export` on Eric's Mac (TOC +
+  `time-profile` + `potential-hangs` tables as XML, zipped);
+  `.trace` bundles can't be decoded on the Linux VM. When Eric
+  reports a freeze, ask for the trace *and* start the code-side
+  suspect list in parallel — the trace then convicts or clears
+  each suspect in one pass.
+- **Never assert a network block from this VM's egress.** The
+  Dec 6 Riverman 403 saga: the VM saw a Cloudflare block page
+  and the diagnosis was "zone-wide block"; the cause was Eric's
+  wrong URL, and his phone's IP was never blocked. VM-side
+  network evidence describes the VM's network, not the user's.
+- **The Mac rules.** Always open `iptv-ios.xcworkspace`, never
+  the standalone `.xcodeproj` (no Pods linked there — the
+  recurring "No such module 'MobileVLCKit'" was a SourceKit
+  diagnostic from the wrong file, never a build failure; the one
+  dyld crash-on-open scare was the same cause). When Xcode
+  errors against a verified-on-GitHub fix, **Shift-Cmd-K**
+  (Clean Build Folder) first. `pod install` regenerates the
+  pbxproj Pods integration: on a pull collision, the remedy is
+  `git checkout -- iptv-ios.xcodeproj/project.pbxproj` → pull →
+  `pod install` (the integration comes back; committed build
+  settings survive). `ENABLE_USER_SCRIPT_SANDBOXING = NO` on the
+  app and TV targets is a *deliberate* committed setting (the
+  CocoaPods Embed Frameworks rsync sandbox failure), not drift.
+- **Project mechanics that bite:** the targets use
+  filesystem-synchronized groups — new Swift files under
+  `iptv-ios/` are picked up with no pbxproj edit, and they
+  compile into **both** the iOS app and the tvOS app (the TV
+  target shares the folder), so iOS-only files are wrapped
+  whole-file in `#if os(iOS)`. The project builds with
+  MemberImportVisibility: every file imports what it uses,
+  explicitly. Push discipline: the connected GitHub app's
+  `push-files` only — never the `gh` CLI device-code flow, which
+  does not work from this machine. Code only in pushes: no
+  databases, Pods, or build products, ever.
+- **Verification honesty.** Nothing in this repo compiles on the
+  agent's machine (no Xcode, no CocoaPods there). Every commit
+  is verified by Swift inspection; Eric's Xcode build is the
+  real check, and his one-at-a-time error reports are part of
+  the loop, not an embarrassment. Say plainly, every time, what
+  was checked in code versus on device.
+
+---
+
+# Part B — The new design
+
+## B.0 Principles
+
+1. **The schema is designed from the queries.** Every
+   catalog-scale question the app asks is a scalar, indexed read
+   over stored fields. If a question needs decoded JSON or a
+   computed property in a loop, the schema is wrong (A.4).
+2. **Value structs are the only currency** between the store
+   layer and views (A.1/L1). `@Model` objects never cross an
+   actor boundary into a view.
+3. **Every catalog entry point is provably off-main** — an
+   actor, or `@concurrent`, with an executor probe in its result
+   and a test that would fail if it regressed (A.2).
+4. **Views render; they never derive** (A.3). All derivation
+   happens in background actors at load boundaries and is cached
+   in `@State` as plain values.
+5. **Loading time is spent, not waited through** (A.5): preload
+   absorbs what pages would otherwise owe; entry caps are real
+   races; store-writing passes are sequenced single-flight.
+6. **Playback is not redesigned.** The proxy, the routing table
+   and the VLC discipline were validated by traces and on-device
+   use; they carry over (B.5). The rebuild is about the data
+   layer and view layer that kept freezing.
+
+## B.1 Data model
+
+Design rules applied to every entity: identity is a **namespaced
+unique key** (L4); every field a filter, sort, count or search
+touches is a **stored scalar**; sources and origins are
+**records**, not JSON; there are **no `@Relationship`s** — v1
+proved key-based references (slug / filmKey / channelKey) work,
+and relationships add faulting and inverse-maintenance costs at
+100k scale while complicating the actor/context story. Every
+join in v2 is an indexed fetch by key. Field lists below are the
+contract; M1 implements exactly this.
+
+**PlaylistV2** (v1: `UserPlaylist` — the shape was right; kept).
+Unique: `slug`. Fields: `name`, `url`, `kindRaw` (live/vod/both),
+`isEnabled`, `country`, `category`, `epgURL`, `epgLabel`,
+`authKindRaw`, `authUsername`, `vpnOnly`, `createdAt`,
+`lastFetchedAt`, `lastFetchError`, `epgLastFetchedAt`,
+`epgLastFetchError`. Secrets: kind + username only — the secret
+itself lives in the Keychain under the slug, full stop (L7).
+No index beyond the unique key; the table is user-scale.
+
+**OnDemandSourceV2** (v1: `OnDemandSource`). Unique: `id`.
+Fields as v1 (`typeRaw`, `name`, `isEnabled`, `mediaType`,
+`licenseFilter`, `licenseFilterQuery`, `notes`, `playlistId`,
+`collection`, `kind`, `apiBaseUrl`, `seedQueriesJSON`,
+`createdAt`, `lastFetchedAt`, `lastFetchError`). Only Archive /
+API sources are rows; `m3u` entries remain PlaylistV2 rows, and
+films reference the one combined set of source ids (A.6).
+
+**ChannelV2** (v1: `GuideChannel`). Unique: `key` (the merged
+channel identity from the parser). Fields: `playlistSlug`,
+`name`, `rawName`, `tvgId`, `logoURL`, `country`, `quality`,
+`primaryStreamURL`, `primaryReferer`, `primaryUserAgent`
+(denormalised from origin rank 0 so list rendering never joins),
+`hasGuideData`, `fetchedAt`, and the stored filter fields
+`isPlayable`, `categoryKeys` (padded `;News;Sports;`),
+`nameSearch` (lowercased name), `tvgKey` (normalised tvg-id).
+Index: `#Index([\.playlistSlug])` — per-playlist replace,
+coverage marking and deletion are equality fetches. **No
+originsJSON**: origins are ChannelOriginV2 records.
+
+**ChannelOriginV2** (new — replaces `originsJSON`). Unique:
+`id` = `"<channelKey>#<rank>"`. Fields: `channelKey`, `url`,
+`referer`, `userAgent`, `rank`. Index:
+`#Index([\.channelKey])`. Fetched for exactly one channel at
+detail/play time — bounded by construction. **No `authorization`
+field** (B.8.2): the proxy resolves the header from the origin's
+playlist + Keychain when the play starts.
+
+**FilmV2** (v1: `VodFilm`). Unique: `key` — the merge identity
+(A.6: `vod|<lowercased title>|<year>` + episode suffix), so v1
+and v2 keys agree and resume/favourite carry-over is a key match
+(B.6). Fields: `title`, `year`, `group`, `durationSec`,
+`posterURL`, `kind` (**always stamped at ingest** — the
+classifier runs there; there is no unstamped state and no
+read-time fallback, B.8.11), `genreKeys` (padded canonical
+genres — this *is* the storage: the canonical set is closed at
+twelve, so the padded string is a complete representation, not
+a projection of a blob; `genresJSON` does not exist in v2),
+`nameSearch`, `isPlayable`, `isWebmOnly`, `primaryURL`,
+`primaryFormat` (denormalised from the best-ranked source so
+cards never join), `fetchedAt`. Indexes:
+`#Index([\.title])` (the A–Z paging sort — L3) and
+`#Index([\.kind, \.title])` (the mode-filtered paging path is
+the app's primary one). The write cost of two indexes is paid
+once, batched, in background ingest; the read cost they remove
+was user-facing. Deliberately *not* stored: `sourceSlugs` —
+with FilmSourceV2 records, per-source counts are an indexed
+group-by over the source table (B.2); the padded string existed
+only because sources were trapped in JSON.
+
+**FilmSourceV2** (new — replaces `sourcesJSON`; the centre of
+the redesign). Unique: `id` = `"<filmKey>#<url>"`. Fields:
+`filmKey`, `url`, `format`, `sourceSlug` (playlist slug or
+Archive/API source id), `posterURL`, `durationSec`,
+`userAgent`, `referer`, `rank` (the v1 rank order: mp4 → m3u8 →
+mov/m4v → webm → ogv → mkv → other), `engineRaw` — the
+`PlaybackRouting` verdict stored at ingest (`"avPlayer"` /
+`"vlc"` / `""`), so playability per source is a scalar read and
+FilmV2.isPlayable is its stored roll-up. Indexes:
+`#Index([\.filmKey])` (a film's sources, one fetch) and
+`#Index([\.sourceSlug])` (per-source counts, per-playlist
+deletion, source filtering). **No `authorization` field**
+(B.8.2).
+
+**ProgrammeV2** (v1: `EpgProgramme`). Unique: `key`
+(`"<channelId>|<start epoch>"`). Fields: `channelId`, `title`,
+`desc`, `start`, `end`, `fetchedAt`. Index:
+`#Index([\.channelId, \.start])` — carried from v1 verbatim; it
+was proven by the window fetch.
+
+**TmdbCacheEntryV2**. Unique: `key` = **`"<kind>|<key>"` from
+day one** (L4). Fields: `kind`, `json`, `fetchedAt`. The `json`
+payload is a justified blob (below).
+
+**FavoriteV2** — unique `key` (merged channel key); `name`,
+`tvgId`, `streamURL`, `createdAt`. **RecentlyWatchedV2** —
+unique `key`; `name`, `watchedAt`. **ResumePositionV2** (v1:
+`VodResume`) — unique `key` (film key, or `yt|…` / `vimeo|…`);
+`positionSeconds`, `durationSeconds`, `updatedAt`, and the
+Continue Watching display record as **scalars**: `title`,
+`year`, `posterURL`, `group` (v1's `itemJSON` blob is deleted —
+B.8.9; scalars do the render-before-catalog job better).
+**ViewingProfileV2** — unique `id`; `name`, `createdAt`,
+`settingsJSON` (justified blob, below). **WatchProviderPrefV2**
+— unique `providerId` (Int); `name`, `isEnabled`,
+`lastSeenCategory`. **ImportedVideoV2** — unique `key`
+(`yt|<id>` / `vimeo|<id>`); all-scalar fields as v1.
+
+**What stays a blob, and why it's safe.** Three blobs survive,
+each passing the rule *no code path ever needs to look inside
+it for more than one row at a time*:
+- `TmdbCacheEntryV2.json` — a keyed document cache. Lookups are
+  by exact key; the payload is one title's TMDB document, read
+  whole, at detail scale. TTLs as v1 (30d metadata / 7d
+  providers / 24h trending, stale fallback).
+- `ViewingProfileV2.settingsJSON` — profiles are O(5) rows,
+  read whole on switch, written whole on change. The settings
+  contain a per-source visibility *map*, which does not flatten
+  into scalars honestly.
+- `OnDemandSourceV2.seedQueriesJSON` — a settings-scale list on
+  a user-scale table, read whole per source load.
+Everything else that v1 kept in JSON — film sources, channel
+origins, resume display records, genre lists — is records or
+scalars in v2.
+
+## B.2 Read model
+
+**Value projections are the only currency.** The store layer
+returns plain `Sendable` structs — `ChannelRow`, `FilmRow`,
+`FilmSourceRow`, `ProgrammeRow`, count structs — never `@Model`
+objects. A view that needs a film holds a `FilmRow`; the one
+place `@Model` objects are materialised outside an actor is the
+small user-scale tables (L6), and the detail/play paths that
+fetch *one* film's sources by indexed key.
+
+**Catalog services** (all actors, each owning a
+`ModelContext(container)` created inside the actor):
+- `GuideCatalogService` — stage-1 scan (filter → ordered light
+  rows + **counts as byproducts**: per-category and per-country
+  counts ride the scan result; nothing recounts), stage-2 paging
+  over a cached key list, programme window fetch, programme-title
+  search. Scan results are cached keyed by the scan's true input
+  set (the `GuideScanCache` rule, A.3).
+- `FilmCatalogService` — filtered paging returning **keys**,
+  materialisation by keys (indexed IN-fetch, no sort), search,
+  per-source counts via `FilmSourceV2.sourceSlug` group-by,
+  decade counts — Settings' numbers come from here, never from a
+  view-side pass of its own.
+- `RelatedFilmsService` — the A.3.1 rule (same kind; same group
+  or |Δyear| ≤ 10; never itself) computed in one paged pass over
+  light projections, plus library matches for TMDB
+  recommendation merge keys.
+- `DedupeService`, `EpgIngestService`, `EnrichmentService`,
+  `IngestService` — the write-side services (B.3 sequences them).
+
+**Paging is the only read shape for catalog tables.** Every
+catalog fetch is offset/limit paged (5,000-row internal chunks
+for whole-table passes, page-sized for UI), `propertiesToFetch`
+limited to the fields the pass reads, cancellation-aware
+between chunks, and every whole-table pass runs inside an
+`autoreleasepool` per chunk (the v1 chunk shape — it was the
+executor, not the chunking, that was wrong).
+
+## B.3 Concurrency rules (project law)
+
+1. **Every store-touching entry point callable from a view is
+   an actor method or `@concurrent`.** `nonisolated` alone is
+   banned for async store work — under this project's default
+   MainActor isolation it does not mean what it says (A.2).
+2. **Every catalog result carries `ranOnMainThread`**, recorded
+   by an `ExecutorProbe` inside the work, and every service has
+   a probe test invoked from a `@MainActor` suite asserting
+   `false`. A service without a probe test is unfinished.
+3. **One context per actor**, created from the container inside
+   the actor. The view (main) context serves only user-scale
+   tables and single-row fetches by key.
+4. **Single-flight coordinators** for refresh (per slug),
+   dedupe, enrichment, EPG ingest and projection maintenance:
+   a second caller joins the in-flight run, never starts a
+   parallel one. **No two store-writing passes ever run
+   concurrently.**
+5. **The post-entry sequence is written down and fixed:**
+   entry (cap-raced preload, local reads only) → dedupe →
+   enrichment (which awaits dedupe) → TMDB cache-only warm.
+   Dedupe completion republishes at a RailFreeze boundary.
+6. Constants referenced from nonisolated code are
+   `nonisolated static let` (A.2's companion trap).
+
+Entry-point inventory (executor × probe test):
+
+| Service entry | Executor | Probe test |
+|---|---|---|
+| GuideCatalogService.scan / page / window / search | actor | GuideProbeTests |
+| FilmCatalogService.page / byKeys / counts | actor | FilmProbeTests |
+| RelatedFilmsService.related | actor | RelatedProbeTests |
+| IngestService.refresh (per slug) | actor + single-flight | IngestProbeTests |
+| DedupeService.run | actor + single-flight | DedupeProbeTests |
+| EpgIngestService.ingest | actor + single-flight | EpgProbeTests |
+| EnrichmentService.run | actor + single-flight | EnrichmentProbeTests |
+| RebuildStore.counts (M1 scaffolding) | actor | RebuildStoreTests |
+
+## B.4 View rules
+
+- **The body law:** no fetches, no JSON decodes, no whole-set
+  derivations, no computed property that walks a collection —
+  in `body` or in any getter a view reads during render. A view
+  renders `@State` value caches and small user-scale `@Query`s
+  (L6) only.
+- **Refresh at load boundaries only:** `.task(id:)` keyed by a
+  signature of the derivation's *true inputs* — never its own
+  outputs (A.3), and per-keystroke inputs (search text) are
+  excluded from any signature that writes state; they drive
+  fetches only.
+- **Appearance gating:** appearance loads run once per
+  data-version; tab switches and sheet dismissals re-run
+  nothing; a reload never blanks content already on screen.
+- **RailFreeze semantics carry over unchanged:** rail groups
+  freeze once on screen; background arrivals apply at
+  load-sequence boundaries — appearance reload, explicit
+  refresh, missing-sources load completion, **dedupe
+  completion**. Exceptions: the visible A–Z grid + search, and
+  Continue Watching, read live. Posters load asynchronously
+  inside frozen rails.
+- **Grid cells are Equatable-gated**; load-status publishing
+  stays on the A.5 leash (≤1 per 0.25s per source, change-only).
+- **Guide specifics carried over:** categories are the left
+  drawer with scan-byproduct counts; the country picker lives
+  in Settings only; there is **no "Show everything" reset
+  button** in the Guide (Eric, Dec 8) — the empty state is plain
+  text naming the active filters.
+
+## B.5 Playback
+
+**Carries over unchanged** (validated; do not redesign):
+`LocalProxyServer`'s contract (A.7: loopback, Range rule, 414
+retry, CODECS sniffing, 502 logging, 200-entry user-visible
+log); `PlaybackRouting` + `LivePlaybackRouting` as the single
+routing authority; the one `isPlayableInApp` definition;
+`VlcStartupPolicy` + the 30s watchdog + every-state-a-step
+diagnostics; resume parity and its save cadence; the
+`PlayDiagnostic` record shape; the B1 codec probe and its
+verdicts; per-origin fall-through; same-host-only auth header
+re-adding on redirects.
+
+**Redesigned (the data-layer seams only):**
+- Play and detail read **records**: a film's sources are one
+  indexed `FilmSourceV2` fetch by `filmKey`; a channel's origins
+  one indexed `ChannelOriginV2` fetch by `channelKey`. No JSON
+  decode on any play path.
+- **Auth resolves at play time:** the player/proxy takes the
+  source's `sourceSlug` → PlaylistV2 → Keychain secret and
+  attaches the header to the proxy's origin requests. Nothing
+  credential-shaped is stored on a catalog row (B.8.2).
+- The AVPlayer view models get the **same diagnostics
+  discipline** the VLC models got in `f3fb9f53` (live proxy-log
+  section during the play, state steps) — closing the gap the
+  Dec 8 sweep flagged.
+- The resolved-YouTube fallback lands here as designed (A.7):
+  resolve → AVPlayer → VLC (resolved stream, AVPlayer-
+  incompatible) → embed (resolution failed). Vimeo unchanged
+  (its resolver yields only AVPlayer-compatible streams).
+
+## B.6 Migration / replacement strategy
+
+**The rebuild replaces the store; it never migrates it in
+place.** v2 uses its own store (its own `ModelConfiguration`
+name — `iptv-v2`), built by the v2 schema. During the milestone
+run both containers exist in the app; the new layer reads and
+writes only the v2 store, and each screen migrates to it
+milestone by milestone (B.7). The v1 store stays readable as
+the reference build's data until cutover.
+
+**Carry-over at cutover, by stable key** (a one-time copy pass,
+field by field, run on first launch of the cutover build):
+- **Playlists** (slug) and **On Demand sources** (id) — user
+  data, copied whole. Keychain secrets need no migration: they
+  are already keyed by slug, outside both stores.
+- **Profiles and settings** — UserDefaults + iCloud KV are
+  untouched by the store swap; profile rows copy by `id`.
+- **Favourites** (channel key), **recently watched** (key),
+  **resume positions** (film key — v1 and v2 keys agree because
+  the identity rules in A.6 do not change; imported-video keys
+  `yt|…` / `vimeo|…` likewise).
+
+**What resets, and why that's acceptable:** the catalog itself
+(channels, films, sources, programmes) is **not** carried over —
+it re-imports from the copied playlists on first launch, which
+is safe precisely because it is a cache of remote data (A.0).
+The TMDB cache resets (TTL-bounded data; it refetches).
+EPG resets (it refetches within its normal window). Per-source
+load bookkeeping resets. Eric accepted this shape when he chose
+the start-over: at this stage — one user, re-importable
+catalog, no App Store install base — a disposable catalog is
+the correct price for a clean schema, and it is paid once.
+
+**End state:** at cutover the v1 models, stores and views are
+deleted (via `delete_file` / Eric's local git — `push-files`
+cannot delete), the v1 store file is removed on first launch
+after the copy pass confirms, and `main`'s role as reference
+ends. The `V2` suffixes stay (B.1).
+
+## B.7 Milestone plan
+
+Small, ordered, each with its tests, each building on Eric's Mac
+before the next starts (his standing rule — a red build or red
+test stops the line).
+
+- **M1 — Schema + store foundation.** The B.1 entities,
+  `RebuildContainer` (the v2 schema + container factory), the
+  `ExecutorProbe` scaffolding and `RebuildStore` (a minimal
+  catalog actor proving the pattern: own context, value results,
+  probe). Tests: schema round-trips, unique-key behaviour
+  (including kind-namespaced TMDB keys), indexed source/origin
+  fetches by key, the probe test from a `@MainActor` suite.
+  *This milestone lands with this document.*
+- **M2 — Ingest.** M3U/Xtream parsing into v2 records; the
+  classifier (A.6) and kind classification run at ingest;
+  projections computed at write; refresh as an actor diff
+  session (bulk reads, stable identity). Tests: classifier
+  matrix (incl. `/movie/` / `/series/` / spaced markers), diff
+  identity (unchanged rows untouched, user data survives),
+  probes.
+- **M3 — Catalog services.** GuideCatalogService +
+  FilmCatalogService + RelatedFilmsService (B.2), scan cache,
+  counts as byproducts. Tests: probe suite, paging completeness
+  / non-overlap, parity against v1 semantics on fixtures.
+- **M4 — Guide UI** on the new services: drawer, programme
+  window, load-status centre, appearance gating.
+- **M5 — On Demand UI:** paging, frozen rails, film detail +
+  related service, DedupeService, the preload/entry race and
+  the B.3 post-entry sequence.
+- **M6 — Settings + profiles:** counts from FilmCatalogService,
+  source management, config import/export onto v2.
+- **M7 — Playback:** proxy wiring to records, AVPlayer + VLC
+  models with full diagnostics parity, resume parity, B1 probe.
+- **M8 — EPG:** EpgIngestService, channel-index coverage,
+  window + search on ProgrammeV2.
+- **M9 — TMDB + imported videos:** cache store (namespaced
+  keys, TTLs), enrichment sequenced after dedupe, watch
+  providers, YouTube/Vimeo incl. the B.5 VLC fallback.
+- **M10 — TV + cutover:** the TV app on the new layer (its own
+  store, as v1), the B.6 copy pass, v1 layer deletion.
+
+## B.8 Decisions reversed from v1
+
+1. `sourcesJSON` / `originsJSON` as the only representation of
+   sources → **first-class `FilmSourceV2` / `ChannelOriginV2`
+   records** with indexed keys.
+2. Credential material copied into catalog rows (`authorization`
+   on every source/origin) → **resolved at play time** from
+   PlaylistV2 + Keychain; catalog rows carry none.
+3. `@Query` over catalog tables in views → **service actors
+   returning values**; `@Query` confined to user-scale tables.
+4. `nonisolated` async store functions → **actors or
+   `@concurrent`**, probe-tested from `@MainActor` callers.
+5. Body getters computing over collections → **`@State` value
+   caches** refreshed at load boundaries.
+6. Per-entry fetches in dedupe → **bulk chunked reads** from
+   the start (v1 learned this in its last week; v2 starts
+   there).
+7. Derived values recomputed at read (`mediaKind` string
+   matching per access, genre decodes, view-side counts) →
+   **stored scalars computed once at ingest**.
+8. String-contains queries over serialised JSON
+   (`hasSource(fromSlug:)`) → **indexed record fields**.
+9. Resume display blob (`itemJSON`) → **scalar display
+   fields** on ResumePositionV2.
+10. TMDB cache key without a kind namespace → **`"<kind>|<key>"`
+    from day one**.
+11. Kind classification with an unstamped `""` state and a
+    read-time legacy fallback → **always stamped at ingest**;
+    no fallback path exists.
+12. Entry wait as a task group with a cosmetic cap →
+    **continuation race** with a real cap.
+13. A separate Settings counts pass over films →
+    **counts as scan byproducts** and indexed group-bys in the
+    catalog services.
+
+## B.9 What this document does not settle
+
+These remain **Eric's open decisions**, unchanged by the
+rebuild, and no milestone improvises them: the bridge B2/B3
+(attempt the undocumented `:sout=` route, or drop it — B1's
+probe ships either way); the YouTube embed endgame (remove the
+embed fallback / remove YouTube import / keep and fix the copy);
+the ATS cleartext exception for http-only Xtream panels;
+per-playlist Referer/User-Agent fields in the config file; lazy
+per-category EPG ingest (v2 keeps v1's all-or-nothing ingest
+per playlist; the trade-off — programme search would cover only
+loaded categories — is Eric's to accept or reject); Chromecast
+via VLCKit's renderer discovery (mentioned, never requested).
+
+---
+
+*Written Dec 8, 2026, at the start of the `rebuild` branch.
+Amend it in the same commit as any design change it governs —
+a design that drifts from its document is how v1 happened.*
