@@ -39,12 +39,14 @@ store schema, and the v2 store file is named for it.
 - The catalog is a **cache of remote data**: every channel, film,
   source and programme can be re-imported from the user's
   playlists. The user data worth preserving across a rebuild
-  *would* be small and key-addressable — playlists, favourites,
-  resume positions, recently-watched, profiles, settings — but
-  Eric's explicit call (Dec 8, 23:15 EST) is that **nothing
-  needs to be preserved** if that makes things easier. B.6 is
-  written to that decision and supersedes this framing: the
-  rebuild carries no v1 data over at all.
+  *would* be small and key-addressable. Eric's calls (Dec 8,
+  23:15 and 23:16 EST) split it: the **catalog and activity
+  data** (channels, films, programmes, favourites, resume,
+  recently-watched) need no preservation and start fresh,
+  while **setup data** (playlist definitions, config,
+  profiles) carries over — he should never have to set the
+  app up again. B.6 is written to those decisions and
+  supersedes this framing.
 - The app is local-only by Eric's standing rule: no custom
   server, no server-side proxy or transcode for iOS. The only
   network the data layer touches is the user's own playlist /
@@ -863,40 +865,82 @@ writes only the v2 store, and each screen migrates to it
 milestone by milestone (B.7). The v1 store stays readable as
 the reference build's data until cutover.
 
-**Fresh start: nothing is carried over.** Eric's explicit
-call (Dec 8, 2026, 23:15 EST): *"We don't need to preserve
-existing data if that makes things easier."* So the v2 store
-starts **empty**, and there is no migration machinery in this
-design at all — no copy pass, no export/import bridge, no
-key-mapping layer, in any milestone. Concretely:
+**The two decisions, recorded.** Dec 8, 2026, 23:15 EST —
+*"We don't need to preserve existing data if that makes
+things easier."* Then the refinement, 23:16 EST: **keep the
+playlist sources and config** — he doesn't want to set those
+up again. The design goal, in Eric's words: **he should
+never have to set the app up again.** So the fresh start
+applies to the catalog and activity data, and *not* to setup
+data. There is no catalog migration machinery in this design
+— no key-mapping layer, no catalog copy — and exactly one
+small, bounded setup copy:
 
-- **Playlists are re-added in v2.** The config-file import
-  path (M6) makes this a file pick rather than retyping, and
-  the catalog then re-imports from those playlists exactly as
-  on a fresh install. Keychain secrets need no one's help:
-  they live outside both stores, keyed by playlist slug, so a
-  re-added playlist with the same slug finds its saved secret
-  waiting — that is how the Keychain already works, not a
-  migration.
-- **The catalog** (channels, films, sources, programmes)
-  re-imports from the re-added playlists. It is a cache of
-  remote data (A.0); rebuilding it is the normal first-launch
-  path, not a special event.
-- **Favourites, resume positions, recently-watched, profiles
-  and settings do NOT migrate.** They start fresh in v2 and
-  re-accumulate through ordinary use. This was a considered
-  trade, stated plainly: at this stage — one user, no App
-  Store install base — the simplicity of a clean break is
-  worth more than a one-time copy of small user data, and
-  Eric chose it knowing exactly what resets.
-- The TMDB cache and EPG start empty and refetch within their
-  normal windows, as they do on any fresh install.
+**What carries into v2 (setup data — dozens of rows, not
+catalog scale):**
+- **Playlist definitions** — the `UserPlaylist` rows whole:
+  URL, name, kind, enabled state, country / category, EPG
+  URL + label, auth kind + username, VPN-only flag, and the
+  fetch bookkeeping reset to "never fetched".
+- **On Demand sources** — the `OnDemandSource` rows whole.
+- **Viewing profiles** — the `ViewingProfile` rows (id, name,
+  settings): config-shaped (they define what each profile
+  sees), so they carry with the same copy.
+- **Watch-provider preferences** — the `WatchProviderPref`
+  rows: small user configuration, same copy.
 
-**End state:** at cutover the v1 models, stores and views are
-deleted (via `delete_file` / Eric's local git — `push-files`
-cannot delete), the v1 store file is simply removed (nothing
-in it is read by the cutover build), and `main`'s role as
-reference ends. The `V2` suffixes stay (B.1).
+**The mechanism: a one-time copy at first v2 launch,**
+reading the v1 store's config rows **read-only** against the
+v1 models and writing their v2 counterparts, guarded by a
+done-flag so it runs exactly once. It is mechanical, not a
+mapping layer: the v2 config entities (B.1) deliberately
+mirror v1's fields one-for-one, so the copy is field-by-field
+assignment. It is an **M10 (cutover) mechanism, designed
+here** — M1's schema already accommodates it unchanged, and
+no milestone before cutover builds any of it. The alternative
+— the app's existing config-file export/import — was
+rejected for this job: it needs manual action in both apps
+(the opposite of the goal), and the config format has no
+representation for profiles or provider preferences. The
+config path remains what it already is: a manual
+backup/restore feature, unchanged.
+
+**Secrets never move through any store.** The TMDB key and
+the playlist credentials live in the Keychain, outside
+SwiftData entirely. Verified in v1's `KeychainHelper.swift`:
+service **`com.codercooke.iptv-ios`**, the TMDB key at
+account **`tmdb-api-key`**, each playlist's secret at
+account **`playlist-auth-<slug>`**. v2's Keychain access
+reuses these identifiers **verbatim** — the existing entries
+simply work in v2, with zero re-entry and zero migration
+code. (And per B.8.2, v2 never writes credential material
+into SwiftData in the first place.)
+
+**Settings need no copy at all.** The toggles and defaults
+live in UserDefaults under the `AppSettingsKey` names — the
+same app binary reads the same defaults domain regardless of
+which SwiftData store is active, so they persist across the
+swap untouched. The iCloud-KV-synced subset
+(`NSUbiquitousKeyValueStore` keys `settings.toggles`,
+`activeProfileId`, `profiles`, `playlistVpnOnly` — see
+`ICloudSettingsSync`) is likewise store-independent and
+keeps syncing as before; credentials and the TMDB key never
+sync (v1's rule, kept).
+
+**What still starts fresh** (the 23:15 decision, standing
+for these): **the catalog itself** — channels, films,
+sources, programmes re-import from the carried-over
+playlists on first v2 launch, the normal fresh-install path
+for what is, after all, a cache of remote data (A.0) — plus
+**favourites, resume positions and recently-watched**, which
+re-accumulate through ordinary use, and the TMDB cache and
+EPG, which refetch within their normal windows.
+
+**End state:** at cutover the one-time setup copy runs, the
+v1 models, stores and views are deleted (via `delete_file`
+/ Eric's local git — `push-files` cannot delete), the v1
+store file is removed once the copy has run, and `main`'s
+role as reference ends. The `V2` suffixes stay (B.1).
 
 ## B.7 Milestone plan
 
@@ -938,8 +982,8 @@ test stops the line).
   keys, TTLs), enrichment sequenced after dedupe, watch
   providers, YouTube/Vimeo incl. the B.5 VLC fallback.
 - **M10 — TV + cutover:** the TV app on the new layer (its own
-  store, as v1), the fresh-start cutover (B.6 — no data moves),
-  v1 layer deletion.
+  store, as v1), the cutover (B.6 — the one-time setup copy
+  runs; no catalog or activity data moves), v1 layer deletion.
 
 ## B.8 Decisions reversed from v1
 
