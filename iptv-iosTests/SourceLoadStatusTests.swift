@@ -165,11 +165,14 @@ struct SourceLoadStatusTests {
         var gate = LoadProgressPublishGate()
         let t0 = Date(timeIntervalSinceReferenceDate: 3000)
         let value = SourceLoadProgress(stage: .loadingGuide, programmesStored: 42)
-        #expect(gate.offer(value, now: t0) != nil)
+        var offered = gate.offer(value, now: t0)
+        #expect(offered != nil)
         // Same value later: no publish, nothing pending.
-        #expect(gate.offer(value, now: t0.addingTimeInterval(10)) == nil)
+        offered = gate.offer(value, now: t0.addingTimeInterval(10))
+        #expect(offered == nil)
         #expect(gate.pending == nil)
-        #expect(gate.flush(now: t0.addingTimeInterval(20)) == nil)
+        let flushed = gate.flush(now: t0.addingTimeInterval(20))
+        #expect(flushed == nil)
     }
 
     // MARK: - Aggregate over mixed sources

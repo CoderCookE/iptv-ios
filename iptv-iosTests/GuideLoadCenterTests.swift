@@ -137,7 +137,8 @@ struct GuideLoadCenterTests {
     @Test func gatePublishesFirstOfferImmediately() {
         var gate = LoadProgressPublishGateV2()
         let value = SourceLoadProgressV2(stage: .loadingChannels, channelsStored: 1)
-        #expect(gate.offer(value, now: t0) == value)
+        let offered = gate.offer(value, now: t0)
+        #expect(offered == value)
         #expect(gate.lastPublished == value)
         #expect(gate.pending == nil)
     }
@@ -146,7 +147,8 @@ struct GuideLoadCenterTests {
         var gate = LoadProgressPublishGateV2()
         let value = SourceLoadProgressV2(stage: .loadingChannels, channelsStored: 1)
         _ = gate.offer(value, now: t0)
-        #expect(gate.offer(value, now: t0.addingTimeInterval(10)) == nil)
+        let offered = gate.offer(value, now: t0.addingTimeInterval(10))
+        #expect(offered == nil)
         #expect(gate.pending == nil)
     }
 
@@ -157,13 +159,16 @@ struct GuideLoadCenterTests {
         _ = gate.offer(first, now: t0)
         // Same stage, changed count, inside the interval:
         // stashed, not published.
-        #expect(gate.offer(second, now: t0.addingTimeInterval(0.1)) == nil)
+        let offered = gate.offer(second, now: t0.addingTimeInterval(0.1))
+        #expect(offered == nil)
         #expect(gate.pending == second)
         // Flush too early releases nothing…
-        #expect(gate.flush(now: t0.addingTimeInterval(0.2)) == nil)
+        var flushed = gate.flush(now: t0.addingTimeInterval(0.2))
+        #expect(flushed == nil)
         #expect(gate.pending == second)
         // …flush once due releases exactly the pending value.
-        #expect(gate.flush(now: t0.addingTimeInterval(0.25)) == second)
+        flushed = gate.flush(now: t0.addingTimeInterval(0.25))
+        #expect(flushed == second)
         #expect(gate.lastPublished == second)
         #expect(gate.pending == nil)
     }
@@ -175,7 +180,8 @@ struct GuideLoadCenterTests {
         _ = gate.offer(channels, now: t0)
         // A stage change inside the interval still publishes
         // at once — it's what the user is looking at.
-        #expect(gate.offer(guide, now: t0.addingTimeInterval(0.05)) == guide)
+        let offered = gate.offer(guide, now: t0.addingTimeInterval(0.05))
+        #expect(offered == guide)
         #expect(gate.pending == nil)
     }
 
@@ -188,7 +194,8 @@ struct GuideLoadCenterTests {
         #expect(gate.pending == nil)
         // After a reset the same value publishes again —
         // a new load of the same source starts clean.
-        #expect(gate.offer(value, now: t0.addingTimeInterval(0.01)) == value)
+        let offered = gate.offer(value, now: t0.addingTimeInterval(0.01))
+        #expect(offered == value)
     }
 
     // MARK: - Aggregate + labels

@@ -171,14 +171,17 @@ struct TmdbEnrichmentTests {
     @Test func claimsAreKeyedByFilmAcrossReloads() {
         var attempts = EnrichmentAttempts()
         let first = [input("a"), input("b"), input("c")]
-        #expect(attempts.claimCacheChecks(first).map(\.key) == ["a", "b", "c"])
+        let firstClaim = attempts.claimCacheChecks(first)
+        #expect(firstClaim.map(\.key) == ["a", "b", "c"])
         // A catalog reload rebuilds the input list — same
         // films, new array (and a new signature upstream).
         // Nothing is re-claimed: enrichment does not restart
         // from zero.
         let reloaded = [input("a"), input("b"), input("c"), input("d")]
-        #expect(attempts.claimCacheChecks(reloaded).map(\.key) == ["d"])
-        #expect(attempts.claimCacheChecks(reloaded).isEmpty)
+        let reloadClaim = attempts.claimCacheChecks(reloaded)
+        #expect(reloadClaim.map(\.key) == ["d"])
+        let secondReloadClaim = attempts.claimCacheChecks(reloaded)
+        #expect(secondReloadClaim.isEmpty)
     }
 
     @Test func claimCapsMeterAcrossPasses() {
@@ -192,9 +195,11 @@ struct TmdbEnrichmentTests {
         let pass2 = attempts.claimGenreFetches(inputs, limit: TmdbEnrichment.genreFetchCap)
         #expect(pass2.count == 15)
         #expect(Set(pass1.map(\.key)).isDisjoint(with: Set(pass2.map(\.key))))
-        #expect(attempts.claimGenreFetches(inputs, limit: TmdbEnrichment.genreFetchCap).isEmpty)
+        let pass3 = attempts.claimGenreFetches(inputs, limit: TmdbEnrichment.genreFetchCap)
+        #expect(pass3.isEmpty)
         // Provider priming meters the same way, independently.
-        #expect(attempts.claimProviderPrimes(inputs, limit: TmdbEnrichment.providerPrimeCap).count == 30)
+        let primed = attempts.claimProviderPrimes(inputs, limit: TmdbEnrichment.providerPrimeCap)
+        #expect(primed.count == 30)
     }
 
     // MARK: - The automatic-pass gate
