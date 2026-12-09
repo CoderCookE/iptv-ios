@@ -1014,6 +1014,28 @@ test stops the line).
   pointing them at v1 rows.*
 - **M7 — Playback:** proxy wiring to records, AVPlayer + VLC
   models with full diagnostics parity, resume parity, B1 probe.
+  *Amendments recorded while building M7: (1) B2/B3 — the
+  remux bridge's native-copy and audio-transcode stages — are
+  deferred by Eric's decision (Dec 9, 2026): B1's probe and
+  verdicts ship in M7, the bridge experiment is tested last,
+  after the milestones (B.9 records the scheduling; the
+  attempt-or-drop question stays open). (2) The mini-player's
+  scroll collapse is NOT re-wired: v1's grid fed it from a
+  scroll-offset callback, and the v2 grid (GuideGridViewV2,
+  M4) exposes no offset feed — adding one touches the grid's
+  Equatable gate, a grid change, not a player change. The
+  slot ships with its collapse binding parent-owned and the
+  expand-on-new-session rule in place. (3) Imported-video
+  playback is not ported in M7: v1's live model also played
+  YouTube/Vimeo rows, but v2's live model is channels-only
+  and imported playback arrives whole in M9, where the B.5
+  resolved-YouTube fallback chain (resolve → AVPlayer → VLC
+  → embed) is designed to land. (4) The M7 audit repaired
+  PlaylistLoader's dedupe visibility (`abf7b99f`): a
+  pre-existing latent tvOS compile break on main — FilmDedupe's
+  store types are iOS-gated while shared PlaylistLoader code
+  referenced them — repaired with gates and comments only,
+  zero v1 logic change.*
 - **M8 — EPG:** EpgIngestService, channel-index coverage,
   window + search on ProgrammeV2.
 - **M9 — TMDB + imported videos:** cache store (namespaced
