@@ -284,6 +284,32 @@ enum TmdbLibraryMatchV2 {
             .split(whereSeparator: \.isWhitespace)
             .joined(separator: " ")
     }
+
+    /// An index over the library for repeated lookups —
+    /// "kind|normalized title" → the rows carrying it —
+    /// built ONCE at a rebuild boundary and held by the
+    /// view, so rendering a TMDB rail is dictionary
+    /// lookups, never a per-card scan of the catalog.
+    static func index(rows: [FilmRow]) -> [String: [FilmRow]] {
+        var out: [String: [FilmRow]] = [:]
+        for row in rows {
+            out["\(row.kind)|\(normalized(row.title))", default: []].append(row)
+        }
+        return out
+    }
+
+    /// The indexed lookup: same rule as match(for:among:)
+    /// — the year's leniency is decided among the few
+    /// rows sharing the title.
+    static func match(
+        for title: TmdbTitleV2, in index: [String: [FilmRow]]
+    ) -> FilmRow? {
+        let kind = title.mediaKind == "tv" ? "tv" : "movies"
+        let candidates = index["\(kind)|\(normalized(title.displayTitle))"] ?? []
+        return candidates.first {
+            $0.year == title.year || $0.year == 0 || title.year == 0
+        }
+    }
 }
 
 // MARK: - The two-key signature split

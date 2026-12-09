@@ -89,4 +89,19 @@ struct OnDemandTmdbRailTests {
         let absent = TmdbTitleV2(id: 4, title: "Not Here", releaseDate: "2020-01-01")
         #expect(TmdbLibraryMatchV2.match(for: absent, among: rows) == nil)
     }
+
+    @Test func libraryIndexMatchesTheSameRule() {
+        let rows = [
+            film(key: "a", title: "Dune (2021)", year: 2021),
+            film(key: "b", title: "Dune", year: 1984),
+            film(key: "c", title: "Some Show", year: 0, kind: "tv"),
+        ]
+        let index = TmdbLibraryMatchV2.index(rows: rows)
+        let dune = TmdbTitleV2(id: 1, title: "Dune", releaseDate: "2021-10-22")
+        #expect(TmdbLibraryMatchV2.match(for: dune, in: index)?.key == "a")
+        let show = TmdbTitleV2(id: 2, mediaType: "tv", name: "Some Show", firstAirDate: "2022-01-01")
+        #expect(TmdbLibraryMatchV2.match(for: show, in: index)?.key == "c")
+        let absent = TmdbTitleV2(id: 4, title: "Not Here", releaseDate: "2020-01-01")
+        #expect(TmdbLibraryMatchV2.match(for: absent, in: index) == nil)
+    }
 }
