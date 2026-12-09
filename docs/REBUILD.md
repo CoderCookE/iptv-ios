@@ -803,6 +803,8 @@ Entry-point inventory (executor × probe test):
 | RelatedFilmsService.related | actor | RelatedProbeTests |
 | IngestService.refresh (per slug) | actor + single-flight | IngestProbeTests |
 | DedupeService.run | actor + single-flight | DedupeProbeTests |
+| SourceAdminService.purgePlaylist / purgeFilmSources (M6) | actor | SourceAdminProbeTests |
+| ArchiveSourceService.refresh (M6) | actor + single-flight per source | ArchiveProbeTests |
 | EpgIngestService.ingest | actor + single-flight | EpgProbeTests |
 | EnrichmentService.run | actor + single-flight | EnrichmentProbeTests |
 | RebuildStore.counts (M1 scaffolding) | actor | RebuildStoreTests |
@@ -987,6 +989,29 @@ test stops the line).
   the B.3 post-entry sequence.
 - **M6 — Settings + profiles:** counts from FilmCatalogService,
   source management, config import/export onto v2.
+  *Amendments recorded while building M6 (the milestone's own
+  commit): (1) Archive / API source loading is part of M6's
+  source management — Settings is the surface whose v1 form
+  loads those sources ("Load missing titles"), and a v2
+  management surface that can never load 10 of its 13 source
+  kinds is not the surface B.7 describes. The loader is a port
+  of v1's OnDemandSourceLoader fetch/parse semantics onto the
+  M2 film-merge path (FilmIngestSession prepare/applyChunk,
+  deliberately WITHOUT finish(): v1's Archive refresh is
+  additive and never removes a source's stored titles, where
+  finish() is the playlist-replace step). (2) The iCloud
+  settings-sync engine stays v1-coupled through M6: its
+  profile payload and per-playlist VPN-only flags read v1
+  rows, so the v2 Settings carries no Sync section; porting
+  the sync payload to v2 profiles is M10 cutover work, where
+  the v1 layer's deletion forces the reckoning. The
+  UserDefaults toggle sync the engine also performs is
+  store-independent and keeps working. (3) Sections whose
+  data is another milestone's stay with that milestone even
+  though v1's Settings showed them: TMDB cache management
+  and watch providers (M9), YouTube & Vimeo import (M9), the
+  proxy log (M7). The v2 Settings omits them rather than
+  pointing them at v1 rows.*
 - **M7 — Playback:** proxy wiring to records, AVPlayer + VLC
   models with full diagnostics parity, resume parity, B1 probe.
 - **M8 — EPG:** EpgIngestService, channel-index coverage,
