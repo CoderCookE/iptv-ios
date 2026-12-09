@@ -64,6 +64,12 @@ import SwiftUI
 final class OnDemandServicesV2: ObservableObject {
     let catalog: FilmCatalogService
     let related: RelatedFilmsService
+    /// The TMDB service for this tab's surfaces (M9):
+    /// the film detail's Where to watch / TMDB sections
+    /// and the TMDB rails read through it. Its own
+    /// instance over the shared container, the M9a
+    /// shape — cache rows are shared through the store.
+    let tmdb: TmdbServiceV2
     let center: GuideLoadCenter
     let runner: GuideLoadRunner
     let dedupe: DedupeService
@@ -92,6 +98,7 @@ final class OnDemandServicesV2: ObservableObject {
         self.playback = playback
         catalog = FilmCatalogService(container: container)
         related = RelatedFilmsService(container: container)
+        tmdb = TmdbServiceV2(container: container)
         if let preload {
             center = preload.loadCenter
             runner = preload.loadRunner

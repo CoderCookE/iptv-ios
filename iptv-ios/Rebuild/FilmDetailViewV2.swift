@@ -20,9 +20,12 @@
 // instead of being offered a dead control, the honesty
 // rule v1's detail and M4's channel detail both follow.
 //
-// Deliberately NOT here, with its milestone:
-//   - No TMDB sections (M9): no overview / ratings /
-//     Where to watch until the TMDB layer exists in v2.
+// TMDB (M9): Where to watch landed in M9c — providers
+// from TmdbServiceV2, grouped by WatchProviderLinksV2,
+// linking to the service itself with the TMDB watch
+// page as the labelled last resort. The TMDB details
+// sections (overview / cast / rating) and TMDB-aware
+// related land in M9d's step of the same milestone.
 
 import SwiftData
 import SwiftUI
@@ -49,6 +52,22 @@ struct FilmDetailViewV2: View {
     /// button simply doesn't appear.
     @State private var resumePosition: Double?
 
+    /// Where to watch's on/off (the Film details
+    /// Settings toggle; v1's detail read the same key).
+    @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
+    /// TMDB state (M9c), loaded by load() alongside the
+    /// sources: the matched details (its id keys the
+    /// TMDB fallback link), the enabled providers, and
+    /// — when a key is saved but nothing came back —
+    /// the plain reason why.
+    @State private var tmdbDetails: TmdbDetailsV2?
+    @State private var watchProviders: [WatchProviderEntryV2] = []
+    @State private var tmdbLoaded = false
+    @State private var tmdbError: String?
+
+    private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
+    private var mediaKind: String { film.kind == "tv" ? "tv" : "movie" }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -60,6 +79,9 @@ struct FilmDetailViewV2: View {
                     }
                     if !sources.isEmpty {
                         sourcesSection
+                    }
+                    if showWhereToWatch {
+                        whereToWatchSection
                     }
                     if !related.isEmpty {
                         relatedSection
@@ -188,6 +210,66 @@ struct FilmDetailViewV2: View {
         }
     }
 
+    /// Where to watch (M9c): every enabled provider,
+    /// grouped by category, always expanded — no
+    /// expander, no "+N more" (v1's rule). In-app Play
+    /// is first (above); this is secondary, labelled
+    /// "Also available on…". No provider data means an
+    /// honest line, and no key means the section says
+    /// what would unlock it. Nothing is faked.
+    @ViewBuilder
+    private var whereToWatchSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Where to watch")
+                .font(.headline)
+            if !hasTmdbKey {
+                Text("Add a TMDB API key in Settings → TMDB API key to see where this title streams, rents, or is free.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if let tmdbError {
+                Text(tmdbError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else if tmdbLoaded && watchProviders.isEmpty {
+                Text("TMDB has no streaming, rental, or purchase listing for this title.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if !watchProviders.isEmpty {
+                Text("Also available on… — each link opens the service itself (its title search).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ForEach(WatchProviderLinksV2.grouped(watchProviders)) { group in
+                    Text(group.category.rawValue)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 4)
+                    ForEach(group.entries) { entry in
+                        providerRow(entry)
+                    }
+                }
+            }
+        }
+    }
+
+    private func providerRow(_ entry: WatchProviderEntryV2) -> some View {
+        HStack(spacing: 10) {
+            if !entry.provider.logoURL.isEmpty {
+                CachedPosterImage(
+                    urlString: entry.provider.logoURL,
+                    width: 32, height: 32, cornerRadius: 6)
+            }
+            Text(entry.provider.providerName)
+                .font(.subheadline)
+            Spacer()
+            if let link = WatchProviderLinksV2.link(
+                for: entry.provider, title: film.title,
+                tmdbId: tmdbDetails?.id, mediaKind: mediaKind) {
+                Link(link.isTmdbFallback ? "Open via TMDB" : "Open",
+                     destination: link.url)
+            }
+        }
+    }
+
     private var relatedSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Related")
@@ -222,6 +304,10 @@ struct FilmDetailViewV2: View {
             guard !Task.isCancelled else { return }
             resumePosition = resume.positionSeconds
         }
+        if showWhereToWatch {
+            await loadTmdb()
+            guard !Task.isCancelled else { return }
+        }
         let relatedResult = await services.related.related(
             target: FilmDetailLogicV2.relatedTarget(for: film),
             enabledSourceIds: enabledSourceIds,
@@ -235,6 +321,30 @@ struct FilmDetailViewV2: View {
             related = []
         }
         didLoad = true
+    }
+
+    /// The TMDB half of load() (M9c): details + providers
+    /// concurrently from the service (cache-first, stale
+    /// fallback — the service's own rules). When a key
+    /// is saved but both come back empty, ask the
+    /// service why and show its answer verbatim instead
+    /// of a guessed reason (v1's diagnostic).
+    private func loadTmdb() async {
+        guard hasTmdbKey else { tmdbLoaded = true; return }
+        async let detailsFetch = services.tmdb.details(
+            title: film.title, year: film.year, mediaKind: mediaKind)
+        async let providersFetch = services.tmdb.watchProviders(
+            title: film.title, year: film.year, mediaKind: mediaKind)
+        let details = await detailsFetch
+        let providers = await providersFetch
+        guard !Task.isCancelled else { return }
+        tmdbDetails = details
+        watchProviders = providers
+        if details == nil && providers.isEmpty,
+           let error = await services.tmdb.checkKey() {
+            tmdbError = error.localizedDescription
+        }
+        tmdbLoaded = true
     }
 }
 #endif // os(iOS)
