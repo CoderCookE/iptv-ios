@@ -45,7 +45,7 @@ struct TmdbTitleSheetV2: View {
                 VStack(alignment: .leading, spacing: 16) {
                     headerBlock
                     if let details, !details.genresList.isEmpty {
-                        Text(details.genresList.map(\.name).joined(separator: " · "))
+                        Text(details.genresList.joined(separator: " · "))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -125,7 +125,7 @@ struct TmdbTitleSheetV2: View {
                 Text("Cast")
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
-                Text(cast.map(\.name).joined(separator: ", "))
+                Text(cast.joined(separator: ", "))
                     .font(.subheadline)
             }
         }
