@@ -1,0 +1,588 @@
+// FilmCatalogService.swift
+//
+// On Demand's catalog service — Milestone 3 of the rebuild
+// (docs/REBUILD.md B.2 / B.3 / B.7): v1's FilmCatalogStore,
+// rebuilt as an actor over the v2 store.
+//
+// The shape is v1's, because it was right: the filtered
+// scan walks the store in raw title-ordered pages, applies
+// the Settings filter as each page arrives (Eric's rule:
+// filters before loading, not after), and returns only the
+// passing films' KEYS; the view materialises just those
+// keys (byKeys — an indexed IN fetch, no sort). Every count
+// Settings shows comes from this service (B.2): per-source
+// title counts as an indexed group-by over FilmSourceV2,
+// decade counts from a paged year pass — never a view-side
+// pass of its own (the A.3.3 freeze).
+//
+// What changes from v1, per Part B:
+//   - Source membership is a QUERY, not a string test. v1
+//     answered "does this film belong to an enabled source"
+//     by substring-matching the serialised sourcesJSON (or
+//     decoding it); here each raw page's film keys drive ONE
+//     indexed fetch over FilmSourceV2 and the membership set
+//     is built from the records. The slugless-source rule
+//     carries over verbatim: a source with no slug has no
+//     source to check against, so it stays visible under
+//     every source filter (v1's hasSourceFromAnySlug).
+//   - Kind is the STORED kind, stamped at ingest (B.8.11) —
+//     no mediaKind string-matching per film, ever.
+//   - The toggle checks read the stored roll-ups
+//     (FilmV2.isPlayable / isWebmOnly — the routing
+//     definition, computed at ingest from the sources'
+//     stored engineRaw verdicts). "Local only" and "Hide
+//     unplayable" both read isPlayable: in v1 they read two
+//     spellings of the same routing definition (the live
+//     isPlayableInApp decode and the stored projection),
+//     kept in step by construction; v2 stores the one value.
+//   - Offset bookkeeping is per ROW (see page(...) — v1
+//     advanced past whole raw pages and lost the tail of a
+//     page a slice filled mid-way; B.7 requires paging
+//     completeness / non-overlap, and the tests pin it).
+//   - Materialisation returns FilmRow / FilmSourceRow
+//     VALUES (B.0.2); @Model objects never cross to a view.
+
+import Foundation
+import SwiftData
+
+/// The Settings state an On Demand catalog load applies up
+/// front — v1's FilmLoadFilter, field for field: the
+/// enabled sources for the active profile, the Movies/TV
+/// mode, and the Settings toggles (Local only, Hide
+/// WEBM-only, Hide-no-playable-source, Adult visibility).
+/// Search text is deliberately NOT part of it — search is
+/// its own entry point (see search(...) below), as in v1
+/// search stayed a view over the loaded catalog.
+struct FilmLoadFilterV2: Equatable, Sendable {
+    var sourceIds: Set<String>
+    /// "movies" or "tv" (the stored kind values).
+    var mode: String
+    var localOnly: Bool
+    var hideWebmOnly: Bool
+    var hideUnplayable: Bool
+    var adultVisible: Bool
+
+    /// Stable identity of this filter state. A loaded
+    /// catalog (or a warmed preload page) is valid only for
+    /// the signature it was built under; any Settings change
+    /// moves the signature and the catalog reloads under the
+    /// new one.
+    var signature: String {
+        [
+            sourceIds.sorted().joined(separator: ","),
+            mode,
+            localOnly ? "L1" : "L0",
+            hideWebmOnly ? "W1" : "W0",
+            hideUnplayable ? "U1" : "U0",
+            adultVisible ? "A1" : "A0",
+        ].joined(separator: "|")
+    }
+}
+
+/// The stored fields the filter reads off one film, as a
+/// value — the filter itself is pure over these plus the
+/// page's source-membership set, exactly as v1's checks were
+/// pure over the film's stored projections.
+private struct FilmLightRow {
+    var key: String
+    var kind: String
+    var group: String
+    var nameSearch: String
+    var isPlayable: Bool
+    var isWebmOnly: Bool
+
+    init(_ film: FilmV2) {
+        key = film.key
+        kind = film.kind
+        group = film.group
+        nameSearch = film.nameSearch
+        isPlayable = film.isPlayable
+        isWebmOnly = film.isWebmOnly
+    }
+}
+
+extension FilmLoadFilterV2 {
+
+    /// Whether a film is in the loaded (visible) set: it
+    /// belongs to an enabled source, matches the mode, is
+    /// not Adult-hidden, and passes every playback toggle.
+    /// Clause for clause v1's FilmLoadFilter.passes.
+    fileprivate func passes(_ row: FilmLightRow, hasEnabledSource: Bool) -> Bool {
+        guard hasEnabledSource else { return false }
+        guard row.kind == mode else { return false }
+        if !adultVisible, row.group == "Adult" { return false }
+        return !isToggleHidden(row, hasEnabledSource: hasEnabledSource)
+    }
+
+    /// Whether a film passes the source / mode / Adult
+    /// checks but is held back by a playback toggle — v1's
+    /// "hidden" definition, counted during the load so the
+    /// catalog's "N titles hidden by filters" note survives
+    /// filtering up front (the hidden films are never held,
+    /// so a later rebuild could not count them itself).
+    fileprivate func isToggleHidden(_ row: FilmLightRow, hasEnabledSource: Bool) -> Bool {
+        guard hasEnabledSource else { return false }
+        guard row.kind == mode else { return false }
+        if !adultVisible, row.group == "Adult" { return false }
+        if hideUnplayable, !row.isPlayable { return true }
+        if hideWebmOnly, row.isWebmOnly { return true }
+        if localOnly, !row.isPlayable { return true }
+        return false
+    }
+}
+
+/// One filtered slice of the catalog, as VALUES: the
+/// passing films' keys (title order), how many
+/// toggle-hidden films the slice passed over, and where
+/// the scan resumes.
+struct FilmSliceValuesV2: Equatable, Sendable {
+    var keys: [String] = []
+    var toggleHiddenCount: Int = 0
+    /// Raw store rows consumed, as an offset into the
+    /// title-sorted store — the next slice starts here.
+    /// Counted per ROW actually processed (see the service's
+    /// page): a slice that fills mid-page resumes mid-page,
+    /// so no row is ever skipped or processed twice.
+    var nextOffset: Int = 0
+    /// True when the scan reached the end of the store.
+    var isExhausted: Bool = false
+    /// Executor probe (B.3.2): whether the scan that
+    /// produced this slice ran on the main thread. It must
+    /// not; FilmProbeTests pin it.
+    var ranOnMainThread: Bool = false
+}
+
+/// One film as On Demand renders it: plain values, copied
+/// out of the materialisation fetch (B.2's currency). The
+/// primary source is denormalised on the row, so cards
+/// never join; the full source list is sources(forFilmKey:).
+struct FilmRow: Equatable, Sendable, Identifiable {
+    var key: String
+    var title: String
+    var year: Int
+    var group: String
+    var durationSec: Int
+    var posterURL: String
+    var kind: String
+    var genreKeys: String
+    var nameSearch: String
+    var isPlayable: Bool
+    var isWebmOnly: Bool
+    var primaryURL: String
+    var primaryFormat: String
+    var fetchedAt: Date
+
+    var id: String { key }
+
+    init(_ film: FilmV2) {
+        key = film.key
+        title = film.title
+        year = film.year
+        group = film.group
+        durationSec = film.durationSec
+        posterURL = film.posterURL
+        kind = film.kind
+        genreKeys = film.genreKeys
+        nameSearch = film.nameSearch
+        isPlayable = film.isPlayable
+        isWebmOnly = film.isWebmOnly
+        primaryURL = film.primaryURL
+        primaryFormat = film.primaryFormat
+        fetchedAt = film.fetchedAt
+    }
+}
+
+/// One playable source for a film, as a value — the record
+/// the play and detail paths read (B.5: a film's sources are
+/// one indexed fetch by filmKey; no decode on any play
+/// path).
+struct FilmSourceRow: Equatable, Sendable, Identifiable {
+    var id: String
+    var filmKey: String
+    var url: String
+    var format: String
+    var sourceSlug: String
+    var posterURL: String
+    var durationSec: Int
+    var userAgent: String
+    var referer: String
+    var rank: Int
+    var engineRaw: String
+
+    init(_ source: FilmSourceV2) {
+        id = source.id
+        filmKey = source.filmKey
+        url = source.url
+        format = source.format
+        sourceSlug = source.sourceSlug
+        posterURL = source.posterURL
+        durationSec = source.durationSec
+        userAgent = source.userAgent
+        referer = source.referer
+        rank = source.rank
+        engineRaw = source.engineRaw
+    }
+}
+
+/// Films materialised by key, in the keys' order.
+struct FilmRowsResult: Equatable, Sendable {
+    var rows: [FilmRow] = []
+    var ranOnMainThread: Bool = false
+}
+
+/// One film's sources, in rank order (best first).
+struct FilmSourcesResult: Equatable, Sendable {
+    var sources: [FilmSourceRow] = []
+    var ranOnMainThread: Bool = false
+}
+
+/// Title-search matches, as keys in title order.
+struct FilmSearchResult: Equatable, Sendable {
+    var keys: [String] = []
+    var ranOnMainThread: Bool = false
+}
+
+/// The numbers Settings shows about the film catalog,
+/// computed by this service (B.2) — v1's
+/// SettingsCatalogCounts, sourced from records instead of
+/// the padded slug string.
+struct FilmCatalogCounts: Equatable, Sendable {
+    /// Titles stored per source: key is a playlist slug or
+    /// an Archive / API source id. A film merged from
+    /// several sources counts once for EACH of them (the
+    /// rule the Settings rows have always shown); a film
+    /// with two sources from the SAME source counts once
+    /// for it. Slugless sources contribute nothing, exactly
+    /// as v1's counts ignored them (no Settings row has an
+    /// empty slug or id).
+    var titleCounts: [String: Int] = [:]
+    /// "1990s"-style labels, newest first — see
+    /// `decadesPresent(yearCounts:)`.
+    var decadesPresent: [String] = []
+    var ranOnMainThread: Bool = false
+
+    /// The decades rule, pure (the On Demand rail
+    /// threshold): a decade with at least 4 stored titles,
+    /// newest first. `yearCounts` is keyed by decade start
+    /// year (1990 for the 1990s). Ported verbatim from v1.
+    static func decadesPresent(yearCounts: [Int: Int]) -> [String] {
+        yearCounts.keys.sorted(by: >)
+            .filter { yearCounts[$0, default: 0] >= 4 }
+            .map { "\($0)s" }
+    }
+}
+
+/// Batching constants for the film service (the
+/// IngestConstants pattern). `nonisolated static let`: the
+/// companion-trap rule (A.2).
+enum FilmCatalogConstants {
+    /// Rows per returned page by default (v1's
+    /// FilmCatalog.pageSize — On Demand's rails are built
+    /// from the whole loaded catalog, so pages are sized to
+    /// fill it in a handful of fetches).
+    nonisolated static let pageSize = 2000
+    /// Raw rows per internal scan page.
+    nonisolated static let scanPageSize = 2000
+    /// Keys per IN fetch (materialisation, source
+    /// membership).
+    nonisolated static let keyChunkSize = 5000
+    /// Default cap on one search's returned keys.
+    nonisolated static let searchLimit = 500
+}
+
+/// On Demand's catalog service. An actor (B.3.1): every
+/// entry point runs on the actor's executor, over contexts
+/// created from the container inside the calls, and returns
+/// values.
+actor FilmCatalogService {
+
+    private let container: ModelContainer
+    let probe = ExecutorProbe()
+
+    init(container: ModelContainer) {
+        self.container = container
+    }
+
+    // MARK: - Filtered paging (keys only)
+
+    /// One filtered slice, scanned on this actor's executor.
+    /// Mirrors v1's FilmCatalogStore.filteredPage clause for
+    /// clause — same raw paging, same filter, same counts —
+    /// with two Part B changes: source membership comes from
+    /// FilmSourceV2 records (one indexed fetch per raw
+    /// page), and the offset advances per row PROCESSED.
+    ///
+    /// The offset change, spelled out: v1 advanced its
+    /// offset by the whole raw page BEFORE walking it, so
+    /// when a slice filled mid-page the page's unprocessed
+    /// tail was skipped by every later slice — those films
+    /// never appeared (v1's own paging test expected them;
+    /// the bookkeeping could not deliver them). Here
+    /// `nextOffset` counts the rows this slice actually
+    /// processed: a slice that fills mid-page resumes
+    /// exactly there, and concatenated slices are the
+    /// passing set exactly once, in title order (B.7's
+    /// completeness / non-overlap requirement; pinned by
+    /// FilmCatalogServiceTests, including with a scan page
+    /// smaller than the slice limit — the case v1 lost).
+    ///
+    /// `scanPageSize` exists for the tests (v1's seam);
+    /// production uses FilmCatalogConstants.scanPageSize.
+    func page(
+        filter: FilmLoadFilterV2,
+        offset: Int,
+        limit: Int = FilmCatalogConstants.pageSize,
+        scanPageSize: Int = FilmCatalogConstants.scanPageSize
+    ) async -> FilmSliceValuesV2 {
+        probe.record()
+        var slice = FilmSliceValuesV2(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        let context = ModelContext(container)
+        var scanned = offset
+        while slice.keys.count < limit {
+            if Task.isCancelled { break }
+            let rows = rawPage(context: context, offset: scanned, limit: scanPageSize)
+            guard !rows.isEmpty else {
+                slice.nextOffset = scanned
+                slice.isExhausted = true
+                return slice
+            }
+            let visible = enabledFilmKeys(
+                forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
+                in: context)
+            var consumed = 0
+            for row in rows {
+                consumed += 1
+                let hasSource = visible.contains(row.key)
+                if filter.passes(row, hasEnabledSource: hasSource) {
+                    slice.keys.append(row.key)
+                } else if filter.isToggleHidden(row, hasEnabledSource: hasSource) {
+                    slice.toggleHiddenCount += 1
+                }
+                if slice.keys.count >= limit { break }
+            }
+            scanned += consumed
+            if consumed < rows.count {
+                // The slice filled mid-page: resume exactly
+                // here next time. Not exhausted — the rest of
+                // this page is still unread.
+                slice.nextOffset = scanned
+                return slice
+            }
+            if rows.count < scanPageSize {
+                slice.nextOffset = scanned
+                slice.isExhausted = true
+                return slice
+            }
+            await Task.yield()
+        }
+        slice.nextOffset = scanned
+        return slice
+    }
+
+    /// One raw page of the store in title order — light
+    /// values only, copied out inside an autoreleasepool.
+    /// The sort is (title, key): v1 sorted by title alone,
+    /// whose tie order was unspecified; the key tie-break
+    /// only makes same-title order deterministic, which the
+    /// per-row offset bookkeeping above relies on. The
+    /// title index (L3) carries the sort.
+    private func rawPage(
+        context: ModelContext, offset: Int, limit: Int
+    ) -> [FilmLightRow] {
+        probe.record()
+        var descriptor = FetchDescriptor<FilmV2>(
+            sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        descriptor.propertiesToFetch = [
+            \.key, \.kind, \.group, \.nameSearch, \.isPlayable, \.isWebmOnly,
+        ]
+        descriptor.fetchLimit = limit
+        descriptor.fetchOffset = offset
+        return autoreleasepool {
+            ((try? context.fetch(descriptor)) ?? []).map(FilmLightRow.init)
+        }
+    }
+
+    /// The subset of `pageKeys` belonging to an enabled
+    /// source: ONE indexed fetch over FilmSourceV2 for the
+    /// page's keys, membership decided in plain Swift. The
+    /// slugless rule is v1's: a source with an empty slug
+    /// has no source to check against, so its film is
+    /// visible under every source filter.
+    private func enabledFilmKeys(
+        forPageKeys pageKeys: [String], enabled: Set<String>,
+        in context: ModelContext
+    ) -> Set<String> {
+        guard !pageKeys.isEmpty else { return [] }
+        var visible: Set<String> = []
+        var index = 0
+        while index < pageKeys.count {
+            let chunk = Set(pageKeys[index..<min(index + FilmCatalogConstants.keyChunkSize, pageKeys.count)])
+            var descriptor = FetchDescriptor<FilmSourceV2>(
+                predicate: #Predicate { chunk.contains($0.filmKey) })
+            descriptor.propertiesToFetch = [\.filmKey, \.sourceSlug]
+            let rows = (try? context.fetch(descriptor)) ?? []
+            for row in rows
+            where enabled.contains(row.sourceSlug) || row.sourceSlug.isEmpty {
+                visible.insert(row.filmKey)
+            }
+            index += chunk.count
+        }
+        return visible
+    }
+
+    // MARK: - Materialisation
+
+    /// Materialise films by key, in the KEYS' order — the
+    /// receiving end of page(...)'s slices. The fetch is an
+    /// IN test over the unique key (indexed: no sort, no
+    /// sorter pass) and chunked like v1's fetchByKeys. Keys
+    /// with no row (deleted mid-load) are skipped; the
+    /// slice's order is preserved by re-walking the keys.
+    func byKeys(_ keys: [String]) async -> FilmRowsResult {
+        probe.record()
+        var result = FilmRowsResult(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        guard !keys.isEmpty else { return result }
+        let context = ModelContext(container)
+        var byKey: [String: FilmRow] = [:]
+        byKey.reserveCapacity(keys.count)
+        var index = 0
+        while index < keys.count {
+            let chunk = Set(keys[index..<min(index + FilmCatalogConstants.keyChunkSize, keys.count)])
+            let rows = (try? context.fetch(FetchDescriptor<FilmV2>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+            for row in rows { byKey[row.key] = FilmRow(row) }
+            index += chunk.count
+        }
+        result.rows = keys.compactMap { byKey[$0] }
+        return result
+    }
+
+    /// One film's sources, in rank order (best first), as
+    /// values — the detail / play read (B.5). One indexed
+    /// fetch by filmKey; bounded by construction.
+    func sources(forFilmKey filmKey: String) async -> FilmSourcesResult {
+        probe.record()
+        let context = ModelContext(container)
+        let key = filmKey
+        let descriptor = FetchDescriptor<FilmSourceV2>(
+            predicate: #Predicate { $0.filmKey == key },
+            sortBy: [SortDescriptor(\.rank)])
+        let rows = (try? context.fetch(descriptor)) ?? []
+        return FilmSourcesResult(
+            sources: rows.map(FilmSourceRow.init),
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+    }
+
+    // MARK: - Search
+
+    /// Title search over the catalog: the keys of films that
+    /// pass `filter` (the same visible set page(...) loads —
+    /// toggle-hidden films are not held, so they are not
+    /// searchable, as in v1) whose stored nameSearch contains
+    /// the query, in title order, up to `limit`. One walk in
+    /// raw pages; the search text never enters any filter
+    /// signature (B.4).
+    func search(
+        filter: FilmLoadFilterV2,
+        query: String,
+        limit: Int = FilmCatalogConstants.searchLimit,
+        scanPageSize: Int = FilmCatalogConstants.scanPageSize
+    ) async -> FilmSearchResult {
+        probe.record()
+        var result = FilmSearchResult(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        let needle = query.lowercased()
+        guard !needle.isEmpty, limit > 0 else { return result }
+        let context = ModelContext(container)
+        var offset = 0
+        while result.keys.count < limit {
+            if Task.isCancelled { break }
+            let rows = rawPage(context: context, offset: offset, limit: scanPageSize)
+            if rows.isEmpty { break }
+            let visible = enabledFilmKeys(
+                forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
+                in: context)
+            for row in rows {
+                guard row.nameSearch.contains(needle) else { continue }
+                let hasSource = visible.contains(row.key)
+                guard filter.passes(row, hasEnabledSource: hasSource),
+                      !filter.isToggleHidden(row, hasEnabledSource: hasSource)
+                else { continue }
+                result.keys.append(row.key)
+                if result.keys.count >= limit { break }
+            }
+            offset += rows.count
+            if rows.count < scanPageSize { break }
+            await Task.yield()
+        }
+        return result
+    }
+
+    // MARK: - Counts (Settings' numbers)
+
+    /// Per-source title counts + decades present, in two
+    /// paged passes over stored fields — no JSON anywhere
+    /// (v1's SettingsCatalogCountsStore pass, over records).
+    /// Pass 1 groups FilmSourceV2 by sourceSlug (the indexed
+    /// group-by, B.2), counting DISTINCT films per source;
+    /// pass 2 tallies FilmV2 years into decades via the pure
+    /// rule. Both passes are cancellation-aware between
+    /// pages and copy values out inside an autoreleasepool
+    /// per page.
+    func counts() async -> FilmCatalogCounts {
+        probe.record()
+        let context = ModelContext(container)
+        let pageSize = FilmCatalogConstants.scanPageSize
+
+        var filmsBySlug: [String: Set<String>] = [:]
+        var offset = 0
+        while !Task.isCancelled {
+            var descriptor = FetchDescriptor<FilmSourceV2>(
+                sortBy: [SortDescriptor(\.id)])
+            descriptor.propertiesToFetch = [\.filmKey, \.sourceSlug]
+            descriptor.fetchLimit = pageSize
+            descriptor.fetchOffset = offset
+            let page: [(filmKey: String, slug: String)] = autoreleasepool {
+                probe.record()
+                return ((try? context.fetch(descriptor)) ?? []).map {
+                    (filmKey: $0.filmKey, slug: $0.sourceSlug)
+                }
+            }
+            if page.isEmpty { break }
+            for entry in page where !entry.slug.isEmpty {
+                filmsBySlug[entry.slug, default: []].insert(entry.filmKey)
+            }
+            offset += page.count
+            if page.count < pageSize { break }
+            await Task.yield()
+        }
+
+        var decadeCounts: [Int: Int] = [:]
+        offset = 0
+        while !Task.isCancelled {
+            var descriptor = FetchDescriptor<FilmV2>(
+                sortBy: [SortDescriptor(\.key)])
+            descriptor.propertiesToFetch = [\.year]
+            descriptor.fetchLimit = pageSize
+            descriptor.fetchOffset = offset
+            let years: [Int] = autoreleasepool {
+                probe.record()
+                return ((try? context.fetch(descriptor)) ?? []).map(\.year)
+            }
+            if years.isEmpty { break }
+            for year in years where year > 0 {
+                decadeCounts[(year / 10) * 10, default: 0] += 1
+            }
+            offset += years.count
+            if years.count < pageSize { break }
+            await Task.yield()
+        }
+
+        return FilmCatalogCounts(
+            titleCounts: filmsBySlug.mapValues(\.count),
+            decadesPresent: FilmCatalogCounts.decadesPresent(yearCounts: decadeCounts),
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+    }
+}
