@@ -80,6 +80,23 @@ struct ProfileGateView: View {
                 ProgressView("Loading…")
             }
         }
+        .overlay(alignment: .bottom) {
+            // The build identity, on every pre-entry screen
+            // (the initial spinner, the picker, the loading
+            // screen) and gone once the app is entered: Eric
+            // switches between main and rebuild builds, and
+            // between rebuild milestones, and this label is
+            // how he tells at a glance which one he is
+            // running. An overlay, so the picker's own layout
+            // is exactly as it was. The label itself lives in
+            // RebuildInfo (Rebuild/RebuildInfo.swift).
+            if !entered {
+                Text(RebuildInfo.versionLabel)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .padding(.bottom, 10)
+            }
+        }
         .environmentObject(preload)
         .task {
             prepare()
