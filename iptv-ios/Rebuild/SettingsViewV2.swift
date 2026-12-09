@@ -25,17 +25,17 @@
 //
 // Sections v1 showed that belong to later milestones are
 // NOT here (the M6 doc amendment records the assignment):
-// the TMDB cache section and YouTube & Vimeo import
-// (their own M9 steps), the proxy log (M7), and the
-// Sync section — the iCloud sync engine's profile
-// payload still reads v1 rows, so it stays v1-coupled
-// until the M10 cutover; the engine itself still starts
-// at launch exactly as before. The TMDB API KEY section
-// IS here: the key is Keychain-only and store-independent,
-// and M9's surfaces need it set. M9's watch-providers
-// step added the WATCH PROVIDERS sections (directory ∪
-// preferences, grouped by last-seen type) and rewired
-// the key check to TmdbServiceV2.
+// the proxy log (M7), and the Sync section — the iCloud
+// sync engine's profile payload still reads v1 rows, so
+// it stays v1-coupled until the M10 cutover; the engine
+// itself still starts at launch exactly as before. The
+// TMDB API KEY section IS here: the key is Keychain-only
+// and store-independent, and M9's surfaces need it set.
+// M9's steps added the WATCH PROVIDERS sections
+// (directory ∪ preferences, grouped by last-seen type),
+// the key check's rewire to TmdbServiceV2, the TMDB
+// CACHE section, and the YOUTUBE & VIMEO import section
+// (M9e).
 
 #if os(iOS)
 import Combine
@@ -56,6 +56,12 @@ final class SettingsServicesV2: ObservableObject {
     let catalog: FilmCatalogService
     let guideCatalog: GuideCatalogService
     let tmdb: TmdbServiceV2
+    /// The imported-video store service (M9e): imports
+    /// and removals run on its own context.
+    let imports: ImportedVideoImportService
+    /// The playback service the imported-video player
+    /// sheet reads/writes resume through (M9e).
+    let playbackService: PlaybackService
     let center: GuideLoadCenter
     let runner: GuideLoadRunner
     let dedupe: DedupeService
@@ -68,6 +74,8 @@ final class SettingsServicesV2: ObservableObject {
         catalog = FilmCatalogService(container: container)
         guideCatalog = GuideCatalogService(container: container)
         tmdb = TmdbServiceV2(container: container)
+        imports = ImportedVideoImportService(container: container)
+        playbackService = PlaybackService(container: container)
         archive = ArchiveSourceService(container: container)
         admin = SourceAdminService(container: container)
         if let preload {
@@ -117,6 +125,7 @@ struct SettingsContentViewV2: View {
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var recentlyWatched: [RecentlyWatchedV2]
+    @Query(sort: \ImportedVideoV2.importedAt) private var importedVideos: [ImportedVideoV2]
 
     @ObservedObject var center: GuideLoadCenter
     @ObservedObject var runner: GuideLoadRunner
@@ -208,6 +217,17 @@ struct SettingsContentViewV2: View {
     @State private var providerGroups: [SettingsViewLogicV2.ProviderToggleGroupV2] = []
     @State private var providersLoaded = false
     @State private var providersError: String?
+
+    /// The TMDB cache section's held stats (M9e),
+    /// refreshed on appearance and after a clear.
+    @State private var tmdbCacheStats: TmdbCacheStatsV2?
+    /// The YouTube & Vimeo section's state (M9e): the
+    /// pasted URL, the in-flight flag, the result line,
+    /// and the video whose player sheet is open.
+    @State private var videoImportURL: String = ""
+    @State private var isImportingVideo = false
+    @State private var videoImportMessage: String?
+    @State private var playingImportedVideo: ImportedVideoValueV2?
 
     // MARK: - Derived values (held state only)
 
@@ -428,6 +448,8 @@ struct SettingsContentViewV2: View {
                 curatedRailsSection
                 filmDetailsSection
                 watchProvidersSections
+                tmdbCacheSection
+                importedVideosSection
                 guideSection
                 recentlyWatchedSection
 
@@ -454,6 +476,13 @@ struct SettingsContentViewV2: View {
             }
             .task {
                 await loadWatchProviders()
+            }
+            .task {
+                tmdbCacheStats = await services.tmdb.cacheStats()
+            }
+            .sheet(item: $playingImportedVideo) { video in
+                ImportedVideoPlayerViewV2(
+                    video: video, service: services.playbackService)
             }
             .sheet(isPresented: $showingAddPlaylist) {
                 AddPlaylistViewV2(initialKind: addPlaylistKind)
@@ -1117,6 +1146,164 @@ struct SettingsContentViewV2: View {
         if providerDirectory.isEmpty && providerPrefs.isEmpty {
             providersError = "Couldn't load providers from TMDB — check the key and try again later."
         }
+    }
+
+    // MARK: - TMDB cache + imported videos (M9e)
+
+    /// The TMDB cache section (assigned to M9 by the
+    /// M6 amendment): the held stats and a clear that
+    /// goes through the service's own cache store —
+    /// every kind, key and preferences untouched.
+    private var tmdbCacheSection: some View {
+        Section {
+            if let stats = tmdbCacheStats {
+                Text(stats.count == 0
+                     ? "The TMDB cache is empty."
+                     : "\(stats.count) cached TMDB \(stats.count == 1 ? "entry" : "entries").")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Button("Clear TMDB cache", role: .destructive) {
+                Task {
+                    _ = await services.tmdb.clearCache()
+                    tmdbCacheStats = await services.tmdb.cacheStats()
+                }
+            }
+            .disabled(tmdbCacheStats?.count == 0)
+        } header: {
+            Text("TMDB cache")
+        } footer: {
+            Text("Deletes the saved TMDB details, Where to watch, recommendations, trending, search results, and provider list. The next time a film is opened the app fetches them again. The TMDB API key, favourites, playlists, and resume positions are not touched.")
+        }
+    }
+
+    /// The YouTube & Vimeo section (M9e): v1's import
+    /// manager on the v2 service — the paste field, the
+    /// grouped list (the grouping is SettingsViewLogicV2's
+    /// pure function over the @Query rows converted to
+    /// values; the imported table is user-scale), play
+    /// opening the imported player sheet, removals
+    /// through the import service's own context.
+    private var importedVideosSection: some View {
+        Section {
+            TextField("https://www.youtube.com/watch?v=…", text: $videoImportURL)
+                .keyboardType(.URL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button(isImportingVideo ? "Importing…" : "Import") { importVideo() }
+                .disabled(videoImportURL.trimmingCharacters(in: .whitespaces).isEmpty || isImportingVideo)
+            if let videoImportMessage {
+                Text(videoImportMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if importedVideos.isEmpty {
+                Text("No videos imported yet.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(importedVideoGroups) { group in
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(group.group)
+                                .font(.subheadline)
+                                .bold()
+                            Spacer()
+                            if let playlistKey = group.playlistKey {
+                                Button("Remove playlist") {
+                                    removeImportedPlaylist(key: playlistKey)
+                                }
+                                .font(.subheadline)
+                                .foregroundStyle(.red)
+                            }
+                        }
+                        ForEach(group.videos) { video in
+                            importedVideoRow(video)
+                        }
+                    }
+                }
+            }
+        } header: {
+            Text("YouTube & Vimeo")
+        } footer: {
+            Text("Paste a YouTube or Vimeo link — a single video, a playlist, or a channel — and it joins On Demand in the YouTube & Vimeo rail. It plays in the native player, through the local proxy on this device. No sign-in. If YouTube won't give the native player a stream, a YouTube video falls back to YouTube's privacy-enhanced embed instead.")
+        }
+    }
+
+    private var importedVideoGroups: [SettingsViewLogicV2.ImportedVideoGroupV2] {
+        SettingsViewLogicV2.importedVideoGroups(
+            importedVideos.map(ImportedVideoValueV2.init))
+    }
+
+    private func importedVideoRow(_ video: ImportedVideoValueV2) -> some View {
+        HStack(spacing: 8) {
+            Text(video.platform.label)
+                .font(.caption.weight(.semibold))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(video.title)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                if video.durationSec > 0,
+                   let label = OnDemandFormatV2.durationLabel(seconds: video.durationSec) {
+                    Text(label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Button {
+                playingImportedVideo = video
+            } label: {
+                Image(systemName: "play.circle")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            Button(role: .destructive) {
+                Task { await services.imports.delete(key: video.key) }
+            } label: {
+                Image(systemName: "trash")
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+        }
+    }
+
+    /// Import the pasted YouTube / Vimeo URL. Metadata
+    /// comes from the platforms' public oEmbed endpoints
+    /// and playlist pages — no API key, no sign-in. A
+    /// failure is reported plainly (v1's wording).
+    private func importVideo() {
+        let pasted = videoImportURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pasted.isEmpty else { return }
+        isImportingVideo = true
+        videoImportMessage = nil
+        Task {
+            do {
+                let result = try await services.imports.importURL(pasted)
+                isImportingVideo = false
+                if result.added == 0 {
+                    videoImportMessage = result.found == 0
+                        ? "Nothing to import."
+                        : "Already imported — nothing new was added."
+                } else if !result.playlistTitle.isEmpty {
+                    videoImportMessage = "Imported \(result.added) video\(result.added == 1 ? "" : "s") from “\(result.playlistTitle)”."
+                } else {
+                    videoImportMessage = "Imported \(result.added) video\(result.added == 1 ? "" : "s")."
+                }
+                videoImportURL = ""
+            } catch {
+                isImportingVideo = false
+                videoImportMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// Remove every video imported from one playlist.
+    private func removeImportedPlaylist(key: String) {
+        Task { await services.imports.deletePlaylist(playlistKey: key) }
     }
 
     private var guideSection: some View {

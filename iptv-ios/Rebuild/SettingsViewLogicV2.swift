@@ -301,4 +301,36 @@ enum SettingsViewLogicV2 {
                 rows: rows.sorted { $0.name < $1.name })
         }
     }
+
+    // MARK: - Imported videos (M9e)
+
+    /// One Settings group of imported videos: a
+    /// playlist's videos under its title (with the
+    /// playlistKey, so the whole playlist can be
+    /// removed at once), or the single videos under
+    /// "Single videos" (playlistKey nil).
+    struct ImportedVideoGroupV2: Equatable, Identifiable {
+        var group: String
+        var playlistKey: String?
+        var videos: [ImportedVideoValueV2]
+        var id: String { group }
+    }
+
+    /// Group imported videos for the Settings manager:
+    /// by group title, groups name-sorted, videos in
+    /// import order inside a group (v1's grouping).
+    static func importedVideoGroups(
+        _ videos: [ImportedVideoValueV2]
+    ) -> [ImportedVideoGroupV2] {
+        let grouped = Dictionary(grouping: videos, by: \.groupTitle)
+        return grouped
+            .map { (title, members) in
+                ImportedVideoGroupV2(
+                    group: title,
+                    playlistKey: members.first?.playlistKey.isEmpty == true
+                        ? nil : members.first?.playlistKey,
+                    videos: members.sorted { $0.importedAt < $1.importedAt })
+            }
+            .sorted { $0.group < $1.group }
+    }
 }

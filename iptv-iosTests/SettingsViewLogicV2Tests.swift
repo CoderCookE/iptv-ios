@@ -200,6 +200,27 @@ struct SettingsViewLogicV2Tests {
         #expect(other?.rows.first?.isEnabled == true)
     }
 
+    @Test func importedVideoGroupsGroupByPlaylist() {
+        let t0 = Date(timeIntervalSince1970: 100)
+        let t1 = Date(timeIntervalSince1970: 200)
+        let single = ImportedVideoValueV2(
+            platform: .vimeo, videoId: "9", title: "Solo",
+            watchURL: "https://vimeo.com/9", importedAt: t1)
+        let memberB = ImportedVideoValueV2(
+            platform: .youtube, videoId: "b", title: "B",
+            watchURL: "https://www.youtube.com/watch?v=b",
+            playlistKey: "ytpl|PL1", playlistTitle: "My List", importedAt: t1)
+        let memberA = ImportedVideoValueV2(
+            platform: .youtube, videoId: "a", title: "A",
+            watchURL: "https://www.youtube.com/watch?v=a",
+            playlistKey: "ytpl|PL1", playlistTitle: "My List", importedAt: t0)
+        let groups = SettingsViewLogicV2.importedVideoGroups([single, memberB, memberA])
+        #expect(groups.map(\.group) == ["My List", "Single videos"])
+        #expect(groups.first?.playlistKey == "ytpl|PL1")
+        #expect(groups.first?.videos.map(\.videoId) == ["a", "b"])
+        #expect(groups.last?.playlistKey == nil)
+    }
+
     @Test func watchProviderGroupsSortRowsByNameWithinCategory() {
         let directory = [
             directoryProvider(2, "Zulu Stream"),
