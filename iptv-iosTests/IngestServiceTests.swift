@@ -170,11 +170,13 @@ struct IngestServiceTests {
         // only on a real change), and the user data that
         // points at their keys is intact.
         let context2 = ModelContext(container)
+        let channelKey = channel.key
         let channel2 = try #require(try context2.fetch(FetchDescriptor<ChannelV2>(
-            predicate: #Predicate { $0.key == channel.key })).first)
+            predicate: #Predicate { $0.key == channelKey })).first)
         #expect(channel2.fetchedAt == channelFetchedAt)
+        let filmKey = film.key
         let film2 = try #require(try context2.fetch(FetchDescriptor<FilmV2>(
-            predicate: #Predicate { $0.key == film.key })).first)
+            predicate: #Predicate { $0.key == filmKey })).first)
         #expect(film2.fetchedAt == filmFetchedAt)
         #expect(try context2.fetchCount(FetchDescriptor<FavoriteV2>()) == 1)
         #expect(try context2.fetchCount(FetchDescriptor<RecentlyWatchedV2>()) == 1)
