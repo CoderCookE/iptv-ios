@@ -693,13 +693,6 @@ enum PlaylistLoader {
         }
     }
 
-#if os(iOS)
-    // The film dedupe machinery (FilmDedupe.swift) is
-    // iOS-only — its whole body sits behind #if os(iOS)
-    // — and this function's only caller (ProfileGateView)
-    // is iOS-only too. The rest of this file is shared
-    // with the TV target (TVGuideView refreshes through
-    // it), so the dedupe corner is gated to match.
     /// The film dedupe pass, shared the same way (see
     /// FilmDedupe.swift): merges duplicate title rows a
     /// refresh's variants created, on the dedupe store's
@@ -710,15 +703,28 @@ enum PlaylistLoader {
     /// readiness, and a first pass over a large catalog
     /// takes far longer than the entry cap. Single-flight
     /// per container via the coordinator, like the backfills.
+    ///
+    /// The FUNCTION exists on both platforms — the refresh
+    /// paths above are shared with the TV target and call
+    /// it unconditionally — but its BODY is iOS-only: the
+    /// dedupe machinery (FilmDedupe.swift) sits whole-file
+    /// behind #if os(iOS), and the TV app has no film
+    /// catalog (or FilmDedupeCompletion consumer) in v1,
+    /// so on tvOS the pass is a no-op. (An earlier fix
+    /// gated the whole function instead of its body,
+    /// which left the two shared call sites above with no
+    /// member to call on tvOS — Eric's "Type
+    /// 'PlaylistLoader' has no member 'dedupeFilmsShared'".)
     @MainActor
     static func dedupeFilmsShared(context: ModelContext) async {
+#if os(iOS)
         let container = context.container
         await BackfillCoordinator.shared.runOnce(kind: "filmDedupe") {
             let outcome = await FilmDedupeStores.store(for: container).dedupe()
             FilmDedupeCompletion.shared.record(outcome: outcome)
         }
-    }
 #endif // os(iOS)
+    }
 
     // MARK: - On Demand (Checkpoint 4)
 
