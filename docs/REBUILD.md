@@ -1022,6 +1022,14 @@ test stops the line).
 - **M10 — TV + cutover:** the TV app on the new layer (its own
   store, as v1), the cutover (B.6 — the one-time setup copy
   runs; no catalog or activity data moves), v1 layer deletion.
+- **M11 — Apple TV UI** *(added Dec 9, 2026, Eric's decision)*:
+  bring the TV app from its v1 minimal surface (Guide +
+  full-screen player + Add source / Sources) up to a sorted,
+  complete UI on the v2 layer: On Demand on TV, Settings /
+  source management on TV, search, the time-grid guide,
+  sign-in, and the missing App Icon + Top Shelf assets. M10
+  stays exactly as scoped above — M11 is the UI parity /
+  polish milestone AFTER cutover, not part of it.
 
 ## B.8 Decisions reversed from v1
 
@@ -1063,7 +1071,9 @@ test stops the line).
 These remain **Eric's open decisions**, unchanged by the
 rebuild, and no milestone improvises them: the bridge B2/B3
 (attempt the undocumented `:sout=` route, or drop it — B1's
-probe ships either way); the YouTube embed endgame (remove the
+probe ships either way; its SCHEDULING was settled Dec 9,
+2026: deferred, to be tested last, after the milestones —
+the attempt-or-drop question itself stays open); the YouTube embed endgame (remove the
 embed fallback / remove YouTube import / keep and fix the copy);
 the ATS cleartext exception for http-only Xtream panels;
 per-playlist Referer/User-Agent fields in the config file; lazy
