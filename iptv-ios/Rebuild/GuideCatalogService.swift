@@ -1,0 +1,541 @@
+// GuideCatalogService.swift
+//
+// The Guide's catalog service — Milestone 3 of the rebuild
+// (docs/REBUILD.md B.2 / B.3 / B.7): v1's two-stage
+// GuideCatalog, rebuilt as an actor over the v2 store.
+//
+// The two stages survive, because they were right:
+//   Stage 1 — scan(filter): ONE chunked pass over LIGHT
+//   channel rows (propertiesToFetch: only the fields the
+//   filters read), the enabled-slugs test as the fetch's
+//   ONLY predicate, every remaining clause applied in plain
+//   Swift over the copied-out values — and the counts the
+//   drawer and empty states need computed in the same pass,
+//   as byproducts (B.2): nothing recounts, ever.
+//   Stage 2 — page(keys:): the grid pages over the scan's
+//   key list; each page fetches its rows by key (an indexed
+//   IN test) and returns them as ChannelRow VALUES in
+//   key-list order. @Model objects never cross to the view
+//   (B.0.2).
+//
+// What changes from v1, per Part B:
+//   - The scan cache lives in the service (B.2: scan results
+//     are cached keyed by the scan's true input set — the
+//     GuideScanCache rule, A.3). A scan whose key equals the
+//     cached one returns the stored result without touching
+//     the store; the favourite keys enter the key ONLY when
+//     the favourites filter is on, so starring a channel
+//     cannot force a rescan whose result cannot differ.
+//   - The programme window fetch and the programme-title
+//     search (v1: GuideProgrammeWindow) are entry points of
+//     this service, over ProgrammeV2 — one ranged fetch per
+//     window, never per row.
+//   - Every result carries ranOnMainThread, recorded by the
+//     probe inside the work (B.3.2); GuideProbeTests assert
+//     it from a @MainActor suite.
+
+import Foundation
+import SwiftData
+
+/// The Guide's active filters as plain values — v1's
+/// GuideFilter, field for field.
+struct GuideFilterV2: Equatable, Sendable {
+    /// Playlist slugs switched on for the active profile.
+    var slugs: [String] = []
+    var country: String? = nil
+    var category: String? = nil
+    var favoritesOnly: Bool = false
+    var favoriteKeys: [String] = []
+    var onlyGuideData: Bool = false
+    var hideUnplayable: Bool = true
+    var adultVisible: Bool = false
+    /// Search text, trimmed. Case-insensitive via nameSearch.
+    var searchQuery: String = ""
+    /// Normalised tvg keys whose programme titles matched the
+    /// search (from this service's programme search).
+    var programmeTvgKeys: Set<String> = []
+}
+
+/// The result of one stage-1 scan: the filtered key list
+/// plus every count the drawer and the empty states need,
+/// all computed in the same pass over the same light rows.
+struct GuideScanResultV2: Equatable, Sendable {
+    /// Keys of the channels matching the FULL filter,
+    /// ordered by name (ties by key, so paging is stable).
+    var keys: [String] = []
+    /// Channels held by the enabled playlists, before
+    /// filters.
+    var total: Int = 0
+    /// Per-country / per-category counts over the base set,
+    /// with the adult rule applied while counting — exactly
+    /// v1's counts pass: a hidden adult channel contributes
+    /// to NEITHER dictionary, but still sets hasAdultChannels
+    /// below.
+    var countryCounts: [String: Int] = [:]
+    var categoryCounts: [String: Int] = [:]
+    /// The base set contains at least one exact-"Adult"
+    /// channel / at least one unplayable channel (the
+    /// empty-state copy names a toggle only when it actually
+    /// hides something).
+    var hasAdultChannels: Bool = false
+    var hasUnplayableChannels: Bool = false
+    /// Rows that pass EVERY filter clause except Only guide
+    /// data and are excluded by that clause alone — the count
+    /// that tells the empty state whether "Only guide data"
+    /// is genuinely a cause of an empty Guide. Zero whenever
+    /// the toggle is off (the clause excludes nothing).
+    var guideDataBlockedCount: Int = 0
+    /// True when this result came from the service's scan
+    /// cache — the store was not touched.
+    var fromCache: Bool = false
+    /// Executor probe (B.3.2): whether the work that
+    /// produced this result ran on the main thread. It must
+    /// not; GuideProbeTests pin it.
+    var ranOnMainThread: Bool = false
+
+    var matchingCount: Int { keys.count }
+}
+
+/// What a stage-1 scan's result depends on: the filter
+/// inputs the scan actually reads, plus the store signals
+/// the Guide rebuilds from (v1's GuideScanCacheKey, A.3).
+/// Two scans with equal keys would run the identical scan
+/// over the identical store, so the second reuses the
+/// first's result.
+///
+/// The favourite keys are included ONLY when the favourites
+/// filter is on: with it off, the scan never reads the
+/// favourite set, so starring a channel must not change the
+/// key — otherwise every favourite toggle (including one
+/// made in the channel detail sheet, whose dismissal
+/// re-runs the rebuild) would pay a full-store rescan for a
+/// result that cannot differ.
+struct GuideScanCacheKeyV2: Equatable, Sendable {
+    var slugs: [String]
+    var country: String?
+    var category: String?
+    var favoritesOnly: Bool
+    var favoriteKeys: [String]
+    var onlyGuideData: Bool
+    var hideUnplayable: Bool
+    var adultVisible: Bool
+    var searchQuery: String
+    var programmeTvgKeys: Set<String>
+    /// Bumped when a load the view ran completes — the store
+    /// changed under the scan.
+    var refreshEpoch: Int
+    /// The in-flight refresh's completed count (-1 at rest).
+    /// A progress tick changes the key because the store
+    /// genuinely grows mid-load; at rest it is stable, so an
+    /// unchanged Guide keeps its scan.
+    var refreshCompleted: Int
+
+    init(filter: GuideFilterV2, refreshEpoch: Int, refreshCompleted: Int) {
+        slugs = filter.slugs
+        country = filter.country
+        category = filter.category
+        favoritesOnly = filter.favoritesOnly
+        favoriteKeys = filter.favoritesOnly ? filter.favoriteKeys.sorted() : []
+        onlyGuideData = filter.onlyGuideData
+        hideUnplayable = filter.hideUnplayable
+        adultVisible = filter.adultVisible
+        searchQuery = filter.searchQuery
+        programmeTvgKeys = filter.programmeTvgKeys
+        self.refreshEpoch = refreshEpoch
+        self.refreshCompleted = refreshCompleted
+    }
+}
+
+/// One channel as the Guide renders and plays it: plain
+/// values, copied out of the stage-2 fetch (B.2's currency).
+/// The primary origin is denormalised on the row, so
+/// rendering and the common play path never join; the full
+/// origin list is an indexed ChannelOriginV2 fetch at
+/// detail / play time (M7).
+struct ChannelRow: Equatable, Sendable, Identifiable {
+    var key: String
+    var playlistSlug: String
+    var name: String
+    var rawName: String
+    var tvgId: String
+    var logoURL: String
+    var country: String
+    var quality: String
+    var primaryStreamURL: String
+    var primaryReferer: String
+    var primaryUserAgent: String
+    var hasGuideData: Bool
+    var isPlayable: Bool
+    var categoryKeys: String
+    var tvgKey: String
+    var fetchedAt: Date
+
+    var id: String { key }
+
+    init(_ channel: ChannelV2) {
+        key = channel.key
+        playlistSlug = channel.playlistSlug
+        name = channel.name
+        rawName = channel.rawName
+        tvgId = channel.tvgId
+        logoURL = channel.logoURL
+        country = channel.country
+        quality = channel.quality
+        primaryStreamURL = channel.primaryStreamURL
+        primaryReferer = channel.primaryReferer
+        primaryUserAgent = channel.primaryUserAgent
+        hasGuideData = channel.hasGuideData
+        isPlayable = channel.isPlayable
+        categoryKeys = channel.categoryKeys
+        tvgKey = channel.tvgKey
+        fetchedAt = channel.fetchedAt
+    }
+}
+
+/// One programme as the grid renders it: plain values,
+/// copied out of the window fetch. The two helpers mirror
+/// v1's EpgProgramme / GuideProgrammeValue helpers, so the
+/// row's blocks compute identically, and the id is the
+/// model's own key shape.
+struct ProgrammeRow: Equatable, Sendable, Identifiable {
+    var channelId: String
+    var title: String
+    var start: Date
+    var end: Date
+
+    var id: String { "\(channelId)|\(Int(start.timeIntervalSince1970))" }
+
+    /// Minutes from `now` until this programme ends,
+    /// rounded up.
+    func minutesLeft(from now: Date = Date()) -> Int {
+        max(0, Int(ceil(end.timeIntervalSince(now) / 60)))
+    }
+
+    /// Fraction of this programme already played at `now`.
+    func progress(at now: Date = Date()) -> Double {
+        let total = end.timeIntervalSince(start)
+        guard total > 0 else { return 0 }
+        return min(1, max(0, now.timeIntervalSince(start) / total))
+    }
+}
+
+/// One stage-2 page of channel rows, in key-list order.
+struct GuidePageResult: Equatable, Sendable {
+    var rows: [ChannelRow] = []
+    var ranOnMainThread: Bool = false
+}
+
+/// One programme window fetch: every programme overlapping
+/// the window for the requested channels, grouped by
+/// channel id, each group sorted by start.
+struct GuideWindowResult: Equatable, Sendable {
+    var programmesByChannel: [String: [ProgrammeRow]] = [:]
+    var ranOnMainThread: Bool = false
+}
+
+/// One programme-title search: the channel ids (as stored —
+/// the caller normalises) with a programme whose title
+/// matches in the window.
+struct GuideSearchResult: Equatable, Sendable {
+    var channelIds: Set<String> = []
+    var ranOnMainThread: Bool = false
+}
+
+/// Batching constants for the Guide service. A separate
+/// enum (the IngestConstants pattern): immutable constants
+/// read from the service's background actor and from
+/// nonisolated default arguments. `nonisolated static let`:
+/// the project's companion-trap rule (A.2).
+enum GuideCatalogConstants {
+    /// Light rows per stage-1 chunk (v1's scanChunkSize).
+    nonisolated static let scanChunkSize = 5000
+    /// Rows per stage-2 page (v1's Guide page size).
+    nonisolated static let pageSize = 300
+    /// Channel ids per window-fetch IN list — the cap
+    /// v1's EpgLoader / window fetch used (SQLite's variable
+    /// limit on a very large loaded set).
+    nonisolated static let windowChunkSize = 5000
+}
+
+/// The Guide's catalog service. An actor (B.3.1): every
+/// entry point runs on the actor's executor, over contexts
+/// created from the container inside the calls, and returns
+/// values. The last stage-1 scan is cached in the actor,
+/// keyed by the scan's true input set.
+actor GuideCatalogService {
+
+    private let container: ModelContainer
+    let probe = ExecutorProbe()
+
+    private var cachedKey: GuideScanCacheKeyV2?
+    private var cachedResult: GuideScanResultV2?
+
+    init(container: ModelContainer) {
+        self.container = container
+    }
+
+    // MARK: - Stage 1: the scan
+
+    /// The values stage 1 reads off one channel — copied out
+    /// of the fault inside the chunk's autoreleasepool, so
+    /// the pass works on plain values and the faults can go
+    /// away.
+    private struct LightChannel {
+        let key: String
+        let name: String
+        let nameSearch: String
+        let country: String
+        let categoryKeys: String
+        let hasGuideData: Bool
+        let isPlayable: Bool
+        let tvgKey: String
+
+        init(_ channel: ChannelV2) {
+            key = channel.key
+            name = channel.name
+            nameSearch = channel.nameSearch
+            country = channel.country
+            categoryKeys = channel.categoryKeys
+            hasGuideData = channel.hasGuideData
+            isPlayable = channel.isPlayable
+            tvgKey = channel.tvgKey
+        }
+    }
+
+    /// Scan the enabled playlists' channels and return the
+    /// filtered, name-ordered key list plus the counts. If
+    /// the scan's true inputs (filter + refresh signals)
+    /// match the cached scan's key, the cached result is
+    /// returned and the store is not touched.
+    ///
+    /// The fetch is chunked (scanChunkSize light rows at a
+    /// time, an autoreleasepool per chunk, sorted by key so
+    /// chunk boundaries are stable), and its descriptor's
+    /// ONLY predicate is the enabled-slugs test — one
+    /// condition, the shape every fetch in this app uses.
+    /// Every remaining filter clause is plain Swift over the
+    /// light values, clause for clause v1's scan (itself the
+    /// old in-memory filter — see GuideCatalogServiceTests'
+    /// reference implementation).
+    ///
+    /// Cancellation: the chunk loop checks Task.isCancelled
+    /// between chunks; a cancelled scan returns whatever it
+    /// had gathered and is NOT cached, and the caller checks
+    /// Task.isCancelled after the await and discards a
+    /// superseded result, so a partial scan is never used.
+    func scan(
+        _ filter: GuideFilterV2,
+        refreshEpoch: Int = 0,
+        refreshCompleted: Int = -1
+    ) async -> GuideScanResultV2 {
+        probe.record()
+        let key = GuideScanCacheKeyV2(
+            filter: filter, refreshEpoch: refreshEpoch,
+            refreshCompleted: refreshCompleted)
+        if key == cachedKey, var hit = cachedResult {
+            hit.fromCache = true
+            hit.ranOnMainThread = probe.lastRunOnMainThread ?? true
+            return hit
+        }
+
+        let context = ModelContext(container)
+        let slugs = filter.slugs
+        var descriptor = FetchDescriptor<ChannelV2>(
+            predicate: #Predicate { slugs.contains($0.playlistSlug) },
+            sortBy: [SortDescriptor(\.key)]
+        )
+        descriptor.propertiesToFetch = [
+            \.key, \.name, \.nameSearch, \.country, \.categoryKeys,
+            \.hasGuideData, \.isPlayable, \.tvgKey,
+        ]
+
+        // Filter values, precomputed once — the loop below
+        // is plain Swift, clause for clause v1's filter.
+        let favoriteKeys = Set(filter.favoriteKeys)
+        let hasSearch = !filter.searchQuery.isEmpty
+        let searchNeedle = filter.searchQuery.lowercased()
+
+        var result = GuideScanResultV2()
+        var matched: [(name: String, key: String)] = []
+
+        var offset = 0
+        while !Task.isCancelled {
+            let chunk: [LightChannel] = autoreleasepool {
+                probe.record()
+                descriptor.fetchOffset = offset
+                descriptor.fetchLimit = GuideCatalogConstants.scanChunkSize
+                let rows = (try? context.fetch(descriptor)) ?? []
+                return rows.map(LightChannel.init)
+            }
+            if chunk.isEmpty { break }
+            for row in chunk {
+                // Counts, over the whole base set — v1's
+                // counts pass, clause for clause.
+                result.total += 1
+                let cats = row.categoryKeys
+                    .split(separator: ";").map { String($0) }
+                let isAdult = cats.contains("Adult")
+                if isAdult { result.hasAdultChannels = true }
+                if !row.isPlayable { result.hasUnplayableChannels = true }
+                if filter.adultVisible || !isAdult {
+                    result.countryCounts[row.country, default: 0] += 1
+                    for category in cats {
+                        result.categoryCounts[category, default: 0] += 1
+                    }
+                }
+
+                // The full filter — v1's in-memory clauses.
+                // The guide-data clause runs LAST so the scan
+                // can count the rows it alone excludes (see
+                // guideDataBlockedCount); conjunction order
+                // does not change which rows match.
+                if !filter.adultVisible, isAdult { continue }
+                if filter.favoritesOnly, !favoriteKeys.contains(row.key) { continue }
+                if filter.hideUnplayable, !row.isPlayable { continue }
+                if let country = filter.country, row.country != country { continue }
+                if let category = filter.category,
+                   !IngestProjection.containsKey(row.categoryKeys, category) { continue }
+                if hasSearch {
+                    let nameMatch = row.nameSearch.contains(searchNeedle)
+                    let programmeMatch = filter.programmeTvgKeys.contains(row.tvgKey)
+                    if !nameMatch && !programmeMatch { continue }
+                }
+                if filter.onlyGuideData, !row.hasGuideData {
+                    result.guideDataBlockedCount += 1
+                    continue
+                }
+                matched.append((name: row.name, key: row.key))
+            }
+            offset += chunk.count
+            if chunk.count < GuideCatalogConstants.scanChunkSize { break }
+            await Task.yield()
+        }
+
+        // Name order, as the Guide has always shown; key as
+        // the tie-break so the order — and therefore the
+        // paging — is deterministic even when two channels
+        // share a name.
+        matched.sort { a, b in
+            if a.name != b.name { return a.name < b.name }
+            return a.key < b.key
+        }
+        result.keys = matched.map(\.key)
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+
+        if !Task.isCancelled {
+            cachedKey = key
+            cachedResult = result
+        }
+        return result
+    }
+
+    // MARK: - Stage 2: paging over the key list
+
+    /// Fetch the rows for one slice of the key list and
+    /// return them IN KEY-LIST ORDER, as values. The
+    /// descriptor's only predicate is the key test — one
+    /// condition, over the unique (indexed) key. Keys with
+    /// no stored row (a channel deleted between the scan and
+    /// the page fetch) are skipped; the next scan rebuilds
+    /// the list from the store as it then is.
+    func page(
+        keys: [String], offset: Int = 0, limit: Int = GuideCatalogConstants.pageSize
+    ) async -> GuidePageResult {
+        probe.record()
+        var result = GuidePageResult(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        guard offset < keys.count, limit > 0 else { return result }
+        let slice = Array(keys[offset..<min(offset + limit, keys.count)])
+        let context = ModelContext(container)
+        var byKey: [String: ChannelRow] = [:]
+        byKey.reserveCapacity(slice.count)
+        var index = 0
+        while index < slice.count {
+            let chunk = Set(slice[index..<min(index + GuideCatalogConstants.windowChunkSize, slice.count)])
+            let rows = (try? context.fetch(FetchDescriptor<ChannelV2>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+            for row in rows { byKey[row.key] = ChannelRow(row) }
+            index += chunk.count
+        }
+        result.rows = slice.compactMap { byKey[$0] }
+        return result
+    }
+
+    // MARK: - Programme window and search
+
+    /// Fetch every programme overlapping the window for the
+    /// given channels, grouped by channel id, each group
+    /// sorted by start — v1's GuideProgrammeWindow.fetch,
+    /// over ProgrammeV2. ONE ranged fetch per id chunk,
+    /// light properties only, values copied out per chunk;
+    /// rows render from the values and fetch nothing.
+    ///
+    /// The predicate is the row @Query's own three clauses
+    /// with the single id widened to a chunk IN test — the
+    /// shape v1's EpgLoader already fetched with. No other
+    /// filter is applied here; which channels are in the set
+    /// is the caller's (the catalog's) business.
+    func window(
+        channelIds: [String], windowStart: Date, hoursShown: Int
+    ) async -> GuideWindowResult {
+        probe.record()
+        var result = GuideWindowResult(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        guard !channelIds.isEmpty else { return result }
+        let context = ModelContext(container)
+        let windowEnd = windowStart.addingTimeInterval(TimeInterval(hoursShown) * 3600)
+        let uniqueIds = Array(Set(channelIds))
+        var grouped: [String: [ProgrammeRow]] = [:]
+        var index = 0
+        while index < uniqueIds.count {
+            if Task.isCancelled { break }
+            let chunk = Set(uniqueIds[index..<min(index + GuideCatalogConstants.windowChunkSize, uniqueIds.count)])
+            var descriptor = FetchDescriptor<ProgrammeV2>(
+                predicate: #Predicate {
+                    $0.end > windowStart && $0.start < windowEnd && chunk.contains($0.channelId)
+                },
+                sortBy: [SortDescriptor(\.start)])
+            descriptor.propertiesToFetch = [\.channelId, \.title, \.start, \.end]
+            let values: [ProgrammeRow] = autoreleasepool {
+                probe.record()
+                return ((try? context.fetch(descriptor)) ?? []).map {
+                    ProgrammeRow(
+                        channelId: $0.channelId, title: $0.title,
+                        start: $0.start, end: $0.end)
+                }
+            }
+            for value in values {
+                grouped[value.channelId, default: []].append(value)
+            }
+            index += chunk.count
+            if uniqueIds.count > GuideCatalogConstants.windowChunkSize { await Task.yield() }
+        }
+        result.programmesByChannel = grouped
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        return result
+    }
+
+    /// The programme-title search: the channel ids (as
+    /// stored — the caller normalises) with a programme
+    /// whose title matches `query` in the window. v1 ran
+    /// this on the view's main context once per debounced
+    /// keystroke; the predicate, the window and the
+    /// channelId-only property fetch are unchanged — only
+    /// the executor and the context moved.
+    func searchProgrammes(
+        query: String, windowStart: Date, windowEnd: Date
+    ) async -> GuideSearchResult {
+        probe.record()
+        let context = ModelContext(container)
+        var descriptor = FetchDescriptor<ProgrammeV2>(
+            predicate: #Predicate {
+                $0.end > windowStart && $0.start < windowEnd
+                    && $0.title.localizedStandardContains(query)
+            })
+        descriptor.propertiesToFetch = [\.channelId]
+        let matches = (try? context.fetch(descriptor)) ?? []
+        return GuideSearchResult(
+            channelIds: Set(matches.map(\.channelId)),
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+    }
+}
