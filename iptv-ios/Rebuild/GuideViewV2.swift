@@ -980,3 +980,4 @@ struct GuideContentViewV2: View {
         runner.startLoad(for: targets, guideIsEmpty: totalLiveChannels == 0)
     }
 }
+#endif // os(iOS)
