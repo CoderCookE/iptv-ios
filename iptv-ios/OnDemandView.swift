@@ -2593,6 +2593,27 @@ struct OnDemandView: View {
         } catch {
             return
         }
+        // Post-entry sequencing (Eric's 200% CPU spike at
+        // pop-in, Dec 8): at entry, three store passes could
+        // run CONCURRENTLY — the profile gate's dedupe pass
+        // (rewriting the film store), this tab's catalog
+        // paging (reading it), and this enrichment pass
+        // (reading genre state for the whole catalog, then
+        // batch-saving it) — saturating every core and
+        // contending on the one SQLite store, with a full
+        // derived rebuild stacked on each finisher. The
+        // passes are now sequenced: enrichment waits for the
+        // dedupe before it starts. The shared entry point is
+        // single-flight, so this JOINS the gate's in-flight
+        // pass when one is running, and runs the pass itself
+        // when none is (by then a light scan — and the
+        // catalog this pass enriches is the deduped one).
+        // The refresh path was already sequenced the same
+        // way (refreshAll runs refresh → dedupe → enrich →
+        // reload in order); this gives the entry path the
+        // same discipline. Behaviour and results are
+        // unchanged — only the concurrency changes.
+        await PlaylistLoader.dedupeFilmsShared(context: modelContext)
         await enrichGenres()
     }
 
