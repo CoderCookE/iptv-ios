@@ -701,7 +701,8 @@ enum PlaylistLoader {
     static func dedupeFilmsShared(context: ModelContext) async {
         let container = context.container
         await BackfillCoordinator.shared.runOnce(kind: "filmDedupe") {
-            _ = await FilmDedupeStores.store(for: container).dedupe()
+            let outcome = await FilmDedupeStores.store(for: container).dedupe()
+            FilmDedupeCompletion.shared.record(outcome: outcome)
         }
     }
 
@@ -1072,6 +1073,36 @@ enum PlaylistLoader {
             throw PlaylistValidationError.notAPlaylist
         }
         return text
+    }
+}
+
+/// Completion signal for the film dedupe pass (see
+/// FilmDedupe.swift): how many passes have completed WITH
+/// store changes. The pass runs post-entry and after every
+/// film refresh, on its background actor, and until this
+/// signal existed nothing told the views it had landed —
+/// On Demand holds its catalog in @State, paged BEFORE the
+/// post-entry pass finished, so the duplicates the pass had
+/// just merged stayed on screen for the whole visit (the
+/// held rows were deleted under it besides). On Demand
+/// observes this count and treats a bump as a load
+/// boundary: one re-page, one rebuild, rails included (see
+/// RailFreeze). A pass that changed nothing does not bump
+/// the count — no reload is owed for a no-op. Follows the
+/// PlaylistRefreshStatus pattern: a shared ObservableObject
+/// the views observe with @StateObject.
+@MainActor
+final class FilmDedupeCompletion: ObservableObject {
+    static let shared = FilmDedupeCompletion()
+
+    @Published private(set) var changedPasses = 0
+
+    /// Record one finished pass. Only a pass that actually
+    /// merged entries counts: entriesMerged covers merges
+    /// and lone-row re-keys, both of which rewrite the
+    /// store the catalog reads.
+    func record(outcome: FilmDedupeOutcome) {
+        if outcome.entriesMerged > 0 { changedPasses += 1 }
     }
 }
 

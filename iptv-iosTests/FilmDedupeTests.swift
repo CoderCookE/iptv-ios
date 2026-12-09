@@ -197,3 +197,24 @@ struct FilmDedupeTests {
         }
     }
 }
+
+/// The completion signal (PlaylistLoader.swift): only a
+/// pass that changed the store bumps the count On Demand
+/// observes — a no-op pass owes no catalog reload.
+@MainActor
+struct FilmDedupeCompletionTests {
+
+    @Test func changedPassBumpsTheCount() {
+        let completion = FilmDedupeCompletion()
+        completion.record(outcome: FilmDedupeOutcome(entriesMerged: 3, rowsDeleted: 2, resumesRekeyed: 0, saves: 1))
+        #expect(completion.changedPasses == 1)
+        completion.record(outcome: FilmDedupeOutcome(entriesMerged: 1, rowsDeleted: 0, resumesRekeyed: 0, saves: 1))
+        #expect(completion.changedPasses == 2)
+    }
+
+    @Test func noOpPassDoesNotBumpTheCount() {
+        let completion = FilmDedupeCompletion()
+        completion.record(outcome: FilmDedupeOutcome())
+        #expect(completion.changedPasses == 0)
+    }
+}

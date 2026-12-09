@@ -56,6 +56,23 @@ struct RailFreezeTests {
         #expect(!freeze.shouldApplyRails(visitKey: "sig2"))
     }
 
+    /// A dedupe pass landing mid-visit is a boundary of the
+    /// same kind: On Demand wraps its dedupe-completion
+    /// re-page in a sequence, so the rails apply the
+    /// deduped composition exactly once, then re-freeze —
+    /// before this, the pass changed the store under a
+    /// frozen, stale catalog and the duplicates it merged
+    /// stayed on screen for the whole visit.
+    @Test func dedupeCompletionIsABoundary() {
+        var freeze = RailFreeze()
+        #expect(freeze.shouldApplyRails(visitKey: "sig1"))   // first build
+        #expect(!freeze.shouldApplyRails(visitKey: "sig1"))  // frozen
+        freeze.beginSequence()                               // dedupe landed
+        #expect(freeze.shouldApplyRails(visitKey: "sig1"))   // re-page rebuild applies
+        freeze.endSequence()
+        #expect(!freeze.shouldApplyRails(visitKey: "sig1"))  // stable again
+    }
+
     /// The full visit story: first build applies; a page
     /// landing outside a sequence does not reshuffle; tab
     /// re-entry (a sequence) applies the accumulated changes

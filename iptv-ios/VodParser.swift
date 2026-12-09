@@ -277,6 +277,57 @@ enum VodParser {
         return nil
     }
 
+    /// The episode label for DISPLAY: the first season/episode
+    /// marker in `title`, in canonical "S01 E04" form, or nil.
+    /// Unlike episodeMarker above — which feeds mergeKey, so
+    /// its answers are frozen by every stored key — this also
+    /// recognises the SPACED form panels actually write
+    /// ("S01 E04", the form throughout Eric's catalog, where
+    /// episodeMarker's contiguous scan finds nothing). Display
+    /// only: FilmCard's meta line shows it, because an
+    /// episode's distinguisher sits at the END of its title —
+    /// exactly what the card's two-line title truncates away
+    /// for a long show name ("A Pillow Case of Mystery
+    /// (2006) S01 E01" and its siblings rendered as five
+    /// identical cards, Dec 8). Identity never reads this.
+    static func episodeLabel(in title: String) -> String? {
+        let lower = title.lowercased()
+        var i = lower.startIndex
+        while i < lower.endIndex {
+            if lower[i] == "s" {
+                var j = lower.index(after: i)
+                var seasonDigits = 0
+                while j < lower.endIndex, isASCIIDigit(lower[j]), seasonDigits < 2 {
+                    j = lower.index(after: j)
+                    seasonDigits += 1
+                }
+                if seasonDigits >= 1 {
+                    // The spaced form allows one space between
+                    // the season digits and the "e".
+                    var k = j
+                    if k < lower.endIndex, lower[k] == " " {
+                        k = lower.index(after: k)
+                    }
+                    if k < lower.endIndex, lower[k] == "e" {
+                        var m = lower.index(after: k)
+                        var episodeDigits = 0
+                        while m < lower.endIndex, isASCIIDigit(lower[m]), episodeDigits < 2 {
+                            m = lower.index(after: m)
+                            episodeDigits += 1
+                        }
+                        if episodeDigits >= 1 {
+                            let season = lower[lower.index(after: i)..<j]
+                            let episode = lower[lower.index(after: k)..<m]
+                            return "s\(season) e\(episode)".uppercased()
+                        }
+                    }
+                }
+            }
+            i = lower.index(after: i)
+        }
+        return nil
+    }
+
     /// An ASCII digit ("0"–"9"). Character has no isASCIIDigit,
     /// and `isNumber` is wider than the regex \\d this replaces.
     private static func isASCIIDigit(_ ch: Character) -> Bool {

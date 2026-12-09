@@ -278,6 +278,13 @@ struct OnDemandView: View {
     /// leaves On Demand, and a refresh started on the other tab
     /// shows here too. Nil when no VOD playlist is refreshing.
     @StateObject private var refreshStatus = PlaylistRefreshStatus.shared
+    /// Dedupe-pass completions that changed the store (see
+    /// FilmDedupeCompletion): observed below, because the
+    /// pass landing is a catalog change this tab must pick
+    /// up — it holds its catalog in @State, paged before the
+    /// post-entry pass finished, so without this the merged
+    /// duplicates stayed on screen for the whole visit.
+    @StateObject private var dedupeCompletion = FilmDedupeCompletion.shared
     private var refreshProgress: PlaylistLoader.PlaylistRefreshProgress? {
         refreshStatus.progress(for: enabledVodPlaylists.map(\.slug))
     }
@@ -1026,6 +1033,27 @@ struct OnDemandView: View {
                     await reloadFilmCatalog()
                     await loadTrending()
                     await loadSuggestions()
+                }
+            }
+            .onChange(of: dedupeCompletion.changedPasses) { _, _ in
+                Task {
+                    // A dedupe pass that changed the store is
+                    // a load boundary (see RailFreeze): the
+                    // held catalog was paged before the pass
+                    // landed and still carries the merged-away
+                    // rows, so re-page it and rebuild ONCE,
+                    // inside a sequence so the rails pick up
+                    // the deduped composition too — not just
+                    // the visible list. Skipped while a catalog
+                    // load is in flight: that load pages from
+                    // the same converging store itself, and the
+                    // next changed pass (every refresh runs
+                    // one) re-signals.
+                    guard !isCatalogLoading else { return }
+                    railFreeze.beginSequence()
+                    await reloadFilmCatalog()
+                    refreshDerived()
+                    railFreeze.endSequence()
                 }
             }
             .onChange(of: hideUnplayable) { _, _ in
@@ -3246,6 +3274,16 @@ struct FilmCard: View {
 
     private var filmMetaLine: String {
         var parts: [String] = []
+        // The episode label first: an episode's distinguisher
+        // is its Sxx Eyy segment at the END of the title,
+        // which the card's two-line title truncates away for
+        // a long show name — five episodes of one show
+        // rendered as five identical cards (Eric, Dec 8).
+        // The meta line is one line and always fits, so the
+        // episode is always visible there.
+        if let episode = VodParser.episodeLabel(in: film.title) {
+            parts.append(episode)
+        }
         if film.year > 0 { parts.append(String(film.year)) }
         if film.durationSec > 0 { parts.append(formatDuration(film.durationSec)) }
         if film.sources.count > 1 { parts.append("\(film.sources.count) sources") }
