@@ -68,8 +68,7 @@ struct ProjectionBackfillTests {
     @Test func guideScanPerformsNoWrites() async throws {
         let container = try makeContainer()
         let context = ModelContext(container)
-        let channel = GuideChannel(key: "p1|c1", name: "Channel One", streamURL: "https://x/1.m3u8")
-        channel.playlistSlug = "p1"
+        let channel = GuideChannel(key: "p1|c1", playlistSlug: "p1", name: "Channel One", streamURL: "https://x/1.m3u8")
         context.insert(channel)
         try context.save()
         _ = await GuideCatalog.scan(GuideFilter(slugs: ["p1"]), in: container)
@@ -166,12 +165,10 @@ struct ProjectionBackfillTests {
         let context = ModelContext(container)
         // Channels are stale by construction (the init leaves
         // the projection at its defaults).
-        let one = GuideChannel(key: "p1|c1", name: "Channel One", streamURL: "https://x/1.m3u8")
-        one.playlistSlug = "p1"
+        let one = GuideChannel(key: "p1|c1", playlistSlug: "p1", name: "Channel One", streamURL: "https://x/1.m3u8")
         one.categoriesJoined = "News;Sports"
         context.insert(one)
-        let two = GuideChannel(key: "p1|c2", name: "Channel Two", streamURL: "")
-        two.playlistSlug = "p1"
+        let two = GuideChannel(key: "p1|c2", playlistSlug: "p1", name: "Channel Two", streamURL: "")
         context.insert(two)
         try context.save()
         let store = ProjectionBackfillStores.store(for: container)
