@@ -1,0 +1,361 @@
+#if os(iOS)
+// LivePlayerModelV2.swift
+//
+// The v2 live AVPlayer model — Milestone 7 of the
+// rebuild (docs/REBUILD.md B.5). A port of v1's
+// PlayerViewModel (whose behaviour A.7 validates — do
+// not redesign it) over v2 values:
+//
+//   - The play's inputs are a ChannelPlayDataV2 from
+//     PlaybackService: origins as records with auth
+//     already resolved at play time (B.8.2). No
+//     ModelContext ever reaches this model; the one
+//     store write (the Recently Watched row on a
+//     successful start) goes back through the service.
+//   - The attempt discipline is v1's, verbatim in
+//     effect: a monotonic attempt id invalidates late
+//     failures from superseded items, the player only
+//     ever plays local proxy URLs, failures fall
+//     through the origins in order, and Retry starts a
+//     fresh session from the first origin.
+//   - Diagnostics parity (B.5): the failure text and
+//     the error-chain walk are the SHARED copies in
+//     PlaybackDiagnosticsV2 (v1 carried them per
+//     model), and recordStep keeps the record's
+//     proxy-log section current DURING the play — the
+//     VLC models' f3fb9f53 discipline, which v1's
+//     AVPlayer models never got (the Dec 8 sweep's
+//     flagged gap, closed here).
+//
+// The mini-player contract is v1's: ContentView owns
+// this model (through PlaybackCenterV2), the player
+// sheet and the Guide's mini-player are two views of
+// it, and currentTitle / currentKey are set only once
+// a play is really starting — a refused or failed play
+// leaves nothing behind for the bar to show.
+
+import AVFoundation
+import Combine
+import Foundation
+
+@MainActor
+final class LivePlayerModelV2: ObservableObject {
+    @Published private(set) var player: AVPlayer?
+    @Published private(set) var isLoading = false
+    @Published private(set) var isPlaying = false
+    /// Plain-language status, e.g. "Playing via alternate source (2 of 3)".
+    @Published private(set) var statusMessage: String?
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var triedOrigins: Int = 0
+    /// The diagnostic record for the current / last play
+    /// attempt (v1's PlayDiagnostic shape, carried over).
+    @Published private(set) var diagnostic: PlayDiagnostic?
+    private var currentDiagnostic: PlayDiagnostic?
+    private var currentPlayURL: URL?
+
+    /// The play data the current / last attempt runs
+    /// on — Retry and the mini-player's reopen both
+    /// read it, so neither needs the store.
+    private(set) var lastPlayData: ChannelPlayDataV2?
+    /// Whether a VPN was detected when the last play
+    /// started; Retry re-checks the refusal against the
+    /// fresh value the centre passes, this is only the
+    /// record that a play happened.
+    private var lastVpnDetected = false
+
+    private var origins: [StreamOrigin] = []
+    private var originIndex = 0
+    private var sessionId: String?
+    private var cancellables: Set<AnyCancellable> = []
+    private var failureObserver: NSObjectProtocol?
+    /// Monotonic id of the current play attempt, as in
+    /// v1: bumped whenever an attempt is abandoned, so a
+    /// late failure from a superseded item is ignored.
+    private var attemptId = 0
+
+    /// The store seam for the Recently Watched write.
+    private let service: PlaybackService
+
+    init(service: PlaybackService) {
+        self.service = service
+    }
+
+    var originCount: Int { origins.count }
+    var currentOriginNumber: Int { originIndex + 1 }
+
+    /// Title and key of the session the mini-player
+    /// shows, if any (v1's contract: set only once
+    /// playback actually starts, cleared by stop()).
+    @Published private(set) var currentTitle: String?
+    private(set) var currentKey = ""
+
+    /// True while a session is live enough for the
+    /// mini-player to show (v1's rule: a player exists
+    /// or is starting, and no terminal error ended it).
+    var isActive: Bool { (player != nil || isLoading) && errorMessage == nil }
+
+    // MARK: - Playback
+
+    /// Start playing a channel's origins, in order. The
+    /// first origin the player accepts wins; failures
+    /// fall through. A VPN-only channel with no VPN
+    /// detected is refused here with the plain message —
+    /// the backstop behind the disabled Play button in
+    /// the channel details (the play data carries the
+    /// playlist's flag; the VPN state is the caller's,
+    /// read at tap time).
+    func play(data: ChannelPlayDataV2, vpnDetected: Bool) async {
+        stop()
+        lastPlayData = data
+        lastVpnDetected = vpnDetected
+        origins = data.origins
+        originIndex = 0
+        triedOrigins = 0
+        errorMessage = nil
+        statusMessage = nil
+        if data.vpnOnly, !vpnDetected {
+            errorMessage = VpnMonitor.vpnRestrictedMessage
+            return
+        }
+        guard !origins.isEmpty else {
+            errorMessage = "This channel has no stream address saved."
+            return
+        }
+        isLoading = true
+        currentDiagnostic = PlayDiagnostic(
+            channelName: data.channelName, sessionId: "", startedAt: Date())
+        recordStep("Play started", "\(origins.count) origin\(origins.count == 1 ? "" : "s")")
+        guard await LocalProxyServer.shared.start() != nil else {
+            isLoading = false
+            recordStep("Local proxy failed to start", "")
+            finishDiagnostic(errorChain: "Local proxy couldn't start", failingURL: "")
+            errorMessage = "The local proxy couldn't start, so the stream can't be relayed."
+            return
+        }
+        recordStep("Local proxy running", "")
+        // The attempt is really starting: this is the
+        // session the mini-player shows until stop().
+        currentTitle = data.channelName
+        currentKey = data.channelKey
+        await tryOrigin(at: 0, attempt: attemptId)
+    }
+
+    /// Retry from the first origin with a fresh proxy
+    /// session, against the VPN state as it is NOW (the
+    /// centre reads it fresh — a VPN connected since
+    /// the refusal is honoured).
+    func retry(vpnDetected: Bool) async {
+        guard let data = lastPlayData, !data.origins.isEmpty else { return }
+        await play(data: data, vpnDetected: vpnDetected)
+    }
+
+    private func tryOrigin(at index: Int, attempt: Int) async {
+        // A fall-through scheduled before a retry/stop
+        // must not run: only the current attempt may
+        // start a player.
+        guard attempt == attemptId else { return }
+        originIndex = index
+        triedOrigins = index + 1
+        errorMessage = nil
+        if index > 0 {
+            statusMessage = "Source \(index + 1) of \(origins.count) didn't play — trying the next one…"
+        }
+        guard origins.indices.contains(index) else {
+            isLoading = false
+            errorMessage = "No more sources to try for this channel."
+            return
+        }
+        let origin = origins[index]
+        let proxy = LocalProxyServer.shared
+        if let sessionId {
+            proxy.endSession(sessionId)
+        }
+        let session = proxy.createSession(origins: Array(origins[index...]))
+        sessionId = session
+        currentDiagnostic?.sessionId = session
+        recordStep("Trying origin \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
+        guard let url = proxy.playURL(sessionId: session) else {
+            isLoading = false
+            recordStep("Local proxy has no URL", "")
+            finishDiagnostic(errorChain: "Local proxy isn't running", failingURL: "")
+            errorMessage = "The local proxy isn't running, so the stream can't be relayed."
+            return
+        }
+        currentPlayURL = url
+        let item = AVPlayerItem(url: url)
+        let player = AVPlayer(playerItem: item)
+        player.allowsExternalPlayback = true
+        player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        self.player = player
+        observe(item: item, player: player)
+        player.play()
+    }
+
+    private func observe(item: AVPlayerItem, player: AVPlayer) {
+        let attempt = attemptId
+        cancellables.removeAll()
+        if let failureObserver {
+            NotificationCenter.default.removeObserver(failureObserver)
+        }
+        item.publisher(for: \.status)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] status in
+                guard let self else { return }
+                Task { @MainActor in
+                    switch status {
+                    case .readyToPlay:
+                        self.isLoading = false
+                        self.isPlaying = true
+                        self.recordStep("Player ready — playing", "origin \(self.originIndex + 1) of \(self.origins.count)")
+                        self.finishDiagnostic(errorChain: "", failingURL: "")
+                        if self.originIndex > 0 {
+                            self.statusMessage = "Playing via alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
+                        } else {
+                            self.statusMessage = nil
+                        }
+                        self.recordRecentlyWatched()
+                    case .failed:
+                        self.handleFailure(item.error, attempt: attempt, item: item)
+                    case .unknown:
+                        break
+                    @unknown default:
+                        break
+                    }
+                }
+            }
+            .store(in: &cancellables)
+        failureObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+        ) { [weak self] note in
+            guard let self else { return }
+            Task { @MainActor in
+                self.handleFailure(note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? item.error,
+                                   attempt: attempt, item: item)
+            }
+        }
+    }
+
+    /// A stream failed: try the next origin, or say so
+    /// plainly when there isn't one. Only the current
+    /// attempt's current item may fail the play — a late
+    /// failure from a superseded item is ignored (v1's
+    /// guard; acting on it used to end the new attempt's
+    /// proxy session out from under the new player).
+    private func handleFailure(_ error: Error?, attempt: Int, item: AVPlayerItem?) {
+        guard attempt == attemptId, player?.currentItem === item, player != nil else { return }
+        // Invalidate this attempt first, so a second
+        // notification for the same failure can't
+        // re-enter tryOrigin.
+        attemptId += 1
+        let (chain, failingURL) = PlaybackFailureTextV2.errorChain(error, currentPlayURL: currentPlayURL)
+        let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
+        recordStep("Origin \(originIndex + 1) failed", "\(failedHost) — \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)")
+        currentDiagnostic?.originAttempts.append(
+            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)"))
+        if originIndex + 1 < origins.count {
+            let failed = origins[originIndex]
+            statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failed.host)) didn't play — trying the next one…"
+            let nextIndex = originIndex + 1
+            let nextAttempt = attemptId
+            Task { await tryOrigin(at: nextIndex, attempt: nextAttempt) }
+            return
+        }
+        isLoading = false
+        isPlaying = false
+        statusMessage = nil
+        finishDiagnostic(errorChain: chain, failingURL: failingURL)
+        var detail = PlaybackFailureTextV2.describe(error, subject: .live, failedHost: failedHost)
+        // Surface a 414 plainly (v1's rule): the player
+        // only ever reports -1008 → -16848 for it, so
+        // without this the 414 in the attempt's proxy
+        // log is invisible in the error line itself.
+        if (currentDiagnostic?.proxyLog ?? []).contains(where: { $0.status == 414 }) {
+            detail += PlaybackFailureTextV2.uriTooLongAddendum
+        }
+        if origins.count > 1 {
+            errorMessage = "None of this channel's \(origins.count) sources played. Last error: \(detail)"
+        } else {
+            errorMessage = "This channel couldn't play. \(detail)"
+        }
+    }
+
+    // MARK: - Diagnostics
+
+    private func recordStep(_ label: String, _ detail: String) {
+        currentDiagnostic?.steps.append(DiagnosticStep(time: Date(), label: label, detail: detail))
+        // Keep the published record's proxy-log section
+        // current, not just at finish (the VLC models'
+        // discipline, B.5 parity): a play stuck in its
+        // loading state is copied while still in
+        // progress, and the log is what settles whether
+        // the player ever asked.
+        if let startedAt = currentDiagnostic?.startedAt {
+            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt)
+        }
+        diagnostic = currentDiagnostic
+    }
+
+    /// Freeze the current diagnostic record with the
+    /// proxy log for this attempt, and publish it.
+    private func finishDiagnostic(errorChain: String, failingURL: String) {
+        guard var record = currentDiagnostic else { return }
+        record.errorChain = errorChain
+        record.failingURL = failingURL
+        record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
+        currentDiagnostic = record
+        diagnostic = record
+    }
+
+    // MARK: - Stop / mini-player
+
+    /// Stop playback and end the proxy session.
+    func stop() {
+        // Abandon the attempt: any failure still in
+        // flight for it must be ignored, not acted on.
+        attemptId += 1
+        if let failureObserver {
+            NotificationCenter.default.removeObserver(failureObserver)
+            self.failureObserver = nil
+        }
+        cancellables.removeAll()
+        player?.pause()
+        player = nil
+        isPlaying = false
+        isLoading = false
+        currentTitle = nil
+        currentKey = ""
+        if let sessionId {
+            LocalProxyServer.shared.endSession(sessionId)
+            self.sessionId = nil
+        }
+    }
+
+    /// Pause / resume the same AVPlayer the full player
+    /// sheet is showing — the mini-player's play/pause.
+    /// No new player, no new session.
+    func togglePlayPause() {
+        guard let player else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            player.play()
+            isPlaying = true
+        }
+    }
+
+    // MARK: - Recently watched
+
+    /// The Recently Watched row a successful start
+    /// records, written through the service (B.5: no
+    /// player model touches a context).
+    private func recordRecentlyWatched() {
+        guard let data = lastPlayData, !data.channelKey.isEmpty else { return }
+        let service = self.service
+        Task {
+            _ = await service.recordRecentlyWatched(
+                key: data.channelKey, name: data.channelName)
+        }
+    }
+}
+#endif // os(iOS)
