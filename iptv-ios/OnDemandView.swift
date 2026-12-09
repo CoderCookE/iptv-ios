@@ -169,6 +169,64 @@ enum OnDemandResumeSignature {
     }
 }
 
+/// A plain-value snapshot of one held film, for the derived
+/// catalog (see OnDemandView.rebuildDerived). Built ONCE per
+/// film per catalog load, alongside the films array itself
+/// (pageInCatalog), so a rebuild never touches a live @Model:
+/// the Dec 8 Time Profiler export priced rebuildDerived at
+/// 2,672ms of main thread in a 38s run, and the cost was
+/// per-film, per-rebuild model work — faulting, the
+/// string-matching mediaKind getter, a genres decode and a
+/// sources decode for every film, every time. Everything a
+/// rebuild needs is captured here exactly once: the kind
+/// (the model's STORED kind — see VodFilm.kindStored), the
+/// decoded genres, and the decoded-source facts the
+/// playback toggles test, so the toggles never decode per
+/// rebuild either. The one in-place mutation after load —
+/// enrichment writing a film's genres — refreshes that
+/// film's snapshot in applyEnrichedGenres.
+struct DerivedFilmValue {
+    let key: String
+    let title: String
+    let year: Int
+    let group: String
+    var genres: [String]
+    let mediaKind: String
+    let isPlayableStored: Bool
+    let sourcesJSON: String
+    let fileURL: String
+    /// Decoded-source facts, from the one decode at
+    /// snapshot time.
+    let sourcesEmpty: Bool
+    let allWebmOrOgv: Bool
+    let hasPlayableSource: Bool
+
+    init(_ film: VodFilm) {
+        key = film.key
+        title = film.title
+        year = film.year
+        group = film.group
+        genres = film.genres
+        mediaKind = film.mediaKind
+        isPlayableStored = film.isPlayableStored
+        sourcesJSON = film.sourcesJSON
+        fileURL = film.fileURL
+        let sources = film.sources
+        sourcesEmpty = sources.isEmpty
+        allWebmOrOgv = !sources.isEmpty && sources.allSatisfy { ["webm", "ogv"].contains($0.format) }
+        hasPlayableSource = sources.contains { $0.isPlayableInApp }
+    }
+
+    /// The model's stored-string slug check, run over the
+    /// snapshot's own strings — same body as
+    /// VodFilm.hasSourceFromAnySlug, no model access.
+    func hasSourceFromAnySlug(_ slugs: Set<String>) -> Bool {
+        if sourcesJSON.isEmpty { return !fileURL.isEmpty }
+        if sourcesJSON.contains("\"playlistSlug\":\"\"") { return true }
+        return slugs.contains { sourcesJSON.contains("\"playlistSlug\":\"\($0)\"") }
+    }
+}
+
 /// Rail stability for one tab visit (Eric, Dec 8: rail
 /// contents changed under him while he was looking at them —
 /// items appearing, swapping, reshuffling as catalog pages
@@ -222,6 +280,17 @@ struct OnDemandView: View {
     /// this tab's body first evaluated. The derived-catalog
     /// rebuild reads this array exactly as it read the query's.
     @State private var films: [VodFilm] = []
+    /// Value snapshots of the held catalog, parallel to
+    /// `films` (see DerivedFilmValue): rebuildDerived runs
+    /// over these, never over the live models.
+    @State private var derivedValues: [DerivedFilmValue] = []
+    /// The held films by key, built alongside the snapshots
+    /// at load — rebuildDerived used to rebuild this
+    /// dictionary from `films` on EVERY rebuild.
+    @State private var filmByKey: [String: VodFilm] = [:]
+    /// Snapshot position by key, so enrichment can refresh
+    /// exactly the snapshots of the films it wrote genres to.
+    @State private var derivedIndexByKey: [String: Int] = [:]
     /// True while the paged catalog load is running (the
     /// derived rebuild debounces while it is set).
     @State private var isCatalogLoading = false
@@ -622,24 +691,34 @@ struct OnDemandView: View {
         // is counted hidden instead of appended. The old code
         // ran this same filter twice per body evaluation (once
         // as visibleFilms, once as filterHiddenCount).
+        //
+        // The pass runs over the VALUE SNAPSHOTS
+        // (derivedValues — see DerivedFilmValue), never over
+        // the live @Model objects: the Dec 8 Time Profiler
+        // export priced this function at 2,672ms of main
+        // thread in a 38s run, and the mechanism was the same
+        // as the film detail's — per-film @Model faulting,
+        // the string-matching mediaKind getter, a genres
+        // decode and a sources decode per film, repeated on
+        // EVERY rebuild. Over snapshots, a rebuild is plain
+        // value work; the only model touch is mapping the
+        // finished lists back through filmByKey (built once
+        // per catalog load, not once per rebuild).
         let slugs = enabledSourceIds
-        var visible: [VodFilm] = []
-        visible.reserveCapacity(films.count)
+        var visibleValues: [DerivedFilmValue] = []
+        visibleValues.reserveCapacity(derivedValues.count)
         var hiddenCount = 0
-        for film in films {
-            guard film.mediaKind == moviesOrTV else { continue }
-            guard film.hasSourceFromAnySlug(slugs) else { continue }
-            if !adultVisible, film.group == "Adult" { continue }
+        for value in derivedValues {
+            guard value.mediaKind == moviesOrTV else { continue }
+            guard value.hasSourceFromAnySlug(slugs) else { continue }
+            if !adultVisible, value.group == "Adult" { continue }
             var hidden = false
-            if hideUnplayable, !film.isPlayableStored { hidden = true }
-            if hideWebmOnly || localOnly {
-                let sources = film.sources
-                if hideWebmOnly, !sources.isEmpty,
-                   sources.allSatisfy({ ["webm", "ogv"].contains($0.format) }) { hidden = true }
-                if localOnly, !sources.contains(where: { $0.isPlayableInApp }) { hidden = true }
-            }
-            if hidden { hiddenCount += 1 } else { visible.append(film) }
+            if hideUnplayable, !value.isPlayableStored { hidden = true }
+            if hideWebmOnly, !value.sourcesEmpty, value.allWebmOrOgv { hidden = true }
+            if localOnly, !value.hasPlayableSource { hidden = true }
+            if hidden { hiddenCount += 1 } else { visibleValues.append(value) }
         }
+        let visible = visibleValues.compactMap { filmByKey[$0.key] }
         derivedVisibleFilms = visible
         // The held catalog was already filtered at load time,
         // so this pass's own hidden count covers only films
@@ -653,11 +732,10 @@ struct OnDemandView: View {
         // Continue Watching: resume rows whose film is visible,
         // or whose imported video still exists, newest first
         // (resumes is already sorted newest first).
-        let visibleKeys = Set(visible.map(\.key))
-        let byKey = Dictionary(uniqueKeysWithValues: films.map { ($0.key, $0) })
+        let visibleKeys = Set(visibleValues.map(\.key))
         let videos = Dictionary(uniqueKeysWithValues: importedVideos.map { ($0.key, $0) })
         derivedContinueWatching = resumes.compactMap { resume in
-            if visibleKeys.contains(resume.key), let film = byKey[resume.key] {
+            if visibleKeys.contains(resume.key), let film = filmByKey[resume.key] {
                 return ContinueWatchingEntry(key: resume.key, film: film, video: nil, resume: resume)
             }
             if let video = videos[resume.key] {
@@ -675,14 +753,23 @@ struct OnDemandView: View {
         // Watching is the named exception — it must reflect
         // what was just watched.
         if railFreeze.shouldApplyRails(visitKey: filmLoadFilter.signature) {
-            derivedGenreRails = buildGenreRails(from: visible)
-            derivedDecadeRails = buildDecadeRails(from: visible)
-            derivedNewlyAddedRail = buildNewlyAddedRail(from: visible)
-            derivedHighestRatedRail = buildHighestRatedRail(from: visible)
-            derivedTrendingItems = buildTrendingItems(from: visible)
+            // The visible films by key, built once per rebuild
+            // for the TMDB-item matching — the old railItem
+            // did a LINEAR first(where:) over the visible
+            // list per TMDB title, recomputing mergeKey (a
+            // string scan) for every film on every title.
+            let visibleByKey = Dictionary(uniqueKeysWithValues:
+                visibleValues.compactMap { value in
+                    filmByKey[value.key].map { (value.key, $0) }
+                })
+            derivedGenreRails = buildGenreRails(from: visibleValues)
+            derivedDecadeRails = buildDecadeRails(from: visibleValues)
+            derivedNewlyAddedRail = buildNewlyAddedRail(from: visibleValues)
+            derivedHighestRatedRail = buildHighestRatedRail(from: visibleValues)
+            derivedTrendingItems = buildTrendingItems(from: visibleByKey)
             var curated: [String: [TmdbRailItem]] = [:]
             for list in curatedLists {
-                curated[list.rawValue] = buildCuratedItems(for: list, from: visible)
+                curated[list.rawValue] = buildCuratedItems(for: list, from: visibleByKey)
             }
             derivedCuratedItems = curated
         }
@@ -782,28 +869,29 @@ struct OnDemandView: View {
     /// scans, so it is memoized per distinct label for this pass —
     /// labels repeat across the catalog, and this builder runs
     /// once per rebuild (see rebuildDerived).
-    private func buildGenreRails(from visible: [VodFilm]) -> [GenreRail] {
-        var buckets: [String: [VodFilm]] = [:]
+    private func buildGenreRails(from visible: [DerivedFilmValue]) -> [GenreRail] {
+        var buckets: [String: [DerivedFilmValue]] = [:]
         var groupGenres: [String: [String]] = [:]
-        for film in visible {
-            let stored = film.genres
+        for value in visible {
+            let stored = value.genres
             let genres: [String]
             if !stored.isEmpty {
                 genres = stored
-            } else if let cached = groupGenres[film.group] {
+            } else if let cached = groupGenres[value.group] {
                 genres = cached
             } else {
-                let mapped = VodFilmGenres.genres(forGroup: film.group)
-                groupGenres[film.group] = mapped
+                let mapped = VodFilmGenres.genres(forGroup: value.group)
+                groupGenres[value.group] = mapped
                 genres = mapped
             }
             for genre in genres {
-                buckets[genre, default: []].append(film)
+                buckets[genre, default: []].append(value)
             }
         }
         return VodFilmGenres.canonical.compactMap { genre in
-            guard let films = buckets[genre], !films.isEmpty else { return nil }
-            return GenreRail(group: genre, films: films.sorted { $0.title < $1.title })
+            guard let values = buckets[genre], !values.isEmpty else { return nil }
+            let films = values.sorted { $0.title < $1.title }.compactMap { filmByKey[$0.key] }
+            return GenreRail(group: genre, films: films)
         }
     }
 
@@ -1507,14 +1595,15 @@ struct OnDemandView: View {
     /// is ever invented for a title with no year. Rendered with
     /// genreRail, so the cards shuffle per visit and View all
     /// keeps the alphabetical list.
-    private func buildDecadeRails(from visible: [VodFilm]) -> [GenreRail] {
-        var buckets: [Int: [VodFilm]] = [:]
-        for film in visible where film.year > 0 {
-            buckets[(film.year / 10) * 10, default: []].append(film)
+    private func buildDecadeRails(from visible: [DerivedFilmValue]) -> [GenreRail] {
+        var buckets: [Int: [DerivedFilmValue]] = [:]
+        for value in visible where value.year > 0 {
+            buckets[(value.year / 10) * 10, default: []].append(value)
         }
         return buckets.keys.sorted(by: >).compactMap { decade in
-            guard let films = buckets[decade], films.count >= 4 else { return nil }
-            return GenreRail(group: "\(decade)s", films: films.sorted { $0.title < $1.title })
+            guard let values = buckets[decade], values.count >= 4 else { return nil }
+            let films = values.sorted { $0.title < $1.title }.compactMap { filmByKey[$0.key] }
+            return GenreRail(group: "\(decade)s", films: films)
         }
     }
 
@@ -1526,12 +1615,13 @@ struct OnDemandView: View {
     /// The cached rail (see rebuildDerived).
     private var newlyAddedRail: GenreRail? { derivedNewlyAddedRail }
 
-    private func buildNewlyAddedRail(from visible: [VodFilm]) -> GenreRail? {
-        let films = visible.sorted {
+    private func buildNewlyAddedRail(from visible: [DerivedFilmValue]) -> GenreRail? {
+        let values = visible.sorted {
             $0.year != $1.year ? $0.year > $1.year : $0.title < $1.title
         }
-        guard !films.isEmpty else { return nil }
-        return GenreRail(group: "Newly added to the library", films: Array(films.prefix(20)))
+        guard !values.isEmpty else { return nil }
+        let films = values.prefix(20).compactMap { filmByKey[$0.key] }
+        return GenreRail(group: "Newly added to the library", films: films)
     }
 
     /// TMDB ratings for library titles, from the Trending and
@@ -1557,16 +1647,17 @@ struct OnDemandView: View {
     /// The cached rail (see rebuildDerived).
     private var highestRatedRail: GenreRail? { derivedHighestRatedRail }
 
-    private func buildHighestRatedRail(from visible: [VodFilm]) -> GenreRail? {
+    private func buildHighestRatedRail(from visible: [DerivedFilmValue]) -> GenreRail? {
         let ratings = tmdbRatingsByKey
-        let rated = visible.compactMap { film -> (VodFilm, Double)? in
-            guard let rating = ratings[film.key] else { return nil }
-            return (film, rating)
+        let rated = visible.compactMap { value -> (DerivedFilmValue, Double)? in
+            guard let rating = ratings[value.key] else { return nil }
+            return (value, rating)
         }.sorted {
             $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.title < $1.0.title
         }
         guard !rated.isEmpty else { return nil }
-        return GenreRail(group: "Highest rated in the library", films: Array(rated.prefix(20).map(\.0)))
+        let films = rated.prefix(20).compactMap { filmByKey[$0.0.key] }
+        return GenreRail(group: "Highest rated in the library", films: films)
     }
 
     // MARK: - Trending & For you (TMDB rails)
@@ -1584,8 +1675,8 @@ struct OnDemandView: View {
     /// The cached items (see rebuildDerived).
     private var trendingItems: [TmdbRailItem] { derivedTrendingItems }
 
-    private func buildTrendingItems(from visible: [VodFilm]) -> [TmdbRailItem] {
-        let items = trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie", visibleFilms: visible) }
+    private func buildTrendingItems(from visibleByKey: [String: VodFilm]) -> [TmdbRailItem] {
+        let items = trendingTitles.map { railItem(for: $0, mediaKind: moviesOrTV == "tv" ? "tv" : "movie", visibleByKey: visibleByKey) }
         guard hideUnplayable else { return items }
         return items.filter { $0.libraryFilm != nil }
     }
@@ -1622,11 +1713,9 @@ struct OnDemandView: View {
     /// by the same title+year merge key the parser uses. Only a
     /// film that survives the mode and the toggles (visibleFilms)
     /// can match, so a switched-off source never surfaces here.
-    private func railItem(for title: TmdbTitle, mediaKind: String, visibleFilms: [VodFilm]) -> TmdbRailItem {
+    private func railItem(for title: TmdbTitle, mediaKind: String, visibleByKey: [String: VodFilm]) -> TmdbRailItem {
         let kind = title.mediaType ?? mediaKind
-        let library = visibleFilms.first {
-            $0.key == VodParser.mergeKey(title: title.displayTitle, year: title.year)
-        }
+        let library = visibleByKey[VodParser.mergeKey(title: title.displayTitle, year: title.year)]
         return TmdbRailItem(
             tmdbId: title.id,
             mediaKind: kind,
@@ -1980,9 +2069,9 @@ struct OnDemandView: View {
         derivedCuratedItems[list.rawValue] ?? []
     }
 
-    private func buildCuratedItems(for list: TmdbService.TmdbCuratedList, from visible: [VodFilm]) -> [TmdbRailItem] {
+    private func buildCuratedItems(for list: TmdbService.TmdbCuratedList, from visibleByKey: [String: VodFilm]) -> [TmdbRailItem] {
         let items = (curatedTitles[list.rawValue] ?? []).map {
-            railItem(for: $0, mediaKind: list.mediaKind, visibleFilms: visible)
+            railItem(for: $0, mediaKind: list.mediaKind, visibleByKey: visibleByKey)
         }
         guard hideUnplayable else { return items }
         return items.filter { $0.libraryFilm != nil }
@@ -2139,6 +2228,7 @@ struct OnDemandView: View {
         // Capture once: the old code re-ran the visible-films
         // filter for every seed and every recommendation.
         let visible = visibleFilms
+        let visibleByKey = Dictionary(uniqueKeysWithValues: visible.map { ($0.key, $0) })
         var out: [TmdbRailItem] = []
         var seenLibraryKeys: Set<String> = []
         var seenItemIds: Set<String> = []
@@ -2169,7 +2259,7 @@ struct OnDemandView: View {
                 title: seed.title, year: seed.year, mediaKind: seed.mediaKind,
                 container: modelContext.container)
             for title in recs {
-                let item = railItem(for: title, mediaKind: seed.mediaKind == "tv" ? "tv" : "movie", visibleFilms: visible)
+                let item = railItem(for: title, mediaKind: seed.mediaKind == "tv" ? "tv" : "movie", visibleByKey: visibleByKey)
                 guard !seenItemIds.contains(item.id) else { continue }
                 // Same rule as Trending: with "Hide titles with no
                 // playable source" on, a TMDB-only recommendation
@@ -2382,6 +2472,29 @@ struct OnDemandView: View {
     /// it: a filter-change reload never blanks the tab.
     private func pageInCatalog(filter: FilmLoadFilter) async {
         var loaded: [VodFilm] = []
+        var loadedValues: [DerivedFilmValue] = []
+        var loadedByKey: [String: VodFilm] = [:]
+        var loadedIndex: [String: Int] = [:]
+        // Absorb one slice into the held catalog AND its
+        // value snapshots / by-key maps, in the same pass —
+        // the snapshots are built incrementally per slice,
+        // never re-mapped over the whole array per slice
+        // (that would hand the paging loop the quadratic cost
+        // rebuildDerived just lost).
+        func absorb(_ newFilms: [VodFilm]) {
+            for film in newFilms {
+                loadedIndex[film.key] = loadedValues.count
+                loadedValues.append(DerivedFilmValue(film))
+                loadedByKey[film.key] = film
+            }
+            loaded.append(contentsOf: newFilms)
+        }
+        func publish() {
+            films = loaded
+            derivedValues = loadedValues
+            filmByKey = loadedByKey
+            derivedIndexByKey = loadedIndex
+        }
         var hidden = 0
         var offset = 0
         // Adopt the launch preload's warmed slice when it was
@@ -2391,10 +2504,10 @@ struct OnDemandView: View {
         // already-taken or differently-filtered preload
         // changes nothing — paging starts from the beginning.
         if let adopted = preload.takeFilmPreload(matching: filter.signature) {
-            loaded = adopted.films
+            absorb(adopted.films)
             hidden = adopted.toggleHiddenCount
             offset = adopted.nextOffset
-            films = loaded
+            publish()
             loadToggleHiddenCount = hidden
             // The preload's TMDB warm was computed over this
             // same slice under this same signature: take it
@@ -2417,10 +2530,10 @@ struct OnDemandView: View {
             // here by key, page-sized and indexed.
             let values = await FilmCatalogStores.store(for: modelContext.container)
                 .filteredPage(filter: filter, offset: offset)
-            loaded.append(contentsOf: FilmCatalog.fetchByKeys(values.keys, in: modelContext))
+            absorb(FilmCatalog.fetchByKeys(values.keys, in: modelContext))
             hidden += values.toggleHiddenCount
             offset = values.nextOffset
-            films = loaded
+            publish()
             loadToggleHiddenCount = hidden
             completeFirstBuild()
             if values.isExhausted { break }
@@ -2689,6 +2802,11 @@ struct OnDemandView: View {
         for film in films {
             guard let genres = genresByKey[film.key], film.genres.isEmpty else { continue }
             film.setGenres(genres)
+            // Keep the value snapshot in step: rebuildDerived
+            // reads genres from the snapshot, not the model.
+            if let index = derivedIndexByKey[film.key], derivedValues.indices.contains(index) {
+                derivedValues[index].genres = genres
+            }
             applied = true
         }
         guard applied else { return }
