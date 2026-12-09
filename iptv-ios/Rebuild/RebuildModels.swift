@@ -136,6 +136,38 @@ final class OnDemandSourceV2 {
         set { typeRaw = newValue.rawValue }
     }
 
+    /// The seed queries, decoded from seedQueriesJSON.
+    /// "" means none. (v1 OnDemandSource.seedQueries,
+    /// verbatim.)
+    var seedQueries: [String] {
+        guard !seedQueriesJSON.isEmpty,
+              let data = seedQueriesJSON.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return decoded
+    }
+
+    /// Replace the stored seed queries.
+    func setSeedQueries(_ queries: [String]) {
+        guard let data = try? JSONEncoder().encode(queries),
+              let json = String(data: data, encoding: .utf8)
+        else { seedQueriesJSON = ""; return }
+        seedQueriesJSON = json
+    }
+
+    /// The group label ingested films from this source
+    /// get (v1: filmGroup is the source's name).
+    var filmGroup: String { name }
+
+    /// Short kind label for the Settings row subtitle.
+    var kindLabel: String {
+        switch type {
+        case .m3u: return "Playlist"
+        case .archive_collection: return "Internet Archive"
+        case .archive_api: return "NASA API"
+        }
+    }
+
     init(
         id: String,
         type: OnDemandSourceType,
