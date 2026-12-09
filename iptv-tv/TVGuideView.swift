@@ -24,6 +24,15 @@
 // sign-in yet) and a Sources list to remove one again. Without
 // that, the first TV build could never show a channel at all.
 //
+// Demo stopgap (Dec 9, 2026): the empty state also offers a
+// "Load sample sources" button — the same Free-TV sample the
+// iPhone app seeds — because typing a playlist URL with the
+// Siri Remote (and no paste in the TV simulator) leaves the
+// TV stuck on this empty state. One tap inserts the sample
+// as an ordinary UserPlaylist in the TV's own store and
+// fetches it exactly like an added source. The sorted TV
+// source UI is M11's; this is the escape hatch ahead of it.
+//
 // Not compiled here (no Xcode); Swift verified by inspection only.
 
 #if os(tvOS)
@@ -82,7 +91,10 @@ struct TVGuideView: View {
     var body: some View {
         Group {
             if livePlaylists.isEmpty {
-                TVEmptySourcesView(onAddSource: { showingAddSource = true })
+                TVEmptySourcesView(
+                    onAddSource: { showingAddSource = true },
+                    onLoadSamples: { loadSampleSource() }
+                )
             } else if visibleChannels.isEmpty {
                 ContentUnavailableView {
                     Label("No channels to show", systemImage: "tv.slash")
@@ -455,6 +467,59 @@ struct TVGuideView: View {
         defer { isEpgLoading = false }
         await EpgLoader.refreshAll(livePlaylists, context: modelContext, force: true)
     }
+
+    /// The empty state's "Load sample sources" button: insert
+    /// the Free-TV sample as an ordinary playlist in the TV's
+    /// own store, then fetch its channels and guide exactly
+    /// like the Add source form does after validation — no
+    /// typing a URL with the remote. Live sample only: the
+    /// iPhone seed's Archive half is On Demand, which the TV
+    /// does not have yet (M11).
+    ///
+    /// Idempotent: the sample is looked up by its slug (the
+    /// model's unique attribute) before anything is inserted.
+    /// Check + insert + save are synchronous, with no await
+    /// between them, so a second tap can only ever find the
+    /// row already there — and then it just refreshes it.
+    /// The empty state transitions on its own once the row
+    /// exists and its channels land.
+    private func loadSampleSource() {
+        let sampleSlug = TVSampleSource.slug
+        let descriptor = FetchDescriptor<UserPlaylist>(
+            predicate: #Predicate { $0.slug == sampleSlug })
+        let existing = (try? modelContext.fetch(descriptor))?.first
+        if let existing {
+            Task {
+                _ = try? await PlaylistLoader.refresh(existing, context: modelContext)
+                _ = try? await EpgLoader.refresh(existing, context: modelContext)
+            }
+            return
+        }
+        let playlist = UserPlaylist(
+            slug: TVSampleSource.slug,
+            name: TVSampleSource.name,
+            url: TVSampleSource.url,
+            kind: .live
+        )
+        modelContext.insert(playlist)
+        do {
+            try modelContext.save()
+        } catch {
+            // A failed save leaves the empty state in place;
+            // the button stays there to try again.
+            return
+        }
+        ICloudSettingsSync.shared.pushSoon()
+        Task {
+            do {
+                _ = try await PlaylistLoader.refresh(playlist, context: modelContext)
+                _ = try await EpgLoader.refresh(playlist, context: modelContext)
+            } catch {
+                playlist.lastFetchError = error.localizedDescription
+                try? modelContext.save()
+            }
+        }
+    }
 }
 
 // MARK: - Channel row
@@ -550,8 +615,22 @@ private struct TVChannelRowBody<Label: View>: View {
 
 // MARK: - Empty state
 
+/// The one sample the TV loads: the Free-TV project's
+/// playlist (free-to-air channels) — the same live sample
+/// the iPhone app seeds (SampleSeedV2 on the v2 side), with
+/// the same slug and name, but written as a v1 UserPlaylist
+/// because the TV keeps its own store on the v1 models
+/// until M10 / M11.
+private enum TVSampleSource {
+    static let slug = "sample-freetv"
+    static let name = "Sample — Free-TV (free-to-air)"
+    static let url =
+        "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"
+}
+
 private struct TVEmptySourcesView: View {
     let onAddSource: () -> Void
+    let onLoadSamples: () -> Void
 
     var body: some View {
         ContentUnavailableView {
@@ -560,10 +639,11 @@ private struct TVEmptySourcesView: View {
             // Honest about the store: the TV keeps its own
             // playlists — the iPhone's do not sync to it — so
             // "add one on your iPhone" would be a lie here.
-            Text("Apple TV ships empty, like the iPhone app — no playlists are bundled. Add your own source below to get started.")
+            Text("Apple TV ships empty, like the iPhone app — no playlists are bundled. Add your own source below, or load the free sample playlist to get started.")
         } actions: {
             Button("Add source", action: onAddSource)
                 .buttonStyle(.borderedProminent)
+            Button("Load sample sources", action: onLoadSamples)
         }
     }
 }
