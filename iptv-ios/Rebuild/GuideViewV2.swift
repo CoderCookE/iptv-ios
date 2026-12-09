@@ -33,10 +33,12 @@
 //     is the app's shared pair. The v1 Guide is no longer
 //     the visible surface (it remains in the tree until
 //     M10's deletion).
-//   - Playback and the mini-player (M7): channel taps
-//     open the detail sheet (info, stream, favourite,
-//     now playing) — there is no Play button yet, rather
-//     than a dead one.
+//   - Playback and the mini-player (M7, landed): the
+//     detail sheet carries the Play button and this
+//     view the mini-player slot, both on the host's
+//     PlaybackCenterV2 when it provides one. Scroll
+//     collapse for the slot is the one piece not
+//     re-wired — see MiniPlayerSlotV2's header.
 //   - The guide (EPG) phase of a load (M8): the runner
 //     loads channels; sources then rest at guidePending
 //     in the load centre, and the grid's EPG-loading set
@@ -129,10 +131,17 @@ struct GuideViewV2: View {
     /// content view's first rebuild adopts.
     var preload: AppPreloadV2? = nil
 
+    /// The host's playback centre (M7): the detail
+    /// sheet's Play button and the mini-player slot run
+    /// on it. Nil in previews / standalone use — the
+    /// Guide then behaves exactly as M4 left it (detail
+    /// sheet without Play, no mini-player).
+    var playback: PlaybackCenterV2? = nil
+
     var body: some View {
         Group {
             if let services {
-                GuideContentViewV2(services: services)
+                GuideContentViewV2(services: services, playback: playback)
             } else {
                 ProgressView()
             }
@@ -156,10 +165,18 @@ struct GuideContentViewV2: View {
     @ObservedObject var runner: GuideLoadRunner
     @ObservedObject var center: GuideLoadCenter
 
-    init(services: GuideServicesV2) {
+    /// The host's playback centre (M7), when the host
+    /// provided one: the detail sheet's Play button and
+    /// the mini-player slot. The slot view observes the
+    /// live model itself; this view only decides the
+    /// slot exists.
+    let playback: PlaybackCenterV2?
+
+    init(services: GuideServicesV2, playback: PlaybackCenterV2? = nil) {
         self.services = services
         self._runner = ObservedObject(wrappedValue: services.runner)
         self._center = ObservedObject(wrappedValue: services.center)
+        self.playback = playback
     }
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
@@ -191,6 +208,12 @@ struct GuideContentViewV2: View {
     /// missing.
     @State private var missingLoadDismissed = false
     @State private var selectedChannel: ChannelRow?
+    /// The mini-player's collapse state (M7): the slot
+    /// reads it, the expand-on-new-session rule writes
+    /// it; a scroll feed would write it too (see
+    /// MiniPlayerSlotV2's header — the v2 grid exposes
+    /// no offset feed yet).
+    @State private var miniPlayerCollapsed = false
     /// Live VPN state, for the lock shown on VPN-only
     /// channels (v1's VpnMonitor — app-level network
     /// state, shared by both layers while both exist).
@@ -721,6 +744,21 @@ struct GuideContentViewV2: View {
                     }
                 }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // The mini-player slot (M7): pinned
+                // above the tab bar while a live AVPlayer
+                // session is active, in a fixed-height
+                // slot so its appearing never jumps the
+                // grid. The slot observes the model
+                // itself; without a centre there is no
+                // slot at all.
+                if let playback {
+                    MiniPlayerSlotV2(
+                        model: playback.livePlayer,
+                        collapsed: $miniPlayerCollapsed,
+                        onOpenPlayer: { playback.reopenLive() })
+                }
+            }
             .navigationTitle("Guide")
             .searchable(text: $searchText, prompt: "Search channels and programmes")
             .toolbar {
@@ -808,7 +846,8 @@ struct GuideContentViewV2: View {
                     channel: channel,
                     isFavorite: favoriteKeys.contains(channel.key),
                     vpnOnly: playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false,
-                    service: services.catalog
+                    service: services.catalog,
+                    playback: playback
                 ) {
                     toggleFavorite(channel)
                 }

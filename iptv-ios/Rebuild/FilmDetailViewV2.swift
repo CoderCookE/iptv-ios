@@ -11,11 +11,16 @@
 // related films are computed by the services in
 // .task(id:) into @State — body renders values only.
 //
-// Deliberately NOT here, each with its milestone:
-//   - No Play button (M7, playback): an unplayable film
-//     is badged "No playable source" instead of being
-//     offered a dead control — the honesty rule v1's
-//     detail and M4's channel detail both follow.
+// Playback (M7, landed): the Play / Resume buttons and
+// the per-source play buttons run on the host's
+// PlaybackCenterV2 (via services.playback) when the
+// host provided one, and appear only once the sources
+// are loaded and at least one routes to a player — an
+// unplayable film stays badged "No playable source"
+// instead of being offered a dead control, the honesty
+// rule v1's detail and M4's channel detail both follow.
+//
+// Deliberately NOT here, with its milestone:
 //   - No TMDB sections (M9): no overview / ratings /
 //     Where to watch until the TMDB layer exists in v2.
 
@@ -38,12 +43,21 @@ struct FilmDetailViewV2: View {
     @State private var sources: [FilmSourceRow] = []
     @State private var related: [FilmRow] = []
     @State private var didLoad = false
+    /// The saved resume position in seconds (M7), from
+    /// the playback service's one read in load(). Nil
+    /// when there is nothing to resume — the Resume
+    /// button simply doesn't appear.
+    @State private var resumePosition: Double?
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
+                    if services.playback != nil,
+                       sources.contains(where: { !$0.engineRaw.isEmpty }) {
+                        playRow
+                    }
                     if !sources.isEmpty {
                         sourcesSection
                     }
@@ -96,6 +110,42 @@ struct FilmDetailViewV2: View {
         }
     }
 
+    /// Play / Resume (M7). Both go through the centre,
+    /// which fetches the play data fresh at tap time;
+    /// Resume carries the position load() read.
+    private var playRow: some View {
+        HStack(spacing: 12) {
+            Button {
+                guard let playback = services.playback else { return }
+                Task {
+                    await playback.playFilm(
+                        filmKey: film.key,
+                        enabledSourceIds: enabledSourceIds,
+                        resumeFrom: nil)
+                }
+            } label: {
+                Label("Play", systemImage: "play.fill")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            if let resumePosition {
+                Button {
+                    guard let playback = services.playback else { return }
+                    Task {
+                        await playback.playFilm(
+                            filmKey: film.key,
+                            enabledSourceIds: enabledSourceIds,
+                            resumeFrom: resumePosition)
+                    }
+                } label: {
+                    Label("Resume", systemImage: "play.circle")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+    }
+
     private var sourcesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Sources")
@@ -116,6 +166,22 @@ struct FilmDetailViewV2: View {
                         }
                     }
                     Spacer()
+                    if let playback = services.playback, !source.engineRaw.isEmpty {
+                        Button {
+                            Task {
+                                await playback.playFilm(
+                                    filmKey: film.key,
+                                    enabledSourceIds: enabledSourceIds,
+                                    resumeFrom: nil,
+                                    preferredSourceURL: source.url)
+                            }
+                        } label: {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title3)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Play this source")
+                    }
                 }
                 .padding(.vertical, 2)
             }
@@ -151,6 +217,11 @@ struct FilmDetailViewV2: View {
         let sourceResult = await services.catalog.sources(forFilmKey: film.key)
         guard !Task.isCancelled else { return }
         sources = sourceResult.sources
+        if let playback = services.playback {
+            let resume = await playback.service.resumePosition(forKey: film.key)
+            guard !Task.isCancelled else { return }
+            resumePosition = resume.positionSeconds
+        }
         let relatedResult = await services.related.related(
             target: FilmDetailLogicV2.relatedTarget(for: film),
             enabledSourceIds: enabledSourceIds,

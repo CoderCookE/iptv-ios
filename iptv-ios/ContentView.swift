@@ -60,6 +60,18 @@ struct ContentView: View {
     @StateObject private var livePlayer = PlayerViewModel()
     @StateObject private var vodPlayer = VodPlayerViewModel()
 
+    /// The v2 playback centre (M7): built once on the
+    /// v2 container in the task below, handed to the
+    /// Guide and On Demand tabs (detail-sheet Play
+    /// buttons, mini-player slots), and its sheet host
+    /// sits behind the TabView so a player sheet stacks
+    /// over whatever a tab is presenting. The centre is
+    /// passed explicitly, never through the environment —
+    /// v1's Guide crashed on an @EnvironmentObject no
+    /// ancestor had installed (Dec 9); the explicit
+    /// parameter cannot be missing silently.
+    @State private var playbackCenter: PlaybackCenterV2?
+
     var body: some View {
         TabView(selection: Binding(
             get: { AppTab(rawValue: selectedTabRaw) ?? .guide },
@@ -67,7 +79,7 @@ struct ContentView: View {
         )) {
             Group {
                 if let rebuildContainer {
-                    GuideViewV2(preload: rebuildPreload)
+                    GuideViewV2(preload: rebuildPreload, playback: playbackCenter)
                         .modelContainer(rebuildContainer)
                 } else {
                     GuideView()
@@ -77,7 +89,7 @@ struct ContentView: View {
                 .tag(AppTab.guide)
             Group {
                 if let rebuildContainer {
-                    OnDemandViewV2(preload: rebuildPreload)
+                    OnDemandViewV2(preload: rebuildPreload, playback: playbackCenter)
                         .modelContainer(rebuildContainer)
                 } else {
                     OnDemandView()
@@ -98,6 +110,15 @@ struct ContentView: View {
         }
         .environmentObject(livePlayer)
         .environmentObject(vodPlayer)
+        .background {
+            // The v2 player-sheet host (M7): a clear
+            // backdrop view carrying the centre's sheet,
+            // so the player presents from the shell level
+            // and stacks over a tab's own detail sheet.
+            if let playbackCenter {
+                PlaybackSheetHostV2(center: playbackCenter)
+            }
+        }
         .task {
             // Profiles share the playlists; the Default profile must
             // exist before the Guide or On Demand read which sources
@@ -109,6 +130,10 @@ struct ContentView: View {
             // (previews and any future direct host).
             if let rebuildContainer {
                 ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
+                // The v2 playback centre (M7), once.
+                if playbackCenter == nil {
+                    playbackCenter = PlaybackCenterV2(container: rebuildContainer)
+                }
             }
             // iCloud settings sync (Key-Value Storage, Apple only,
             // no server). Start after the default profile exists

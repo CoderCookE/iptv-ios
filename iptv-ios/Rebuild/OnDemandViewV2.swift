@@ -69,6 +69,15 @@ final class OnDemandServicesV2: ObservableObject {
     let dedupe: DedupeService
     let dedupeCompletion: FilmDedupeCompletionV2
     let preload: AppPreloadV2?
+    /// The host's playback centre (M7), when it
+    /// provided one: the film detail's Play / Resume /
+    /// per-source play and this tab's mini-player slot
+    /// run on it. @Published and synced by the shell:
+    /// the host builds the centre in its own task, which
+    /// can land after this holder is built — the shell
+    /// copies the centre in when it arrives, and the
+    /// publish re-renders the slot (see OnDemandViewV2).
+    @Published var playback: PlaybackCenterV2?
 
     /// Bumped when a load flow finishes (mirrors the
     /// shared load events when a preload holder exists).
@@ -78,8 +87,9 @@ final class OnDemandServicesV2: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
 
-    init(container: ModelContainer, preload: AppPreloadV2?) {
+    init(container: ModelContainer, preload: AppPreloadV2?, playback: PlaybackCenterV2? = nil) {
         self.preload = preload
+        self.playback = playback
         catalog = FilmCatalogService(container: container)
         related = RelatedFilmsService(container: container)
         if let preload {
@@ -119,6 +129,9 @@ struct OnDemandViewV2: View {
     @State private var services: OnDemandServicesV2?
 
     var preload: AppPreloadV2? = nil
+    /// The host's playback centre (M7) — see
+    /// OnDemandServicesV2.playback.
+    var playback: PlaybackCenterV2? = nil
 
     var body: some View {
         Group {
@@ -131,8 +144,17 @@ struct OnDemandViewV2: View {
         .task {
             if services == nil {
                 services = OnDemandServicesV2(
-                    container: modelContext.container, preload: preload)
+                    container: modelContext.container, preload: preload,
+                    playback: playback)
             }
+        }
+        .onChange(of: playback == nil) { _, _ in
+            // The host's centre can arrive after this
+            // holder was built (both are task-built);
+            // copy it in when it lands so the detail's
+            // Play buttons and the mini-player slot see
+            // it. Fires once, when the nil-ness flips.
+            services?.playback = playback
         }
     }
 }
@@ -186,6 +208,10 @@ struct OnDemandContentViewV2: View {
     @State private var rebuildGate = AppearanceGateV2()
     @State private var didAdoptPreload = false
     @State private var selectedFilm: FilmRow?
+    /// The mini-player's collapse state (M7) — see
+    /// GuideViewV2's note; the slot reads it, the
+    /// expand-on-new-session rule writes it.
+    @State private var miniPlayerCollapsed = false
     @State private var missingLoadDismissed = false
     /// The load-finish epoch the post-load dedupe last
     /// ran for (one dedupe per finished film load).
@@ -286,6 +312,20 @@ struct OnDemandContentViewV2: View {
                     gridSection
                 }
                 .padding(.vertical)
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                // The mini-player slot (M7): pinned above
+                // the tab bar while a film AVPlayer
+                // session is active, in a fixed-height
+                // slot so its appearing never jumps the
+                // rails. Without a centre there is no
+                // slot at all.
+                if let playback = services.playback {
+                    MiniPlayerSlotV2(
+                        model: playback.filmPlayer,
+                        collapsed: $miniPlayerCollapsed,
+                        onOpenPlayer: { playback.reopenFilm() })
+                }
             }
             .navigationTitle(moviesOrTV == "tv" ? "TV Shows" : "Movies")
             .toolbar {

@@ -2,16 +2,19 @@
 // ChannelDetailViewV2.swift
 //
 // The v2 Guide's channel detail sheet — Milestone 4 of
-// the rebuild (docs/REBUILD.md B.7). A port of v1's
+// the rebuild (docs/REBUILD.md B.7), with its M7
+// playback surface attached. A port of v1's
 // ChannelDetailView — info, stream, favourite, now
-// playing — over ChannelRow values, with two deliberate
-// differences, both recorded in GuideViewV2's header:
+// playing — over ChannelRow values:
 //
-//   - No Play button. Playback is M7's milestone (the
-//     proxy wiring to records, the player models, the
-//     full origin list at play time). A dead or
-//     half-wired Play here would be worse than none;
-//     M7 attaches it to this sheet.
+//   - Play (M7): the button routes through the host's
+//     PlaybackCenterV2, which fetches the channel's
+//     play data (the indexed ChannelOriginV2 read, B.5)
+//     and opens the right player sheet. The same fetch
+//     fills the full origin list below when the channel
+//     has more than one origin. Without a centre (a
+//     standalone host) there is no Play button, rather
+//     than a dead one — the M4 rule, kept.
 //   - Now playing comes from the M3 catalog service's
 //     window fetch for this one channel, run once when
 //     the sheet opens — a value lookup, not a query
@@ -19,11 +22,6 @@
 //     description (the v2 programme record is title /
 //     start / end), so the section shows the title and
 //     the minutes left, as the grid's blocks do.
-//
-// The full origin list is likewise an M7 read (an
-// indexed ChannelOriginV2 fetch at detail / play time,
-// B.1): the row's denormalised primary origin is what
-// this sheet shows until then.
 
 import SwiftUI
 
@@ -39,6 +37,10 @@ struct ChannelDetailViewV2: View {
     /// The catalog service, for the now-playing window
     /// fetch.
     let service: GuideCatalogService
+    /// The host's playback centre (M7), when it
+    /// provided one: the Play button and the origin
+    /// list's play-data fetch run on it.
+    let playback: PlaybackCenterV2?
     let onToggleFavorite: () -> Void
 
     @StateObject private var vpnMonitor = VpnMonitor.shared
@@ -47,6 +49,11 @@ struct ChannelDetailViewV2: View {
     /// when the channel has no programme on now — the
     /// section simply doesn't appear.
     @State private var nowPlaying: ProgrammeRow?
+    /// The channel's play data (M7): fetched once when
+    /// the sheet opens, for the full origin list. The
+    /// Play button itself re-fetches through the centre
+    /// at tap time, so it never plays a stale list.
+    @State private var playData: ChannelPlayDataV2?
 
     /// True when the playlist is VPN-only and no VPN is
     /// detected right now: the sheet says so, instead of
@@ -109,6 +116,18 @@ struct ChannelDetailViewV2: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                if let playback, !channel.primaryStreamURL.isEmpty {
+                    Section {
+                        Button {
+                            Task { await playback.playChannel(channelKey: channel.key) }
+                        } label: {
+                            Label("Play", systemImage: "play.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isVpnLocked)
+                    }
+                }
                 if !channel.primaryStreamURL.isEmpty {
                     Section("Stream") {
                         Text(channel.primaryStreamURL)
@@ -120,6 +139,16 @@ struct ChannelDetailViewV2: View {
                         }
                         if !channel.primaryUserAgent.isEmpty {
                             LabeledContent("User-Agent", value: channel.primaryUserAgent)
+                        }
+                    }
+                }
+                if let playData, playData.origins.count > 1 {
+                    Section("All sources (\(playData.origins.count))") {
+                        ForEach(Array(playData.origins.enumerated()), id: \.offset) { _, origin in
+                            Text(origin.url)
+                                .font(.caption)
+                                .lineLimit(2)
+                                .textSelection(.enabled)
                         }
                     }
                 }
@@ -161,6 +190,12 @@ struct ChannelDetailViewV2: View {
                     hoursShown: 12)
                 nowPlaying = result.programmesByChannel[channel.tvgKey]?
                     .first { $0.start <= now && now < $0.end }
+                // The play-data fetch for the origin list
+                // (M7): one indexed read, values only.
+                if let playback {
+                    playData = await playback.service.channelPlayData(
+                        channelKey: channel.key)
+                }
             }
         }
     }
