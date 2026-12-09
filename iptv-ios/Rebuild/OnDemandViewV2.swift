@@ -37,10 +37,14 @@
 //     loads too), whose completion refreezes the rails.
 //
 // Deliberately NOT here, each with its milestone:
-//   - The imported-videos rail (M9e's step).
 //   - Playback (M7): cards open the detail sheet,
 //     which has no Play button yet, rather than a dead
 //     one — the M4 channel detail set the same rule.
+//
+// M9e added the YouTube & Vimeo rail (live from the
+// imported @Query, like Continue Watching) and taught
+// Continue Watching's tap to route yt|… / vimeo|…
+// resume keys to the imported player.
 //
 // M9d added the TMDB rails: at each rebuild boundary
 // the tab runs the enrichment warm (cache-only) over
@@ -80,6 +84,10 @@ final class OnDemandServicesV2: ObservableObject {
     /// one (the same service the post-entry sequence
     /// runs), else this tab's own.
     let enrichment: EnrichmentService
+    /// The playback service the imported-video player
+    /// reads/writes resume through (M9e): the centre's
+    /// own when the host provided one, else this tab's.
+    let importedPlaybackService: PlaybackService
     let center: GuideLoadCenter
     let runner: GuideLoadRunner
     let dedupe: DedupeService
@@ -110,6 +118,7 @@ final class OnDemandServicesV2: ObservableObject {
         related = RelatedFilmsService(container: container)
         tmdb = TmdbServiceV2(container: container)
         enrichment = preload?.enrichmentService ?? EnrichmentService(container: container)
+        importedPlaybackService = playback?.service ?? PlaybackService(container: container)
         if let preload {
             center = preload.loadCenter
             runner = preload.loadRunner
@@ -184,6 +193,8 @@ struct OnDemandContentViewV2: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @Query(sort: \ResumePositionV2.updatedAt, order: .reverse)
     private var resumeRows: [ResumePositionV2]
+    @Query(sort: \ImportedVideoV2.importedAt, order: .reverse)
+    private var importedVideos: [ImportedVideoV2]
 
     @ObservedObject var services: OnDemandServicesV2
     @ObservedObject var runner: GuideLoadRunner
@@ -209,6 +220,7 @@ struct OnDemandContentViewV2: View {
     @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
     @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
     @AppStorage(AppSettingsKey.showHighestRated) private var showHighestRated: Bool = true
+    @AppStorage(AppSettingsKey.showImportedVideos) private var showImportedVideos: Bool = true
     @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw: String = ""
     @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw: String = ""
     @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw: String = ""
@@ -235,6 +247,10 @@ struct OnDemandContentViewV2: View {
     /// title plus the library row it matched, resolved
     /// at tap time through the boundary-built index.
     @State private var tmdbSheet: TmdbSheetRequestV2?
+    /// The imported video whose player sheet is open
+    /// (M9e) — from the YouTube & Vimeo rail or from a
+    /// Continue Watching entry with an imported key.
+    @State private var playingImportedVideo: ImportedVideoValueV2?
     /// The library index for TMDB matching (M9d), built
     /// from the held rows at each rebuild boundary —
     /// rendering a TMDB card is a dictionary lookup,
@@ -328,6 +344,16 @@ struct OnDemandContentViewV2: View {
         })
     }
 
+    /// The imported videos as values (M9e): the rail
+    /// renders these and Continue Watching's imported
+    /// entries resolve through them. The imported
+    /// table is user-scale (tens of rows), so the
+    /// conversion is a render-time map, not a catalog
+    /// walk.
+    private var importedValues: [ImportedVideoValueV2] {
+        importedVideos.map(ImportedVideoValueV2.init)
+    }
+
     private var gridRows: [FilmRow] { searchRows ?? heldRows }
     private var isSearching: Bool { !searchText.isEmpty }
 
@@ -404,6 +430,10 @@ struct OnDemandContentViewV2: View {
                     title: request.title, services: services,
                     libraryFilm: request.libraryFilm,
                     onOpenLibraryFilm: { selectedFilm = $0 })
+            }
+            .sheet(item: $playingImportedVideo) { video in
+                ImportedVideoPlayerViewV2(
+                    video: video, service: services.importedPlaybackService)
             }
         }
         .task(id: catalogKey) { await rebuildCatalog() }
@@ -524,6 +554,9 @@ struct OnDemandContentViewV2: View {
             ForEach(rails.curated.filter { !hiddenCuratedRails.contains($0.id) }) { rail in
                 tmdbRailSection(title: rail.title, titles: rail.titles)
             }
+            if showImportedVideos && !importedValues.isEmpty {
+                importedVideosSection
+            }
             if showHighestRated && !rails.highestRated.isEmpty {
                 highestRatedSection(rows: rails.highestRated, ratings: rails.ratingsByKey)
             }
@@ -625,6 +658,45 @@ struct OnDemandContentViewV2: View {
         tmdbSheet = TmdbSheetRequestV2(
             title: title,
             libraryFilm: TmdbLibraryMatchV2.match(for: title, in: libraryIndex))
+    }
+
+    /// The YouTube & Vimeo rail (M9e): imported videos
+    /// as cards; a tap opens the imported player
+    /// directly (v1 interposed a detail view; in v2 the
+    /// player sheet is the detail — management lives in
+    /// Settings). Not part of the frozen film rails: it
+    /// reads the imported @Query live, like Continue
+    /// Watching.
+    private var importedVideosSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("YouTube & Vimeo")
+                .font(.headline)
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(importedValues) { video in
+                        Button { playingImportedVideo = video } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                CachedPosterImage(
+                                    urlString: video.posterURL,
+                                    width: 110, height: 165,
+                                    cornerRadius: 8,
+                                    placeholderSystemImage: "play.rectangle")
+                                Text(video.title)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(2)
+                                    .frame(width: 110, alignment: .leading)
+                                Text(video.platform.label)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
     }
 
     private var continueWatchingSection: some View {
@@ -838,6 +910,18 @@ struct OnDemandContentViewV2: View {
     // MARK: Continue Watching actions
 
     private func openContinueWatching(_ entry: ResumeSnapshotV2) {
+        if entry.key.hasPrefix("yt|") || entry.key.hasPrefix("vimeo|") {
+            // An imported video's resume row (M9e): the
+            // entry opens the imported player, not a
+            // film detail. If the video itself was
+            // removed in Settings, the entry is stale —
+            // its Remove action (the row's context menu)
+            // is the cleanup, as for films.
+            if let video = importedValues.first(where: { $0.key == entry.key }) {
+                playingImportedVideo = video
+            }
+            return
+        }
         if let held = heldRows.first(where: { $0.key == entry.key }) {
             selectedFilm = held
             return
