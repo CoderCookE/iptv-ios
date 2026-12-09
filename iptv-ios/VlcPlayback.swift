@@ -48,6 +48,56 @@ import MobileVLCKit
 import TVVLCKit
 #endif
 
+// MARK: - Startup failure policy (both VLC players)
+
+/// The player states, mirrored as a plain enum so the
+/// startup-failure decision is testable without VLCKit types.
+enum VlcPlayerStateClass: String {
+    case opening, buffering, playing, paused, stopped, ended, error, unknown
+}
+
+/// When a VLC play counts as failed at startup. The Dec 8
+/// "2 Guns" diagnostics are the reason this exists: the play
+/// recorded "Trying source", the player never reached
+/// .playing, no .error ever arrived, and the sheet sat in
+/// its loading state forever — the old delegate treated
+/// .stopped / .ended as no-ops, ignored play()'s return
+/// value, and had no timeout, so a silent startup failure
+/// had no path to the fall-through logic at all. The rules:
+/// - play() returning false is an immediate failure.
+/// - .stopped or .ended before the first .playing is a
+///   failed open (libvlc reports some failed opens as a
+///   stop, not an error).
+/// - If neither .playing nor a failure arrives within
+///   `timeoutSeconds` of play(), the origin is failed by
+///   the watchdog and the next one is tried.
+enum VlcStartupPolicy {
+    /// Long enough for a cold Xtream panel to answer through
+    /// the local proxy; short enough that a dead source
+    /// doesn't strand the sheet. A state change of any kind
+    /// doesn't reset it — only .playing cancels it — because
+    /// .opening / .buffering are exactly the states a stalled
+    /// open sits in.
+    static let timeoutSeconds: TimeInterval = 30
+
+    static func isStartupFailure(_ state: VlcPlayerStateClass, hasPlayed: Bool) -> Bool {
+        !hasPlayed && (state == .stopped || state == .ended)
+    }
+
+    static func stateClass(of state: VLCMediaPlayerState) -> VlcPlayerStateClass {
+        switch state {
+        case .opening: return .opening
+        case .buffering: return .buffering
+        case .playing: return .playing
+        case .paused: return .paused
+        case .stopped: return .stopped
+        case .ended: return .ended
+        case .error: return .error
+        @unknown default: return .unknown
+        }
+    }
+}
+
 // MARK: - Film player view model
 
 #if os(iOS)
@@ -87,6 +137,15 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
     /// Set when play() is called before the surface view
     /// exists; attachDrawable then starts the play.
     private var pendingPlay = false
+    /// True once the current origin has reached .playing —
+    /// the startup-failure decision's memory (a .stopped
+    /// after playing is a normal end; before it, a failure).
+    private var hasPlayed = false
+    /// Bumped on every tryOrigin / stop, so a startup
+    /// watchdog armed for an earlier origin can never fire
+    /// against a later one.
+    private var playGeneration = 0
+    private var startupTask: Task<Void, Never>?
 
     var originCount: Int { origins.count }
     var currentOriginNumber: Int { originIndex + 1 }
@@ -194,12 +253,41 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
             return
         }
         currentPlayURL = url
+        hasPlayed = false
+        playGeneration += 1
         let player = VLCMediaPlayer()
         player.delegate = self
         player.drawable = drawableView
-        player.media = VLCMedia(url: url)
+        let media = VLCMedia(url: url)
+        media.delegate = self
+        player.media = media
         mediaPlayer = player
-        player.play()
+        let started = player.play()
+        recordStep("Player start requested", started
+            ? "play() accepted — waiting for the playing state"
+            : "play() refused the media — no state change will follow")
+        if !started {
+            handleFailure()
+            return
+        }
+        startStartupWatchdog(generation: playGeneration)
+    }
+
+    /// Fail the current origin if it hasn't reached
+    /// .playing within the policy's timeout (see
+    /// VlcStartupPolicy). Armed per origin; the generation
+    /// check and stop()'s cancel keep it from ever firing
+    /// against a later origin or a stopped player.
+    private func startStartupWatchdog(generation: Int) {
+        startupTask?.cancel()
+        startupTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(VlcStartupPolicy.timeoutSeconds * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.playGeneration == generation else { return }
+            guard self.isLoading, !self.hasPlayed, self.mediaPlayer != nil else { return }
+            self.recordStep("Startup timed out",
+                            "no playing state within \(Int(VlcStartupPolicy.timeoutSeconds))s — treating this source as failed")
+            self.handleFailure()
+        }
     }
 
     /// Stop playback and end the proxy session. Saves the
@@ -212,6 +300,9 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
         probedOriginIndex = nil
         bridgeVerdict = nil
         currentPlayURL = nil
+        playGeneration += 1
+        startupTask?.cancel()
+        startupTask = nil
         saveResume(force: true)
         mediaPlayer?.stop()
         mediaPlayer?.delegate = nil
@@ -359,6 +450,16 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
 
     private func recordStep(_ label: String, _ detail: String) {
         currentDiagnostic?.steps.append(DiagnosticStep(time: Date(), label: label, detail: detail))
+        // Keep the published record's proxy-log section
+        // current, not just at finish: a play stuck in its
+        // loading state is copied while still in progress,
+        // and an unfinished record used to show an empty
+        // proxy log even when requests had arrived — which
+        // reads as "the player never asked", the one thing
+        // the log exists to settle.
+        if let startedAt = currentDiagnostic?.startedAt {
+            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt)
+        }
         diagnostic = currentDiagnostic
     }
 
@@ -378,8 +479,17 @@ extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
         let state = (aNotification.object as? VLCMediaPlayer)?.state
         Task { @MainActor in
             guard let state else { return }
+            let stateClass = VlcStartupPolicy.stateClass(of: state)
+            // Every state change is a diagnostics step: the
+            // "2 Guns" record had NO step after "Trying
+            // source", which left "no event fired" and "an
+            // unlogged event fired" indistinguishable.
+            self.recordStep("Player state", stateClass.rawValue)
             switch state {
             case .playing:
+                self.hasPlayed = true
+                self.startupTask?.cancel()
+                self.startupTask = nil
                 self.isLoading = false
                 self.isPlaying = true
                 self.recordStep("Player ready — playing (VLC)", "source \(self.originIndex + 1) of \(self.origins.count)")
@@ -392,6 +502,12 @@ extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
                 self.seekToResumeIfNeeded()
                 self.startBridgeProbeIfNeeded()
             case .ended:
+                if VlcStartupPolicy.isStartupFailure(stateClass, hasPlayed: self.hasPlayed) {
+                    // Ended before it ever played: a failed
+                    // open, not a finished film.
+                    self.handleFailure()
+                    break
+                }
                 // Watched to the end: the resume save below
                 // deletes the row (position within 10 seconds
                 // of the end), as in the AVPlayer player.
@@ -403,7 +519,11 @@ extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
                 self.handleFailure()
             case .opening, .buffering:
                 self.isLoading = true
-            case .stopped, .paused:
+            case .stopped:
+                if VlcStartupPolicy.isStartupFailure(stateClass, hasPlayed: self.hasPlayed) {
+                    self.handleFailure()
+                }
+            case .paused:
                 break
             @unknown default:
                 break
@@ -420,6 +540,8 @@ extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
 
     private func handleFailure() {
         guard mediaPlayer != nil else { return }
+        startupTask?.cancel()
+        startupTask = nil
         let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
         recordStep("Source \(originIndex + 1) failed (VLC)", failedHost)
         currentDiagnostic?.originAttempts.append(
@@ -437,6 +559,22 @@ extension VlcVodPlayerViewModel: VLCMediaPlayerDelegate {
         errorMessage = origins.count > 1
             ? "None of this title's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Tools say what the hosts answered."
             : "This title couldn't play in the VLC player. The Details below and the proxy log in Settings → Tools say what the host answered."
+    }
+}
+
+// MARK: - VLCMediaDelegate (film player)
+
+extension VlcVodPlayerViewModel: VLCMediaDelegate {
+    /// Parse results are diagnostics steps too, so a media
+    /// libvlc parsed but would not open is distinguishable
+    /// from one it never looked at.
+    nonisolated func mediaDidFinishParsing(_ aMedia: VLCMedia) {
+        let parsed = aMedia.isParsed
+        Task { @MainActor in
+            self.recordStep("Media parsed", parsed
+                ? "libvlc finished parsing the media"
+                : "parsing finished — media not marked parsed")
+        }
     }
 }
 
@@ -648,6 +786,15 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
     private var vpnOnly = false
     private var modelContext: ModelContext?
     private var pendingPlay = false
+    /// True once the current origin has reached .playing —
+    /// the startup-failure decision's memory (a .stopped
+    /// after playing is a normal end; before it, a failure).
+    private var hasPlayed = false
+    /// Bumped on every tryOrigin / stop, so a startup
+    /// watchdog armed for an earlier origin can never fire
+    /// against a later one.
+    private var playGeneration = 0
+    private var startupTask: Task<Void, Never>?
 
     var originCount: Int { origins.count }
     var currentOriginNumber: Int { originIndex + 1 }
@@ -760,12 +907,39 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
 #if os(iOS)
         currentPlayURL = url
 #endif
+        hasPlayed = false
+        playGeneration += 1
         let player = VLCMediaPlayer()
         player.delegate = self
         player.drawable = drawableView
-        player.media = VLCMedia(url: url)
+        let media = VLCMedia(url: url)
+        media.delegate = self
+        player.media = media
         mediaPlayer = player
-        player.play()
+        let started = player.play()
+        recordStep("Player start requested", started
+            ? "play() accepted — waiting for the playing state"
+            : "play() refused the media — no state change will follow")
+        if !started {
+            handleFailure()
+            return
+        }
+        startStartupWatchdog(generation: playGeneration)
+    }
+
+    /// The film player's watchdog, mirrored (see
+    /// VlcStartupPolicy): fail the origin if it hasn't
+    /// reached .playing within the timeout.
+    private func startStartupWatchdog(generation: Int) {
+        startupTask?.cancel()
+        startupTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(VlcStartupPolicy.timeoutSeconds * 1_000_000_000))
+            guard let self, !Task.isCancelled, self.playGeneration == generation else { return }
+            guard self.isLoading, !self.hasPlayed, self.mediaPlayer != nil else { return }
+            self.recordStep("Startup timed out",
+                            "no playing state within \(Int(VlcStartupPolicy.timeoutSeconds))s — treating this origin as failed")
+            self.handleFailure()
+        }
     }
 
     /// Stop playback and end the proxy session.
@@ -777,6 +951,9 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
         bridgeVerdict = nil
         currentPlayURL = nil
 #endif
+        playGeneration += 1
+        startupTask?.cancel()
+        startupTask = nil
         mediaPlayer?.stop()
         mediaPlayer?.delegate = nil
         mediaPlayer = nil
@@ -829,6 +1006,16 @@ final class VlcLivePlayerViewModel: NSObject, ObservableObject {
 
     private func recordStep(_ label: String, _ detail: String) {
         currentDiagnostic?.steps.append(DiagnosticStep(time: Date(), label: label, detail: detail))
+        // Keep the published record's proxy-log section
+        // current, not just at finish: a play stuck in its
+        // loading state is copied while still in progress,
+        // and an unfinished record used to show an empty
+        // proxy log even when requests had arrived — which
+        // reads as "the player never asked", the one thing
+        // the log exists to settle.
+        if let startedAt = currentDiagnostic?.startedAt {
+            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt)
+        }
         diagnostic = currentDiagnostic
     }
 
@@ -846,8 +1033,17 @@ extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
         let state = (aNotification.object as? VLCMediaPlayer)?.state
         Task { @MainActor in
             guard let state else { return }
+            let stateClass = VlcStartupPolicy.stateClass(of: state)
+            // Every state change is a diagnostics step, as
+            // in the film player: an unlogged state is a
+            // failure mode that can't be told apart from
+            // silence.
+            self.recordStep("Player state", stateClass.rawValue)
             switch state {
             case .playing:
+                self.hasPlayed = true
+                self.startupTask?.cancel()
+                self.startupTask = nil
                 self.isLoading = false
                 self.isPlaying = true
                 self.recordStep("Player ready — playing (VLC)", "origin \(self.originIndex + 1) of \(self.origins.count)")
@@ -865,7 +1061,11 @@ extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
                 self.handleFailure()
             case .opening, .buffering:
                 self.isLoading = true
-            case .stopped, .paused, .ended:
+            case .stopped, .ended:
+                if VlcStartupPolicy.isStartupFailure(stateClass, hasPlayed: self.hasPlayed) {
+                    self.handleFailure()
+                }
+            case .paused:
                 break
             @unknown default:
                 break
@@ -877,6 +1077,8 @@ extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
 
     private func handleFailure() {
         guard mediaPlayer != nil else { return }
+        startupTask?.cancel()
+        startupTask = nil
         let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
         recordStep("Origin \(originIndex + 1) failed (VLC)", failedHost)
         currentDiagnostic?.originAttempts.append(
@@ -894,6 +1096,21 @@ extension VlcLivePlayerViewModel: VLCMediaPlayerDelegate {
         errorMessage = origins.count > 1
             ? "None of this channel's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Tools say what the hosts answered."
             : "This channel couldn't play in the VLC player. The Details below and the proxy log in Settings → Tools say what the host answered."
+    }
+}
+
+// MARK: - VLCMediaDelegate (live player)
+
+extension VlcLivePlayerViewModel: VLCMediaDelegate {
+    /// Parse results are diagnostics steps too (see the
+    /// film player's conformance).
+    nonisolated func mediaDidFinishParsing(_ aMedia: VLCMedia) {
+        let parsed = aMedia.isParsed
+        Task { @MainActor in
+            self.recordStep("Media parsed", parsed
+                ? "libvlc finished parsing the media"
+                : "parsing finished — media not marked parsed")
+        }
     }
 }
 
