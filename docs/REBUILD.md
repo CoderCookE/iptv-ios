@@ -38,10 +38,13 @@ store schema, and the v2 store file is named for it.
   anything O(catalog) *per view render* is a freeze.
 - The catalog is a **cache of remote data**: every channel, film,
   source and programme can be re-imported from the user's
-  playlists. The user data actually worth preserving across a
-  rebuild is small and key-addressable: **playlists, favourites,
-  resume positions, recently-watched, profiles, settings**
-  (Part B.6 builds the replacement strategy on this).
+  playlists. The user data worth preserving across a rebuild
+  *would* be small and key-addressable — playlists, favourites,
+  resume positions, recently-watched, profiles, settings — but
+  Eric's explicit call (Dec 8, 23:15 EST) is that **nothing
+  needs to be preserved** if that makes things easier. B.6 is
+  written to that decision and supersedes this framing: the
+  rebuild carries no v1 data over at all.
 - The app is local-only by Eric's standing rule: no custom
   server, no server-side proxy or transcode for iOS. The only
   network the data layer touches is the user's own playlist /
@@ -635,9 +638,11 @@ field** (B.8.2): the proxy resolves the header from the origin's
 playlist + Keychain when the play starts.
 
 **FilmV2** (v1: `VodFilm`). Unique: `key` — the merge identity
-(A.6: `vod|<lowercased title>|<year>` + episode suffix), so v1
-and v2 keys agree and resume/favourite carry-over is a key match
-(B.6). Fields: `title`, `year`, `group`, `durationSec`,
+(A.6: `vod|<lowercased title>|<year>` + episode suffix). v1 and
+v2 keys agree because the identity rules do not change — that
+keeps dedupe/refresh semantics comparable between the reference
+build and v2; it is *not* a data-migration mechanism (nothing
+migrates, B.6). Fields: `title`, `year`, `group`, `durationSec`,
 `posterURL`, `kind` (**always stamped at ingest** — the
 classifier runs there; there is no unstamped state and no
 read-time fallback, B.8.11), `genreKeys` (padded canonical
@@ -858,34 +863,40 @@ writes only the v2 store, and each screen migrates to it
 milestone by milestone (B.7). The v1 store stays readable as
 the reference build's data until cutover.
 
-**Carry-over at cutover, by stable key** (a one-time copy pass,
-field by field, run on first launch of the cutover build):
-- **Playlists** (slug) and **On Demand sources** (id) — user
-  data, copied whole. Keychain secrets need no migration: they
-  are already keyed by slug, outside both stores.
-- **Profiles and settings** — UserDefaults + iCloud KV are
-  untouched by the store swap; profile rows copy by `id`.
-- **Favourites** (channel key), **recently watched** (key),
-  **resume positions** (film key — v1 and v2 keys agree because
-  the identity rules in A.6 do not change; imported-video keys
-  `yt|…` / `vimeo|…` likewise).
+**Fresh start: nothing is carried over.** Eric's explicit
+call (Dec 8, 2026, 23:15 EST): *"We don't need to preserve
+existing data if that makes things easier."* So the v2 store
+starts **empty**, and there is no migration machinery in this
+design at all — no copy pass, no export/import bridge, no
+key-mapping layer, in any milestone. Concretely:
 
-**What resets, and why that's acceptable:** the catalog itself
-(channels, films, sources, programmes) is **not** carried over —
-it re-imports from the copied playlists on first launch, which
-is safe precisely because it is a cache of remote data (A.0).
-The TMDB cache resets (TTL-bounded data; it refetches).
-EPG resets (it refetches within its normal window). Per-source
-load bookkeeping resets. Eric accepted this shape when he chose
-the start-over: at this stage — one user, re-importable
-catalog, no App Store install base — a disposable catalog is
-the correct price for a clean schema, and it is paid once.
+- **Playlists are re-added in v2.** The config-file import
+  path (M6) makes this a file pick rather than retyping, and
+  the catalog then re-imports from those playlists exactly as
+  on a fresh install. Keychain secrets need no one's help:
+  they live outside both stores, keyed by playlist slug, so a
+  re-added playlist with the same slug finds its saved secret
+  waiting — that is how the Keychain already works, not a
+  migration.
+- **The catalog** (channels, films, sources, programmes)
+  re-imports from the re-added playlists. It is a cache of
+  remote data (A.0); rebuilding it is the normal first-launch
+  path, not a special event.
+- **Favourites, resume positions, recently-watched, profiles
+  and settings do NOT migrate.** They start fresh in v2 and
+  re-accumulate through ordinary use. This was a considered
+  trade, stated plainly: at this stage — one user, no App
+  Store install base — the simplicity of a clean break is
+  worth more than a one-time copy of small user data, and
+  Eric chose it knowing exactly what resets.
+- The TMDB cache and EPG start empty and refetch within their
+  normal windows, as they do on any fresh install.
 
 **End state:** at cutover the v1 models, stores and views are
 deleted (via `delete_file` / Eric's local git — `push-files`
-cannot delete), the v1 store file is removed on first launch
-after the copy pass confirms, and `main`'s role as reference
-ends. The `V2` suffixes stay (B.1).
+cannot delete), the v1 store file is simply removed (nothing
+in it is read by the cutover build), and `main`'s role as
+reference ends. The `V2` suffixes stay (B.1).
 
 ## B.7 Milestone plan
 
@@ -927,7 +938,8 @@ test stops the line).
   keys, TTLs), enrichment sequenced after dedupe, watch
   providers, YouTube/Vimeo incl. the B.5 VLC fallback.
 - **M10 — TV + cutover:** the TV app on the new layer (its own
-  store, as v1), the B.6 copy pass, v1 layer deletion.
+  store, as v1), the fresh-start cutover (B.6 — no data moves),
+  v1 layer deletion.
 
 ## B.8 Decisions reversed from v1
 
