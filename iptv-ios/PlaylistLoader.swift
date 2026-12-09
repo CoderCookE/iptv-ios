@@ -693,6 +693,13 @@ enum PlaylistLoader {
         }
     }
 
+#if os(iOS)
+    // The film dedupe machinery (FilmDedupe.swift) is
+    // iOS-only — its whole body sits behind #if os(iOS)
+    // — and this function's only caller (ProfileGateView)
+    // is iOS-only too. The rest of this file is shared
+    // with the TV target (TVGuideView refreshes through
+    // it), so the dedupe corner is gated to match.
     /// The film dedupe pass, shared the same way (see
     /// FilmDedupe.swift): merges duplicate title rows a
     /// refresh's variants created, on the dedupe store's
@@ -711,6 +718,7 @@ enum PlaylistLoader {
             FilmDedupeCompletion.shared.record(outcome: outcome)
         }
     }
+#endif // os(iOS)
 
     // MARK: - On Demand (Checkpoint 4)
 
@@ -1083,6 +1091,7 @@ enum PlaylistLoader {
     }
 }
 
+#if os(iOS)
 /// Completion signal for the film dedupe pass (see
 /// FilmDedupe.swift): how many passes have completed WITH
 /// store changes. The pass runs post-entry and after every
@@ -1112,6 +1121,7 @@ final class FilmDedupeCompletion: ObservableObject {
         if outcome.entriesMerged > 0 { changedPasses += 1 }
     }
 }
+#endif // os(iOS)
 
 /// Single-flight coordinator for the projection backfills:
 /// one run per kind at a time, app-wide. A second caller while
