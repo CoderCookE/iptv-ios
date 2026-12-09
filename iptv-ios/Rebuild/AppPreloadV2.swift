@@ -1,0 +1,589 @@
+// AppPreloadV2.swift
+//
+// Launch preload and entry for the v2 surface —
+// Milestone 5 of the rebuild (docs/REBUILD.md B.7):
+// v1's AppPreload, rebuilt over the v2 services, plus
+// the B.3 post-entry sequence the milestone names.
+//
+// The discipline is A.5, unchanged:
+//   - The preload does LOCAL READS ONLY: the Guide's
+//     stage-1 scan + first page (GuideCatalogService) and
+//     On Demand's first filtered film slice
+//     (FilmCatalogService), warmed behind the profile
+//     picker. It never starts a playlist refresh, never
+//     fetches EPG, and — unlike v1's — has NO TMDB warm
+//     step: TMDB is M9, and the warm's slot in the
+//     sequence below stays empty until then rather than
+//     being improvised here. There is also no backfill
+//     step: v2 computes its projections at ingest (M2),
+//     so there is nothing to backfill.
+//   - The film slice is warmed under the SAME
+//     FilmLoadFilterV2 the tab will load with (see
+//     V2PreloadBuilder), so what is warmed is what the
+//     tab shows; adoption is one-shot and
+//     signature-keyed, exactly as v1's was.
+//   - Entry is a CONTINUATION RACE (EntryWaitRaceV2):
+//     nothing awaits the preload on the way out, so a
+//     step that never returns and ignores cancellation
+//     still cannot hold the loading screen past the cap
+//     (B.8.12 — the task-group shape v1 shipped first
+//     made the cap cosmetic).
+//   - Store-writing passes run AFTER entry, sequenced
+//     (B.3.5): dedupe → enrichment → TMDB cache-only
+//     warm. In M5 the last two are slots (M9 builds
+//     them); the sequence's ORDER is fixed and tested
+//     now, so M9 fills slots instead of re-sequencing.
+//
+// The holder also owns the v2 load plumbing the host
+// shares between tabs — one GuideLoadCenter, one
+// GuideLoadRunner, one DedupeService per app (the M4
+// load centre's ownership rule: the host owns one and
+// hands it to the surfaces) — and republishes the
+// runner's finish signals as V2LoadEvents counters the
+// Guide and On Demand both observe.
+
+import Combine
+import Foundation
+import SwiftData
+
+// MARK: - Signatures and builders
+
+/// What a guide preload was computed for, as plain
+/// values. It matches a GuideFilterV2 when that filter
+/// is the one the Guide's first rebuild builds: the
+/// active profile's enabled live slugs, the persisted
+/// Guide toggles, every favourite key, the
+/// Settings-chosen country, and NO category / search /
+/// programme keys — the Guide seeds its default category
+/// only after its first rebuild, so its first scan never
+/// carries one.
+struct GuidePreloadSignatureV2: Equatable, Sendable {
+    /// The profile the preload was warmed for.
+    /// Informational: two profiles with identical visible
+    /// settings produce the same filter, and the same
+    /// scan — the filter match below is what decides
+    /// adoption, not this id.
+    var profileId: String?
+    var filter: GuideFilterV2
+
+    /// True when `other` is exactly the first-rebuild
+    /// filter this preload was computed for.
+    func matches(_ other: GuideFilterV2) -> Bool {
+        Set(filter.slugs) == Set(other.slugs)
+            && filter.country == other.country
+            && other.category == nil
+            && other.searchQuery.isEmpty
+            && other.programmeTvgKeys.isEmpty
+            && filter.favoritesOnly == other.favoritesOnly
+            && filter.onlyGuideData == other.onlyGuideData
+            && filter.hideUnplayable == other.hideUnplayable
+            && filter.adultVisible == other.adultVisible
+            && Set(filter.favoriteKeys) == Set(other.favoriteKeys)
+    }
+}
+
+/// What the preload's film read produces: the first
+/// filtered slice of On Demand's catalog as FilmRow
+/// values, plus where the tab's own load resumes the
+/// scan when the slice did not reach the end of the
+/// store.
+struct FilmPreloadResultV2: Equatable, Sendable {
+    var rows: [FilmRow] = []
+    var toggleHiddenCount: Int = 0
+    var nextOffset: Int = 0
+    var isComplete: Bool = false
+}
+
+/// Builds the filters the v2 surfaces' first rebuilds
+/// will use, from the v2 store and the persisted
+/// settings — the same inputs the views read (their
+/// playlists / profiles / favourites and their
+/// @AppStorage toggles), read here through a user-scale
+/// context because the views do not exist yet. The
+/// defaults are the views' declared defaults, so the
+/// signatures the preload warms under are the signatures
+/// the views compute for themselves, and adoption can
+/// key on them.
+enum V2PreloadBuilder {
+
+    @MainActor
+    static func guideFilter(
+        context: ModelContext, defaults: UserDefaults = .standard
+    ) -> (filter: GuideFilterV2, signature: GuidePreloadSignatureV2)? {
+        guard let playlists = try? context.fetch(
+                FetchDescriptor<PlaylistV2>(sortBy: [SortDescriptor(\.createdAt)])),
+              let profiles = try? context.fetch(
+                FetchDescriptor<ViewingProfileV2>(sortBy: [SortDescriptor(\.createdAt)])),
+              let favorites = try? context.fetch(
+                FetchDescriptor<FavoriteV2>(sortBy: [SortDescriptor(\.createdAt)]))
+        else { return nil }
+
+        let profile = GuideProfileSelection.activeProfile(
+            profiles: profiles,
+            activeId: defaults.string(forKey: AppSettingsKey.activeProfileId))
+        let slugs = playlists
+            .filter { GuideProfileSelection.isPlaylistEnabled($0, profile: profile) && $0.kind.isLive }
+            .map(\.slug)
+
+        func bool(_ key: String, default defaultValue: Bool) -> Bool {
+            defaults.object(forKey: key) as? Bool ?? defaultValue
+        }
+        let filter = GuideFilterV2(
+            slugs: slugs,
+            country: GuideSettingsCountryV2.filterValue(
+                forDefaultCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? ""),
+            category: nil,
+            favoritesOnly: bool(AppSettingsKey.favoritesOnly, default: false),
+            favoriteKeys: favorites.map(\.key),
+            onlyGuideData: bool(AppSettingsKey.onlyGuideData, default: false),
+            hideUnplayable: bool(AppSettingsKey.hideUnplayable, default: true),
+            adultVisible: bool(AppSettingsKey.adultVisible, default: false),
+            searchQuery: "",
+            programmeTvgKeys: []
+        )
+        return (filter, GuidePreloadSignatureV2(profileId: profile?.id, filter: filter))
+    }
+
+    @MainActor
+    static func filmFilter(
+        context: ModelContext, defaults: UserDefaults = .standard
+    ) -> FilmLoadFilterV2 {
+        let playlists = (try? context.fetch(
+            FetchDescriptor<PlaylistV2>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        let archiveSources = (try? context.fetch(
+            FetchDescriptor<OnDemandSourceV2>())) ?? []
+        let profiles = (try? context.fetch(
+            FetchDescriptor<ViewingProfileV2>(sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        let profile = GuideProfileSelection.activeProfile(
+            profiles: profiles,
+            activeId: defaults.string(forKey: AppSettingsKey.activeProfileId))
+        let profileSettings = GuideProfileSelection.settings(of: profile)
+
+        var sourceIds = Set(playlists
+            .filter { GuideProfileSelection.isPlaylistEnabled($0, profile: profile) && $0.kind.isVod }
+            .map(\.slug))
+        sourceIds.formUnion(archiveSources
+            .filter { profileSettings.sourceEnabled[$0.id] ?? $0.isEnabled }
+            .map(\.id))
+
+        func bool(_ key: String, default defaultValue: Bool) -> Bool {
+            defaults.object(forKey: key) as? Bool ?? defaultValue
+        }
+        return FilmLoadFilterV2(
+            sourceIds: sourceIds,
+            mode: defaults.string(forKey: AppSettingsKey.moviesOrTV) ?? "movies",
+            localOnly: bool(AppSettingsKey.localOnly, default: false),
+            hideWebmOnly: bool(AppSettingsKey.hideWebmOnly, default: false),
+            hideUnplayable: bool(AppSettingsKey.hideUnplayable, default: true),
+            adultVisible: bool(AppSettingsKey.adultVisible, default: false)
+        )
+    }
+}
+
+// MARK: - The preload's work seam
+
+/// The ONLY work a preload may do: local store reads
+/// through the catalog services. No playlist refresh, no
+/// EPG fetch, no TMDB call — the preload cannot start
+/// any of those because it is never handed those entry
+/// points. The seam exists so the tests can prove the
+/// call set and drive the entry race with hanging fakes.
+struct PreloadWorkV2 {
+    var guideScan: (GuideFilterV2, ModelContainer) async -> GuideScanResultV2
+    var guidePage: ([String], ModelContainer) async -> [ChannelRow]
+    var filmPage: (FilmLoadFilterV2, ModelContainer) async -> FilmPreloadResultV2
+
+    /// nonisolated: the live work is the DEFAULT the
+    /// holder falls back to, and it is evaluated in
+    /// nonisolated contexts — under the project's default
+    /// MainActor isolation an unannotated static would be
+    /// MainActor-isolated and unreachable there (v1's
+    /// Dec 8 build error, same class). The getter only
+    /// builds closures; each closure hops to its service
+    /// actor for the work itself.
+    nonisolated static var live: PreloadWorkV2 {
+        PreloadWorkV2(
+            guideScan: { filter, container in
+                await GuideCatalogService(container: container).scan(filter)
+            },
+            guidePage: { keys, container in
+                await GuideCatalogService(container: container)
+                    .page(keys: keys, offset: 0, limit: keys.count).rows
+            },
+            filmPage: { filter, container in
+                let service = FilmCatalogService(container: container)
+                let slice = await service.page(filter: filter, offset: 0)
+                let rows = await service.byKeys(slice.keys)
+                return FilmPreloadResultV2(
+                    rows: rows.rows,
+                    toggleHiddenCount: slice.toggleHiddenCount,
+                    nextOffset: slice.nextOffset,
+                    isComplete: slice.isExhausted)
+            }
+        )
+    }
+}
+
+// MARK: - The post-entry sequence (B.3.5)
+
+/// The fixed post-entry sequence, as a value the tests
+/// can drive with recorders: dedupe first, enrichment
+/// second (it awaits dedupe — the two store-writing
+/// passes never run concurrently), the TMDB cache-only
+/// warm last. In M5 the dedupe step is real and the
+/// other two are the slots M9 fills; the ORDER is the
+/// contract, and it is pinned now.
+struct PostEntrySequenceV2 {
+    var dedupe: () async -> FilmDedupeOutcomeV2
+    var enrichment: () async -> Void
+    var tmdbWarm: () async -> Void
+
+    func run() async -> FilmDedupeOutcomeV2 {
+        let outcome = await dedupe()
+        await enrichment()
+        await tmdbWarm()
+        return outcome
+    }
+}
+
+// MARK: - Load events (the shared runner's signals)
+
+/// The shared GuideLoadRunner's finish signals,
+/// republished as monotonic counters: the Guide's
+/// refresh epoch and On Demand's load epoch both derive
+/// from these, so a load finished on either tab rebuilds
+/// both surfaces' stores views — the store changed under
+/// both.
+@MainActor
+final class V2LoadEvents: ObservableObject {
+    /// Bumped when a whole load flow finishes.
+    @Published private(set) var finished = 0
+    /// Bumped as each playlist inside a flow lands.
+    @Published private(set) var playlistLoaded = 0
+
+    func recordLoadsFinished() { finished += 1 }
+    func recordPlaylistLoaded() { playlistLoaded += 1 }
+}
+
+// MARK: - The entry race
+
+/// One entry wait's race state: which outcomes have
+/// reported — the preload landed, the brief minimum
+/// elapsed, the hard cap elapsed — and the continuation
+/// to resume, exactly once, when the wait is decided.
+/// Main-actor isolated like the holder itself, so the
+/// reporting tasks serialise through here with no locks.
+///
+/// Why a continuation race and not a task group: a task
+/// group's scope cannot exit until EVERY child task has
+/// completed — `cancelAll()` only asks. v1's group shape
+/// awaited the preload task's value inside the group, so
+/// when the cap child delivered its event the group still
+/// sat waiting for the preload itself, and the loading
+/// screen stayed up for exactly as long as the preload
+/// took (Eric, Dec 8: stuck on "Loading your guide…").
+/// Here, nothing awaits the preload on the way out: the
+/// wait is a plain continuation resumed by whichever
+/// report decides it, and the preload watcher task is
+/// left to report into an already-decided race as a
+/// no-op whenever the preload eventually lands.
+@MainActor
+private final class EntryWaitRaceV2 {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var preloadDone = false
+    private var minimumDone = false
+    private var decided = false
+    private var capTask: Task<Void, Never>?
+    private var minimumTask: Task<Void, Never>?
+
+    func begin(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func track(capTask: Task<Void, Never>, minimumTask: Task<Void, Never>) {
+        self.capTask = capTask
+        self.minimumTask = minimumTask
+    }
+
+    func preloadFinished() {
+        preloadDone = true
+        decideIfReady()
+    }
+
+    func minimumElapsed() {
+        minimumDone = true
+        decideIfReady()
+    }
+
+    func capElapsed() {
+        decide()
+    }
+
+    private func decideIfReady() {
+        if preloadDone && minimumDone { decide() }
+    }
+
+    private func decide() {
+        guard !decided, let continuation else { return }
+        decided = true
+        self.continuation = nil
+        // The sleepers have done their deciding; cancel
+        // them so a long sleep doesn't linger. The preload
+        // watcher is deliberately NOT cancelled and NOT
+        // awaited — see the class comment.
+        capTask?.cancel()
+        minimumTask?.cancel()
+        continuation.resume()
+    }
+}
+
+// MARK: - The holder
+
+/// The app-level preload holder. The gate owns it,
+/// starts the preload while the picker is up, and hands
+/// it to ContentView, which passes it to the v2 Guide
+/// and On Demand; those take their pieces out of it
+/// (once each) when they first build.
+@MainActor
+final class AppPreloadV2: ObservableObject {
+
+    /// How long the post-picker loading screen may hold
+    /// entry at most. A hard bound: when it expires, the
+    /// app enters with whatever has landed and the views
+    /// finish the rest with their normal paths.
+    /// nonisolated: an immutable constant, read from
+    /// nonisolated contexts (waitForEntry's default
+    /// arguments) — the companion-trap rule (B.3.6).
+    nonisolated static let entryCap: Duration = .seconds(6)
+    /// The loading screen's minimum time on screen, so a
+    /// fast preload doesn't flash it for a single frame.
+    nonisolated static let entryMinimum: Duration = .milliseconds(300)
+
+    /// The v2 store everything here reads.
+    let container: ModelContainer
+    /// The one load centre for the v2 surfaces (see the
+    /// file header).
+    let loadCenter: GuideLoadCenter
+    /// The one load runner for the v2 surfaces.
+    let loadRunner: GuideLoadRunner
+    /// The runner's finish signals, republished.
+    let loadEvents: V2LoadEvents
+    /// The one dedupe service for the app (single-flight
+    /// lives inside it, B.3.4).
+    let dedupeService: DedupeService
+    /// Where dedupe outcomes are published for the
+    /// views' RailFreeze boundaries.
+    let dedupeCompletion: FilmDedupeCompletionV2
+
+    private let work: PreloadWorkV2
+    private var task: Task<Void, Never>?
+    /// The signatures the current (in-flight or landed)
+    /// preload was started for. Starting again with the
+    /// same pair is a no-op; a different pair (Eric
+    /// picked a different profile than the picker
+    /// preload) restarts the preload.
+    private var startedGuideSignature: GuidePreloadSignatureV2?
+    private var startedFilmSignature: String?
+
+    /// The warmed guide scan and its first page, with the
+    /// signature they were computed for. Nil until the
+    /// preload lands, and nil again once taken.
+    private(set) var guideSignature: GuidePreloadSignatureV2?
+    private(set) var guideScan: GuideScanResultV2?
+    private(set) var guideFirstPage: [ChannelRow]?
+    /// How many of the scan's keys the first page
+    /// consumed — the slice size, not the row count (a
+    /// channel deleted between scan and page makes the
+    /// page shorter than the slice).
+    private(set) var guidePageKeyCount = 0
+    /// On Demand's first filtered catalog slice, and the
+    /// filter signature it was warmed under. Nil until
+    /// landed / taken.
+    private(set) var filmPreload: FilmPreloadResultV2?
+    private(set) var filmPreloadSignature: String?
+
+    init(
+        container: ModelContainer,
+        work: PreloadWorkV2? = nil,
+        dedupeCompletion: FilmDedupeCompletionV2 = .shared
+    ) {
+        self.container = container
+        self.work = work ?? .live
+        self.dedupeCompletion = dedupeCompletion
+        let center = GuideLoadCenter()
+        loadCenter = center
+        let events = V2LoadEvents()
+        loadEvents = events
+        let runner = GuideLoadRunner(container: container, center: center)
+        runner.onLoadsFinished = { events.recordLoadsFinished() }
+        runner.onPlaylistLoaded = { _ in events.recordPlaylistLoaded() }
+        loadRunner = runner
+        dedupeService = DedupeService(container: container)
+    }
+
+    /// Start warming, once per signature pair. Runs the
+    /// scan, its first page, then the film slice, storing
+    /// each piece AS IT LANDS: if the entry cap releases
+    /// entry mid-warm, the finished pieces are still
+    /// adoptable, and only the unfinished piece falls
+    /// back to the view's normal path.
+    func start(
+        guideFilter: GuideFilterV2,
+        signature: GuidePreloadSignatureV2,
+        filmFilter: FilmLoadFilterV2
+    ) {
+        if startedGuideSignature == signature,
+           startedFilmSignature == filmFilter.signature { return }
+        task?.cancel()
+        startedGuideSignature = signature
+        startedFilmSignature = filmFilter.signature
+        guideSignature = nil
+        guideScan = nil
+        guideFirstPage = nil
+        guidePageKeyCount = 0
+        filmPreload = nil
+        filmPreloadSignature = nil
+        let container = self.container
+        let work = self.work
+        task = Task {
+            let scan = await work.guideScan(guideFilter, container)
+            guard !Task.isCancelled else { return }
+            let slice = Array(scan.keys.prefix(GuideCatalogConstants.pageSize))
+            let page = await work.guidePage(slice, container)
+            guard !Task.isCancelled else { return }
+            self.guideSignature = signature
+            self.guideScan = scan
+            self.guideFirstPage = page
+            self.guidePageKeyCount = slice.count
+            let films = await work.filmPage(filmFilter, container)
+            guard !Task.isCancelled else { return }
+            self.filmPreload = films
+            self.filmPreloadSignature = filmFilter.signature
+        }
+    }
+
+    /// Cancel the in-flight preload (the gate does this
+    /// if it goes away before entry). A landed preload is
+    /// unaffected.
+    func cancel() {
+        task?.cancel()
+    }
+
+    /// For the tests, and for the entry wait's preload
+    /// watcher: suspend until the started preload has
+    /// landed (or been cancelled). Nothing ever BLOCKS
+    /// entry on this — the watcher only reports the
+    /// landing (see waitForEntry / EntryWaitRaceV2).
+    func awaitCompletion() async {
+        await task?.value
+    }
+
+    /// What entry is still waiting on, read from the
+    /// landed pieces: a piece that hasn't landed for the
+    /// started signatures is pending. (No backfill
+    /// pendings exist in v2 — projections are written at
+    /// ingest.)
+    var pendingWork: (guideScan: Bool, filmSlice: Bool) {
+        (guideScan: guideScan == nil, filmSlice: filmPreload == nil)
+    }
+
+    /// What the post-picker loading screen waits for: the
+    /// preload to finish, but never longer than `cap`,
+    /// and never less than `minimum` so the screen doesn't
+    /// flash. When the cap expires first, this returns
+    /// anyway: the app enters with whatever has landed,
+    /// the views adopt what exists, and the rest finishes
+    /// through their normal paths. The release is
+    /// STRUCTURAL (see EntryWaitRaceV2), not a race the
+    /// preload can lose by being slow.
+    ///
+    /// The sleep is injectable so the tests can drive the
+    /// cap and the minimum deterministically, with no real
+    /// timers.
+    func waitForEntry(
+        cap: Duration = AppPreloadV2.entryCap,
+        minimum: Duration = AppPreloadV2.entryMinimum,
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    ) async {
+        let race = EntryWaitRaceV2()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            race.begin(continuation)
+            let capTask = Task {
+                try? await sleep(cap)
+                race.capElapsed()
+            }
+            let minimumTask = Task {
+                try? await sleep(minimum)
+                race.minimumElapsed()
+            }
+            race.track(capTask: capTask, minimumTask: minimumTask)
+            // The preload watcher: reports when the preload
+            // task lands, whenever that is. Nothing awaits
+            // this task — if the cap decided the wait first,
+            // its report lands in a decided race and does
+            // nothing.
+            Task {
+                await self.awaitCompletion()
+                race.preloadFinished()
+            }
+        }
+    }
+
+    // MARK: - Adoption (one-shot)
+
+    /// Take the warmed guide scan + first page, when they
+    /// were computed for exactly this filter. Taking
+    /// clears them: a later rebuild always rescans, so a
+    /// refresh or an EPG load that lands after the preload
+    /// can never be masked by it. A mismatch takes nothing
+    /// and leaves the preload stored.
+    func takeGuidePreload(
+        matching filter: GuideFilterV2
+    ) -> (scan: GuideScanResultV2, page: [ChannelRow], pageKeyCount: Int)? {
+        guard let signature = guideSignature, signature.matches(filter),
+              let scan = guideScan, let page = guideFirstPage
+        else { return nil }
+        let taken = (scan: scan, page: page, pageKeyCount: guidePageKeyCount)
+        guideSignature = nil
+        guideScan = nil
+        guideFirstPage = nil
+        guidePageKeyCount = 0
+        return taken
+    }
+
+    /// Take On Demand's warmed film slice, when it was
+    /// warmed under exactly this filter signature. Taking
+    /// clears it. A mismatch takes nothing and leaves the
+    /// preload stored (the tab loads under its own filter
+    /// instead — the same fall-back the guide preload
+    /// has).
+    func takeFilmPreload(matching signature: String) -> FilmPreloadResultV2? {
+        guard filmPreloadSignature == signature, let result = filmPreload
+        else { return nil }
+        filmPreload = nil
+        filmPreloadSignature = nil
+        return result
+    }
+
+    // MARK: - The post-entry sequence
+
+    /// The B.3 post-entry sequence with M5's real steps:
+    /// the dedupe pass (this holder's single-flight
+    /// service), then the enrichment and TMDB-warm slots
+    /// — empty in M5, filled by M9's EnrichmentService,
+    /// whose own single-flight run will await the same
+    /// dedupe. The dedupe outcome is recorded on the
+    /// completion signal, so a pass that merged rows
+    /// republishes On Demand's rails at a RailFreeze
+    /// boundary.
+    func runPostEntrySequence() async {
+        let dedupe = dedupeService
+        let sequence = PostEntrySequenceV2(
+            dedupe: { await dedupe.run() },
+            enrichment: {},
+            tmdbWarm: {}
+        )
+        let outcome = await sequence.run()
+        dedupeCompletion.record(outcome: outcome)
+    }
+}

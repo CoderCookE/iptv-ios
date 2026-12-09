@@ -87,6 +87,18 @@ final class GuideLoadRunner: ObservableObject {
     /// Set by the view; observed by the tests.
     var onLoadsFinished: (() -> Void)?
 
+    /// Called as each playlist inside a load flow lands
+    /// (a successful fetch + ingest + stamp for that
+    /// slug): the view bumps its load-progress tick, so
+    /// the scan cache key moves and channels pop in per
+    /// playlist rather than per flow. (Declared here in
+    /// M5: M4's GuideServicesV2 already sets this hook,
+    /// but the runner never declared it — the M4 pair
+    /// could not have compiled together. The hook and
+    /// its call site land with the hosting milestone
+    /// that first wires the two together.)
+    var onPlaylistLoaded: ((String) -> Void)?
+
     private var job: Task<Void, Never>?
     private var jobGeneration = 0
 
@@ -233,6 +245,7 @@ final class GuideLoadRunner: ObservableObject {
                 input: IngestPlaylistInput(playlist: playlist), text: text)
             try Task.checkCancellation()
             stamp(slug: slug, fetchedAt: Date(), error: nil)
+            onPlaylistLoaded?(slug)
             return report
         } catch is CancellationError {
             return nil
