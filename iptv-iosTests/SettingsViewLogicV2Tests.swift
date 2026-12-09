@@ -151,4 +151,74 @@ struct SettingsViewLogicV2Tests {
         #expect(row.seedQueries == nasa.seedQueries)
         #expect(row.lastFetchedAt == nil)
     }
+
+    // MARK: - Watch provider groups (M9)
+
+    private func directoryProvider(
+        _ id: Int, _ name: String
+    ) -> TmdbProviderV2 {
+        TmdbProviderV2(
+            providerId: id, providerName: name,
+            logoPath: nil, displayPriority: nil)
+    }
+
+    @Test func watchProviderGroupsUnionDirectoryAndPrefs() {
+        let directory = [
+            directoryProvider(8, "Netflix"),
+            directoryProvider(337, "Disney Plus"),
+            directoryProvider(212, "Hoopla"),
+        ]
+        let prefs: [Int: ProviderPrefStateV2] = [
+            8: ProviderPrefStateV2(
+                name: "Netflix", isEnabled: false,
+                lastSeenCategory: "Subscription"),
+            212: ProviderPrefStateV2(
+                name: "Hoopla", isEnabled: true,
+                lastSeenCategory: "Free"),
+            // Seen in a title, not in the directory:
+            // it still lists, named by its pref row.
+            999: ProviderPrefStateV2(
+                name: "Obscure TV", isEnabled: true,
+                lastSeenCategory: "Rent"),
+        ]
+        let groups = SettingsViewLogicV2.watchProviderGroups(
+            directory: directory, prefs: prefs)
+        #expect(groups.map(\.category) == [.free, .subscription, .rent, .other])
+        let free = groups.first { $0.category == .free }
+        #expect(free?.rows.map(\.name) == ["Hoopla"])
+        #expect(free?.allOn == true)
+        let subscription = groups.first { $0.category == .subscription }
+        #expect(subscription?.rows.map(\.name) == ["Netflix"])
+        #expect(subscription?.rows.first?.isEnabled == false)
+        #expect(subscription?.allOn == false)
+        let rent = groups.first { $0.category == .rent }
+        #expect(rent?.rows.map(\.name) == ["Obscure TV"])
+        // Disney Plus has no pref row: default ON, and
+        // never seen → Other.
+        let other = groups.first { $0.category == .other }
+        #expect(other?.rows.map(\.name) == ["Disney Plus"])
+        #expect(other?.rows.first?.isEnabled == true)
+    }
+
+    @Test func watchProviderGroupsSortRowsByNameWithinCategory() {
+        let directory = [
+            directoryProvider(2, "Zulu Stream"),
+            directoryProvider(1, "Alpha Stream"),
+        ]
+        let prefs: [Int: ProviderPrefStateV2] = [
+            1: ProviderPrefStateV2(
+                name: "Alpha Stream", isEnabled: true,
+                lastSeenCategory: "Free with ads"),
+            2: ProviderPrefStateV2(
+                name: "Zulu Stream", isEnabled: false,
+                lastSeenCategory: "Ads"),
+        ]
+        let groups = SettingsViewLogicV2.watchProviderGroups(
+            directory: directory, prefs: prefs)
+        // The legacy stored string "Free with ads"
+        // canonicalises to Ads, like "Ads" itself.
+        #expect(groups.map(\.category) == [.ads])
+        #expect(groups.first?.rows.map(\.name) == ["Alpha Stream", "Zulu Stream"])
+        #expect(groups.first?.allOn == false)
+    }
 }
