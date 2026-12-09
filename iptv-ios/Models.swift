@@ -457,6 +457,15 @@ final class GuideChannel {
 /// the next 12 hours) are stored; stale ones are pruned on refresh.
 @Model
 final class EpgProgramme {
+    // A composite fetch index for the Guide's programme
+    // window fetch (GuideProgrammeWindow): its predicate is
+    // channelId membership + a start/end window and it sorts
+    // by start, over a table that holds programmes for every
+    // stored channel. (channelId, start) lets SQLite walk
+    // each channel's programmes in start order inside the
+    // window instead of scanning and sorting the table.
+    // Lightweight schema evolution, as on VodFilm above.
+    #Index<EpgProgramme>([\.channelId, \.start])
     @Attribute(.unique) var key: String
     var channelId: String
     var title: String
@@ -727,6 +736,20 @@ struct VodFilmSource: Codable, Equatable, Hashable, Sendable {
 /// another source remains.
 @Model
 final class VodFilm {
+    // A fetch index on title: the catalog's paging sorts by
+    // title (FilmCatalog.fetchPage / FilmCatalogStore.rawPage),
+    // and without an index every offset page made SQLite sort
+    // the whole table through a temporary sorter B-tree — the
+    // sqlite3BtreeInsert / vdbeCompareMemStr stack in Eric's
+    // Dec 8 Instruments hang. With the index, the sort reads
+    // in index order. Adding an index is a lightweight,
+    // non-destructive schema evolution (no attribute added,
+    // removed or renamed; Core Data builds the index in
+    // place over the existing store) — the same lightweight
+    // path this store's earlier added-with-default fields
+    // already took, so the on-device catalog survives the
+    // upgrade untouched.
+    #Index<VodFilm>([\.title])
     @Attribute(.unique) var key: String
     var title: String
     var year: Int
