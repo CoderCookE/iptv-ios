@@ -272,10 +272,18 @@ struct PreloadWork {
             backfill: { context in
                 await PlaylistLoader.backfillChannelProjectionsShared(context: context)
                 await PlaylistLoader.backfillFilmProjectionsShared(context: context)
-                // Dedupe last in the chain: the catalog the
-                // film page below reads is the merged one
-                // (see FilmDedupe.swift).
-                await PlaylistLoader.dedupeFilmsShared(context: context)
+                // The film DEDUPE pass is deliberately NOT
+                // part of the preload (it rode here briefly —
+                // c39b0927 — and a first pass over a large
+                // catalog, a fetch + a save per merge group,
+                // sat ahead of the scan inside the entry wait;
+                // Eric's stuck loading screen, Dec 8). Dedupe
+                // is store hygiene, not entry readiness: it
+                // runs after entry (see
+                // ProfileGateView.beginEntry) and after every
+                // film refresh, through the same shared entry
+                // point — the catalog converges one launch
+                // later instead of gating this one.
             },
             scan: { filter, container in
                 await GuideCatalog.scan(filter, in: container)
@@ -372,13 +380,81 @@ struct PreloadPendingWork: Equatable {
 /// preload while the picker is up, and hands it to ContentView
 /// through the environment; GuideView and OnDemandView take
 /// their pieces out of it (once each) when they first build.
-/// The three outcomes the entry wait (see
-/// AppPreload.waitForEntry) races: the preload landed, the
-/// brief minimum elapsed, or the hard cap elapsed.
-private enum EntryWaitEvent {
-    case preloadFinished
-    case minimumElapsed
-    case capElapsed
+/// One entry wait's race state (see
+/// AppPreload.waitForEntry): which outcomes have reported —
+/// the preload landed, the brief minimum elapsed, the hard
+/// cap elapsed — and the continuation to resume, exactly
+/// once, when the wait is decided. Main-actor isolated like
+/// AppPreload itself, so the reporting tasks serialise
+/// through here with no locks.
+///
+/// Why a continuation race and not a task group: a task
+/// group's scope cannot exit until EVERY child task has
+/// completed — `cancelAll()` only asks. The group's
+/// "preload finished" child suspended in
+/// `await task?.value`, and awaiting a task's value does
+/// not end when the WAITING task is cancelled: the awaited
+/// task is untouched and the waiter stays suspended until
+/// it finishes. So when the cap child delivered its event
+/// at 6 seconds and the loop returned, the group still sat
+/// waiting for the preload child — that is, for the entire
+/// preload task — and the loading screen stayed up for
+/// exactly as long as the preload took. The cap was
+/// cosmetic (Eric, Dec 8: stuck on "Loading your guide…"
+/// while a store pass ran inside the preload). Here,
+/// nothing awaits the preload on the way out: the wait is
+/// a plain continuation resumed by whichever report
+/// decides it, and the preload watcher task is left to
+/// report into an already-decided race as a no-op whenever
+/// the preload eventually lands.
+@MainActor
+private final class EntryWaitRace {
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var preloadDone = false
+    private var minimumDone = false
+    private var decided = false
+    private var capTask: Task<Void, Never>?
+    private var minimumTask: Task<Void, Never>?
+
+    func begin(_ continuation: CheckedContinuation<Void, Never>) {
+        self.continuation = continuation
+    }
+
+    func track(capTask: Task<Void, Never>, minimumTask: Task<Void, Never>) {
+        self.capTask = capTask
+        self.minimumTask = minimumTask
+    }
+
+    func preloadFinished() {
+        preloadDone = true
+        decideIfReady()
+    }
+
+    func minimumElapsed() {
+        minimumDone = true
+        decideIfReady()
+    }
+
+    func capElapsed() {
+        decide()
+    }
+
+    private func decideIfReady() {
+        if preloadDone && minimumDone { decide() }
+    }
+
+    private func decide() {
+        guard !decided, let continuation else { return }
+        decided = true
+        self.continuation = nil
+        // The sleepers have done their deciding; cancel them
+        // so a long real (or fake) sleep doesn't linger. The
+        // preload watcher is deliberately NOT cancelled and
+        // NOT awaited — see the class comment.
+        capTask?.cancel()
+        minimumTask?.cancel()
+        continuation.resume()
+    }
 }
 
 @MainActor
@@ -509,8 +585,11 @@ final class AppPreload: ObservableObject {
         task?.cancel()
     }
 
-    /// For the tests: wait until the started preload has landed
-    /// (or been cancelled). The app itself never waits.
+    /// For the tests, and for the entry wait's preload
+    /// watcher: suspend until the started preload has landed
+    /// (or been cancelled). Nothing ever BLOCKS entry on
+    /// this — the watcher only reports the landing (see
+    /// waitForEntry / EntryWaitRace).
     func awaitCompletion() async {
         await task?.value
     }
@@ -555,8 +634,16 @@ final class AppPreload: ObservableObject {
     /// cap expires first, this returns anyway: the app enters
     /// with whatever has landed, the views adopt what exists,
     /// and the rest finishes through their normal paths.
-    /// Blocks on nothing but the preload itself — local store
-    /// reads and local TMDB cache reads only, no network waits.
+    ///
+    /// The release is STRUCTURAL, not a race the preload can
+    /// lose by being slow: three unstructured tasks report
+    /// to an EntryWaitRace, which resumes this wait's
+    /// continuation the moment the wait is decided (preload
+    /// landed + minimum shown, or the cap elapsed). The
+    /// preload watcher is never awaited on the way out — the
+    /// previous task-group shape awaited it implicitly at
+    /// group exit, which is what held the loading screen
+    /// hostage to the whole preload (see EntryWaitRace).
     ///
     /// The sleep is injectable so the tests can drive the cap
     /// and the minimum deterministically, with no real timers.
@@ -565,33 +652,26 @@ final class AppPreload: ObservableObject {
         minimum: Duration = AppPreload.entryMinimum,
         sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) async {
-        await withTaskGroup(of: EntryWaitEvent.self) { group in
-            group.addTask {
-                await self.awaitCompletion()
-                return .preloadFinished
-            }
-            group.addTask {
+        let race = EntryWaitRace()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            race.begin(continuation)
+            let capTask = Task {
                 try? await sleep(cap)
-                return .capElapsed
+                race.capElapsed()
             }
-            group.addTask {
+            let minimumTask = Task {
                 try? await sleep(minimum)
-                return .minimumElapsed
+                race.minimumElapsed()
             }
-            var finished = false
-            var minimumDone = false
-            while let event = await group.next() {
-                switch event {
-                case .preloadFinished: finished = true
-                case .minimumElapsed: minimumDone = true
-                case .capElapsed:
-                    group.cancelAll()
-                    return
-                }
-                if finished && minimumDone {
-                    group.cancelAll()
-                    return
-                }
+            race.track(capTask: capTask, minimumTask: minimumTask)
+            // The preload watcher: reports when the preload
+            // task lands, whenever that is. Nothing awaits
+            // this task — if the cap decided the wait first,
+            // its report lands in a decided race and does
+            // nothing.
+            Task {
+                await self.awaitCompletion()
+                race.preloadFinished()
             }
         }
     }

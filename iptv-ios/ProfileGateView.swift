@@ -112,6 +112,24 @@ struct ProfileGateView: View {
         _ = preload.pendingWork(context: modelContext)
         await preload.waitForEntry()
         entered = true
+        // Post-entry hygiene: the film dedupe pass (see
+        // FilmDedupe.swift) runs HERE, after entry — never
+        // inside the preload. It is store maintenance, not
+        // entry readiness: a first pass over a large catalog
+        // merges thousands of duplicate groups (a fetch + a
+        // save per group) and took minutes, and while it
+        // rode inside the preload's backfill step the entry
+        // wait could not release the loading screen (Dec 8).
+        // An unstructured task, so it outlives this screen;
+        // the shared entry point is single-flight, so a film
+        // refresh finishing at the same moment joins this
+        // run instead of starting a second one. The catalog
+        // the tabs read converges moments after entry; a
+        // refresh-created duplicate is likewise merged by
+        // the refresh's own post-refresh run.
+        Task {
+            await PlaylistLoader.dedupeFilmsShared(context: modelContext)
+        }
     }
 
     /// Prepare the launch, once: make sure a profile exists to

@@ -464,6 +464,87 @@ struct AppPreloadTests {
         preload.cancel()
     }
 
+    @Test func entryWaitReleasesAtCapWhenAStepNeverCompletes() async throws {
+        // The regression test for Eric's stuck loading screen
+        // (Dec 8): a preload step that NEVER returns — it
+        // does not check cancellation and never finishes,
+        // which is what a pathological store pass looks like
+        // from the wait's point of view. Entry must still
+        // release at the cap. The older hang tests use
+        // cancellation-cooperative fakes, which a broken wait
+        // can survive by cancelling its way out; this fake
+        // cannot be rescued by cancellation at all — only a
+        // wait that never awaits the preload on its way out
+        // (see EntryWaitRace) passes it. The step hangs in
+        // the BACKFILL slot: the position the dedupe pass
+        // occupied when it rode inside the preload.
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let hangingBackfill = PreloadWork(
+            backfill: { _ in
+                // Never returns, never checks cancellation.
+                // (The leaked task outlives the test in the
+                // test process — intentional: the step models
+                // work that simply never ends.)
+                while true {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+            },
+            scan: { _, _ in GuideScanResult() },
+            guidePage: { _, _ in [] },
+            filmPage: { _, _ in FilmPreloadResult(films: [], toggleHiddenCount: 0, nextOffset: 0, isComplete: true) },
+            tmdbWarm: { filter, _, _ in TmdbWarmResult(mode: filter.mode) }
+        )
+        let preload = AppPreload(work: hangingBackfill)
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+
+        // The cap sleep fires at once; the minimum sleep
+        // never returns — only the cap can end this wait.
+        await preload.waitForEntry(cap: .seconds(6), minimum: .milliseconds(300)) { duration in
+            if duration == .seconds(6) { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 50_000_000)
+            }
+        }
+        // Released at the cap, with nothing landed — the
+        // views fall back to their normal paths.
+        #expect(preload.takeGuidePreload(matching: defaultFilter) == nil)
+        preload.cancel()
+    }
+
+    @Test func livePreloadDoesNotRunTheDedupePass() async throws {
+        // The ready set is the two projection backfills, the
+        // scan, the two first pages and the warm step — NOT
+        // the film dedupe pass. Dedupe rode inside the live
+        // backfill step briefly (c39b0927), which put a
+        // whole-store merge pass ahead of the Guide's first
+        // scan and inside the entry wait; it now runs after
+        // entry (see ProfileGateView.beginEntry) and after
+        // refreshes. Pin: seed duplicate film rows, run the
+        // LIVE preload end to end, and the duplicates are
+        // still separate rows — the preload did not merge
+        // them (the projection backfill ran: it only fills
+        // projection fields, it never merges rows).
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        context.insert(VodFilm(
+            key: "vod|dup|0", title: "Dup", year: 0, group: "Action",
+            fileURL: "https://x/1.mp4", format: "mp4",
+            sources: [VodFilmSource(url: "https://x/1.mp4", format: "mp4", playlistSlug: "v1")]))
+        context.insert(VodFilm(
+            key: "vod|dup|2010", title: "Dup", year: 2010, group: "Action",
+            fileURL: "https://x/2.mp4", format: "mp4",
+            sources: [VodFilmSource(url: "https://x/2.mp4", format: "mp4", playlistSlug: "v1")]))
+        try context.save()
+
+        let preload = AppPreload()
+        preload.start(filter: defaultFilter, signature: defaultSignature, context: context)
+        await preload.awaitCompletion()
+
+        let films = try context.fetch(FetchDescriptor<VodFilm>())
+        #expect(films.count == 2)
+    }
+
     @Test func liveWarmAppliesCachedEnrichmentAndRails() async throws {
         // End to end over the local store + the local TMDB
         // cache: the live warm step reads ONLY cache rows

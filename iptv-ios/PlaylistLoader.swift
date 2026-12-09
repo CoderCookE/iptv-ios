@@ -691,8 +691,11 @@ enum PlaylistLoader {
     /// FilmDedupe.swift): merges duplicate title rows a
     /// refresh's variants created, on the dedupe store's
     /// background context. Runs after every film refresh and
-    /// in the launch preload's backfill chain, so the catalog
-    /// the tabs page from is the deduped one. Single-flight
+    /// once after entry at launch (see
+    /// ProfileGateView.beginEntry) — deliberately NOT inside
+    /// the launch preload: it is store hygiene, not entry
+    /// readiness, and a first pass over a large catalog
+    /// takes far longer than the entry cap. Single-flight
     /// per container via the coordinator, like the backfills.
     @MainActor
     static func dedupeFilmsShared(context: ModelContext) async {
