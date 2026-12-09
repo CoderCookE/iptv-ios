@@ -404,6 +404,66 @@ struct GuideCatalogTests {
         #expect(GuideCatalog.scanProbe.lastRunOnMainThread == false)
     }
 
+    // MARK: - Scan cache key
+
+    /// The cache key is the scan's true input set: equal
+    /// inputs + equal store signals → equal keys (the second
+    /// rebuild reuses the scan); any input or signal that can
+    /// change the result changes the key.
+    @Test func scanCacheKeyTracksTheScansTrueInputs() {
+        let base = baseFilter()
+        let key = GuideScanCacheKey(filter: base, refreshEpoch: 3, refreshCompleted: -1)
+        #expect(key == GuideScanCacheKey(filter: base, refreshEpoch: 3, refreshCompleted: -1))
+        // Store signals: a load completing, or progress
+        // moving mid-load (the store grew), re-keys.
+        #expect(key != GuideScanCacheKey(filter: base, refreshEpoch: 4, refreshCompleted: -1))
+        #expect(key != GuideScanCacheKey(filter: base, refreshEpoch: 3, refreshCompleted: 5000))
+        // Filter inputs the scan reads re-key.
+        var bySearch = base; bySearch.searchQuery = "news"
+        #expect(key != GuideScanCacheKey(filter: bySearch, refreshEpoch: 3, refreshCompleted: -1))
+        var byCategory = base; byCategory.category = "News"
+        #expect(key != GuideScanCacheKey(filter: byCategory, refreshEpoch: 3, refreshCompleted: -1))
+        var byToggle = base; byToggle.onlyGuideData = true
+        #expect(key != GuideScanCacheKey(filter: byToggle, refreshEpoch: 3, refreshCompleted: -1))
+    }
+
+    /// The favourite set is a scan input ONLY through the
+    /// favourites filter: with the filter off, a favourite
+    /// toggle leaves the key unchanged (no rescan — the
+    /// result cannot differ); with it on, the toggle
+    /// re-keys (the visible set genuinely changed).
+    @Test func scanCacheKeyIgnoresFavouritesWhileTheFilterIsOff() {
+        var filter = baseFilter()
+        filter.favoritesOnly = false
+        filter.favoriteKeys = ["a"]
+        let before = GuideScanCacheKey(filter: filter, refreshEpoch: 0, refreshCompleted: -1)
+        filter.favoriteKeys = ["a", "b"]
+        #expect(before == GuideScanCacheKey(filter: filter, refreshEpoch: 0, refreshCompleted: -1))
+        filter.favoritesOnly = true
+        let onBefore = GuideScanCacheKey(filter: filter, refreshEpoch: 0, refreshCompleted: -1)
+        filter.favoriteKeys = ["a"]
+        #expect(onBefore != GuideScanCacheKey(filter: filter, refreshEpoch: 0, refreshCompleted: -1))
+    }
+
+    /// The cache itself: a stored scan is returned only for
+    /// its own key, and the applied marker tracks exactly
+    /// one key at a time.
+    @Test func scanCacheStoresAndAppliesByKey() {
+        let cache = GuideScanCache()
+        let key = GuideScanCacheKey(filter: baseFilter(), refreshEpoch: 1, refreshCompleted: -1)
+        let other = GuideScanCacheKey(filter: baseFilter(), refreshEpoch: 2, refreshCompleted: -1)
+        #expect(cache.result(for: key) == nil)
+        #expect(!cache.isApplied(key))
+        var result = GuideScanResult()
+        result.keys = ["a", "b"]
+        cache.store(result, for: key)
+        #expect(cache.result(for: key)?.keys == ["a", "b"])
+        #expect(cache.result(for: other) == nil)
+        cache.markApplied(key)
+        #expect(cache.isApplied(key))
+        #expect(!cache.isApplied(other))
+    }
+
     @Test func emptyStateLoadVariantHiddenWhileLoadInFlight() {
         // (d, decision half) While the load the button would
         // start is already running, the variant is plain — the

@@ -177,6 +177,92 @@ final class ExecutionProbe: @unchecked Sendable {
     }
 }
 
+/// What a stage-1 scan's result depends on: the filter
+/// inputs the scan actually reads, plus the store signals
+/// the Guide rebuilds from. Two rebuilds with equal keys
+/// would run the identical scan over the identical store,
+/// so the second reuses the first's result (see
+/// GuideScanCache).
+///
+/// The favourite keys are included ONLY when the favourites
+/// filter is on: with it off, the scan never reads the
+/// favourite set, so starring a channel must not change
+/// the key — otherwise every favourite toggle (including
+/// one made in the channel detail sheet, whose dismissal
+/// re-runs the rebuild) would pay a full-store rescan for
+/// a result that cannot differ.
+struct GuideScanCacheKey: Equatable {
+    var slugs: [String]
+    var country: String?
+    var category: String?
+    var favoritesOnly: Bool
+    var favoriteKeys: [String]
+    var onlyGuideData: Bool
+    var hideUnplayable: Bool
+    var adultVisible: Bool
+    var searchQuery: String
+    var programmeTvgKeys: Set<String>
+    /// Bumped by GuideView when a load it ran completes —
+    /// the store changed under the scan.
+    var refreshEpoch: Int
+    /// The in-flight refresh's completed count (-1 at
+    /// rest). A progress tick changes the key because the
+    /// store genuinely grows mid-load (the debounced
+    /// rebuilds are how channels pop in); at rest it is
+    /// stable, so an unchanged Guide keeps its scan.
+    var refreshCompleted: Int
+
+    init(filter: GuideFilter, refreshEpoch: Int, refreshCompleted: Int) {
+        slugs = filter.slugs
+        country = filter.country
+        category = filter.category
+        favoritesOnly = filter.favoritesOnly
+        favoriteKeys = filter.favoritesOnly ? filter.favoriteKeys.sorted() : []
+        onlyGuideData = filter.onlyGuideData
+        hideUnplayable = filter.hideUnplayable
+        adultVisible = filter.adultVisible
+        searchQuery = filter.searchQuery
+        programmeTvgKeys = filter.programmeTvgKeys
+        self.refreshEpoch = refreshEpoch
+        self.refreshCompleted = refreshCompleted
+    }
+}
+
+/// The last stage-1 scan GuideView ran, and the key of the
+/// scan whose results are currently applied to the derived
+/// lists. Held by the view (the GuideProgrammeWindowStore
+/// pattern): a rebuild whose key is already applied returns
+/// without touching the store at all, and one whose key
+/// matches the stored scan reuses it — re-fetching only
+/// stage 2's first page of full objects, so in-place row
+/// updates still surface — instead of re-scanning the whole
+/// store. The scan was the Guide's freeze (see scan's
+/// @concurrent note); re-running it for inputs that cannot
+/// change its result was the other half of the cost.
+@MainActor
+final class GuideScanCache {
+    private var storedKey: GuideScanCacheKey?
+    private var storedResult: GuideScanResult?
+    private(set) var appliedKey: GuideScanCacheKey?
+
+    func result(for key: GuideScanCacheKey) -> GuideScanResult? {
+        key == storedKey ? storedResult : nil
+    }
+
+    func store(_ result: GuideScanResult, for key: GuideScanCacheKey) {
+        storedKey = key
+        storedResult = result
+    }
+
+    func markApplied(_ key: GuideScanCacheKey) {
+        appliedKey = key
+    }
+
+    func isApplied(_ key: GuideScanCacheKey) -> Bool {
+        key == appliedKey
+    }
+}
+
 enum GuideCatalog {
 
     /// Executor probe for countryCodes below — recorded at

@@ -373,6 +373,11 @@ struct GuideView: View {
     /// and a full rescan over already-loaded content.
     @State private var launchGate = AppearanceLoadGate()
     @State private var rebuildGate = AppearanceLoadGate()
+    /// The last stage-1 scan and what it was computed from
+    /// (see GuideScanCache): a rebuild whose scan inputs and
+    /// store signals are unchanged reuses it instead of
+    /// re-scanning the whole store.
+    @State private var scanCache = GuideScanCache()
 
     /// The Guide's country filter: the Settings-chosen country
     /// (the stored default, part of the active profile's
@@ -421,8 +426,17 @@ struct GuideView: View {
     /// (counts + the filter signature + a refresh counter) so
     /// evaluating it per body run costs nothing; the expensive
     /// rebuild only runs when it changes, via .task(id:).
+    ///
+    /// totalLiveChannels is deliberately NOT in this key: it
+    /// is an OUTPUT of the rebuild (applyScanResult assigns
+    /// it), so including it made every rebuild change its own
+    /// key — the .task restarted, the gate saw a "new" key,
+    /// and every rebuild ran the full stage-1 scan TWICE.
+    /// Every real store change still moves this key through
+    /// its own signal (refresh progress/completion,
+    /// refreshEpoch, the slug list).
     private var derivedKey: String {
-        "\(totalLiveChannels)|\(refreshProgress?.completed ?? -1)|\(searchProgrammesEpoch)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
+        "\(refreshProgress?.completed ?? -1)|\(searchProgrammesEpoch)|\(filterSignature)|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))|\(refreshEpoch)"
     }
 
     /// Rebuild the cached derived lists from the current store
@@ -455,6 +469,19 @@ struct GuideView: View {
         // are the old ones, clause for clause (see
         // GuideCatalog.scan and its tests).
         let filter = guideFilter
+        // The scan cache (see GuideScanCache): what THIS
+        // rebuild's scan would depend on. The gate above keys
+        // on derivedKey, which also moves with values that
+        // never reach the scan — a favourite toggle while the
+        // favourites filter is off (favorites.count), a search
+        // epoch that landed on the same match set — and every
+        // such move used to re-run the full-store scan for a
+        // result that could not differ.
+        let scanKey = GuideScanCacheKey(
+            filter: filter, refreshEpoch: refreshEpoch,
+            refreshCompleted: refreshProgress?.completed ?? -1)
+        // Exactly the inputs already applied: nothing to do.
+        if scanCache.isApplied(scanKey) { return }
         // First rebuild only: adopt the launch preload (warmed
         // behind the profile picker, see AppPreload.swift) when
         // it was computed for exactly this filter. The take is
@@ -466,10 +493,22 @@ struct GuideView: View {
         if !didFirstDerivedBuild {
             didFirstDerivedBuild = true
             if let adopted = preload.takeGuidePreload(matching: filter) {
+                scanCache.store(adopted.scan, for: scanKey)
                 applyScanResult(adopted.scan, firstPage: adopted.page,
                                 pageKeyCount: adopted.pageKeyCount)
+                scanCache.markApplied(scanKey)
                 return
             }
+        }
+        // A stored scan for exactly these inputs: reuse it.
+        // Only stage 2's first page is re-fetched, so the
+        // objects are as fresh as a full rebuild's would be.
+        if let cached = scanCache.result(for: scanKey) {
+            let firstSlice = Array(cached.keys.prefix(GuideCatalog.pageSize))
+            let firstPage = GuideCatalog.fetchChannels(keys: firstSlice, in: modelContext)
+            applyScanResult(cached, firstPage: firstPage, pageKeyCount: firstSlice.count)
+            scanCache.markApplied(scanKey)
+            return
         }
         let result = await GuideCatalog.scan(filter, in: modelContext.container)
         // The .task(id:) is cancelled and restarted when
@@ -477,9 +516,11 @@ struct GuideView: View {
         // newer rebuild started belongs to a stale filter —
         // discard it rather than overwrite the newer state.
         guard !Task.isCancelled else { return }
+        scanCache.store(result, for: scanKey)
         let firstSlice = Array(result.keys.prefix(GuideCatalog.pageSize))
         let firstPage = GuideCatalog.fetchChannels(keys: firstSlice, in: modelContext)
         applyScanResult(result, firstPage: firstPage, pageKeyCount: firstSlice.count)
+        scanCache.markApplied(scanKey)
     }
 
     /// Assign one scan's results (and its first page) to the
