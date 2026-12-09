@@ -189,6 +189,7 @@ struct SettingsContentViewV2: View {
     @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails: Bool = true
     @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw: String = ""
     @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw: String = ""
+    @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw: String = ""
 
     @State private var tmdbKeyInput: String = ""
     @State private var tmdbSavedLastFour: String? = KeychainHelper.tmdbAPIKeyLastFour
@@ -424,6 +425,7 @@ struct SettingsContentViewV2: View {
                 onDemandTogglesSection
                 genreRailsSection
                 decadeRailsSection
+                curatedRailsSection
                 filmDetailsSection
                 watchProvidersSections
                 guideSection
@@ -962,6 +964,25 @@ struct SettingsContentViewV2: View {
             Text("Decade rails")
         } footer: {
             Text("One toggle per decade rail. The master hides every decade rail; one decade off hides just that rail. A decade with fewer than 4 titles has no rail to hide, so its toggle appears here once the library grows.")
+        }
+    }
+
+    /// The curated TMDB lists' toggles (M9d): one per
+    /// list, over the same HiddenRailSet the On Demand
+    /// tab filters with. The lists are fixed (the
+    /// service's eight), so — unlike genres and
+    /// decades — every toggle is always listed; a list
+    /// whose titles are not cached yet simply shows no
+    /// rail until the warm has them.
+    private var curatedRailsSection: some View {
+        Section {
+            ForEach(TmdbCuratedListV2.allCases, id: \.rawValue) { list in
+                Toggle(list.displayName, isOn: railShownBinding(raw: $hiddenCuratedRailsRaw, id: list.rawValue))
+            }
+        } header: {
+            Text("TMDB lists")
+        } footer: {
+            Text("One toggle per curated TMDB list (Popular, Top rated, and the rest, for the Movies/TV mode you're in). A list off hides just that rail in On Demand.")
         }
     }
 

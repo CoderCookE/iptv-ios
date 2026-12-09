@@ -23,9 +23,12 @@
 // TMDB (M9): Where to watch landed in M9c — providers
 // from TmdbServiceV2, grouped by WatchProviderLinksV2,
 // linking to the service itself with the TMDB watch
-// page as the labelled last resort. The TMDB details
-// sections (overview / cast / rating) and TMDB-aware
-// related land in M9d's step of the same milestone.
+// page as the labelled last resort. M9d added the
+// TMDB details block (overview / rating / genres /
+// director / cast, gated by showTmdbDetails), the
+// TMDB-poster preference, and TMDB-aware related
+// keys (recommendations resolved to library films
+// through the catalog search + TmdbLibraryMatchV2).
 
 import SwiftData
 import SwiftUI
@@ -55,6 +58,9 @@ struct FilmDetailViewV2: View {
     /// Where to watch's on/off (the Film details
     /// Settings toggle; v1's detail read the same key).
     @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch: Bool = true
+    /// The TMDB details block's on/off (the other Film
+    /// details Settings toggle).
+    @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails: Bool = true
     /// TMDB state (M9c), loaded by load() alongside the
     /// sources: the matched details (its id keys the
     /// TMDB fallback link), the enabled providers, and
@@ -68,11 +74,23 @@ struct FilmDetailViewV2: View {
     private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
     private var mediaKind: String { film.kind == "tv" ? "tv" : "movie" }
 
+    /// The header poster: TMDB's wins when the details
+    /// loaded one (v1's rule — TMDB posters are the
+    /// clean, correctly-cropped ones); the library's
+    /// own poster is the fallback.
+    private var heroPosterURL: String {
+        if let poster = tmdbDetails?.posterURL, !poster.isEmpty { return poster }
+        return film.posterURL
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
+                    if showTmdbDetails, let details = tmdbDetails {
+                        tmdbDetailsSection(details)
+                    }
                     if services.playback != nil,
                        sources.contains(where: { !$0.engineRaw.isEmpty }) {
                         playRow
@@ -103,7 +121,7 @@ struct FilmDetailViewV2: View {
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
             CachedPosterImage(
-                urlString: film.posterURL,
+                urlString: heroPosterURL,
                 width: 110, height: 165,
                 cornerRadius: 8,
                 placeholderSystemImage: "film")
@@ -210,6 +228,56 @@ struct FilmDetailViewV2: View {
         }
     }
 
+    /// The TMDB details block (M9d): overview, the
+    /// rating / runtime line, genres, director and
+    /// cast — from the same details load() fetched for
+    /// Where to watch. Gated by the Film details
+    /// Settings toggle; renders only what TMDB
+    /// actually returned.
+    @ViewBuilder
+    private func tmdbDetailsSection(_ details: TmdbDetailsV2) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let overview = details.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.body)
+            }
+            HStack(spacing: 12) {
+                if let vote = details.voteAverage, vote > 0 {
+                    Text("★ \(String(format: "%.1f", vote))")
+                }
+                if let runtime = details.runtime, runtime > 0 {
+                    Text("\(runtime / 60)h \(runtime % 60)m")
+                }
+                if let seasons = details.numberOfSeasons, seasons > 0 {
+                    Text(seasons == 1 ? "1 season" : "\(seasons) seasons")
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            if !details.genresList.isEmpty {
+                Text(details.genresList.joined(separator: " · "))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            if let director = details.director {
+                labelledLine("Director", director)
+            }
+            if !details.topCast.isEmpty {
+                labelledLine("Cast", details.topCast.joined(separator: ", "))
+            }
+        }
+    }
+
+    private func labelledLine(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.subheadline)
+        }
+    }
+
     /// Where to watch (M9c): every enabled provider,
     /// grouped by category, always expanded — no
     /// expander, no "+N more" (v1's rule). In-app Play
@@ -304,14 +372,17 @@ struct FilmDetailViewV2: View {
             guard !Task.isCancelled else { return }
             resumePosition = resume.positionSeconds
         }
-        if showWhereToWatch {
+        var tmdbKeys: [String] = []
+        if hasTmdbKey {
             await loadTmdb()
+            guard !Task.isCancelled else { return }
+            tmdbKeys = await tmdbRelatedKeys()
             guard !Task.isCancelled else { return }
         }
         let relatedResult = await services.related.related(
             target: FilmDetailLogicV2.relatedTarget(for: film),
             enabledSourceIds: enabledSourceIds,
-            tmdbKeys: [])
+            tmdbKeys: tmdbKeys)
         guard !Task.isCancelled else { return }
         if !relatedResult.related.isEmpty {
             let rows = await services.catalog.byKeys(relatedResult.related.map(\.key))
@@ -345,6 +416,34 @@ struct FilmDetailViewV2: View {
             tmdbError = error.localizedDescription
         }
         tmdbLoaded = true
+    }
+
+    /// TMDB-aware related (M9d): the service's
+    /// recommendations for this film, resolved to
+    /// library keys through the catalog search and the
+    /// one match rule. RelatedFilmsService puts these
+    /// first; without a key or a match the related set
+    /// is the library-only one, exactly as before.
+    private func tmdbRelatedKeys() async -> [String] {
+        let recommendations = await services.tmdb.recommendations(
+            title: film.title, year: film.year, mediaKind: mediaKind)
+        guard !recommendations.isEmpty else { return [] }
+        let filter = FilmLoadFilterV2(
+            sourceIds: enabledSourceIds, mode: film.kind,
+            localOnly: false, hideWebmOnly: false,
+            hideUnplayable: false, adultVisible: true)
+        var keys: [String] = []
+        for recommendation in recommendations.prefix(10) {
+            let found = await services.catalog.search(
+                filter: filter, query: recommendation.displayTitle)
+            guard !found.keys.isEmpty else { continue }
+            let rows = await services.catalog.byKeys(found.keys)
+            if let match = TmdbLibraryMatchV2.match(for: recommendation, among: rows.rows),
+               match.key != film.key, !keys.contains(match.key) {
+                keys.append(match.key)
+            }
+        }
+        return keys
     }
 }
 #endif // os(iOS)
