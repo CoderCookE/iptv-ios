@@ -3326,7 +3326,6 @@ struct FilmDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query private var resumes: [VodResume]
-    @Query private var libraryFilms: [VodFilm]
     @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
     @Query(sort: \OnDemandSource.createdAt) private var archiveSources: [OnDemandSource]
     @Query(sort: \ViewingProfile.createdAt) private var profiles: [ViewingProfile]
@@ -3406,21 +3405,27 @@ struct FilmDetailView: View {
             }.map(\.id))
     }
 
-    /// Library titles from a switched-on source.
-    private var visibleLibraryFilms: [VodFilm] {
-        let slugs = enabledSourceIds
-        return libraryFilms.filter { $0.sources.contains { slugs.contains($0.playlistSlug) || $0.playlistSlug.isEmpty } }
-    }
+    /// The related items, computed ONCE per (film,
+    /// recommendations, enabled sources) by the background
+    /// RelatedFilmsStore and cached here (see
+    /// RelatedFilms.swift). This used to be a computed
+    /// property over an @Query of EVERY stored film: body
+    /// re-filtered the whole library — decoding every film's
+    /// sources, calling the string-matching mediaKind getter
+    /// per film — on every evaluation, which the Dec 8 Time
+    /// Profiler export priced at 7,396ms of main thread in a
+    /// 38s run, the app's single biggest main-thread cost.
+    /// Body now only renders this cache.
+    @State private var relatedCache: [RelatedItem] = []
 
-    /// Library titles related to this one: same genre group, or a
-    /// neighbouring decade, excluding this film itself.
-    private var relatedLibraryFilms: [VodFilm] {
-        visibleLibraryFilms.filter { other in
-            guard other.key != film.key, other.mediaKind == film.mediaKind else { return false }
-            if other.group == film.group { return true }
-            if film.year > 0, other.year > 0, abs(other.year - film.year) <= 10 { return true }
-            return false
-        }
+    /// What the related computation last ran for: this film,
+    /// the TMDB recommendations' identity, and the enabled
+    /// source set. The .task(id:) below re-runs when it
+    /// changes (recommendations landing is the usual cause).
+    private var relatedTaskKey: String {
+        let tmdb = relatedTitles.map { "\($0.id)" }.joined(separator: ",")
+        let sources = enabledSourceIds.sorted().joined(separator: ",")
+        return "\(film.key)|\(tmdb)|\(sources)"
     }
 
     private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
@@ -3436,7 +3441,7 @@ struct FilmDetailView: View {
                 if showWhereToWatch {
                     whereToWatchSection
                 }
-                if !relatedItems.isEmpty {
+                if !relatedCache.isEmpty {
                     relatedSection
                 }
                 sourcesSection
@@ -3449,6 +3454,7 @@ struct FilmDetailView: View {
                 }
             }
             .task { await loadTmdb() }
+            .task(id: relatedTaskKey) { await computeRelated() }
             .sheet(item: $selectedRelatedFilm) { related in
                 FilmDetailView(film: related)
             }
@@ -3638,7 +3644,7 @@ struct FilmDetailView: View {
 
     private var relatedSection: some View {
         Section("You might also like") {
-            ForEach(relatedItems) { item in
+            ForEach(relatedCache) { item in
                 relatedRow(item)
             }
         }
@@ -3842,30 +3848,49 @@ struct FilmDetailView: View {
         let libraryFilm: VodFilm?
     }
 
-    /// TMDB recommendations first, then library titles sharing the
-    /// genre group or decade. A TMDB title already in the library is
-    /// shown once, as the library film (so it can be played in-app).
-    private var relatedItems: [RelatedItem] {
+    /// Compute the related items once, in the detail's task
+    /// (see relatedTaskKey): TMDB recommendations first, then
+    /// library titles sharing the genre group or decade. A
+    /// TMDB title already in the library is shown once, as
+    /// the library film (so it can be played in-app). The
+    /// library scan itself runs on the background
+    /// RelatedFilmsStore over light values (see
+    /// RelatedFilms.swift); only the handful of films the
+    /// finished items point at are materialised here, by key.
+    private func computeRelated() async {
+        let target = RelatedTargetValue(
+            key: film.key, kind: film.mediaKind, group: film.group, year: film.year)
+        let tmdbKeys = Set(relatedTitles.map {
+            VodParser.mergeKey(title: $0.displayTitle, year: $0.year)
+        })
+        let result = await RelatedFilmsStores.store(for: modelContext.container)
+            .compute(target: target, enabledSourceIds: enabledSourceIds, tmdbKeys: tmdbKeys)
+        if Task.isCancelled { return }
+        let neededKeys = Set(result.matchesByKey.keys)
+            .union(result.related.prefix(8).map(\.key))
+        let filmsByKey = Dictionary(uniqueKeysWithValues:
+            FilmCatalog.fetchByKeys(Array(neededKeys), in: modelContext).map { ($0.key, $0) })
+
         var out: [RelatedItem] = []
         var seenKeys: Set<String> = [film.key]
         for title in relatedTitles.prefix(8) {
             let key = VodParser.mergeKey(title: title.displayTitle, year: title.year)
-            if let library = visibleLibraryFilms.first(where: { $0.key == key }) {
+            if let value = result.matchesByKey[key], let library = filmsByKey[value.key] {
                 guard !seenKeys.contains(library.key) else { continue }
                 seenKeys.insert(library.key)
-                out.append(RelatedItem(title: library.title, year: library.year, posterURL: library.posterURL, subtitle: library.group, libraryFilm: library))
+                out.append(RelatedItem(title: value.title, year: value.year, posterURL: value.posterURL, subtitle: value.group, libraryFilm: library))
             } else {
                 let subtitle = title.year > 0 ? String(title.year) : "TMDB"
                 out.append(RelatedItem(title: title.displayTitle, year: title.year, posterURL: title.posterURL, subtitle: subtitle, libraryFilm: nil))
             }
         }
-        for library in relatedLibraryFilms.prefix(8) where !seenKeys.contains(library.key) {
-            seenKeys.insert(library.key)
-            let subtitle = library.year > 0 ? "\(library.year) · \(library.group)" : library.group
-            out.append(RelatedItem(title: library.title, year: library.year, posterURL: library.posterURL, subtitle: subtitle, libraryFilm: library))
+        for value in result.related.prefix(8) where !seenKeys.contains(value.key) {
+            seenKeys.insert(value.key)
+            let subtitle = value.year > 0 ? "\(value.year) · \(value.group)" : value.group
+            out.append(RelatedItem(title: value.title, year: value.year, posterURL: value.posterURL, subtitle: subtitle, libraryFilm: filmsByKey[value.key]))
             if out.count >= 10 { break }
         }
-        return out
+        relatedCache = out
     }
 
     // MARK: - Loading
