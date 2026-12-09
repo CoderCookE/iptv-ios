@@ -1,0 +1,982 @@
+#if os(iOS)
+// GuideViewV2.swift
+//
+// The v2 Guide — Milestone 4 of the rebuild
+// (docs/REBUILD.md B.7): the Guide screen rebuilt on the
+// M3 catalog service, the M4 load-status centre and load
+// runner, and the appearance-gating discipline of B.4.
+// It is a port of v1's GuideView — the behaviours are
+// v1's, settled ones included — with the v1 data plumbing
+// replaced throughout:
+//
+//   - No @Query over catalog tables, no @Model objects:
+//     the visible list, the counts and the totals are
+//     GuideCatalogService values (scan + paged rows) held
+//     in @State caches, rebuilt once per data change via
+//     .task(id:) — never per body evaluation (A.3).
+//   - Programmes come from the same service's window
+//     fetch, held by GuideWindowStoreV2 as values; rows
+//     fetch nothing.
+//   - Loads run through GuideLoadRunner (fetch → M2
+//     ingest → row stamps), report into GuideLoadCenter,
+//     and finish into a refresh-epoch bump; the load bar
+//     and the empty states read those values only.
+//   - Appearance gating (AppearanceGateV2): tab switches
+//     and sheet dismissals re-run nothing; reloads never
+//     blank content already on screen.
+//
+// Deliberately NOT here yet, each with its milestone:
+//   - Hosting: this view is not wired into ContentView.
+//     The entry/preload sequence that hosts the migrated
+//     screens is M5; until then the v1 Guide remains the
+//     app's Guide and this view is exercised through its
+//     logic suites. The host injects the v2 container
+//     (.modelContainer) and this view derives its
+//     services from it.
+//   - Playback and the mini-player (M7): channel taps
+//     open the detail sheet (info, stream, favourite,
+//     now playing) — there is no Play button yet, rather
+//     than a dead one.
+//   - The guide (EPG) phase of a load (M8): the runner
+//     loads channels; sources then rest at guidePending
+//     in the load centre, and the grid's EPG-loading set
+//     already derives from the centre's guide-stage
+//     progress, so M8's loader lights it up by reporting.
+//   - Guide export (.m3u): v1's exporter works on v1
+//     models; the value-based port is mechanical and is
+//     left for the cutover checklist (flagged in the M4
+//     report), not silently dropped.
+//
+// The settings this view reads (@AppStorage toggles, the
+// Settings-chosen default country/category, the active
+// profile id) are the app's UserDefaults settings —
+// store-independent by design (B.6), identical keys to
+// v1's, so the v1 and v2 Guides read the same settings
+// while both exist.
+
+import Combine
+import SwiftData
+import SwiftUI
+
+/// The Guide's v2 plumbing, owned by the shell view and
+/// observed by the content view: the catalog service,
+/// the load centre, the load runner, and the two signals
+/// the runner raises into the view layer — a finished
+/// load flow (rebuild) and a finished playlist inside a
+/// flow (mid-load pop-in: the scan cache key's
+/// refreshCompleted moves, so the next rebuild rescans a
+/// store that genuinely grew).
+@MainActor
+final class GuideServicesV2: ObservableObject {
+    let catalog: GuideCatalogService
+    let center: GuideLoadCenter
+    let runner: GuideLoadRunner
+    /// Bumped when a load flow finishes (see
+    /// GuideLoadRunner.onLoadsFinished).
+    @Published var refreshEpoch = 0
+    /// Bumped as each playlist inside a load flow lands
+    /// (see GuideLoadRunner.onPlaylistLoaded). Monotonic
+    /// for the session, so at rest it is a stable scan
+    /// input; mid-load it is the tick that lets channels
+    /// pop in per playlist rather than per flow.
+    @Published var loadProgressTick = 0
+
+    init(container: ModelContainer) {
+        catalog = GuideCatalogService(container: container)
+        center = GuideLoadCenter()
+        runner = GuideLoadRunner(container: container, center: center)
+        runner.onLoadsFinished = { [weak self] in
+            self?.refreshEpoch += 1
+        }
+        runner.onPlaylistLoaded = { [weak self] _ in
+            self?.loadProgressTick += 1
+        }
+    }
+}
+
+/// The shell: builds the services from the injected
+/// container on first appearance, then hands over to the
+/// content view. (The container arrives via the
+/// environment — the host's .modelContainer for the v2
+/// store — so @Query and the services share one store.)
+struct GuideViewV2: View {
+    @Environment(\.modelContext) private var modelContext
+    @State private var services: GuideServicesV2?
+
+    var body: some View {
+        Group {
+            if let services {
+                GuideContentViewV2(services: services)
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            if services == nil {
+                services = GuideServicesV2(container: modelContext.container)
+            }
+        }
+    }
+}
+
+struct GuideContentViewV2: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    @Query(sort: \FavoriteV2.createdAt) private var favorites: [FavoriteV2]
+
+    @ObservedObject var services: GuideServicesV2
+    @ObservedObject var runner: GuideLoadRunner
+    @ObservedObject var center: GuideLoadCenter
+
+    init(services: GuideServicesV2) {
+        self.services = services
+        self._runner = ObservedObject(wrappedValue: services.runner)
+        self._center = ObservedObject(wrappedValue: services.center)
+    }
+
+    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
+    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
+    /// Defaults the Guide opens with, set in Settings.
+    /// "" means no default; "xx" means channels with no
+    /// country.
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry: String = ""
+    @AppStorage(AppSettingsKey.defaultGuideCategory) private var defaultGuideCategory: String = ""
+    @AppStorage(AppSettingsKey.activeProfileId) private var activeProfileIdRaw: String = ""
+
+    @State private var searchText: String = ""
+    /// The active category filter, picked in the
+    /// categories drawer. nil means all categories.
+    /// Session state, seeded once from the Settings
+    /// default — the user can change it freely from the
+    /// drawer. (Country is NOT session state: it is read
+    /// from the stored default on every rebuild.)
+    @State private var selectedCategory: String?
+    @State private var showingCategoryDrawer = false
+    @State private var didSeedDefaultFilters = false
+    /// Whether the load bar's per-source list is expanded.
+    @State private var loadPanelExpanded = false
+    /// Set when the user dismisses the "sources not
+    /// loaded yet" offer for this visit. The offer comes
+    /// back on the next launch if the load is still
+    /// missing.
+    @State private var missingLoadDismissed = false
+    @State private var selectedChannel: ChannelRow?
+    /// Live VPN state, for the lock shown on VPN-only
+    /// channels (v1's VpnMonitor — app-level network
+    /// state, shared by both layers while both exist).
+    @StateObject private var vpnMonitor = VpnMonitor.shared
+
+    /// Top row of the one vertical scroll view: setting
+    /// it is how a filter change restarts the Guide at
+    /// its first row.
+    @State private var topRowID: String?
+    /// Bumped on every discrete filter change so the grid
+    /// resets its time offset to one hour in. A separate
+    /// counter because topRowID also changes as the user
+    /// scrolls, which must NOT reset time.
+    @State private var gridResetRequest = 0
+    /// Bumped when the user taps Now, so the grid scrolls
+    /// time to now.
+    @State private var nowRequest = 0
+
+    // MARK: Derived caches (rebuilt once per data change)
+
+    @State private var visibleChannels: [ChannelRow] = []
+    /// Bumped in the same rebuild pass that assigns a new
+    /// visibleChannels. The grid's Equatable gate
+    /// compares this instead of the array itself: equal
+    /// version ⟺ same array, by construction —
+    /// rebuildDerived is the only place either is
+    /// written (loadMore appends through it too).
+    @State private var channelsVersion = 0
+    @State private var derivedCountries: [(code: String, count: Int)] = []
+    @State private var derivedCategories: [(name: String, count: Int)] = []
+    /// Total channels held by the enabled playlists (from
+    /// the last rebuild's scan) — the "N channels loaded"
+    /// figure and the nothing-stored test.
+    @State private var totalLiveChannels = 0
+    /// How many rows match the full filter (the last
+    /// rebuild's key-list count); the paging end test
+    /// compares the loaded pages against it.
+    @State private var matchingCount = 0
+    @State private var hasMorePages = false
+    /// Facts the empty-state copy needs, from the scan.
+    @State private var hasAdultChannels = false
+    @State private var hasUnplayableChannels = false
+    /// Rows the Only-guide-data clause alone excludes
+    /// (from the last rebuild's scan): the empty state's
+    /// test for whether that clause is genuinely why the
+    /// Guide is empty (see GuideEmptyStateV2).
+    @State private var derivedGuideDataBlockedCount = 0
+    /// The stage-1 scan's key list for the current
+    /// filter. The grid pages over THIS — visibleChannels
+    /// holds only the pages fetched so far — so a rebuild
+    /// never materialises more than a page of rows.
+    @State private var derivedKeys: [String] = []
+    /// How many of derivedKeys' entries the loaded pages
+    /// have consumed. Tracked separately from
+    /// visibleChannels.count: a channel deleted between
+    /// the scan and its page fetch makes the page shorter
+    /// than the slice, and the next page must still start
+    /// after the consumed keys.
+    @State private var derivedKeysLoaded = 0
+    /// A page fetch is in flight (loadMore's guard).
+    @State private var isPaging = false
+    /// Appearance gates: the launch task and the derived
+    /// rebuild run on first appearance and when the data
+    /// version changes — NOT on every tab switch back.
+    @State private var launchGate = AppearanceGateV2()
+    @State private var rebuildGate = AppearanceGateV2()
+    /// Normalised channel ids whose programme titles
+    /// match the current search query, from the service's
+    /// bounded search — empty unless a search is typed.
+    /// Bumped via searchProgrammesEpoch so a finished
+    /// search re-runs the rebuild.
+    @State private var searchProgrammeTvgKeys: Set<String> = []
+    @State private var searchProgrammesEpoch = 0
+    /// The filter signature the cache was last built for,
+    /// so a rebuild triggered by a filter change can
+    /// restart the grid at its first row.
+    @State private var lastDerivedFilterSignature = ""
+
+    // MARK: Inputs as values
+
+    private var activeProfile: ViewingProfileV2? {
+        GuideProfileSelection.activeProfile(
+            profiles: profiles,
+            activeId: activeProfileIdRaw.isEmpty ? nil : activeProfileIdRaw)
+    }
+
+    /// Playlists feeding the Guide for the active
+    /// profile: profiles share the playlists — a profile
+    /// only decides which of them are switched on for it.
+    private var livePlaylists: [PlaylistV2] {
+        let profile = activeProfile
+        return playlists.filter {
+            GuideProfileSelection.isPlaylistEnabled($0, profile: profile)
+                && $0.kind.isLive
+        }
+    }
+
+    private var favoriteKeys: Set<String> {
+        Set(favorites.map(\.key))
+    }
+
+    /// The Guide's country filter: the Settings-chosen
+    /// country, mapped by GuideSettingsCountryV2. There
+    /// is no country control in the Guide; changing the
+    /// country in Settings changes this value, which
+    /// changes the signatures, which rescans — the same
+    /// invalidation path as any other filter change.
+    private var settingsCountry: String? {
+        GuideSettingsCountryV2.filterValue(forDefaultCountry: defaultGuideCountry)
+    }
+
+    /// The current filters as a catalog value.
+    private var guideFilter: GuideFilterV2 {
+        GuideFilterV2(
+            slugs: livePlaylists.map(\.slug),
+            country: settingsCountry,
+            category: selectedCategory,
+            favoritesOnly: favoritesOnly,
+            favoriteKeys: Array(favoriteKeys),
+            onlyGuideData: onlyGuideData,
+            hideUnplayable: hideUnplayable,
+            adultVisible: adultVisible,
+            searchQuery: searchText.trimmingCharacters(in: .whitespaces),
+            programmeTvgKeys: searchProgrammeTvgKeys
+        )
+    }
+
+    private var filterSignature: String {
+        GuideFilterSignatureV2.build(
+            country: settingsCountry, category: selectedCategory,
+            searchText: searchText, favoritesOnly: favoritesOnly,
+            onlyGuideData: onlyGuideData, adultVisible: adultVisible,
+            hideUnplayable: hideUnplayable)
+    }
+
+    /// The signature WITHOUT the search text — what the
+    /// grid-reset onChange observes (see
+    /// GuideFilterSignatureV2 for why the text is
+    /// excluded there).
+    private var gridResetSignature: String {
+        GuideFilterSignatureV2.gridReset(
+            country: settingsCountry, category: selectedCategory,
+            favoritesOnly: favoritesOnly, onlyGuideData: onlyGuideData,
+            adultVisible: adultVisible, hideUnplayable: hideUnplayable)
+    }
+
+    /// What the derived cache is built from. Cheap to
+    /// compute; the expensive rebuild only runs when it
+    /// changes, via .task(id:). Outputs of the rebuild
+    /// (totalLiveChannels, matchingCount…) are
+    /// deliberately NOT in this key — including one made
+    /// every rebuild change its own key and scan twice
+    /// (A.3). Every real store change moves this key
+    /// through its own signal: the slug list, the
+    /// favourites count, a load finishing (refreshEpoch),
+    /// a playlist landing mid-load (loadProgressTick),
+    /// a finished programme search.
+    private var derivedKey: String {
+        "\(services.refreshEpoch)|\(services.loadProgressTick)"
+            + "|\(searchProgrammesEpoch)|\(filterSignature)"
+            + "|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))"
+    }
+
+    /// A load is in flight somewhere the Guide can see:
+    /// the runner's flows, or any published progress in
+    /// the centre (M8's guide loads will appear here).
+    private var loadInFlight: Bool {
+        runner.isLoading || runner.isLoadingMissing
+            || !center.progressBySlug.isEmpty
+    }
+
+    /// Slugs whose guide is downloading right now,
+    /// derived from the centre's published progress —
+    /// empty until a loader reports the guide stage
+    /// (M8). The grid's rows and window signature read
+    /// this set, so a guide load starting or finishing
+    /// refetches the window once and the programmes
+    /// appear.
+    private var epgLoadingSlugs: Set<String> {
+        Set(center.progressBySlug.compactMap { slug, progress in
+            progress.stage == .loadingGuide ? slug : nil
+        })
+    }
+
+    /// Slugs of playlists that are VPN-only with no VPN
+    /// detected right now — their rows show a lock, so
+    /// the row itself says why Play will be disabled
+    /// (M7 attaches the Play side).
+    private var vpnLockedSlugs: Set<String> {
+        guard !vpnMonitor.isVpnDetected else { return [] }
+        return Set(playlists.filter { $0.vpnOnly }.map(\.slug))
+    }
+
+    /// No guide load has EVER completed for the enabled
+    /// sources: at least one enabled playlist carries a
+    /// guide URL, and every one of them still has
+    /// epgLastFetchedAt == nil. Once any guide load
+    /// completes, this is false for good — the empty
+    /// state then treats an empty Guide as a filter
+    /// result, not a missing load.
+    private var epgNeverLoaded: Bool {
+        let withGuide = livePlaylists.filter { !$0.epgURL.isEmpty }
+        return !withGuide.isEmpty && withGuide.allSatisfy { $0.epgLastFetchedAt == nil }
+    }
+
+    private var emptyStateKind: GuideEmptyStateKindV2 {
+        GuideEmptyStateV2.kind(
+            matchingCount: matchingCount,
+            onlyGuideData: onlyGuideData,
+            epgNeverLoaded: epgNeverLoaded,
+            guideDataBlockedCount: derivedGuideDataBlockedCount,
+            loadInFlight: loadInFlight)
+    }
+
+    // MARK: Rebuild + paging
+
+    /// Rebuild the cached derived lists from the current
+    /// store and filters — once per data change (via
+    /// .task(id: derivedKey)), never per body evaluation.
+    private func rebuildDerived() async {
+        // Cached state wins on appearance: .task(id:)
+        // re-runs this on every tab switch back, so skip
+        // the scan when the last completed rebuild was
+        // for this same data version.
+        let rebuildKey = derivedKey
+        guard rebuildGate.shouldLoad(forKey: rebuildKey) else { return }
+        defer {
+            if !Task.isCancelled { rebuildGate.markLoaded(rebuildKey) }
+        }
+        let filter = guideFilter
+        let result = await services.catalog.scan(
+            filter,
+            refreshEpoch: services.refreshEpoch,
+            refreshCompleted: services.loadProgressTick)
+        // The .task(id:) is cancelled and restarted when
+        // derivedKey changes, so a scan that finishes
+        // after a newer rebuild started belongs to a
+        // stale filter — discard it rather than overwrite
+        // the newer state. (A cancelled scan is also never
+        // cached by the service.)
+        guard !Task.isCancelled else { return }
+        let pageKeyCount = min(GuideCatalogConstants.pageSize, result.keys.count)
+        let firstPage = await services.catalog.page(
+            keys: result.keys, offset: 0, limit: pageKeyCount)
+        guard !Task.isCancelled else { return }
+        applyScanResult(result, firstPage: firstPage.rows, pageKeyCount: pageKeyCount)
+    }
+
+    /// Assign one scan's results (and its first page) to
+    /// the derived cache.
+    private func applyScanResult(
+        _ result: GuideScanResultV2, firstPage: [ChannelRow], pageKeyCount: Int
+    ) {
+        totalLiveChannels = result.total
+        hasAdultChannels = result.hasAdultChannels
+        hasUnplayableChannels = result.hasUnplayableChannels
+        derivedGuideDataBlockedCount = result.guideDataBlockedCount
+        let countryCounts = result.countryCounts
+        let categoryCounts = result.categoryCounts
+        derivedCountries = countryCounts.keys.sorted { a, b in
+            if a.isEmpty { return false }
+            if b.isEmpty { return true }
+            return a.localizedCaseInsensitiveCompare(b) == .orderedAscending
+        }.map { (code: $0, count: countryCounts[$0] ?? 0) }
+        derivedCategories = categoryCounts.keys
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+            .map { (name: $0, count: categoryCounts[$0] ?? 0) }
+
+        derivedKeys = result.keys
+        matchingCount = result.matchingCount
+        derivedKeysLoaded = pageKeyCount
+        visibleChannels = firstPage
+        hasMorePages = derivedKeysLoaded < matchingCount
+        channelsVersion += 1
+        // A rebuild triggered by a filter change restarts
+        // the Guide at its first row.
+        if filterSignature != lastDerivedFilterSignature {
+            lastDerivedFilterSignature = filterSignature
+            topRowID = visibleChannels.first?.key
+        }
+        // Default category seeding retries from here:
+        // the counts just stored are what it reads.
+        if !didSeedDefaultFilters { seedDefaultFilters() }
+    }
+
+    /// Fetch and append the next page of the visible
+    /// list (the grid calls this as its last row
+    /// appears). Pages are slices of the scan's key
+    /// list, so appends always continue the current
+    /// filter's ordering; a filter change resets to page
+    /// one via rebuildDerived.
+    private func loadMoreGuidePage() {
+        guard hasMorePages, derivedKeysLoaded < derivedKeys.count, !isPaging else { return }
+        let keys = derivedKeys
+        let start = derivedKeysLoaded
+        let end = min(start + GuideCatalogConstants.pageSize, keys.count)
+        derivedKeysLoaded = end
+        isPaging = true
+        Task {
+            let page = await services.catalog.page(
+                keys: keys, offset: start, limit: end - start)
+            isPaging = false
+            hasMorePages = derivedKeysLoaded < matchingCount
+            guard !page.rows.isEmpty else { return }
+            visibleChannels.append(contentsOf: page.rows)
+            channelsVersion += 1
+        }
+    }
+
+    /// Categories present in the loaded channels, with
+    /// counts — the scan's byproducts, cached.
+    private var availableCategories: [(name: String, count: Int)] {
+        derivedCategories
+    }
+
+    /// Every filter currently narrowing the Guide, in
+    /// plain words, for the empty state (the pure
+    /// wording lives in GuideActiveFilterText).
+    private var activeFilterDescriptions: [String] {
+        GuideActiveFilterText.descriptions(
+            searchText: searchText,
+            country: settingsCountry,
+            category: selectedCategory,
+            favoritesOnly: favoritesOnly,
+            onlyGuideData: onlyGuideData,
+            adultVisible: adultVisible,
+            hasAdultChannels: hasAdultChannels,
+            hideUnplayable: hideUnplayable,
+            hasUnplayableChannels: hasUnplayableChannels)
+    }
+
+    private var hasActiveFilters: Bool { !activeFilterDescriptions.isEmpty }
+
+    /// Seed the session category from the Settings
+    /// default, once. A default naming a category that
+    /// hasn't loaded yet is retried when channels
+    /// arrive; once applied (or when there is no
+    /// default) the user's own drawer pick is never
+    /// overridden. (Country needs no seeding: it is read
+    /// from the stored default on every rebuild.)
+    private func seedDefaultFilters() {
+        if !defaultGuideCategory.isEmpty {
+            if availableCategories.contains(where: { $0.name == defaultGuideCategory }) {
+                if selectedCategory == nil { selectedCategory = defaultGuideCategory }
+            } else {
+                return // Not loaded yet — try again when channels change.
+            }
+        }
+        didSeedDefaultFilters = true
+    }
+
+    /// Search-by-programme-title support: while a query
+    /// is typed, run ONE bounded search — programmes in
+    /// the -2h/+14h window, title matching the query —
+    /// and keep the matching channels' ids for the
+    /// rebuild. The service returns ProgrammeV2 channel
+    /// ids, which are stored in the same normalisation
+    /// as ChannelV2.tvgKey, so they feed the filter's
+    /// programmeTvgKeys directly. Runs only from
+    /// .task(id: searchText), debounced, and never at
+    /// launch (the query starts empty).
+    private func updateSearchProgrammeMatches() async {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else {
+            if !searchProgrammeTvgKeys.isEmpty {
+                searchProgrammeTvgKeys = []
+                searchProgrammesEpoch += 1
+            }
+            return
+        }
+        do {
+            try await Task.sleep(nanoseconds: 300_000_000)
+        } catch {
+            return
+        }
+        let now = Date()
+        let result = await services.catalog.searchProgrammes(
+            query: query,
+            windowStart: now.addingTimeInterval(-2 * 3600),
+            windowEnd: now.addingTimeInterval(14 * 3600))
+        if result.channelIds != searchProgrammeTvgKeys {
+            searchProgrammeTvgKeys = result.channelIds
+            searchProgrammesEpoch += 1
+        }
+    }
+
+    // MARK: Load surfaces' reads
+
+    /// One source's load snapshot: the playlist row's
+    /// facts + the center's in-flight progress for its
+    /// slug. A pure read — it never starts or changes a
+    /// load.
+    private func loadSnapshot(for playlist: PlaylistV2) -> SourceLoadSnapshotV2 {
+        SourceLoadStateV2.snapshot(
+            facts: SourceLoadFactsV2(playlist),
+            progress: center.progress(for: playlist.slug))
+    }
+
+    /// The aggregate over every enabled live source, for
+    /// the bar above the grid.
+    private var loadAggregate: SourceLoadAggregateV2 {
+        SourceLoadAggregateBuilderV2.build(
+            livePlaylists.map { (name: $0.name, snapshot: loadSnapshot(for: $0)) })
+    }
+
+    // MARK: Favourites
+
+    private func toggleFavorite(_ channel: ChannelRow) {
+        if let existing = favorites.first(where: { $0.key == channel.key }) {
+            modelContext.delete(existing)
+        } else {
+            modelContext.insert(FavoriteV2(
+                key: channel.key,
+                name: channel.name,
+                tvgId: channel.tvgId,
+                streamURL: channel.primaryStreamURL
+            ))
+        }
+        try? modelContext.save()
+    }
+
+    // MARK: Body
+
+    var body: some View {
+        // The 60-second clock wraps only the grid, which
+        // is the only part that shows "minutes left" —
+        // wrapping the whole NavigationStack re-rendered
+        // everything every minute.
+        NavigationStack {
+            VStack(spacing: 0) {
+                loadStatusBar
+                if livePlaylists.isEmpty {
+                    ContentUnavailableView {
+                        Label("No playlists yet", systemImage: "tv")
+                    } description: {
+                        Text("This app ships with no channels. Add a playlist in Settings to see its channels here.")
+                    } actions: {
+                        Text("Open the Settings tab to add one.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                } else if runner.isLoading, visibleChannels.isEmpty, runner.loadError == nil {
+                    // A load with nothing stored yet: the
+                    // load bar above already carries the
+                    // aggregate progress, so this area just
+                    // names the stage — never a bare
+                    // spinner standing in for the state.
+                    VStack(spacing: 8) {
+                        ProgressView()
+                        Text(loadAggregate.loadingText ?? "Loading channels…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if visibleChannels.isEmpty {
+                    ContentUnavailableView {
+                        Label(emptyTitle, systemImage: "tv.slash")
+                    } description: {
+                        Text(emptyReason)
+                    } actions: {
+                        // No reset action here by design:
+                        // the empty state names the active
+                        // filters in its text, and the
+                        // controls behind them live where
+                        // they live. The ONE action it does
+                        // carry is the missing-load Load, in
+                        // the one state where a load — not
+                        // a filter change — is the fix.
+                        if runner.loadError != nil {
+                            Button("Try again") {
+                                runner.refreshAll(targets: livePlaylists)
+                            }
+                        } else if emptyStateKind == .loadGuideData {
+                            Button("Load guide data") {
+                                startMissingLoad()
+                            }
+                        }
+                    }
+                } else {
+                    if let refreshMessage = runner.refreshMessage {
+                        Text(refreshMessage)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    }
+                    TimelineView(.periodic(from: Date(), by: 60)) { timeline in
+                        // EquatableView: the grid's body is
+                        // only re-run when one of its
+                        // compared inputs actually changes.
+                        EquatableView(content: GuideGridViewV2(
+                            channels: visibleChannels,
+                            channelsVersion: channelsVersion,
+                            service: services.catalog,
+                            epgLoadingSlugs: epgLoadingSlugs,
+                            vpnLockedSlugs: vpnLockedSlugs,
+                            now: timeline.date,
+                            topRowID: $topRowID,
+                            resetRequest: gridResetRequest,
+                            nowRequest: nowRequest,
+                            favoriteKeys: favoriteKeys,
+                            onToggleFavorite: { toggleFavorite($0) },
+                            onSelect: { selectedChannel = $0 },
+                            onRefresh: {
+                                runner.refreshAll(targets: livePlaylists)
+                                await runner.waitForCurrentJob()
+                            },
+                            onLoadMore: { loadMoreGuidePage() }
+                        ))
+                    }
+                }
+            }
+            .navigationTitle("Guide")
+            .searchable(text: $searchText, prompt: "Search channels and programmes")
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button {
+                        showingCategoryDrawer = true
+                    } label: {
+                        Label(selectedCategory ?? "Categories", systemImage: "line.3.horizontal.decrease")
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Menu {
+                        Toggle("Favorites only", isOn: $favoritesOnly)
+                        Toggle("Only guide data", isOn: $onlyGuideData)
+                        Toggle("Show adult channels", isOn: $adultVisible)
+                        Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
+                    } label: {
+                        Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
+                    }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("Now") { nowRequest += 1 }
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button {
+                        runner.refreshAll(targets: livePlaylists)
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(runner.isLoading)
+                }
+            }
+            .overlay {
+                categoryDrawerOverlay
+            }
+            .animation(.easeInOut(duration: 0.2), value: showingCategoryDrawer)
+            .task {
+                // Once per view lifetime, NOT on every tab
+                // switch back: this .task re-runs on every
+                // appearance. The gate makes first
+                // appearance run it and later appearances
+                // skip it (a cancelled run doesn't mark, so
+                // it retries). No store work lives here in
+                // v2 — projections are written at ingest,
+                // there is no backfill — and missing loads
+                // are NOT auto-started: the Guide opens
+                // from what's stored and offers the load
+                // (see the load bar).
+                guard launchGate.shouldLoad(forKey: "launch") else { return }
+                seedDefaultFilters()
+                if !Task.isCancelled { launchGate.markLoaded("launch") }
+            }
+            .task(id: derivedKey) {
+                // Rebuild the cached derived lists only
+                // when the data or the filters change.
+                // Debounced while a load is running: the
+                // key changes as playlists land, so an
+                // undebounced rebuild would rescan once
+                // per playlist over a growing dataset.
+                // While a load is in flight, wait 2
+                // seconds first: this task is cancelled
+                // and restarted by the next key change, so
+                // rebuilds happen at most about once per
+                // 2 seconds during a load, channels still
+                // pop in as playlists land, and the
+                // refreshEpoch bump when the load ends
+                // rebuilds once more with the final data.
+                if loadInFlight {
+                    do {
+                        try await Task.sleep(nanoseconds: 2_000_000_000)
+                    } catch {
+                        return
+                    }
+                }
+                await rebuildDerived()
+            }
+            .task(id: searchText) {
+                await updateSearchProgrammeMatches()
+            }
+            .onChange(of: gridResetSignature) { _, _ in
+                gridResetRequest += 1
+            }
+            .sheet(item: $selectedChannel) { channel in
+                ChannelDetailViewV2(
+                    channel: channel,
+                    isFavorite: favoriteKeys.contains(channel.key),
+                    vpnOnly: playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false,
+                    service: services.catalog
+                ) {
+                    toggleFavorite(channel)
+                }
+            }
+        }
+    }
+
+    private var emptyTitle: String {
+        if runner.loadError != nil { return "Couldn't load channels" }
+        if emptyStateKind == .loadGuideData { return "Guide data hasn't loaded yet" }
+        if hasActiveFilters { return "No channels match" }
+        return "No channels to show"
+    }
+
+    private var emptyReason: String {
+        if let loadError = runner.loadError {
+            return loadError
+        }
+        if emptyStateKind == .loadGuideData {
+            // The actual situation, plainly: channels ARE
+            // loaded — what's missing is the guide data
+            // the "Only guide data" filter needs, so
+            // nothing can match yet. The Load action (and
+            // the offer bar's) runs the missing load.
+            let loaded = totalLiveChannels
+            return "“Only guide data” is on, but guide data hasn't been loaded yet — so no channel can match. \(loaded) channel\(loaded == 1 ? "" : "s") loaded."
+        }
+        if hasActiveFilters {
+            let loaded = totalLiveChannels
+            return "No channels match the current filters: \(activeFilterDescriptions.joined(separator: ", ")). \(loaded) channel\(loaded == 1 ? "" : "s") loaded."
+        }
+        return "This playlist loaded but has no channels stored yet. Pull to refresh to try again."
+    }
+
+    // MARK: - Categories drawer
+
+    /// The categories drawer: slides in from the leading
+    /// edge over a dimmed scrim (tapping the scrim
+    /// dismisses it). The categories and their counts are
+    /// the stage-1 scan's byproducts — no new computation.
+    /// Tapping a category applies it and closes the
+    /// drawer; "All categories" clears it.
+    @ViewBuilder
+    private var categoryDrawerOverlay: some View {
+        if showingCategoryDrawer {
+            ZStack(alignment: .leading) {
+                Color.black.opacity(0.3)
+                    .ignoresSafeArea()
+                    .onTapGesture { showingCategoryDrawer = false }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("Categories")
+                        .font(.headline)
+                        .padding(16)
+                    List {
+                        Button {
+                            selectCategory(nil)
+                        } label: {
+                            HStack {
+                                Text("All categories")
+                                Spacer()
+                                if selectedCategory == nil {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                        ForEach(availableCategories, id: \.name) { category in
+                            Button {
+                                selectCategory(category.name)
+                            } label: {
+                                HStack {
+                                    Text(category.name)
+                                    Spacer()
+                                    Text("\(category.count)")
+                                        .foregroundStyle(.secondary)
+                                    if selectedCategory == category.name {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .listStyle(.plain)
+                }
+                .frame(width: 280)
+                .frame(maxHeight: .infinity)
+                .background(Color(.systemBackground))
+            }
+            .transition(.move(edge: .leading))
+        }
+    }
+
+    /// Apply a drawer pick (nil = All categories) and
+    /// close.
+    private func selectCategory(_ name: String?) {
+        selectedCategory = name
+        showingCategoryDrawer = false
+    }
+
+    // MARK: - Load status bar
+
+    /// The load-status surface: one aggregate line over
+    /// the per-source load state (see GuideLoadCenter —
+    /// the loaders own that state; this view only reads
+    /// snapshots):
+    ///
+    ///   - A load in flight: the aggregate line plus
+    ///     Cancel. Shown above the grid AND above the
+    ///     empty state, so a load is never just a spinner.
+    ///   - Nothing in flight but sources still needing a
+    ///     load (or a failed load): the offer line with
+    ///     Load / Not now. Opening the app never starts a
+    ///     load by itself.
+    ///   - Everything up to date: nothing. No permanent
+    ///     chrome.
+    ///
+    /// Tapping the chevron expands the per-source list:
+    /// each source's stage and counts, with its own
+    /// Load / Retry when it needs one.
+    private var loadStatusBar: some View {
+        let aggregate = loadAggregate
+        return Group {
+            if aggregate.anyLoading {
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(aggregate.loadingText ?? "Loading…")
+                            .font(.subheadline)
+                            .lineLimit(2)
+                        Spacer()
+                        Button("Cancel") {
+                            runner.cancel()
+                        }
+                        expandButton
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    if loadPanelExpanded { loadSourceList }
+                }
+                .background(Color(.secondarySystemBackground))
+            } else if (aggregate.needsLoadCount > 0 || aggregate.failedCount > 0),
+                      !missingLoadDismissed, !loadInFlight {
+                VStack(spacing: 0) {
+                    HStack(spacing: 12) {
+                        Text(aggregate.offerText)
+                            .font(.subheadline)
+                            .lineLimit(2)
+                        Spacer()
+                        Button(aggregate.failedCount > 0 ? "Retry" : "Load") {
+                            startMissingLoad()
+                        }
+                        Button("Not now") { missingLoadDismissed = true }
+                        expandButton
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    if loadPanelExpanded { loadSourceList }
+                }
+                .background(Color(.secondarySystemBackground))
+            }
+        }
+    }
+
+    private var expandButton: some View {
+        Button {
+            loadPanelExpanded.toggle()
+        } label: {
+            Image(systemName: loadPanelExpanded ? "chevron.up" : "chevron.down")
+        }
+        .buttonStyle(.borderless)
+    }
+
+    /// The expanded per-source list under the aggregate
+    /// line: every enabled live source with its stage
+    /// label (the shared wording) and its own Load /
+    /// Retry when its snapshot says it needs one.
+    private var loadSourceList: some View {
+        VStack(spacing: 0) {
+            Divider()
+            ForEach(livePlaylists) { playlist in
+                let snapshot = loadSnapshot(for: playlist)
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(playlist.name)
+                            .font(.subheadline)
+                        Text(SourceLoadPresentationV2.label(for: snapshot, isVod: false))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Spacer()
+                    if snapshot.needsLoad {
+                        Button(snapshot.stage == .failed ? "Retry" : "Load") {
+                            startLoad(for: [playlist])
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    /// The missing-load entry points (see
+    /// GuideLoadRunner): a fresh attempt re-arms the
+    /// offer — a previous "Not now" was for the previous
+    /// state of the world.
+    private func startMissingLoad() {
+        startLoad(for: livePlaylists)
+    }
+
+    private func startLoad(for targets: [PlaylistV2]) {
+        missingLoadDismissed = false
+        runner.startLoad(for: targets, guideIsEmpty: totalLiveChannels == 0)
+    }
+}
