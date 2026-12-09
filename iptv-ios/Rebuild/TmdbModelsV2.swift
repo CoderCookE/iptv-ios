@@ -19,6 +19,22 @@ struct TmdbGenreV2: Codable, Equatable, Hashable, Sendable {
     var name: String
 }
 
+/// /genre/<kind>/list — the id → name table the
+/// suggestion scoring bridges with (trending titles
+/// carry genre IDS; library genres are names).
+struct TmdbGenreListResponseV2: Codable, Equatable, Sendable {
+    var genres: [TmdbGenreV2] = []
+
+    enum CodingKeys: String, CodingKey { case genres }
+
+    init(genres: [TmdbGenreV2] = []) { self.genres = genres }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        genres = try container.decodeIfPresent([TmdbGenreV2].self, forKey: .genres) ?? []
+    }
+}
+
 struct TmdbTitleV2: Codable, Equatable, Hashable, Identifiable, Sendable {
     var id: Int
     var mediaType: String?

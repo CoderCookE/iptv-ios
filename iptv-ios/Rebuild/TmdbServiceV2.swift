@@ -747,6 +747,60 @@ actor TmdbServiceV2 {
         }
     }
 
+    // MARK: Genre list + cached ratings (M9d)
+
+    /// The genre list for a kind ("movie" / "tv"),
+    /// cached 30 days like other metadata, stale on
+    /// failure. It is the id → name table the
+    /// suggestion scoring bridges with: trending titles
+    /// carry genre ids, library films carry names.
+    func genreList(mediaKind: String) async -> [TmdbGenreV2] {
+        let kind = mediaKind == "tv" ? "tv" : "movie"
+        let cacheKey = "genres|\(kind)"
+        if let cached: TmdbGenreListResponseV2 = await store.read(
+            key: cacheKey, kind: "genres", ttlDays: Self.metadataTTL) {
+            return cached.genres
+        }
+        do {
+            let response: TmdbGenreListResponseV2 = try await fetchJSON(
+                path: "/genre/\(kind)/list", query: [:])
+            await store.write(key: cacheKey, kind: "genres", value: response)
+            return response.genres
+        } catch {
+            if let stale: TmdbGenreListResponseV2 = await store.readIgnoringTTL(
+                key: cacheKey, kind: "genres") {
+                return stale.genres
+            }
+            return []
+        }
+    }
+
+    /// Names for a set of genre ids, via the (cached)
+    /// genre list. Unknown ids drop out.
+    func genreNames(forIds ids: Set<Int>, mediaKind: String) async -> [String] {
+        guard !ids.isEmpty else { return [] }
+        let list = await genreList(mediaKind: mediaKind)
+        return list.filter { ids.contains($0.id) }.map(\.name)
+    }
+
+    /// Cache-only ratings for library films: film key →
+    /// TMDB vote average, for films whose details are
+    /// already cached with a vote. No fetch, ever — the
+    /// Highest rated rail is built from what the
+    /// enrichment pass already cached, exactly like the
+    /// warm step.
+    func cachedRatings(for films: [TmdbFilmInputV2]) async -> [String: Double] {
+        let byCacheKey = await store.cachedDetails(
+            forKeys: films.map { Self.cacheKey(title: $0.title, year: $0.year) })
+        var out: [String: Double] = [:]
+        for film in films {
+            guard let details = byCacheKey[Self.cacheKey(title: film.title, year: film.year)],
+                  let vote = details.voteAverage, vote > 0 else { continue }
+            out[film.key] = vote
+        }
+        return out
+    }
+
     // MARK: Cache-only reads (the warm step's whole reach)
 
     /// Trending from the cache only (TTL-fresh). Empty

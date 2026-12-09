@@ -234,4 +234,49 @@ struct TmdbServiceV2Tests {
         let best = TmdbServiceV2.bestMatch(in: results, title: "Dune", year: 2021)
         #expect(best?.id == 3)
     }
+
+    @Test func genreListFetchesOnceThenServesCache() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { _ in
+            Data("{\"genres\":[{\"id\":28,\"name\":\"Action\"},{\"id\":18,\"name\":\"Drama\"}]}".utf8)
+        }
+        let service = makeService(container: container, script: script)
+
+        let names = await service.genreNames(forIds: [18, 28, 999], mediaKind: "movie")
+        #expect(names.sorted() == ["Action", "Drama"])
+        #expect(script.requests.map(\.path) == ["/genre/movie/list"])
+
+        // The second read is the cache's — no new fetch,
+        // and an empty id set never reaches the list.
+        let again = await service.genreNames(forIds: [28], mediaKind: "movie")
+        #expect(again == ["Action"])
+        let none = await service.genreNames(forIds: [], mediaKind: "movie")
+        #expect(none.isEmpty)
+        #expect(script.requests.count == 1)
+    }
+
+    @Test func cachedRatingsReadsOnlyCachedDetails() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { _ in throw TmdbErrorV2.requestFailed("must not fetch") }
+        let service = makeService(container: container, script: script)
+        let store = await service.store
+
+        let rated = TmdbDetailsV2(id: 1, title: "Rated Film", voteAverage: 8.4)
+        await store.write(
+            key: TmdbServiceV2.cacheKey(title: "Rated Film", year: 2020),
+            kind: "metadata", value: rated)
+        let unrated = TmdbDetailsV2(id: 2, title: "Unrated Film")
+        await store.write(
+            key: TmdbServiceV2.cacheKey(title: "Unrated Film", year: 2020),
+            kind: "metadata", value: unrated)
+
+        let films = [
+            TmdbFilmInputV2(key: "film|rated", title: "Rated Film", year: 2020, kind: "movies"),
+            TmdbFilmInputV2(key: "film|unrated", title: "Unrated Film", year: 2020, kind: "movies"),
+            TmdbFilmInputV2(key: "film|absent", title: "Absent Film", year: 2020, kind: "movies"),
+        ]
+        let ratings = await service.cachedRatings(for: films)
+        #expect(ratings == ["film|rated": 8.4])
+        #expect(script.requests.isEmpty)
+    }
 }
