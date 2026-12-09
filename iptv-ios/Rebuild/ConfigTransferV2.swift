@@ -1,0 +1,293 @@
+// ConfigTransferV2.swift
+//
+// Config import / export onto the v2 store — Milestone 6
+// of the rebuild (docs/REBUILD.md B.7). v1's behaviour
+// (SettingsView.importConfig + ConfigExporter.build)
+// carried onto PlaylistV2 / OnDemandSourceV2, rule for
+// rule:
+//
+// Import:
+//   - a playlist whose slug is already present is
+//     skipped, never duplicated or overwritten;
+//   - an `auth` block's secret moves to the Keychain on
+//     import — only the kind and username land on the
+//     row (B.8.2: no credential material on a stored
+//     row, ever). An unknown kind, or a kind with no
+//     secret, imports without auth;
+//   - `onDemandSources`: only non-`m3u` types become
+//     OnDemandSourceV2 rows (the m3u entries are the
+//     playlists above); an unknown type is skipped. A
+//     re-import UPDATES an existing source's config
+//     fields but never clobbers its toggle or load state;
+//   - the summary message is v1's wording, including the
+//     "no On Demand sources in this file" addendum.
+//
+// Export:
+//   - the same ExportedConfigFile document v1 builds
+//     (version 2, the web config's frozen shape), with
+//     `enabled` as the EFFECTIVE toggle — the active
+//     profile's per-source map when there is one, else
+//     the row's own switch — and auth present only as a
+//     kind flag, never a credential.
+//
+// The auth decision and the export builder are pure
+// value functions so the tests pin them without a store
+// or a Keychain; the import itself is user-scale row
+// work on the caller's (main) context, per B.3.3.
+
+import Foundation
+import SwiftData
+
+enum ConfigImportV2 {
+
+    /// What one config `auth` block means, decided purely:
+    /// the kind to store on the row, the username, and the
+    /// secret to move to the Keychain. Nil when the block
+    /// carries nothing usable (no block, unknown kind, or
+    /// a kind with no secret) — the playlist still
+    /// imports, without auth.
+    struct AuthDecision: Equatable, Sendable {
+        var kind: PlaylistAuthKind
+        var username: String
+        var secret: String
+    }
+
+    static func authDecision(for auth: WebConfigAuth?) -> AuthDecision? {
+        guard let auth else { return nil }
+        let kind = PlaylistAuthKind(rawValue: auth.kind?.lowercased() ?? "") ?? .none
+        let secret = kind == .basic ? auth.password : auth.token
+        guard kind != .none, let secret, !secret.isEmpty else { return nil }
+        return AuthDecision(kind: kind, username: auth.username ?? "", secret: secret)
+    }
+
+    /// Tallies of one import, plus the user-facing
+    /// message composed from them (v1's wording).
+    struct Summary: Equatable, Sendable {
+        var playlistsAdded: Int = 0
+        var credentialsMoved: Int = 0
+        var sourcesAdded: Int = 0
+        var sourcesUpdated: Int = 0
+        /// The file carried no `onDemandSources` at all —
+        /// the message gains the addendum pointing at the
+        /// "Not imported yet" Add buttons.
+        var fileHadNoSources: Bool = false
+
+        var message: String {
+            var parts: [String] = []
+            if playlistsAdded > 0 {
+                parts.append("\(playlistsAdded) playlist\(playlistsAdded == 1 ? "" : "s")")
+            }
+            if credentialsMoved > 0 {
+                parts.append("\(credentialsMoved) with credentials moved to the Keychain — delete the config file from this phone")
+            }
+            if sourcesAdded > 0 {
+                parts.append("\(sourcesAdded) On Demand source\(sourcesAdded == 1 ? "" : "s")")
+            }
+            if sourcesUpdated > 0 {
+                parts.append("updated \(sourcesUpdated) On Demand source\(sourcesUpdated == 1 ? "" : "s")")
+            }
+            var text = parts.isEmpty
+                ? "Nothing new to import — those playlists are already added."
+                : "Imported \(parts.joined(separator: ", "))."
+            if fileHadNoSources {
+                text += " This config file has no On Demand sources in it — the web app's Archive and NASA sources are listed under “Not imported yet” below, with Add buttons."
+            }
+            return text
+        }
+    }
+
+    /// Import one decoded config file into the v2 store.
+    /// `existingPlaylists` / `existingSources` are the
+    /// caller's fetched rows (the Settings @Query lists);
+    /// new rows are inserted into `context` and returned
+    /// rows are the ones to re-read after the save.
+    @MainActor
+    static func importConfig(
+        _ config: WebConfigFile,
+        existingPlaylists: [PlaylistV2],
+        existingSources: [OnDemandSourceV2],
+        context: ModelContext
+    ) -> Summary {
+        var summary = Summary()
+        summary.fileHadNoSources = (config.onDemandSources ?? []).isEmpty
+
+        for entry in config.playlists {
+            let slug = entry.id.isEmpty ? UUID().uuidString : entry.id
+            guard !existingPlaylists.contains(where: { $0.slug == slug }) else { continue }
+            let playlist = PlaylistV2(
+                slug: slug,
+                name: entry.name,
+                url: entry.url,
+                kind: PlaylistKind(rawValue: entry.kind ?? "live") ?? .live,
+                isEnabled: entry.enabled ?? true,
+                country: entry.country ?? "",
+                category: entry.category ?? "",
+                epgURL: entry.epgUrl ?? "",
+                epgLabel: entry.epgLabel ?? ""
+            )
+            context.insert(playlist)
+            summary.playlistsAdded += 1
+            if let decision = authDecision(for: entry.auth) {
+                playlist.authKind = decision.kind
+                playlist.authUsername = decision.username
+                KeychainHelper.setPlaylistSecret(decision.secret, forSlug: slug)
+                summary.credentialsMoved += 1
+            }
+        }
+
+        for entry in config.onDemandSources ?? [] {
+            guard let type = OnDemandSourceType(rawValue: entry.type),
+                  type != .m3u
+            else { continue }
+            if let existing = existingSources.first(where: { $0.id == entry.id }) {
+                existing.type = type
+                existing.name = entry.name
+                existing.mediaType = entry.mediaType ?? "movies"
+                existing.licenseFilter = entry.licenseFilter ?? "none"
+                existing.licenseFilterQuery = entry.licenseFilterQuery
+                existing.notes = entry.notes ?? ""
+                existing.collection = entry.collection
+                existing.kind = entry.kind
+                existing.apiBaseUrl = entry.apiBaseUrl
+                existing.setSeedQueries(entry.seedQueries ?? [])
+                summary.sourcesUpdated += 1
+            } else {
+                let source = OnDemandSourceV2(
+                    id: entry.id,
+                    type: type,
+                    name: entry.name,
+                    isEnabled: entry.enabled ?? true,
+                    mediaType: entry.mediaType ?? "movies",
+                    licenseFilter: entry.licenseFilter ?? "none",
+                    licenseFilterQuery: entry.licenseFilterQuery,
+                    notes: entry.notes ?? "",
+                    playlistId: entry.playlistId,
+                    collection: entry.collection,
+                    kind: entry.kind,
+                    apiBaseUrl: entry.apiBaseUrl
+                )
+                source.setSeedQueries(entry.seedQueries ?? [])
+                context.insert(source)
+                summary.sourcesAdded += 1
+            }
+        }
+        try? context.save()
+        return summary
+    }
+}
+
+enum ConfigExportV2 {
+
+    /// Build the export document from v2 rows — v1
+    /// ConfigExporter.build's construction, with the
+    /// effective-toggle rule read through the v2 profile
+    /// seam. Returns v1's Result type: the JSON data plus
+    /// the counts the Settings message is composed from.
+    static func build(
+        playlists: [PlaylistV2],
+        sources: [OnDemandSourceV2],
+        profile: ViewingProfileV2?
+    ) -> ConfigExporter.Result {
+        let exportedPlaylists = playlists.map { playlist in
+            ExportedConfigPlaylist(
+                id: playlist.slug,
+                name: playlist.name,
+                url: playlist.url,
+                kind: playlist.kind.rawValue,
+                enabled: ProfileStoreV2.isPlaylistEnabled(playlist, profile: profile),
+                country: playlist.country.isEmpty ? nil : playlist.country,
+                category: playlist.category.isEmpty ? nil : playlist.category,
+                epgUrl: playlist.epgURL.isEmpty ? nil : playlist.epgURL,
+                epgLabel: playlist.epgLabel.isEmpty ? nil : playlist.epgLabel,
+                auth: playlist.authKind == .none
+                    ? nil
+                    : ExportedConfigAuthFlag(kind: playlist.authKind.rawValue)
+            )
+        }
+
+        var exportedSources: [ExportedConfigSource] = []
+        var emittedSourceIds = Set<String>()
+        // The `m3u` entries first, as in the web file: one
+        // per VOD playlist (vod + both — a `both` playlist's
+        // films feed On Demand too). A stored `m3u` row
+        // pointing at the same playlist wins over a
+        // synthesized entry, so no playlist is ever listed
+        // twice.
+        let storedM3uPlaylistIds = Set(sources.compactMap { source in
+            source.type == .m3u ? source.playlistId : nil
+        })
+        for playlist in playlists where playlist.kind.isVod {
+            guard !storedM3uPlaylistIds.contains(playlist.slug) else { continue }
+            let id = "vod-\(playlist.slug)"
+            guard !emittedSourceIds.contains(id) else { continue }
+            emittedSourceIds.insert(id)
+            exportedSources.append(ExportedConfigSource(
+                id: id,
+                type: "m3u",
+                name: playlist.name,
+                enabled: ProfileStoreV2.isPlaylistEnabled(playlist, profile: profile),
+                mediaType: "movies",
+                licenseFilter: "none",
+                licenseFilterQuery: nil,
+                notes: "",
+                playlistId: playlist.slug,
+                collection: nil,
+                kind: nil,
+                apiBaseUrl: nil,
+                seedQueries: nil
+            ))
+        }
+        for source in sources {
+            guard !emittedSourceIds.contains(source.id) else { continue }
+            emittedSourceIds.insert(source.id)
+            exportedSources.append(ExportedConfigSource(
+                id: source.id,
+                type: source.type.rawValue,
+                name: source.name,
+                enabled: ProfileStoreV2.isSourceEnabled(
+                    id: source.id, fallback: source.isEnabled, profile: profile),
+                mediaType: source.mediaType,
+                licenseFilter: source.licenseFilter,
+                licenseFilterQuery: source.licenseFilterQuery,
+                notes: source.notes,
+                playlistId: source.playlistId,
+                collection: source.collection,
+                kind: source.kind,
+                apiBaseUrl: source.apiBaseUrl,
+                seedQueries: source.seedQueries.isEmpty ? nil : source.seedQueries
+            ))
+        }
+
+        let document = ExportedConfigFile(
+            playlists: exportedPlaylists,
+            onDemandSources: exportedSources
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        // Encoding these plain structs cannot fail; fall
+        // back to an empty v2 document rather than crashing
+        // if it ever did (v1's fallback, kept).
+        let data = (try? encoder.encode(document))
+            ?? Data("{\"onDemandSources\":[],\"playlists\":[],\"version\":2}".utf8)
+        return ConfigExporter.Result(
+            data: data,
+            playlistCount: exportedPlaylists.count,
+            sourceCount: exportedSources.count,
+            authFlaggedCount: exportedPlaylists.filter { $0.auth != nil }.count
+        )
+    }
+
+    /// The export confirmation message (v1's wording):
+    /// what went in, what needs a sign-in re-entered, and
+    /// what was deliberately left out.
+    static func message(for result: ConfigExporter.Result) -> String {
+        var message = "Exported \(result.playlistCount) playlist\(result.playlistCount == 1 ? "" : "s")"
+        message += " and \(result.sourceCount) On Demand source\(result.sourceCount == 1 ? "" : "s")"
+        message += " to playlists.json — save it to Files or copy it, then import it on a clean install to restore them."
+        if result.authFlaggedCount > 0 {
+            message += " \(result.authFlaggedCount) playlist\(result.authFlaggedCount == 1 ? "" : "s") need\(result.authFlaggedCount == 1 ? "s" : "") a sign-in re-entered after re-importing."
+        }
+        message += " Left out on purpose: sign-in passwords and tokens, the TMDB key, favourites, and resume positions."
+        return message
+    }
+}
