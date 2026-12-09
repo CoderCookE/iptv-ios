@@ -70,4 +70,50 @@ enum PlaybackResumeV2 {
               savedPosition < duration - 10 else { return nil }
         return savedPosition
     }
+
+    /// Build the pending write for one position report
+    /// over a film's play data, or nil when the report
+    /// decides .none. The film models (AVPlayer and
+    /// VLC) both save through this, so the row a
+    /// position produces is the same whichever engine
+    /// played the film.
+    nonisolated static func write(
+        for data: FilmPlayDataV2, position: Double, duration: Double
+    ) -> ResumeWriteV2? {
+        switch decision(
+            position: position, duration: duration,
+            fallbackDuration: Double(data.durationSec)) {
+        case .none:
+            return nil
+        case .delete:
+            return .delete(key: data.filmKey)
+        case .save(let durationSeconds):
+            return .save(
+                key: data.filmKey, positionSeconds: position,
+                durationSeconds: durationSeconds,
+                title: data.title, year: data.year,
+                posterURL: data.posterURL, group: data.group)
+        }
+    }
+}
+
+/// One resume write, as a value: a film model builds
+/// it from the player's live position on the main
+/// actor; PlaybackService performs it on its own
+/// context.
+enum ResumeWriteV2 {
+    case save(key: String, positionSeconds: Double, durationSeconds: Double,
+              title: String, year: Int, posterURL: String, group: String)
+    case delete(key: String)
+
+    func perform(_ service: PlaybackService) async {
+        switch self {
+        case .save(let key, let position, let duration, let title, let year, let posterURL, let group):
+            _ = await service.saveResume(
+                key: key, positionSeconds: position, durationSeconds: duration,
+                title: title, year: year, posterURL: posterURL, group: group)
+        case .delete(let key):
+            _ = await service.deleteResume(forKey: key)
+        }
+    }
 }

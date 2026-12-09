@@ -413,47 +413,18 @@ final class FilmPlayerModelV2: ObservableObject {
 
     /// The pending resume write for the player's
     /// current position, or nil when the position
-    /// decides .none. Captures values only — safe to
-    /// build during stop(), before teardown.
+    /// decides .none (PlaybackResumeV2 builds it — the
+    /// same builder the VLC film model uses). Captures
+    /// values only — safe to build during stop(),
+    /// before teardown.
     private func resumeWrite() -> ResumeWriteV2? {
         guard let data = lastPlayData, let player,
               let item = player.currentItem, isPlaying else { return nil }
-        let position = player.currentTime().seconds
-        let duration = item.duration.seconds
-        switch PlaybackResumeV2.decision(
-            position: position, duration: duration,
-            fallbackDuration: Double(data.durationSec)) {
-        case .none:
-            return nil
-        case .delete:
-            return .delete(key: data.filmKey)
-        case .save(let durationSeconds):
-            return .save(
-                key: data.filmKey, positionSeconds: position,
-                durationSeconds: durationSeconds,
-                title: data.title, year: data.year,
-                posterURL: data.posterURL, group: data.group)
-        }
+        return PlaybackResumeV2.write(
+            for: data,
+            position: player.currentTime().seconds,
+            duration: item.duration.seconds)
     }
 }
 
-/// One resume write, as a value: the models build it
-/// from the player's live position on the main actor;
-/// the service performs it on its own context.
-private enum ResumeWriteV2 {
-    case save(key: String, positionSeconds: Double, durationSeconds: Double,
-              title: String, year: Int, posterURL: String, group: String)
-    case delete(key: String)
-
-    func perform(_ service: PlaybackService) async {
-        switch self {
-        case .save(let key, let position, let duration, let title, let year, let posterURL, let group):
-            _ = await service.saveResume(
-                key: key, positionSeconds: position, durationSeconds: duration,
-                title: title, year: year, posterURL: posterURL, group: group)
-        case .delete(let key):
-            _ = await service.deleteResume(forKey: key)
-        }
-    }
-}
 #endif // os(iOS)
