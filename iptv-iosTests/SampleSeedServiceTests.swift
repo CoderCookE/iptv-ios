@@ -140,4 +140,121 @@ struct SampleSeedServiceTests {
         #expect(playlistCount == 0)
         #expect(sourceCount == 0)
     }
+
+    // MARK: - loadSamples: the button's per-sample core
+
+    @Test func loadSamplesInsertsBothWhenOnlyAUserPlaylistExists() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(PlaylistV2(
+            slug: "mine", name: "Mine", url: "https://mine.example/list.m3u", kind: .live))
+        try context.save()
+
+        // The launch guard can never fire on this store
+        // (a playlist exists); the button's pass must
+        // still add both samples — and leave the user's
+        // own row exactly as it was.
+        let service = SampleSeedService(container: container)
+        let result = await service.loadSamples()
+        #expect(result.livePlaylist == .inserted)
+        #expect(result.archiveSource == .inserted)
+        #expect(result.insertedAny)
+        #expect(!result.ranOnMainThread)
+
+        let playlists = try context.fetch(
+            FetchDescriptor<PlaylistV2>(sortBy: [SortDescriptor(\.slug)]))
+        #expect(playlists.map(\.slug) == ["mine", SampleSeedV2.livePlaylistSlug])
+        let mine = try #require(playlists.first)
+        #expect(mine.name == "Mine")
+        #expect(mine.url == "https://mine.example/list.m3u")
+        let sources = try context.fetch(FetchDescriptor<OnDemandSourceV2>())
+        #expect(sources.count == 1)
+        #expect(sources.first?.id == SampleSeedV2.archiveSourceId)
+    }
+
+    @Test func loadSamplesInsertsBothWhenOnlyAUserArchiveSourceExists() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(OnDemandSourceV2(
+            id: "ia-feature", type: .archive_collection, name: "IA Feature",
+            collection: "feature_films", kind: "feature"))
+        try context.save()
+
+        let service = SampleSeedService(container: container)
+        let result = await service.loadSamples()
+        #expect(result.livePlaylist == .inserted)
+        #expect(result.archiveSource == .inserted)
+
+        let playlistCount = try context.fetchCount(FetchDescriptor<PlaylistV2>())
+        #expect(playlistCount == 1)
+        let sources = try context.fetch(
+            FetchDescriptor<OnDemandSourceV2>(sortBy: [SortDescriptor(\.id)]))
+        #expect(sources.map(\.id) == ["ia-feature", SampleSeedV2.archiveSourceId])
+    }
+
+    @Test func loadSamplesInsertsOnlyTheArchiveSampleWhenTheLiveSampleIsPresent() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(PlaylistV2(
+            slug: SampleSeedV2.livePlaylistSlug,
+            name: SampleSeedV2.livePlaylistName,
+            url: SampleSeedV2.livePlaylistURL,
+            kind: .live, isEnabled: true))
+        try context.save()
+
+        let service = SampleSeedService(container: container)
+        let result = await service.loadSamples()
+        #expect(result.livePlaylist == .alreadyPresent)
+        #expect(result.archiveSource == .inserted)
+
+        let playlistCount = try context.fetchCount(FetchDescriptor<PlaylistV2>())
+        #expect(playlistCount == 1)
+        let sources = try context.fetch(FetchDescriptor<OnDemandSourceV2>())
+        #expect(sources.count == 1)
+        #expect(sources.first?.id == SampleSeedV2.archiveSourceId)
+        #expect(sources.first?.collection == "feature_films")
+    }
+
+    @Test func loadSamplesInsertsOnlyTheLiveSampleWhenTheArchiveSampleIsPresent() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(OnDemandSourceV2(
+            id: SampleSeedV2.archiveSourceId,
+            type: .archive_collection,
+            name: SampleSeedV2.archiveSourceName,
+            collection: SampleSeedV2.archiveCollection, kind: "feature"))
+        try context.save()
+
+        let service = SampleSeedService(container: container)
+        let result = await service.loadSamples()
+        #expect(result.livePlaylist == .inserted)
+        #expect(result.archiveSource == .alreadyPresent)
+
+        let playlists = try context.fetch(FetchDescriptor<PlaylistV2>())
+        #expect(playlists.count == 1)
+        #expect(playlists.first?.slug == SampleSeedV2.livePlaylistSlug)
+        let sourceCount = try context.fetchCount(FetchDescriptor<OnDemandSourceV2>())
+        #expect(sourceCount == 1)
+    }
+
+    @Test func loadSamplesIsAStrictNoOpWhenBothSamplesArePresent() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let service = SampleSeedService(container: container)
+
+        let first = await service.loadSamples()
+        #expect(first.livePlaylist == .inserted)
+        #expect(first.archiveSource == .inserted)
+
+        let second = await service.loadSamples()
+        #expect(second.livePlaylist == .alreadyPresent)
+        #expect(second.archiveSource == .alreadyPresent)
+        #expect(!second.insertedAny)
+        #expect(second.message == "Samples already loaded.")
+
+        let context = ModelContext(container)
+        let playlistCount = try context.fetchCount(FetchDescriptor<PlaylistV2>())
+        let sourceCount = try context.fetchCount(FetchDescriptor<OnDemandSourceV2>())
+        #expect(playlistCount == 1)
+        #expect(sourceCount == 1)
+    }
 }
