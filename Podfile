@@ -24,6 +24,20 @@ target 'iptv-ios' do
   use_frameworks!
 
   pod 'MobileVLCKit', '~> 3.7'
+
+  # The unit tests are app-hosted and import MobileVLCKit
+  # directly (the playback-routing suites name its types),
+  # but the pod above belongs to the app target only — with
+  # no search path of their own, the test target fails to
+  # build ("Unable to find module dependency:
+  # 'MobileVLCKit'"). Nesting the test target here with
+  # search-paths inheritance gives it the pod's module map
+  # and headers without linking a second copy: the app
+  # target's linked framework is what the hosted tests load
+  # at runtime.
+  target 'iptv-iosTests' do
+    inherit! :search_paths
+  end
 end
 
 target 'iptv-tv' do
