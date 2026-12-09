@@ -1,0 +1,168 @@
+#if os(iOS)
+// ChannelDetailViewV2.swift
+//
+// The v2 Guide's channel detail sheet — Milestone 4 of
+// the rebuild (docs/REBUILD.md B.7). A port of v1's
+// ChannelDetailView — info, stream, favourite, now
+// playing — over ChannelRow values, with two deliberate
+// differences, both recorded in GuideViewV2's header:
+//
+//   - No Play button. Playback is M7's milestone (the
+//     proxy wiring to records, the player models, the
+//     full origin list at play time). A dead or
+//     half-wired Play here would be worse than none;
+//     M7 attaches it to this sheet.
+//   - Now playing comes from the M3 catalog service's
+//     window fetch for this one channel, run once when
+//     the sheet opens — a value lookup, not a query
+//     over the programme store. ProgrammeRow carries no
+//     description (the v2 programme record is title /
+//     start / end), so the section shows the title and
+//     the minutes left, as the grid's blocks do.
+//
+// The full origin list is likewise an M7 read (an
+// indexed ChannelOriginV2 fetch at detail / play time,
+// B.1): the row's denormalised primary origin is what
+// this sheet shows until then.
+
+import SwiftUI
+
+struct ChannelDetailViewV2: View {
+    @Environment(\.dismiss) private var dismiss
+    let channel: ChannelRow
+    let isFavorite: Bool
+    /// Whether this channel's playlist is VPN-only. The
+    /// detail view doesn't fetch the playlist itself —
+    /// the Guide passes it in, so the sheet stays a
+    /// plain value view.
+    let vpnOnly: Bool
+    /// The catalog service, for the now-playing window
+    /// fetch.
+    let service: GuideCatalogService
+    let onToggleFavorite: () -> Void
+
+    @StateObject private var vpnMonitor = VpnMonitor.shared
+    /// The programme on now, from the sheet's one window
+    /// fetch. Nil until the fetch lands, and nil for good
+    /// when the channel has no programme on now — the
+    /// section simply doesn't appear.
+    @State private var nowPlaying: ProgrammeRow?
+
+    /// True when the playlist is VPN-only and no VPN is
+    /// detected right now: the sheet says so, instead of
+    /// leaving the restriction invisible until a play
+    /// fails (M7 attaches the Play side of the lock).
+    private var isVpnLocked: Bool {
+        vpnOnly && !vpnMonitor.isVpnDetected
+    }
+
+    private var categories: [String] {
+        IngestProjection.keys(in: channel.categoryKeys)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 12) {
+                        CachedPosterImage(
+                            urlString: channel.logoURL,
+                            width: 56, height: 56,
+                            cornerRadius: 8,
+                            placeholderSystemImage: "tv"
+                        )
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(channel.name).font(.headline)
+                            if !categories.isEmpty {
+                                Text(categories.joined(separator: " · "))
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !channel.country.isEmpty {
+                                Text(channel.country.uppercased())
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !channel.quality.isEmpty {
+                                Text(channel.quality)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if isVpnLocked {
+                        Label(VpnMonitor.vpnRestrictedMessage, systemImage: "lock.fill")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if vpnOnly {
+                        Text("Restricted to VPN — a VPN is connected, so this channel can play.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    if channel.primaryStreamURL.isEmpty {
+                        Text("This channel has no stream address saved.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else if !channel.isPlayable {
+                        Text("This channel's stream format can't play in the app.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if !channel.primaryStreamURL.isEmpty {
+                    Section("Stream") {
+                        Text(channel.primaryStreamURL)
+                            .font(.caption)
+                            .lineLimit(3)
+                            .textSelection(.enabled)
+                        if !channel.primaryReferer.isEmpty {
+                            LabeledContent("Referer", value: channel.primaryReferer)
+                        }
+                        if !channel.primaryUserAgent.isEmpty {
+                            LabeledContent("User-Agent", value: channel.primaryUserAgent)
+                        }
+                    }
+                }
+                Section {
+                    Button {
+                        onToggleFavorite()
+                    } label: {
+                        Label(
+                            isFavorite ? "Remove from Favorites" : "Add to Favorites",
+                            systemImage: isFavorite ? "star.fill" : "star"
+                        )
+                    }
+                }
+                if let nowPlaying {
+                    Section("Now playing") {
+                        Text(nowPlaying.title)
+                            .font(.subheadline)
+                        Text("\(nowPlaying.minutesLeft()) min left")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            .navigationTitle(channel.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                }
+            }
+            .task {
+                // One window fetch for this channel; the
+                // programme on now is the one whose span
+                // contains the fetch moment.
+                let now = Date()
+                let result = await service.window(
+                    channelIds: [channel.tvgKey],
+                    windowStart: GuideWindowMath.windowStart(for: now),
+                    hoursShown: 12)
+                nowPlaying = result.programmesByChannel[channel.tvgKey]?
+                    .first { $0.start <= now && now < $0.end }
+            }
+        }
+    }
+}
+#endif // os(iOS)
