@@ -282,8 +282,9 @@ final class ChannelOriginV2 {
 /// One on-demand film, merged across the user's sources.
 /// `key` is the merge identity from A.6 (VodParser.mergeKey:
 /// "vod|<lowercased title>|<year>" plus an episode-marker
-/// suffix) — identical to v1's keys, so favourites and resume
-/// carry over by key match at cutover (B.6).
+/// suffix) — identical to v1's keys, which keeps identity
+/// semantics comparable with the reference build's; nothing
+/// migrates from v1's store (fresh start, B.6).
 ///
 /// `kind` is ALWAYS stamped at ingest (the classifier runs
 /// there); there is no unstamped state and no read-time
@@ -514,7 +515,7 @@ final class WatchProviderPrefV2 {
     }
 }
 
-// MARK: - User data (carries over at cutover, B.6)
+// MARK: - User data (starts fresh in v2 — no v1 migration, B.6)
 
 /// A channel the user starred. `key` is the merged channel
 /// key; name, tvg-id and a representative stream URL are
