@@ -149,6 +149,11 @@ struct SettingsContentViewV2: View {
 
     @State private var isLoadingMissingTitles = false
     @State private var loadMissingMessage: String?
+    /// The Load sample sources button's answer (the
+    /// per-sample result's one line), in the same idiom
+    /// as the import/export messages below.
+    @State private var sampleSeedMessage: String?
+    @State private var isSeedingSamples = false
 
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
@@ -468,6 +473,7 @@ struct SettingsContentViewV2: View {
                     addPlaylistKind = .vod
                     showingAddPlaylist = true
                 }
+                loadSamplesRows
                 importExportRows
             } header: {
                 Text("On Demand sources")
@@ -545,6 +551,38 @@ struct SettingsContentViewV2: View {
         }
     }
 
+    /// The Load sample sources rows, shared by the two
+    /// empty add-source areas (the On Demand sources
+    /// empty section and the Live TV section's empty
+    /// state): the per-sample core inserts whichever
+    /// samples are missing — on any install, however it
+    /// was set up, where the launch seed's both-empty
+    /// guard may never fire again — and the result's
+    /// one line answers here. The inserted rows arrive
+    /// through this view's own @Querys, so the sections
+    /// re-render with them as ordinary sources, and
+    /// Load missing titles above fetches their titles.
+    @ViewBuilder
+    private var loadSamplesRows: some View {
+        Button("Load sample sources") {
+            Task { await loadSampleSources() }
+        }
+        .disabled(isSeedingSamples)
+        if let sampleSeedMessage {
+            Text(sampleSeedMessage)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadSampleSources() async {
+        isSeedingSamples = true
+        let result = await SampleSeedService(
+            container: modelContext.container).loadSamples()
+        sampleSeedMessage = result.message
+        isSeedingSamples = false
+    }
+
     @ViewBuilder
     private var importExportRows: some View {
         Button("Import config file (playlists.json)…") { showingImporter = true }
@@ -607,6 +645,7 @@ struct SettingsContentViewV2: View {
             if livePlaylists.isEmpty {
                 Text("No live playlists yet. This app ships with none — add your own below.")
                     .foregroundStyle(.secondary)
+                loadSamplesRows
             }
             ForEach(livePlaylists) { playlist in
                 HStack {
