@@ -158,8 +158,11 @@ actor TmdbNetworkV2 {
 // MARK: - Cache store (actor, own context)
 
 /// A watch-provider preference as plain values, read in
-/// ONE fetch for a whole entries() pass.
+/// ONE fetch for a whole entries() pass. The name rides
+/// along so Settings can list a provider that was seen
+/// in a title but is not in the directory.
 struct ProviderPrefStateV2: Equatable, Sendable {
+    var name: String
     var isEnabled: Bool
     var lastSeenCategory: String
 }
@@ -306,7 +309,8 @@ actor TmdbCacheStoreV2 {
         var out: [Int: ProviderPrefStateV2] = [:]
         for row in rows {
             out[row.providerId] = ProviderPrefStateV2(
-                isEnabled: row.isEnabled, lastSeenCategory: row.lastSeenCategory)
+                name: row.name, isEnabled: row.isEnabled,
+                lastSeenCategory: row.lastSeenCategory)
         }
         return out
     }
