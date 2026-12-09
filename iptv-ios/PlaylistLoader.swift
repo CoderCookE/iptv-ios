@@ -128,7 +128,10 @@ enum PlaylistLoader {
     /// and the CPU sat at 100% for the whole ingest. 5,000 keeps
     /// each transaction bounded while cutting that to ~10. The
     /// diff ingest (PlaylistRefreshDiff) batches on this too.
-    static let ingestBatchSize = 5000
+    /// nonisolated: an immutable constant, read from the diff
+    /// sessions' background actors — the FilmCatalog.pageSize
+    /// pattern (see FilmCatalog.swift).
+    nonisolated static let ingestBatchSize = 5000
 
     /// Refreshes in flight, keyed by playlist slug. A refresh for
     /// a slug already running is joined, not restarted (see
@@ -312,7 +315,7 @@ enum PlaylistLoader {
         var filmsStored = 0
         var lastReportAt = Date.distantPast
         var lastReportPhase: PlaylistRefreshProgress.Phase?
-        let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
+        let report: PlaylistRefreshDiff.ProgressReport = { phase, completed, total in
             let cumulative: Int
             switch phase {
             case .storingChannels:
@@ -380,18 +383,21 @@ enum PlaylistLoader {
             PlaylistLoader.countPlaylistEntries(text)
         }.value
         try Task.checkCancellation()
-        // The diff sessions load the stored rows once, up front,
-        // and apply one parsed chunk at a time (see
-        // PlaylistRefreshDiff): a whole-array diff per chunk would
-        // delete every row not seen in that chunk. Nothing is
-        // written before the first chunk is parsed, so a playlist
-        // that parses to nothing leaves the stored rows untouched.
+        // The diff sessions load the stored rows once, up front
+        // (prepare — on the sessions' own background contexts,
+        // see PlaylistRefreshDiff), and apply one parsed chunk
+        // at a time: a whole-array diff per chunk would delete
+        // every row not seen in that chunk. Nothing is written
+        // before the first chunk is parsed, so a playlist that
+        // parses to nothing leaves the stored rows untouched.
         let channelSession = isLive
-            ? PlaylistRefreshDiff.ChannelDiffSession(slug: playlist.slug, context: context, report: report)
+            ? PlaylistRefreshDiff.ChannelDiffSession(slug: playlist.slug, container: context.container, report: report)
             : nil
+        if let channelSession { await channelSession.prepare() }
         let filmSession = isVod
-            ? PlaylistRefreshDiff.FilmDiffSession(slug: playlist.slug, context: context, report: report)
+            ? PlaylistRefreshDiff.FilmDiffSession(slug: playlist.slug, container: context.container, report: report)
             : nil
+        if let filmSession { await filmSession.prepare() }
         var parsedChannels = 0
         var parsedFilms = 0
         do {
@@ -773,7 +779,7 @@ enum PlaylistLoader {
         var filmsStored = 0
         var lastReportAt = Date.distantPast
         var lastReportPhase: PlaylistRefreshProgress.Phase?
-        let report: (PlaylistRefreshProgress.Phase, Int, Int) -> Void = { phase, completed, total in
+        let report: PlaylistRefreshDiff.ProgressReport = { phase, completed, total in
             let cumulative: Int
             if phase == .storingFilms {
                 filmsStored = completed
@@ -816,7 +822,8 @@ enum PlaylistLoader {
             PlaylistLoader.countPlaylistEntries(text)
         }.value
         try Task.checkCancellation()
-        let filmSession = PlaylistRefreshDiff.FilmDiffSession(slug: playlist.slug, context: context, report: report)
+        let filmSession = PlaylistRefreshDiff.FilmDiffSession(slug: playlist.slug, container: context.container, report: report)
+        await filmSession.prepare()
         var parsedFilms = 0
         do {
             // Stream the playlist (see performRefreshReporting):

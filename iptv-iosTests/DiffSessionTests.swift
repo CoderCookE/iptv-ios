@@ -5,7 +5,10 @@
 // the same added / updated / removed counts as before the
 // projection fields existed, and the stored projection must be
 // correct after both insert and update. In-memory SwiftData
-// containers; the sessions are @MainActor, so the tests are too.
+// containers; the tests are @MainActor (mirroring the caller),
+// the sessions are background actors — each result also
+// asserts the session's work never touched the main thread
+// (the executor probe in DiffResult).
 
 import Foundation
 import SwiftData
@@ -36,7 +39,8 @@ struct DiffSessionTests {
         let report: PlaylistRefreshDiff.ProgressReport = { _, _, _ in }
 
         // First load: two added.
-        let first = PlaylistRefreshDiff.ChannelDiffSession(slug: "p1", context: context, report: report)
+        let first = PlaylistRefreshDiff.ChannelDiffSession(slug: "p1", container: container, report: report)
+        await first.prepare()
         try await first.applyChunk([
             parsedChannel(key: "a", name: "Alpha", categories: ["News"], streamURL: "https://x/a"),
             parsedChannel(key: "b", name: "Beta", categories: ["Sports"], streamURL: "https://x/b"),
@@ -46,6 +50,7 @@ struct DiffSessionTests {
         #expect(firstResult.updated == 0)
         #expect(firstResult.removed == 0)
         #expect(!firstResult.wasIncremental)
+        #expect(firstResult.ranOnMainThread == false)
 
         // Projection correct after insert.
         let storedA = try context.fetch(FetchDescriptor<GuideChannel>(
@@ -56,7 +61,8 @@ struct DiffSessionTests {
 
         // Second refresh: Alpha renamed (updated), Beta gone
         // (removed), Gamma new (added).
-        let second = PlaylistRefreshDiff.ChannelDiffSession(slug: "p1", context: context, report: report)
+        let second = PlaylistRefreshDiff.ChannelDiffSession(slug: "p1", container: container, report: report)
+        await second.prepare()
         try await second.applyChunk([
             parsedChannel(key: "a", name: "Alpha HD", categories: ["News"], streamURL: "https://x/a"),
             parsedChannel(key: "c", name: "Gamma", categories: ["Movies"], streamURL: "https://x/c"),
@@ -66,6 +72,7 @@ struct DiffSessionTests {
         #expect(secondResult.updated == 1)
         #expect(secondResult.removed == 1)
         #expect(secondResult.wasIncremental)
+        #expect(secondResult.ranOnMainThread == false)
 
         // Projection correct after update.
         let updatedA = try context.fetch(FetchDescriptor<GuideChannel>(
@@ -95,13 +102,15 @@ struct DiffSessionTests {
         let context = ModelContext(container)
         let report: PlaylistRefreshDiff.ProgressReport = { _, _, _ in }
 
-        let first = PlaylistRefreshDiff.FilmDiffSession(slug: "p1", context: context, report: report)
+        let first = PlaylistRefreshDiff.FilmDiffSession(slug: "p1", container: container, report: report)
+        await first.prepare()
         try await first.applyChunk([
             parsedFilm(key: "f1", title: "First Film", format: "mp4", genres: ["Drama"]),
         ], total: 1)
         let firstResult = try await first.finish()
         #expect(firstResult.added == 1)
         #expect(!firstResult.wasIncremental)
+        #expect(firstResult.ranOnMainThread == false)
 
         let stored = try context.fetch(FetchDescriptor<VodFilm>()).first
         #expect(stored?.isPlayableStored == true)
@@ -111,13 +120,15 @@ struct DiffSessionTests {
 
         // Same film, source swapped mp4 -> webm: updated, and
         // the projection follows the new source.
-        let second = PlaylistRefreshDiff.FilmDiffSession(slug: "p1", context: context, report: report)
+        let second = PlaylistRefreshDiff.FilmDiffSession(slug: "p1", container: container, report: report)
+        await second.prepare()
         try await second.applyChunk([
             parsedFilm(key: "f1", title: "First Film", format: "webm", genres: ["Drama"]),
         ], total: 1)
         let secondResult = try await second.finish()
         #expect(secondResult.updated == 1)
         #expect(secondResult.removed == 0)
+        #expect(secondResult.ranOnMainThread == false)
 
         let updated = try context.fetch(FetchDescriptor<VodFilm>()).first
         #expect(updated?.isWebmOnlyStored == true)

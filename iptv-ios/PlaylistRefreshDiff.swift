@@ -42,7 +42,21 @@
 // `PlaylistLoader.ingestBatchSize` rows with a save and a yield
 // between batches, so a large diff does not block the UI in one
 // transaction, and a cancelled refresh keeps whatever it already
-// stored (the next refresh finishes the job). The local SwiftData
+// stored (the next refresh finishes the job).
+//
+// The sessions are ACTORS with their own background
+// ModelContext (the ProjectionBackfillStore / FilmCatalogStore
+// pattern): they used to be @MainActor classes over the
+// caller's main context, so the whole-table load (the film
+// session fetches every stored VodFilm), every batch apply
+// and every save ran on Thread 1 for the whole refresh — the
+// audit's suspect 4. Callers now pass the container plus
+// Sendable parsed values; counts come back as DiffResult
+// values; the caller's context is never fetched from or
+// saved by a session. Cancellation is unchanged: the
+// sessions' methods are awaited directly by the refresh
+// task, so Task.checkCancellation inside them still sees
+// the refresh's own cancellation. The local SwiftData
 // cache is the only store — playlist contents are never synced to
 // iCloud (settings-only sync, as before), so each device does its
 // one large load locally.
@@ -92,19 +106,29 @@ enum PlaylistRefreshDiff {
         var updated: Int
         var removed: Int
         var wasIncremental: Bool
+        /// Executor probe (see FilmDedupeOutcome): recorded
+        /// inside the session's own methods; the sessions are
+        /// background actors, so a correct run always reports
+        /// false — asserted by DiffSessionTests.
+        var ranOnMainThread: Bool = false
     }
 
     /// Progress reports from a diff session: phase, entries of
     /// this kind applied so far, and entries in the playlist in
     /// total (see PlaylistLoader, which turns the per-kind counts
-    /// into one cumulative count for the banner).
-    typealias ProgressReport = (PlaylistLoader.PlaylistRefreshProgress.Phase, Int, Int) -> Void
+    /// into one cumulative count for the banner). MainActor-
+    /// isolated: the throttle, the captured counters and the
+    /// shared progress state all live there, so a session (a
+    /// background actor, below) awaits one hop per batch
+    /// report and the reports land in order, exactly as when
+    /// the sessions themselves ran on the main actor.
+    typealias ProgressReport = @MainActor (PlaylistLoader.PlaylistRefreshProgress.Phase, Int, Int) -> Void
 
     // MARK: - Channel session
 
     /// Diff parsed channels against the rows stored for one
     /// playlist, one chunk at a time. Load the stored rows once
-    /// (init), apply each parsed chunk (applyChunk), and only
+    /// (prepare), apply each parsed chunk (applyChunk), and only
     /// delete the keys the playlist no longer carries when the
     /// whole playlist has been seen (finish). A stored row that
     /// is unchanged is left exactly alone — same object, same
@@ -123,13 +147,12 @@ enum PlaylistRefreshDiff {
     /// replaced wholesale (see channelChanged / updateChannel),
     /// exactly as the old whole-array diff did — an origin the
     /// playlist dropped does not survive a refresh.
-    @MainActor
-    final class ChannelDiffSession {
+    actor ChannelDiffSession {
         let slug: String
         private let context: ModelContext
         private let report: ProgressReport
-        private var byKey: [String: GuideChannel]
-        private var stored: [GuideChannel]
+        private var byKey: [String: GuideChannel] = [:]
+        private var stored: [GuideChannel] = []
         /// Keys seen in any chunk of this refresh — also what
         /// finish() uses to find the stale ones.
         private var seen = Set<String>()
@@ -139,30 +162,44 @@ enum PlaylistRefreshDiff {
         /// Entries of this kind applied so far, for progress.
         private(set) var processed = 0
         /// True when rows for this playlist were already stored,
-        /// so the refresh diffed against them.
-        let wasIncremental: Bool
+        /// so the refresh diffed against them. Set by prepare().
+        private(set) var wasIncremental = false
+        /// Executor probe: set if any session work ever finds
+        /// itself on the main thread (see DiffResult).
+        private var sawMainThread = false
 
-        init(slug: String, context: ModelContext, report: @escaping ProgressReport) {
+        init(slug: String, container: ModelContainer, report: @escaping ProgressReport) {
             self.slug = slug
-            self.context = context
+            self.context = ModelContext(container)
             self.report = report
+        }
+
+        private func noteExecutor() {
+            if Thread.isMainThread { sawMainThread = true }
+        }
+
+        /// Load the stored rows once, on this actor's own
+        /// context — the load the @MainActor version did in
+        /// its init, on the caller's thread. Call once, before
+        /// the first applyChunk.
+        func prepare() {
+            noteExecutor()
             let slug = slug
-            self.stored = (try? context.fetch(FetchDescriptor<GuideChannel>(
+            stored = (try? context.fetch(FetchDescriptor<GuideChannel>(
                 predicate: #Predicate { $0.playlistSlug == slug }
             ))) ?? []
-            self.wasIncremental = !stored.isEmpty
-            var byKey: [String: GuideChannel] = [:]
+            wasIncremental = !stored.isEmpty
             byKey.reserveCapacity(stored.count)
             for channel in stored {
                 byKey[channel.key] = channel
             }
-            self.byKey = byKey
         }
 
         /// Apply one parsed chunk: insert new keys, update changed
         /// rows in place, merge duplicate origins across chunks.
         /// `total` is the playlist's entry count, for progress.
         func applyChunk(_ parsed: [M3UParser.ParsedChannel], total: Int) async throws {
+            noteExecutor()
             for start in stride(from: 0, to: parsed.count, by: PlaylistLoader.ingestBatchSize) {
                 try Task.checkCancellation()
                 let end = min(start + PlaylistLoader.ingestBatchSize, parsed.count)
@@ -201,7 +238,7 @@ enum PlaylistRefreshDiff {
                 }
                 processed += end - start
                 try context.save()
-                report(.storingChannels, processed, total)
+                await report(.storingChannels, processed, total)
                 await Task.yield()
             }
         }
@@ -212,6 +249,7 @@ enum PlaylistRefreshDiff {
         /// every chunk has been applied — earlier, `seen` is
         /// incomplete and live rows would look stale.
         func finish() async throws -> DiffResult {
+            noteExecutor()
             let stale = stored.filter { !seen.contains($0.key) }
             for start in stride(from: 0, to: stale.count, by: PlaylistLoader.ingestBatchSize) {
                 try Task.checkCancellation()
@@ -220,11 +258,11 @@ enum PlaylistRefreshDiff {
                     context.delete(channel)
                 }
                 try context.save()
-                report(.clearing, end, stale.count)
+                await report(.clearing, end, stale.count)
                 removed += end - start
                 await Task.yield()
             }
-            return DiffResult(added: added, updated: updated, removed: removed, wasIncremental: wasIncremental)
+            return DiffResult(added: added, updated: updated, removed: removed, wasIncremental: wasIncremental, ranOnMainThread: sawMainThread)
         }
 
         /// Merge a duplicate entry's origins into the row this
@@ -255,7 +293,7 @@ enum PlaylistRefreshDiff {
     /// creations during every large ingest. A stored row from
     /// before originsJSON existed ("") differs from any encoded
     /// entry, so it is updated once and never again.
-    private static func channelChanged(_ row: GuideChannel, _ entry: M3UParser.ParsedChannel) -> Bool {
+    nonisolated private static func channelChanged(_ row: GuideChannel, _ entry: M3UParser.ParsedChannel) -> Bool {
         row.name != entry.name
             || row.rawName != entry.rawName
             || row.tvgId != entry.tvgId
@@ -282,7 +320,7 @@ enum PlaylistRefreshDiff {
 
     /// Rewrite a stored channel's fields from a parsed entry, in
     /// place. The key and `hasGuideData` are never touched.
-    private static func updateChannel(_ row: GuideChannel, _ entry: M3UParser.ParsedChannel) {
+    nonisolated private static func updateChannel(_ row: GuideChannel, _ entry: M3UParser.ParsedChannel) {
         row.name = entry.name
         row.rawName = entry.rawName
         row.tvgId = entry.tvgId
@@ -323,31 +361,44 @@ enum PlaylistRefreshDiff {
     /// first sighting does, would drop the first chunk's sources
     /// for that film (see mergeSlugSources, replaceSlugSources:
     /// false).
-    @MainActor
-    final class FilmDiffSession {
+    actor FilmDiffSession {
         let slug: String
         private let context: ModelContext
         private let report: ProgressReport
-        private var byKey: [String: VodFilm]
-        private var stored: [VodFilm]
+        private var byKey: [String: VodFilm] = [:]
+        private var stored: [VodFilm] = []
         private var seen = Set<String>()
         private(set) var added = 0
         private(set) var updated = 0
         private(set) var removed = 0
         private(set) var processed = 0
-        let wasIncremental: Bool
+        /// Set by prepare() (see ChannelDiffSession).
+        private(set) var wasIncremental = false
+        /// Executor probe (see ChannelDiffSession).
+        private var sawMainThread = false
 
-        init(slug: String, context: ModelContext, report: @escaping ProgressReport) {
+        init(slug: String, container: ModelContainer, report: @escaping ProgressReport) {
             self.slug = slug
-            self.context = context
+            self.context = ModelContext(container)
             self.report = report
-            self.stored = (try? context.fetch(FetchDescriptor<VodFilm>())) ?? []
-            var byKey: [String: VodFilm] = [:]
+        }
+
+        private func noteExecutor() {
+            if Thread.isMainThread { sawMainThread = true }
+        }
+
+        /// Load the whole stored catalog once, on this
+        /// actor's own context — the whole-table fetch the
+        /// @MainActor version did in its init, on the
+        /// caller's thread, on every refresh. Call once,
+        /// before the first applyChunk.
+        func prepare() {
+            noteExecutor()
+            stored = (try? context.fetch(FetchDescriptor<VodFilm>())) ?? []
             byKey.reserveCapacity(stored.count)
             for film in stored {
                 byKey[film.key] = film
             }
-            self.byKey = byKey
             let slug = slug
             // Stored-string check only (see
             // VodFilm.hasSource(fromSlug:)): this scan runs over
@@ -355,7 +406,7 @@ enum PlaylistRefreshDiff {
             // `film.sources` decodes the film's sources JSON with
             // a fresh JSONDecoder per access — tens of thousands
             // of decodes per large refresh for one boolean.
-            self.wasIncremental = stored.contains { film in
+            wasIncremental = stored.contains { film in
                 film.hasSource(fromSlug: slug)
             }
         }
@@ -365,6 +416,7 @@ enum PlaylistRefreshDiff {
         /// chunks. `total` is the playlist's entry count, for
         /// progress.
         func applyChunk(_ parsed: [VodParser.ParsedFilm], total: Int) async throws {
+            noteExecutor()
             for start in stride(from: 0, to: parsed.count, by: PlaylistLoader.ingestBatchSize) {
                 try Task.checkCancellation()
                 let end = min(start + PlaylistLoader.ingestBatchSize, parsed.count)
@@ -400,7 +452,7 @@ enum PlaylistRefreshDiff {
                 }
                 processed += end - start
                 try context.save()
-                report(.storingFilms, processed, total)
+                await report(.storingFilms, processed, total)
                 await Task.yield()
             }
         }
@@ -411,7 +463,8 @@ enum PlaylistRefreshDiff {
         /// survives, with its primary re-picked. Call only after
         /// every chunk has been applied (see ChannelDiffSession).
         func finish() async throws -> DiffResult {
-            // Stored-string check only, like init's
+            noteExecutor()
+            // Stored-string check only, like prepare's
             // wasIncremental scan (see VodFilm.hasSource(fromSlug:)):
             // only the stale films this filter selects go on to
             // decode their sources below, to drop this playlist's.
@@ -434,10 +487,10 @@ enum PlaylistRefreshDiff {
                     }
                 }
                 try context.save()
-                report(.clearing, end, stale.count)
+                await report(.clearing, end, stale.count)
                 await Task.yield()
             }
-            return DiffResult(added: added, updated: updated, removed: removed, wasIncremental: wasIncremental)
+            return DiffResult(added: added, updated: updated, removed: removed, wasIncremental: wasIncremental, ranOnMainThread: sawMainThread)
         }
     }
 
@@ -451,7 +504,7 @@ enum PlaylistRefreshDiff {
     /// case: this playlist's sources already stored by an earlier
     /// chunk are kept and the new ones unioned in, instead of
     /// being replaced by this chunk's sources alone.
-    private static func mergeSlugSources(
+    nonisolated private static func mergeSlugSources(
         _ film: VodFilm,
         _ entry: VodParser.ParsedFilm,
         slug: String,
