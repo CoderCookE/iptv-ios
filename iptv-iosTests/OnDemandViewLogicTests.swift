@@ -30,11 +30,16 @@ struct OnDemandViewLogicTests {
         genres: String = "", durationSec: Int = 0,
         isPlayable: Bool = true, isWebmOnly: Bool = false
     ) -> FilmRow {
-        FilmRow(
+        // FilmRow's only init is the conversion from a
+        // FilmV2 record (FilmCatalogService.swift), so the
+        // fixture builds the record with the same values
+        // and converts — the row copies the record's
+        // fields 1:1.
+        FilmRow(FilmV2(
             key: key, title: title, year: year, group: "", durationSec: durationSec,
             posterURL: "", kind: kind, genreKeys: genres, nameSearch: title.lowercased(),
             isPlayable: isPlayable, isWebmOnly: isWebmOnly, primaryURL: "",
-            primaryFormat: "", fetchedAt: Date(timeIntervalSince1970: 0))
+            primaryFormat: "", fetchedAt: Date(timeIntervalSince1970: 0)))
     }
 
     // MARK: - RailFreeze
@@ -155,10 +160,14 @@ struct OnDemandViewLogicTests {
         #expect(FilmDetailLogicV2.badges(for: webm) == ["WEBM only"])
         let dead = row("k", title: "T", year: 0, isPlayable: false)
         #expect(FilmDetailLogicV2.badges(for: dead) == ["No playable source"])
-        let source = FilmSourceRow(
-            id: "k#u", filmKey: "k", url: "u", format: "mkv", sourceSlug: "vod1",
+        // FilmSourceRow's only init is the conversion
+        // from a FilmSourceV2 record; the record derives
+        // its id as "\(filmKey)#\(url)" — "k#u", the id
+        // this fixture means.
+        let source = FilmSourceRow(FilmSourceV2(
+            filmKey: "k", url: "u", format: "mkv", sourceSlug: "vod1",
             posterURL: "", durationSec: 0, userAgent: "", referer: "", rank: 0,
-            engineRaw: "")
+            engineRaw: ""))
         #expect(FilmDetailLogicV2.sourceBadge(for: source) == "MKV")
     }
 }
