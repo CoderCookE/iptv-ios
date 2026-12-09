@@ -1053,6 +1053,27 @@ test stops the line).
   stays exactly as scoped above — M11 is the UI parity /
   polish milestone AFTER cutover, not part of it.
 
+### Demo seed data *(recorded Dec 9, 2026, Eric's decision)*
+
+For easier testing, a v2 store with no playlists and no On
+Demand sources is seeded once, at the gate's first-launch
+point (beside the v2 Default profile ensure), with two
+sample sources: the Free-TV project's playlist (free-to-air
+channels; verified at seeding time: HTTP 200, 2,190 entries,
+broadcaster streams, no adult groups) as a live PlaylistV2,
+and the Internet Archive `feature_films` collection
+(public-domain feature films; verified via the IA API) as an
+`archive_collection` OnDemandSourceV2 shaped like the config
+file's `ia-feature` entry. The seeded rows are ordinary
+rows — kind stamped, enabled, "Sample" in their names, no
+special-case code paths downstream — and they delete
+through the normal Settings paths. Seeding never runs over
+a user's own setup (both tables must be empty). **Caveat,
+known and accepted for now:** the app's original posture
+was no bundled sources at all (the App Store 5.2.3 shape —
+a generic player the user adds sources to); this seed is a
+testing convenience and is revisited before any submission.
+
 ## B.8 Decisions reversed from v1
 
 1. `sourcesJSON` / `originsJSON` as the only representation of
