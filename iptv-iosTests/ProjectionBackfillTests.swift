@@ -39,6 +39,12 @@ struct ProjectionBackfillTests {
 
     // MARK: - The fetch path never writes
 
+    // FilmCatalog.fetchFilteredPage is @MainActor (it is
+    // the view's own fetch path), so this test runs on the
+    // main actor — the same isolation as the sibling
+    // suites that call it (FilmLoadFilterTests and
+    // FilmCatalogStoreTests are @MainActor suites).
+    @MainActor
     @Test func filmFetchPathPerformsNoWrites() throws {
         let container = try makeContainer()
         let context = ModelContext(container)
