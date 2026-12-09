@@ -1,0 +1,213 @@
+#if os(iOS)
+// PlaybackCenterV2.swift
+//
+// The v2 playback centre — Milestone 7 of the rebuild
+// (docs/REBUILD.md B.5). ContentView owns exactly one,
+// built on the v2 container; it owns the one
+// PlaybackService and the four player models (live /
+// film × AVPlayer / VLC), and it is the only place
+// that decides WHICH model a play goes to:
+//
+//   - a channel routes by LivePlaybackRouting over its
+//     play data's origins (the first origin decides);
+//   - a film routes by PlaybackSessionV2's engine over
+//     its play-ready sources (the first playable source
+//     in try order decides);
+//   - starting a play stops the other models, so two
+//     players never play over each other (v1 enforced
+//     this in each sheet's .task; here it is structural
+//     — there is one door);
+//   - reopening the sheet for the AVPlayer session
+//     already playing (the mini-player's tap) presents
+//     the sheet WITHOUT restarting the model — the
+//     sheet and the bar are two views of one player and
+//     one proxy session, as in v1.
+//
+// The sheets themselves are presented from here
+// (activeSheet, hosted by PlaybackSheetHostV2 at the
+// app shell), so a Play tap in a detail sheet — itself
+// presented from a tab — stacks the player over it,
+// the way v1's detail-presented players stacked.
+
+import Combine
+import Foundation
+import SwiftData
+
+/// Which player sheet is up, with the play data it
+/// renders. The data rides along so a sheet never has
+/// to re-read the store to draw its title / sources.
+enum PlaybackSheetV2: Identifiable {
+    case liveAVPlayer(ChannelPlayDataV2)
+    case liveVLC(ChannelPlayDataV2)
+    case filmAVPlayer(FilmPlayDataV2)
+    case filmVLC(FilmPlayDataV2)
+
+    var id: String {
+        switch self {
+        case .liveAVPlayer(let data): return "live-av|\(data.channelKey)"
+        case .liveVLC(let data): return "live-vlc|\(data.channelKey)"
+        case .filmAVPlayer(let data): return "film-av|\(data.filmKey)"
+        case .filmVLC(let data): return "film-vlc|\(data.filmKey)"
+        }
+    }
+}
+
+/// What the mini-player slot needs from a player
+/// model (v1's MiniPlayerView contract): the two
+/// AVPlayer models conform; the VLC models never
+/// appear in a mini-player (no mini-player for VLC —
+/// closing its sheet stops the play, as its sheet
+/// says).
+protocol MiniPlayerControlling: ObservableObject {
+    var currentTitle: String? { get }
+    var currentKey: String { get }
+    var isPlaying: Bool { get }
+    var isLoading: Bool { get }
+    var isActive: Bool { get }
+    func togglePlayPause()
+    func stop()
+}
+
+extension LivePlayerModelV2: MiniPlayerControlling {}
+extension FilmPlayerModelV2: MiniPlayerControlling {}
+
+@MainActor
+final class PlaybackCenterV2: ObservableObject {
+    /// The store seam every model shares.
+    let service: PlaybackService
+    let livePlayer: LivePlayerModelV2
+    let filmPlayer: FilmPlayerModelV2
+    let vlcFilmPlayer: VlcFilmPlayerModelV2
+    let vlcLivePlayer: VlcLivePlayerModelV2
+
+    /// The player sheet currently presented, if any.
+    @Published var activeSheet: PlaybackSheetV2?
+
+    init(container: ModelContainer) {
+        let service = PlaybackService(container: container)
+        self.service = service
+        livePlayer = LivePlayerModelV2(service: service)
+        filmPlayer = FilmPlayerModelV2(service: service)
+        vlcFilmPlayer = VlcFilmPlayerModelV2(service: service)
+        vlcLivePlayer = VlcLivePlayerModelV2(service: service)
+    }
+
+    // MARK: - Channels
+
+    /// Play a channel by key: fetch its play data, then
+    /// route it. The detail sheet's Play button calls
+    /// this; the fetch is the service's one indexed
+    /// origins read (B.5).
+    func playChannel(channelKey: String) async {
+        let data = await service.channelPlayData(channelKey: channelKey)
+        startChannel(data: data)
+    }
+
+    /// Route a channel's play data to its engine's
+    /// model and present that model's sheet. Reopening
+    /// the channel the AVPlayer model is already
+    /// playing only presents the sheet (see the header).
+    func startChannel(data: ChannelPlayDataV2) {
+        let engine = LivePlaybackRouting.engine(forOrigins: data.origins)
+        if engine == .avPlayer, livePlayer.isActive,
+           livePlayer.currentKey == data.channelKey {
+            activeSheet = .liveAVPlayer(data)
+            return
+        }
+        filmPlayer.stop()
+        vlcFilmPlayer.stop()
+        let vpnDetected = VpnMonitor.shared.isVpnDetected
+        switch engine {
+        case .avPlayer:
+            vlcLivePlayer.stop()
+            activeSheet = .liveAVPlayer(data)
+            Task { await livePlayer.play(data: data, vpnDetected: vpnDetected) }
+        case .vlc:
+            livePlayer.stop()
+            activeSheet = .liveVLC(data)
+            Task { await vlcLivePlayer.play(data: data, vpnDetected: vpnDetected) }
+        }
+    }
+
+    /// The mini-player's tap on a live session: present
+    /// the sheet for the session already playing,
+    /// without restarting it.
+    func reopenLive() {
+        guard livePlayer.isActive, let data = livePlayer.lastPlayData else { return }
+        activeSheet = .liveAVPlayer(data)
+    }
+
+    // MARK: - Films
+
+    /// Play a film by key: fetch its play data under
+    /// the caller's enabled set (the On Demand tab's
+    /// filter set — nil tries every source), then route
+    /// it. `resumeFrom` is the saved position for a
+    /// Resume tap, nil for an ordinary Play.
+    func playFilm(
+        filmKey: String,
+        enabledSourceIds: Set<String>?,
+        resumeFrom: Double?,
+        preferredSourceURL: String? = nil
+    ) async {
+        let data = await service.filmPlayData(
+            filmKey: filmKey,
+            enabledSourceIds: enabledSourceIds,
+            vpnDetected: VpnMonitor.shared.isVpnDetected)
+        startFilm(
+            data: data, resumeFrom: resumeFrom,
+            preferredSourceURL: preferredSourceURL,
+            enabledSetProvided: enabledSourceIds != nil)
+    }
+
+    /// Route a film's play data by the session engine
+    /// and present the sheet. A film nothing routes to
+    /// (no playable source at all) still presents the
+    /// AVPlayer film sheet: its model's refusal wording
+    /// — VPN-locked, switched off, or no playable file,
+    /// from the play data — is the honest answer, and
+    /// the sheet is where v1 showed it.
+    func startFilm(
+        data: FilmPlayDataV2,
+        resumeFrom: Double?,
+        preferredSourceURL: String?,
+        enabledSetProvided: Bool
+    ) {
+        let engine = PlaybackSessionV2.engine(
+            sources: data.sources, preferredSourceURL: preferredSourceURL)
+        if engine == .avPlayer, filmPlayer.isActive,
+           filmPlayer.currentKey == data.filmKey {
+            activeSheet = .filmAVPlayer(data)
+            return
+        }
+        livePlayer.stop()
+        vlcLivePlayer.stop()
+        switch engine {
+        case .vlc:
+            filmPlayer.stop()
+            activeSheet = .filmVLC(data)
+            Task {
+                await vlcFilmPlayer.play(
+                    data: data, resumeFrom: resumeFrom,
+                    preferredSourceURL: preferredSourceURL)
+            }
+        case .avPlayer, nil:
+            vlcFilmPlayer.stop()
+            activeSheet = .filmAVPlayer(data)
+            Task {
+                await filmPlayer.play(
+                    data: data, resumeFrom: resumeFrom,
+                    preferredSourceURL: preferredSourceURL,
+                    enabledSetProvided: enabledSetProvided)
+            }
+        }
+    }
+
+    /// The mini-player's tap on a film session: present
+    /// the sheet for the session already playing.
+    func reopenFilm() {
+        guard filmPlayer.isActive, let data = filmPlayer.lastPlayData else { return }
+        activeSheet = .filmAVPlayer(data)
+    }
+}
+#endif // os(iOS)

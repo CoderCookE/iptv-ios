@@ -51,6 +51,7 @@ final class FilmPlayerModelV2: ObservableObject {
     private(set) var lastPlayData: FilmPlayDataV2?
     private var lastResumeFrom: Double?
     private var lastPreferredSourceURL: String?
+    private var lastEnabledSetProvided = true
 
     private var origins: [StreamOrigin] = []
     private var originIndex = 0
@@ -121,6 +122,7 @@ final class FilmPlayerModelV2: ObservableObject {
         lastPlayData = data
         lastResumeFrom = resumeFrom
         lastPreferredSourceURL = preferredSourceURL
+        lastEnabledSetProvided = enabledSetProvided
         self.resumeFrom = resumeFrom
         origins = PlaybackSessionV2.ordered(
             data.sources, preferredSourceURL: preferredSourceURL
@@ -163,12 +165,12 @@ final class FilmPlayerModelV2: ObservableObject {
 
     /// Play again after a stop, with the last attempt's
     /// inputs (the sheet's Play again button).
-    func replay(enabledSetProvided: Bool) async {
+    func replay() async {
         guard let data = lastPlayData else { return }
         await play(
             data: data, resumeFrom: lastResumeFrom,
             preferredSourceURL: lastPreferredSourceURL,
-            enabledSetProvided: enabledSetProvided)
+            enabledSetProvided: lastEnabledSetProvided)
     }
 
     private func tryOrigin(at index: Int, attempt: Int) async {
