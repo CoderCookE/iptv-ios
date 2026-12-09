@@ -131,4 +131,61 @@ enum FilmProjection {
     static func nameSearch(title: String) -> String {
         title.lowercased()
     }
+
+    /// Movies vs TV, decided ONCE per film from the
+    /// strongest signal available, and stored (see
+    /// VodFilm.kindStored) — every reader (the Movies/TV
+    /// mode filter, the detail, dedupe identity) reads the
+    /// stored value instead of re-deriving it.
+    ///
+    /// Precedence:
+    /// 1. Source URL structure — an Xtream /series/ URL is
+    ///    an episode, a /movie/ URL is a film; the panel
+    ///    states it outright. (Series is checked first: a
+    ///    row whose sources disagree is a series with a
+    ///    stray film URL far more often than the reverse,
+    ///    and a series shelved under Movies was the reported
+    ///    bug — its episodes polluted the Movies tab and
+    ///    read as duplicate film cards.)
+    /// 2. Playlist/category metadata — a group label naming
+    ///    TV / series / shows / episodes / seasons.
+    /// 3. Title heuristics — an episode marker, contiguous
+    ///    ("S01E04") or spaced ("S01 E04"). The old
+    ///    mediaKind heuristic recognised only the contiguous
+    ///    form, which is exactly how a series whose episodes
+    ///    use the spaced form, in a genre-named group
+    ///    ("Adventure"), with /series/ URLs nobody read,
+    ///    landed in Movies.
+    /// 4. Fallback: "movies". The named error direction: a
+    ///    series carrying NONE of the signals above (plain
+    ///    episode titles, a generic group, non-Xtream URLs)
+    ///    is shelved as a film — visible and playable, just
+    ///    in the wrong tab — rather than films leaking into
+    ///    TV on a guessed marker.
+    static func kind(title: String, group: String, sources: [VodFilmSource]) -> String {
+        if sources.contains(where: { PlaylistEntryClassifier.isXtreamSeries(urlString: $0.url) }) {
+            return "tv"
+        }
+        if sources.contains(where: { PlaylistEntryClassifier.isXtreamMovie(urlString: $0.url) }) {
+            return "movies"
+        }
+        let loweredGroup = group.lowercased()
+        if loweredGroup.contains("tv") || loweredGroup.contains("series")
+            || loweredGroup.contains("show") || loweredGroup.contains("episode")
+            || loweredGroup.contains("season") {
+            return "tv"
+        }
+        // The marker scan mirrors VodParser.episodeLabel's
+        // two forms (contiguous and single-spaced) as one
+        // regex — classification runs at ingest / backfill,
+        // never per render, so the regex cost is paid once
+        // per film, and this file stays free of a VodParser
+        // dependency (not every target that compiles the
+        // projection compiles the parser).
+        let loweredTitle = title.lowercased()
+        if loweredTitle.range(of: "s\\d{1,2} ?e\\d{1,2}", options: .regularExpression) != nil {
+            return "tv"
+        }
+        return "movies"
+    }
 }

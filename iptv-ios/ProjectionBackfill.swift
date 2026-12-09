@@ -160,6 +160,13 @@ actor ProjectionBackfillStore {
             }
             if batch.count < batchSize { break }
         }
+        // Rows this pass cannot select (already backfilled
+        // once) may still carry no stored kind — stamp those
+        // too, in the same run (see backfillFilmKinds).
+        let kinds = await backfillFilmKinds(batchSize: batchSize)
+        outcome.batches += kinds.batches
+        outcome.touchedRows += kinds.touchedRows
+        outcome.saves += kinds.saves
         return outcome
     }
 
@@ -176,7 +183,43 @@ actor ProjectionBackfillStore {
         if film.genreKeys != genres { film.genreKeys = genres; changed = true }
         let search = FilmProjection.nameSearch(title: film.title)
         if film.nameSearch != search { film.nameSearch = search; changed = true }
+        let kind = FilmProjection.kind(title: film.title, group: film.group, sources: list)
+        if film.kindStored != kind { film.kindStored = kind; changed = true }
         return changed
+    }
+
+    /// Stamp the stored kind on rows the pass above cannot
+    /// select: rows backfilled before kindStored existed
+    /// already carry a nameSearch, so the nameSearch == ""
+    /// predicate never sees them, and their kindStored stays
+    /// "" (mediaKind on the legacy heuristic — the one that
+    /// shelved spaced-marker series under Movies). Same
+    /// batched contract: fetch a batch of unstamped rows,
+    /// stamp, save, repeat until none remain. Runs inside
+    /// backfillFilms, after the projection pass.
+    func backfillFilmKinds(batchSize: Int = ProjectionBackfillStore.batchSize) async -> ProjectionBackfillOutcome {
+        var outcome = ProjectionBackfillOutcome()
+        var descriptor = FetchDescriptor<VodFilm>(
+            predicate: #Predicate { $0.kindStored == "" }
+        )
+        descriptor.fetchLimit = batchSize
+        while !Task.isCancelled {
+            guard let batch = try? modelContext.fetch(descriptor), !batch.isEmpty else { break }
+            outcome.batches += 1
+            for film in batch {
+                film.kindStored = FilmProjection.kind(
+                    title: film.title, group: film.group, sources: film.sources)
+            }
+            outcome.touchedRows += batch.count
+            do {
+                try modelContext.save()
+                outcome.saves += 1
+            } catch {
+                break
+            }
+            if batch.count < batchSize { break }
+        }
+        return outcome
     }
 }
 

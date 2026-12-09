@@ -69,6 +69,17 @@ enum PlaylistEntryClassifier {
         guard let path = URL(string: urlString)?.path else { return false }
         return path.split(separator: "/").contains { $0.lowercased() == "movie" }
     }
+
+    /// True for an Xtream-panel SERIES URL: its path contains
+    /// a `series` component (…/series/<user>/<pass>/<id>[.ext],
+    /// the shape Xtream's get.php emits for episodes). The
+    /// kind classifier's strongest signal (see
+    /// FilmProjection.kind): a panel states outright that the
+    /// entry is an episode, whatever its title or group says.
+    static func isXtreamSeries(urlString: String) -> Bool {
+        guard let path = URL(string: urlString)?.path else { return false }
+        return path.split(separator: "/").contains { $0.lowercased() == "series" }
+    }
 }
 
 /// How a playlist proves who it is to its host. `none` is the
@@ -781,6 +792,14 @@ final class VodFilm {
     /// ProjectionBackfill.swift).
     var isPlayableStored: Bool = false
     var isWebmOnlyStored: Bool = false
+    /// Movies vs TV, stored (see FilmProjection.kind for the
+    /// signal precedence). "" means not yet classified —
+    /// rows stored before this field existed; mediaKind then
+    /// falls back to the legacy heuristic, and the
+    /// projection backfill stamps the stored value (an
+    /// added-with-default field, so the schema evolution is
+    /// lightweight like the other projection fields).
+    var kindStored: String = ""
     /// Canonical genres as a padded key string (";Drama;").
     var genreKeys: String = ""
     /// Lowercased title, for search predicates.
@@ -811,6 +830,7 @@ final class VodFilm {
         isWebmOnlyStored = FilmProjection.isWebmOnly(sources: list)
         genreKeys = FilmProjection.genreKeys(genres: genres)
         nameSearch = FilmProjection.nameSearch(title: title)
+        kindStored = FilmProjection.kind(title: title, group: group, sources: list)
     }
 
     var sources: [VodFilmSource] {
@@ -888,12 +908,31 @@ final class VodFilm {
         !sources.isEmpty
     }
 
-    /// Movies vs TV, for the segmented control: a TV group label, or
-    /// a season/episode marker in the title, means TV. Everything
-    /// else is a movie. The group comes from the playlist, so a
-    /// series playlist whose groups are episode names still lands
-    /// on TV via the S01E01 marker.
+    /// Movies vs TV, for the segmented control and every
+    /// other reader: the STORED kind (kindStored, classified
+    /// once by FilmProjection.kind from the strongest signal
+    /// — /series/ vs /movie/ URL structure, then group
+    /// metadata, then title markers). This used to be a
+    /// computed property doing string matching on every
+    /// access — per film, per filter pass, per render — and
+    /// it recognised only the contiguous "S01E04" marker, so
+    /// a series with spaced markers ("S01 E04"), a
+    /// genre-named group and /series/ URLs was classified a
+    /// film and its episodes filled the Movies tab. A row
+    /// not yet stamped (kindStored == "", stored before the
+    /// field existed and not yet backfilled) falls back to
+    /// the legacy heuristic below, so its behaviour is
+    /// unchanged until the backfill reaches it.
     var mediaKind: String {
+        if !kindStored.isEmpty { return kindStored }
+        return Self.legacyMediaKind(title: title, group: group)
+    }
+
+    /// The pre-stored-kind heuristic, kept verbatim as the
+    /// fallback for unstamped rows: a TV group label, or a
+    /// contiguous season/episode marker in the title, means
+    /// TV; everything else is a movie.
+    static func legacyMediaKind(title: String, group: String) -> String {
         let group = group.lowercased()
         if group.contains("tv") || group.contains("series") || group.contains("show")
             || group.contains("episode") || group.contains("season") {
@@ -944,6 +983,7 @@ final class VodFilm {
         self.isWebmOnlyStored = FilmProjection.isWebmOnly(sources: effectiveSources)
         self.genreKeys = FilmProjection.genreKeys(genres: genres)
         self.nameSearch = FilmProjection.nameSearch(title: title)
+        self.kindStored = FilmProjection.kind(title: title, group: group, sources: effectiveSources)
         self.fetchedAt = fetchedAt
     }
 
