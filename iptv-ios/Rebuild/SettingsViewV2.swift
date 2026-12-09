@@ -34,6 +34,7 @@
 // and store-independent, and M9's surfaces need it set.
 
 #if os(iOS)
+import Combine
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
