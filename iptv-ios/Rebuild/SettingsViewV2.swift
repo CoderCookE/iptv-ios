@@ -25,13 +25,17 @@
 //
 // Sections v1 showed that belong to later milestones are
 // NOT here (the M6 doc amendment records the assignment):
-// TMDB cache + watch providers + YouTube & Vimeo (M9),
-// the proxy log (M7), and the Sync section — the iCloud
-// sync engine's profile payload still reads v1 rows, so
-// it stays v1-coupled until the M10 cutover; the engine
-// itself still starts at launch exactly as before. The
-// TMDB API KEY section IS here: the key is Keychain-only
-// and store-independent, and M9's surfaces need it set.
+// the TMDB cache section and YouTube & Vimeo import
+// (their own M9 steps), the proxy log (M7), and the
+// Sync section — the iCloud sync engine's profile
+// payload still reads v1 rows, so it stays v1-coupled
+// until the M10 cutover; the engine itself still starts
+// at launch exactly as before. The TMDB API KEY section
+// IS here: the key is Keychain-only and store-independent,
+// and M9's surfaces need it set. M9's watch-providers
+// step added the WATCH PROVIDERS sections (directory ∪
+// preferences, grouped by last-seen type) and rewired
+// the key check to TmdbServiceV2.
 
 #if os(iOS)
 import Combine
@@ -43,11 +47,15 @@ import UniformTypeIdentifiers
 /// catalog / guide services, the load centre + runner
 /// (the preload holder's shared pair when the host
 /// provides one), the dedupe the load-missing flow runs
-/// after a film load, and the Archive loader.
+/// after a film load, the Archive loader, and (M9) a
+/// TMDB service over the same container — the M9a
+/// shape: each surface's service instance reads and
+/// writes the one cache store through SwiftData.
 @MainActor
 final class SettingsServicesV2: ObservableObject {
     let catalog: FilmCatalogService
     let guideCatalog: GuideCatalogService
+    let tmdb: TmdbServiceV2
     let center: GuideLoadCenter
     let runner: GuideLoadRunner
     let dedupe: DedupeService
@@ -59,6 +67,7 @@ final class SettingsServicesV2: ObservableObject {
         self.preload = preload
         catalog = FilmCatalogService(container: container)
         guideCatalog = GuideCatalogService(container: container)
+        tmdb = TmdbServiceV2(container: container)
         archive = ArchiveSourceService(container: container)
         admin = SourceAdminService(container: container)
         if let preload {
@@ -186,6 +195,18 @@ struct SettingsContentViewV2: View {
     @State private var tmdbKeyStatus: String?
     @State private var tmdbKeyValid: Bool?
     @State private var isVerifyingKey = false
+
+    /// The Watch providers sections' held values (M9):
+    /// the TMDB directory and the recorded preferences,
+    /// loaded once by loadWatchProviders(); the groups
+    /// are recomputed from those two held values only
+    /// when one of them changes (a load, a toggle) —
+    /// body renders the cache, never the computation.
+    @State private var providerDirectory: [TmdbProviderV2] = []
+    @State private var providerPrefs: [Int: ProviderPrefStateV2] = [:]
+    @State private var providerGroups: [SettingsViewLogicV2.ProviderToggleGroupV2] = []
+    @State private var providersLoaded = false
+    @State private var providersError: String?
 
     // MARK: - Derived values (held state only)
 
@@ -404,6 +425,7 @@ struct SettingsContentViewV2: View {
                 genreRailsSection
                 decadeRailsSection
                 filmDetailsSection
+                watchProvidersSections
                 guideSection
                 recentlyWatchedSection
 
@@ -427,6 +449,9 @@ struct SettingsContentViewV2: View {
                         .filter { !$0.isEmpty }
                         .sorted()
                 }
+            }
+            .task {
+                await loadWatchProviders()
             }
             .sheet(isPresented: $showingAddPlaylist) {
                 AddPlaylistViewV2(initialKind: addPlaylistKind)
@@ -869,6 +894,11 @@ struct SettingsContentViewV2: View {
                         tmdbSavedLastFour = nil
                         tmdbKeyStatus = nil
                         tmdbKeyValid = nil
+                        providersLoaded = false
+                        providerDirectory = []
+                        providerPrefs = [:]
+                        providerGroups = []
+                        providersError = nil
                     }
                 }
             }
@@ -939,6 +969,132 @@ struct SettingsContentViewV2: View {
         Section("Film details") {
             Toggle("Show TMDB details (synopsis, cast, rating)", isOn: $showTmdbDetails)
             Toggle("Show Where to watch", isOn: $showWhereToWatch)
+        }
+    }
+
+    // MARK: - Watch providers (M9)
+
+    /// Watch providers, sectioned by type — one real
+    /// section per type (Free, Ads, Subscription, Rent,
+    /// Buy, Other) instead of one flat list with bold
+    /// category rows. Each section keeps its own
+    /// per-provider toggles and its own All on/off, and
+    /// a provider with no type yet lands in Other.
+    /// (v1's sections; the v2 mechanics differ — the
+    /// rows are held VALUES from the TMDB directory plus
+    /// the cache store's preferences, and a toggle
+    /// writes back through the store, then clears the
+    /// cached per-title provider rows so a switched-off
+    /// provider's stale entries do not keep showing.)
+    @ViewBuilder
+    private var watchProvidersSections: some View {
+        if tmdbSavedLastFour == nil {
+            Section("Watch providers") {
+                Text("Add a TMDB API key in the TMDB API key section at the top of Settings to load the provider list. Providers you turn off never appear in film details.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } else if !providersLoaded {
+            Section("Watch providers") {
+                ProgressView("Loading providers…")
+            }
+        } else if providerGroups.isEmpty {
+            Section("Watch providers") {
+                Text(providersError ?? "TMDB returned no providers.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            ForEach(providerGroups) { group in
+                Section {
+                    ForEach(group.rows) { row in
+                        Toggle(row.name, isOn: providerEnabledBinding(for: row))
+                    }
+                } header: {
+                    HStack {
+                        Text(group.category.rawValue)
+                        Spacer()
+                        Button(group.allOn ? "All off" : "All on") {
+                            setProviderGroup(group, on: !group.allOn)
+                        }
+                        .font(.subheadline)
+                    }
+                }
+            }
+        }
+    }
+
+    private func providerEnabledBinding(
+        for row: SettingsViewLogicV2.ProviderToggleRowV2
+    ) -> Binding<Bool> {
+        Binding(
+            get: { providerPrefs[row.providerId]?.isEnabled ?? row.isEnabled },
+            set: { setProvider(row, on: $0) })
+    }
+
+    /// One toggle: held state first (the switch's
+    /// answer), then the store write and the scoped
+    /// invalidation behind it.
+    private func setProvider(
+        _ row: SettingsViewLogicV2.ProviderToggleRowV2, on: Bool
+    ) {
+        applyProviderState(row, on: on)
+        let tmdb = services.tmdb
+        Task {
+            await tmdb.store.setProviderEnabled(
+                providerId: row.providerId, name: row.name, isEnabled: on)
+            _ = await tmdb.invalidateForProviderChange()
+        }
+    }
+
+    /// A section's All on/off: every changed row's held
+    /// state, then the writes and ONE invalidation.
+    private func setProviderGroup(
+        _ group: SettingsViewLogicV2.ProviderToggleGroupV2, on: Bool
+    ) {
+        let changed = group.rows.filter { $0.isEnabled != on }
+        guard !changed.isEmpty else { return }
+        for row in changed { applyProviderState(row, on: on) }
+        let tmdb = services.tmdb
+        Task {
+            for row in changed {
+                await tmdb.store.setProviderEnabled(
+                    providerId: row.providerId, name: row.name, isEnabled: on)
+            }
+            _ = await tmdb.invalidateForProviderChange()
+        }
+    }
+
+    /// Mutate the held preferences for one row and
+    /// recompute the held groups from them.
+    private func applyProviderState(
+        _ row: SettingsViewLogicV2.ProviderToggleRowV2, on: Bool
+    ) {
+        let existing = providerPrefs[row.providerId]
+        providerPrefs[row.providerId] = ProviderPrefStateV2(
+            name: existing?.name ?? row.name,
+            isEnabled: on,
+            lastSeenCategory: existing?.lastSeenCategory ?? row.category.rawValue)
+        refreshProviderGroups()
+    }
+
+    private func refreshProviderGroups() {
+        providerGroups = SettingsViewLogicV2.watchProviderGroups(
+            directory: providerDirectory, prefs: providerPrefs)
+    }
+
+    /// Load the TMDB provider directory (cached 7 days
+    /// by the service) and the recorded preferences,
+    /// once per key. A load that finds neither says so
+    /// plainly instead of spinning forever.
+    private func loadWatchProviders() async {
+        guard tmdbSavedLastFour != nil, !providersLoaded else { return }
+        providersLoaded = true
+        providerDirectory = await services.tmdb.providerDirectory()
+        providerPrefs = await services.tmdb.store.providerPrefs()
+        refreshProviderGroups()
+        if providerDirectory.isEmpty && providerPrefs.isEmpty {
+            providersError = "Couldn't load providers from TMDB — check the key and try again later."
         }
     }
 
@@ -1182,9 +1338,10 @@ struct SettingsContentViewV2: View {
 
     /// Save the pasted key to the Keychain, then ask TMDB
     /// whether it is accepted — a saved key is not proof
-    /// of a working one. (v1's saveTmdbKey; the network
-    /// check is TmdbService.checkKey, which reads the key
-    /// from the Keychain and touches no store.)
+    /// of a working one. (v1's saveTmdbKey; since M9 the
+    /// check is the v2 service's own — an uncached
+    /// /configuration call that reads the key from the
+    /// Keychain at request time and touches no store.)
     private func saveTmdbKey() {
         KeychainHelper.tmdbAPIKey = tmdbKeyInput.trimmingCharacters(in: .whitespacesAndNewlines)
         tmdbSavedLastFour = KeychainHelper.tmdbAPIKeyLastFour
@@ -1193,7 +1350,7 @@ struct SettingsContentViewV2: View {
         isVerifyingKey = true
         tmdbKeyStatus = "Checking key with TMDB…"
         Task {
-            let error = await TmdbService.checkKey()
+            let error = await services.tmdb.checkKey()
             isVerifyingKey = false
             if let error {
                 tmdbKeyValid = false
@@ -1201,6 +1358,10 @@ struct SettingsContentViewV2: View {
             } else {
                 tmdbKeyValid = true
                 tmdbKeyStatus = "TMDB accepted this key."
+                // A key saved from this screen: the Watch
+                // providers sections below can load now.
+                providersLoaded = false
+                await loadWatchProviders()
             }
         }
     }
