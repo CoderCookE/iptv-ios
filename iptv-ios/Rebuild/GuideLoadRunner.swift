@@ -46,6 +46,7 @@
 // (no network in the test target). The production
 // fetcher is GuidePlaylistFetch below.
 
+import Combine
 import Foundation
 import SwiftData
 
