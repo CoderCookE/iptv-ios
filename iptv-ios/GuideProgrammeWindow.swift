@@ -144,10 +144,21 @@ enum GuideProgrammeWindow {
     /// access it (Eric's build, Dec 8).
     nonisolated static let chunkSize = 5000
 
+    /// Executor probe for the window fetch — recorded inside
+    /// every chunk's fetch, asserted off-main by
+    /// GuideProgrammeWindowTests. The fetch is called from
+    /// GuideProgrammeWindowStore (@MainActor), and under this
+    /// project's default MainActor isolation a merely
+    /// `nonisolated` async function inherits that executor —
+    /// the probe + @concurrent below are what keep this
+    /// fetch genuinely on the background executor (see
+    /// GuideCatalog.scan's note).
+    nonisolated static let windowProbe = ExecutionProbe()
+
     /// Fetch every programme overlapping the window for the
     /// given channels, grouped by channel id, each group
     /// sorted by start. Runs on a BACKGROUND ModelContext
-    /// (nonisolated; it builds its own context from the
+    /// (@concurrent; it builds its own context from the
     /// container and touches no main-context objects), light
     /// properties only, values copied out per chunk.
     ///
@@ -156,6 +167,7 @@ enum GuideProgrammeWindow {
     /// same shape EpgLoader.updateHasGuideData already fetches
     /// with. No other filter is applied here; which channels
     /// are in the set is the caller's (the catalog's) business.
+    @concurrent
     nonisolated static func fetch(
         channelIds: [String],
         windowStart: Date,
@@ -178,7 +190,8 @@ enum GuideProgrammeWindow {
                 sortBy: [SortDescriptor(\.start)])
             descriptor.propertiesToFetch = [\.channelId, \.title, \.start, \.end]
             let values: [GuideProgrammeValue] = autoreleasepool {
-                ((try? context.fetch(descriptor)) ?? []).map {
+                windowProbe.record()
+                return ((try? context.fetch(descriptor)) ?? []).map {
                     GuideProgrammeValue(
                         channelId: $0.channelId, title: $0.title,
                         start: $0.start, end: $0.end)
@@ -206,6 +219,7 @@ enum GuideProgrammeWindow {
     /// channelId-only property fetch are unchanged — only
     /// the executor and the context moved. Results are
     /// values, so nothing crosses back but the id set.
+    @concurrent
     nonisolated static func searchMatchingChannelIds(
         query: String,
         windowStart: Date,

@@ -113,6 +113,25 @@ struct EpgIngestTests {
         #expect(try check.fetchCount(FetchDescriptor<EpgProgramme>()) == total)
     }
 
+    /// The ingest's executor: the probe is recorded inside
+    /// every insert batch, and this test is @MainActor — the
+    /// same caller context as EpgLoader.refresh. Under the
+    /// project's default MainActor isolation, a merely
+    /// `nonisolated` ingest inherits that executor and its
+    /// 5,000-row batch saves run on the main thread; the
+    /// @concurrent attributes on the background* functions
+    /// are what this assertion stands guard over (see
+    /// GuideCatalog.scan's note).
+    @Test @MainActor func backgroundInsertRunsOffMainThread() async throws {
+        let container = try makeContainer()
+        let now = Date()
+        let entries = [entry("ABC.us", "T", start: now, end: now.addingTimeInterval(600))]
+        let stored = try await EpgLoader.backgroundInsertProgrammes(
+            entries, fetchedAt: now, in: container) { _ in }
+        #expect(stored == 1)
+        #expect(EpgLoader.ingestProbe.lastRunOnMainThread == false)
+    }
+
     @Test func backgroundInsertHonoursCancellationBeforeTheFirstBatch() async throws {
         let container = try makeContainer()
         let now = Date()

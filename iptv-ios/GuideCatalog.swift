@@ -183,6 +183,12 @@ enum GuideCatalog {
     /// its entry, asserted off-main by GuideCatalogTests.
     nonisolated static let countryScanProbe = ExecutionProbe()
 
+    /// Executor probe for the stage-1 scan — recorded inside
+    /// every chunk's fetch/map closure (the exact work the
+    /// Dec 8 trace caught running on the main thread),
+    /// asserted off-main by GuideCatalogTests.
+    nonisolated static let scanProbe = ExecutionProbe()
+
     /// Full objects per stage-2 page.
     static let pageSize = 300
     /// Light rows per stage-1 chunk.
@@ -217,9 +223,24 @@ enum GuideCatalog {
 
     /// Scan the enabled playlists' channels on a BACKGROUND
     /// ModelContext and return the filtered, name-ordered key
-    /// list plus the counts. Runs off the main actor (the
-    /// function is nonisolated; it builds its own context from
-    /// the container and touches no main-context objects).
+    /// list plus the counts. It builds its own context from
+    /// the container and touches no main-context objects.
+    ///
+    /// The @concurrent attribute is load-bearing, not
+    /// decoration: this project builds with default MainActor
+    /// isolation (SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor),
+    /// under which a merely `nonisolated` async function
+    /// called from a MainActor context (GuideView's
+    /// rebuildDerived) INHERITS the caller's executor — so
+    /// this chunk loop ran on the main thread, one 5,000-row
+    /// chunk per hang, exactly as Eric's Dec 8 Instruments
+    /// trace showed (rebuildDerived → scan → the
+    /// autoreleasepool chunk closure, all on the main
+    /// thread). @concurrent forces the global concurrent
+    /// executor regardless of the caller; scanProbe records
+    /// the executor inside the chunk closure and the tests
+    /// assert it, so a regression fails loudly instead of
+    /// silently freezing the Guide again.
     ///
     /// The fetch itself is chunked (scanChunkSize light rows
     /// at a time, an autoreleasepool per chunk, sorted by key
@@ -233,6 +254,7 @@ enum GuideCatalog {
     /// had gathered, and the caller (GuideView.rebuildDerived)
     /// checks Task.isCancelled after the await and discards a
     /// superseded result, so a partial scan is never assigned.
+    @concurrent
     nonisolated static func scan(
         _ filter: GuideFilter, in container: ModelContainer
     ) async -> GuideScanResult {
@@ -260,6 +282,7 @@ enum GuideCatalog {
         var offset = 0
         while !Task.isCancelled {
             let chunk: [LightChannel] = autoreleasepool {
+                scanProbe.record()
                 descriptor.fetchOffset = offset
                 descriptor.fetchLimit = scanChunkSize
                 let rows = (try? context.fetch(descriptor)) ?? []
@@ -381,6 +404,7 @@ enum GuideCatalog {
     /// on Thread 1 when Settings opened (the audit's suspect
     /// 6). Same rows, same chunking, same sorted result —
     /// only the executor and the context changed.
+    @concurrent
     nonisolated static func countryCodes(in container: ModelContainer) async -> [String] {
         countryScanProbe.record()
         let context = ModelContext(container)

@@ -202,6 +202,23 @@ struct GuideProgrammeWindowTests {
         #expect(unknown.emptyLabel == "Unknown")
     }
 
+    /// The window fetch's executor: the probe is recorded
+    /// inside every chunk's fetch, and the fetch is called
+    /// here from this @MainActor suite — the same caller
+    /// context as GuideProgrammeWindowStore.loadIfNeeded.
+    /// Under default MainActor isolation a merely
+    /// `nonisolated` fetch inherits that executor; the
+    /// fetch's @concurrent attribute is what this stands
+    /// guard over (see GuideCatalog.scan's note).
+    @Test func windowFetchRunsOffMainThread() async throws {
+        let container = try seededContainer()
+        let values = await GuideProgrammeWindow.fetch(
+            channelIds: ["a", "b", "c"],
+            windowStart: windowStart, hoursShown: 12, in: container)
+        #expect(values["a"]?.map(\.title) == ["A Straddle", "A Early", "A Later"])
+        #expect(GuideProgrammeWindow.windowProbe.lastRunOnMainThread == false)
+    }
+
     /// The programme-title search fetch (moved off the view's
     /// main context): matching is by title within the window
     /// — a programme outside the window does not match even

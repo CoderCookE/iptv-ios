@@ -251,11 +251,23 @@ enum EpgLoader {
     /// built on them) are unchanged by the move.
     nonisolated static let ingestBatchSize = 5000
 
+    /// Executor probe for the background ingest — recorded
+    /// inside every programme-insert batch, asserted off-main
+    /// by EpgIngestTests. The background* functions below are
+    /// called from the @MainActor refresh, and under this
+    /// project's default MainActor isolation a merely
+    /// `nonisolated` async function inherits the caller's
+    /// executor — their @concurrent attributes are what keep
+    /// the ingest's fetches and saves genuinely off the main
+    /// thread (see GuideCatalog.scan's note).
+    nonisolated static let ingestProbe = ExecutionProbe()
+
     /// One playlist's stored channel ids (normalised), read on
     /// a background context in key order, light rows only
     /// (tvgId). The main-context version of this read
     /// materialised every GuideChannel object of the playlist
     /// on the main thread just to map their ids.
+    @concurrent
     nonisolated static func backgroundChannelIds(
         for slug: String, in container: ModelContainer
     ) async -> Set<String> {
@@ -286,6 +298,7 @@ enum EpgLoader {
     /// visible before the programme ingest that follows.
     /// Returns the covered count, like the original.
     @discardableResult
+    @concurrent
     nonisolated static func backgroundMarkGuideCoverage(
         coveredChannelIds: Set<String>, playlistSlug slug: String,
         in container: ModelContainer
@@ -322,6 +335,7 @@ enum EpgLoader {
     /// Delete stored programmes for a set of channel ids on a
     /// background context — deleteProgrammes' chunking and
     /// predicate bounds, with a save per chunk.
+    @concurrent
     nonisolated static func backgroundDeleteProgrammes(
         forChannelIds ids: Set<String>, in container: ModelContainer
     ) async {
@@ -346,6 +360,7 @@ enum EpgLoader {
     /// stored count after each batch's save. Returns the
     /// number stored.
     @discardableResult
+    @concurrent
     nonisolated static func backgroundInsertProgrammes(
         _ entries: [EpgProgrammeEntry], fetchedAt: Date,
         in container: ModelContainer,
@@ -355,6 +370,7 @@ enum EpgLoader {
         for start in stride(from: 0, to: entries.count, by: ingestBatchSize) {
             try Task.checkCancellation()
             let end = min(start + ingestBatchSize, entries.count)
+            ingestProbe.record()
             let context = ModelContext(container)
             for entry in entries[start..<end] {
                 context.insert(EpgProgramme(
@@ -377,6 +393,7 @@ enum EpgLoader {
     /// a background context, in bounded batches (the
     /// main-context version fetched the whole stale set at
     /// once). Same cutoff as pruneStaleProgrammes.
+    @concurrent
     nonisolated static func backgroundPruneStaleProgrammes(
         in container: ModelContainer
     ) async {

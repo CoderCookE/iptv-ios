@@ -388,6 +388,22 @@ struct GuideCatalogTests {
         #expect(GuideCatalog.countryScanProbe.lastRunOnMainThread == false)
     }
 
+    /// The stage-1 scan's executor: the probe is recorded
+    /// inside every chunk's fetch/map closure, and this suite
+    /// is @MainActor — the same caller context as
+    /// GuideView.rebuildDerived. Under the project's default
+    /// MainActor isolation, a merely `nonisolated` scan
+    /// inherits that executor and its chunks run on the main
+    /// thread (Eric's trace, Dec 8: repeated 0.6–1.3s hangs,
+    /// one per chunk); the scan's @concurrent attribute is
+    /// what this assertion stands guard over.
+    @Test func scanRunsOffMainThread() async throws {
+        let context = try makeContext()
+        let scan = await GuideCatalog.scan(baseFilter(), in: context.container)
+        #expect(scan.keys == oldVisible(baseFilter()))
+        #expect(GuideCatalog.scanProbe.lastRunOnMainThread == false)
+    }
+
     @Test func emptyStateLoadVariantHiddenWhileLoadInFlight() {
         // (d, decision half) While the load the button would
         // start is already running, the variant is plain — the
