@@ -213,6 +213,12 @@ struct OnDemandContentViewV2: View {
     /// expand-on-new-session rule writes it.
     @State private var miniPlayerCollapsed = false
     @State private var missingLoadDismissed = false
+    /// The Load sample sources button's answer (the
+    /// per-sample result's one line), shown at the top
+    /// of the tab so it stays visible after the
+    /// no-sources state it was tapped in is replaced.
+    @State private var sampleSeedMessage: String?
+    @State private var isSeedingSamples = false
     /// The load-finish epoch the post-load dedupe last
     /// ran for (one dedupe per finished film load).
     @State private var dedupedForEpoch = 0
@@ -306,10 +312,20 @@ struct OnDemandContentViewV2: View {
                             .foregroundStyle(.red)
                             .padding(.horizontal)
                     }
-                    if !isSearching {
-                        railsSections
+                    if let sampleSeedMessage {
+                        Text(sampleSeedMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal)
                     }
-                    gridSection
+                    if !isSearching && playlists.isEmpty && archiveSources.isEmpty {
+                        noSourcesEmptyState
+                    } else {
+                        if !isSearching {
+                            railsSections
+                        }
+                        gridSection
+                    }
                 }
                 .padding(.vertical)
             }
@@ -369,6 +385,49 @@ struct OnDemandContentViewV2: View {
     }
 
     // MARK: Sections
+
+    /// The no-sources state: neither a playlist nor an
+    /// Archive/API source exists at all (the raw @Query
+    /// tables are empty — sources merely switched off
+    /// don't land here, and neither does a search). It
+    /// carries the Load sample sources button beside
+    /// the Settings guidance: the per-sample core
+    /// inserts whichever samples are missing, and the
+    /// inserted rows arrive through this view's own
+    /// @Querys — the Archive sample joins the filter's
+    /// source set, which moves the catalog key and
+    /// rebuilds, the same path as a source added in
+    /// Settings. Its titles then load through the
+    /// existing offers (the missing-load bar for
+    /// playlists; Settings' Load missing titles for
+    /// Archive sources — this tab's bar is
+    /// playlist-shaped, as the header records).
+    private var noSourcesEmptyState: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("No sources yet")
+                .font(.headline)
+            Text("Add a playlist or an Archive source in Settings, or load the two free sample sources to try the app.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button("Load sample sources") {
+                loadSampleSources()
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(isSeedingSamples)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+    }
+
+    private func loadSampleSources() {
+        isSeedingSamples = true
+        Task {
+            let result = await SampleSeedService(
+                container: modelContext.container).loadSamples()
+            sampleSeedMessage = result.message
+            isSeedingSamples = false
+        }
+    }
 
     private var missingLoadBar: some View {
         VStack(alignment: .leading, spacing: 8) {
