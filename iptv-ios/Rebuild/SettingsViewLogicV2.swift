@@ -234,4 +234,71 @@ enum SettingsViewLogicV2 {
         }
         return "Loaded \(loaded) title\(loaded == 1 ? "" : "s"). Failed: \(failed.joined(separator: "; "))"
     }
+
+    // MARK: - Watch providers (M9)
+
+    /// One provider's Settings row, as values: the
+    /// directory's (or the pref row's) name, the
+    /// category it was last seen in, and its on/off
+    /// state. A provider with no preference row defaults
+    /// to ON — the store's rule (a no-row provider is
+    /// enabled; turning one off is what creates a row).
+    struct ProviderToggleRowV2: Equatable, Identifiable {
+        var providerId: Int
+        var name: String
+        var category: WatchProviderCategoryV2
+        var isEnabled: Bool
+        var id: Int { providerId }
+    }
+
+    /// One category's Settings section: its rows sorted
+    /// by name, and whether every row is on (the header
+    /// button offers "All off" then, "All on"
+    /// otherwise — v1's rule).
+    struct ProviderToggleGroupV2: Equatable, Identifiable {
+        var category: WatchProviderCategoryV2
+        var rows: [ProviderToggleRowV2]
+        var id: String { category.rawValue }
+        var allOn: Bool { !rows.isEmpty && rows.allSatisfy(\.isEnabled) }
+    }
+
+    /// The Watch providers sections' content: the TMDB
+    /// directory UNION the recorded preferences, grouped
+    /// by the category each provider was last seen in
+    /// (Other when never seen), in the canonical order.
+    /// A provider seen in a title but missing from the
+    /// directory still lists — its name comes from its
+    /// preference row. Pure values in, values out: the
+    /// view renders the result and writes toggles back
+    /// through the cache store.
+    static func watchProviderGroups(
+        directory: [TmdbProviderV2],
+        prefs: [Int: ProviderPrefStateV2]
+    ) -> [ProviderToggleGroupV2] {
+        var rowsById: [Int: ProviderToggleRowV2] = [:]
+        for provider in directory {
+            let pref = prefs[provider.providerId]
+            rowsById[provider.providerId] = ProviderToggleRowV2(
+                providerId: provider.providerId,
+                name: provider.providerName,
+                category: WatchProviderCategoryV2.canonical(
+                    pref?.lastSeenCategory ?? ""),
+                isEnabled: pref?.isEnabled ?? true)
+        }
+        for (providerId, pref) in prefs where rowsById[providerId] == nil {
+            rowsById[providerId] = ProviderToggleRowV2(
+                providerId: providerId,
+                name: pref.name,
+                category: WatchProviderCategoryV2.canonical(pref.lastSeenCategory),
+                isEnabled: pref.isEnabled)
+        }
+        let grouped = Dictionary(
+            grouping: Array(rowsById.values), by: { $0.category })
+        return WatchProviderCategoryV2.ordered.compactMap { category in
+            guard let rows = grouped[category] else { return nil }
+            return ProviderToggleGroupV2(
+                category: category,
+                rows: rows.sorted { $0.name < $1.name })
+        }
+    }
 }
