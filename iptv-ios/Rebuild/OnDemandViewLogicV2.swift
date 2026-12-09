@@ -32,14 +32,17 @@
 //     (search re-filters only, through
 //     FilmCatalogService.search + byKeys).
 //
-// What is NOT here, by milestone: the TMDB rails
-// (Featured today, Trending, For you, curated lists)
-// and the Highest rated rail are M9 — their only data
-// source in v1 was TMDB lists/ratings, and v2 has no
-// TMDB layer yet; building them from anything else
-// would invent data. The imported-videos rail is M9.
-// Playback is M7: the detail sheet this logic feeds has
-// no Play button.
+// What is NOT here, by milestone: the imported-videos
+// rail is M9e's step. Playback is M7: the detail sheet
+// this logic feeds has no Play button.
+//
+// M9d added the TMDB surfaces to the frozen set:
+// Featured / Trending / curated carry TmdbTitleV2
+// values from the boundary warm (cache-only — the
+// EnrichmentService's warm step), For you and Highest
+// rated carry library FilmRows scored by pure
+// functions below over the warm's outputs (trending
+// genre names, cached ratings). Nothing here fetches.
 
 import Foundation
 
@@ -84,13 +87,42 @@ struct FilmRailV2: Equatable, Identifiable, Sendable {
     var isEmpty: Bool { rows.isEmpty }
 }
 
-/// The frozen rail set On Demand renders: genre rails,
-/// decade rails, and Newly added, all derived from the
-/// held rows in one pass at a boundary.
+/// One curated TMDB list as a rail: the list identity
+/// (its rawValue is the id Settings' HiddenRailSet
+/// stores for the per-list toggles) and its titles, in
+/// the list's own order.
+struct TmdbCuratedRailV2: Equatable, Identifiable, Sendable {
+    var list: TmdbCuratedListV2
+    var titles: [TmdbTitleV2]
+
+    var id: String { list.rawValue }
+    var title: String { list.displayName }
+}
+
+/// The frozen rail set On Demand renders: the library
+/// rails (genre, decade, Newly added) derived from the
+/// held rows, plus — since M9d — the TMDB surfaces,
+/// filled from the same boundary's warm outputs. All
+/// of it is computed in one pass at a boundary.
 struct OnDemandRailsV2: Equatable, Sendable {
     var genreRails: [FilmRailV2] = []
     var decadeRails: [FilmRailV2] = []
     var newlyAdded: [FilmRow] = []
+    /// The featured hero: the warm's first trending
+    /// title, when there is one.
+    var featured: TmdbTitleV2?
+    /// Trending titles (TMDB values, not library rows).
+    var trending: [TmdbTitleV2] = []
+    /// For you: library rows scored by trending genres.
+    var suggestions: [FilmRow] = []
+    /// The mode's curated lists that came back non-empty.
+    var curated: [TmdbCuratedRailV2] = []
+    /// Highest rated: library rows with a cached rating.
+    var highestRated: [FilmRow] = []
+    /// Film key → cached TMDB rating, for the cards
+    /// that show one (Highest rated; the detail reads
+    /// its own details instead).
+    var ratingsByKey: [String: Double] = [:]
 
     static let empty = OnDemandRailsV2()
 }
@@ -166,6 +198,53 @@ enum OnDemandRailBuilderV2 {
             newlyAdded: newlyAdded(rows: rows))
     }
 
+    /// The suggestion rail's cap (v1's rule).
+    static let suggestionLimit = 20
+    /// The highest-rated rail's cap (v1's rule).
+    static let highestRatedLimit = 20
+
+    /// For you: library films scored by how many of
+    /// their genres are trending right now — the genres
+    /// the warm resolved for each film, falling back to
+    /// the row's stored genres — best first, title
+    /// order inside a score. (v1 also scored trending
+    /// providers; v2's service does not surface
+    /// per-film sightings as values, so the rail runs
+    /// on the genre signal, v1's primary one. No
+    /// trending genres, no rail.)
+    static func suggestions(
+        rows: [FilmRow],
+        genresByFilmKey: [String: [String]],
+        trendingGenreNames: [String]
+    ) -> [FilmRow] {
+        guard !trendingGenreNames.isEmpty else { return [] }
+        let trending = Set(trendingGenreNames)
+        let scored: [(row: FilmRow, score: Int)] = rows.compactMap { row in
+            let names = genresByFilmKey[row.key] ?? genres(of: row)
+            let overlap = names.filter { trending.contains($0) }.count
+            return overlap > 0 ? (row: row, score: overlap) : nil
+        }
+        return Array(scored.sorted {
+            if $0.score != $1.score { return $0.score > $1.score }
+            return titleOrder($0.row, $1.row)
+        }.prefix(suggestionLimit).map(\.row))
+    }
+
+    /// Highest rated: library films with a cached TMDB
+    /// rating, best first, title order on ties. Films
+    /// without a cached rating never appear — the rail
+    /// is built only from what enrichment cached.
+    static func highestRated(
+        rows: [FilmRow], ratings: [String: Double]
+    ) -> [FilmRow] {
+        Array(rows.filter { (ratings[$0.key] ?? 0) > 0 }.sorted {
+            let a = ratings[$0.key] ?? 0
+            let b = ratings[$1.key] ?? 0
+            if a != b { return a > b }
+            return titleOrder($0, $1)
+        }.prefix(highestRatedLimit))
+    }
+
     /// The title order rails and the grid share: title
     /// ascending (case-insensitive), key as the tiebreak
     /// so the order is total and paging is stable.
@@ -173,6 +252,37 @@ enum OnDemandRailBuilderV2 {
         let byTitle = a.title.localizedCaseInsensitiveCompare(b.title)
         if byTitle != .orderedSame { return byTitle == .orderedAscending }
         return a.key < b.key
+    }
+}
+
+// MARK: - TMDB ↔ library matching
+
+/// Whether a TMDB title is one of the library's films:
+/// cleaned titles equal, years equal or either side
+/// unknown, kinds agreeing. The TMDB rails use it to
+/// mark "In your library" and to hand the title sheet
+/// the library row behind a TMDB card — the sheet
+/// itself never pretends to Play.
+enum TmdbLibraryMatchV2 {
+
+    static func match(for title: TmdbTitleV2, among rows: [FilmRow]) -> FilmRow? {
+        let wanted = normalized(title.displayTitle)
+        return rows.first { row in
+            guard (row.kind == "tv") == (title.mediaKind == "tv") else { return false }
+            guard row.year == title.year || row.year == 0 || title.year == 0
+            else { return false }
+            return normalized(row.title) == wanted
+        }
+    }
+
+    /// The comparison form: v1's cleanTitle rule (the
+    /// service's one spelling), lowercased, whitespace
+    /// collapsed.
+    private static func normalized(_ title: String) -> String {
+        TmdbServiceV2.cleanTitle(title)
+            .lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
     }
 }
 
