@@ -1052,6 +1052,13 @@ test stops the line).
   sign-in, and the missing App Icon + Top Shelf assets. M10
   stays exactly as scoped above — M11 is the UI parity /
   polish milestone AFTER cutover, not part of it.
+  *Early stopgap (Dec 9, 2026):* the TV empty state gained
+  the "Load sample sources" button ahead of M11 — it
+  inserts the Free-TV live sample as an ordinary v1
+  UserPlaylist in the TV's own store (same slug and name
+  as the iPhone seed), because typing a playlist URL on
+  TV (no paste in the TV simulator) left the demo stuck
+  on "No sources yet." The rest of M11 is unchanged.
 
 ### Demo seed data *(recorded Dec 9, 2026, Eric's decision)*
 
