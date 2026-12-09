@@ -39,11 +39,12 @@
 //     PlaybackCenterV2 when it provides one. Scroll
 //     collapse for the slot is the one piece not
 //     re-wired — see MiniPlayerSlotV2's header.
-//   - The guide (EPG) phase of a load (M8): the runner
-//     loads channels; sources then rest at guidePending
-//     in the load centre, and the grid's EPG-loading set
-//     already derives from the centre's guide-stage
-//     progress, so M8's loader lights it up by reporting.
+//   - The guide (EPG) phase of a load (M8, landed): the
+//     runner ingests guides after the channel phase, so
+//     a source moves guidePending → loadingGuide →
+//     upToDate in the load centre, and the grid's
+//     EPG-loading set derives from the centre's
+//     guide-stage progress the loader reports.
 //   - Guide export (.m3u): v1's exporter works on v1
 //     models; the value-based port is mechanical and is
 //     left for the cutover checklist (flagged in the M4

@@ -16,14 +16,19 @@
 //       finished signal the view turns into its refresh
 //       epoch bump.
 //
-// Two v1 behaviours are deliberately NOT here yet, and
-// the surfaces already account for both:
-//   - The guide (EPG) phase. v1 ran EpgLoader after the
-//     channel phase; v2's EPG ingest is M8. Until then a
-//     source whose channels are in rests at guidePending
-//     in the load centre — the state that centre was
-//     designed to show — and the empty state's Load
-//     action runs this same runner (channels phase).
+// The guide (EPG) phase (M8c): after the channel phase
+// of either flow, the runner runs EpgIngestService for
+// the targets that still need a guide — never-loaded
+// guides in the missing flow (the guidePending sources),
+// every guide in a full refresh (forced) — pruning stale
+// programmes once per phase and reporting the guide
+// stage's progress into the same centre, so a source's
+// snapshot moves guidePending → loadingGuide → upToDate
+// (or failed, carried on its row). v1 ran EpgLoader the
+// same way: refreshMissing after the missing load,
+// refreshAll(force:) after a full refresh.
+//
+// One v1 behaviour is deliberately NOT here:
 //   - Ingest progress counts. M2's IngestService reports
 //     a finished IngestReport, not a per-chunk feed, so
 //     the centre hears stage-level reports (loading at
@@ -77,6 +82,7 @@ final class GuideLoadRunner: ObservableObject {
 
     private let container: ModelContainer
     private let ingest: IngestService
+    private let epg: EpgIngestService
     private let center: GuideLoadCenter
     private let fetchText: GuideTextFetcher
 
@@ -106,9 +112,19 @@ final class GuideLoadRunner: ObservableObject {
          center: GuideLoadCenter,
          fetchText: @escaping GuideTextFetcher = { playlist in
              try await GuidePlaylistFetch.fetchText(for: playlist)
-         }) {
+         },
+         epgFetchData: EpgDataFetcher? = nil) {
         self.container = container
         self.ingest = IngestService(container: container)
+        // The guide ingest's fetcher is a seam for the
+        // tests, like fetchText: a stub EPG fetcher drives
+        // the guide phase with no network.
+        if let epgFetchData {
+            self.epg = EpgIngestService(
+                container: container, fetchData: epgFetchData)
+        } else {
+            self.epg = EpgIngestService(container: container)
+        }
         self.center = center
         self.fetchText = fetchText
     }
@@ -185,16 +201,27 @@ final class GuideLoadRunner: ObservableObject {
             onLoadsFinished?()
         }
         let missing = targets.filter { $0.lastFetchedAt == nil }
-        guard !missing.isEmpty else { return }
-        // The full-screen loading state only when there
-        // is nothing stored to show: a resumed load keeps
-        // the stored channels on screen, with the load
-        // bar above them, instead of blanking the Guide.
-        isLoading = guideIsEmpty
-        defer { isLoading = false }
-        for playlist in missing {
-            if Task.isCancelled { break }
-            await loadOne(playlist)
+        if !missing.isEmpty {
+            // The full-screen loading state only when there
+            // is nothing stored to show: a resumed load keeps
+            // the stored channels on screen, with the load
+            // bar above them, instead of blanking the Guide.
+            isLoading = guideIsEmpty
+            for playlist in missing {
+                if Task.isCancelled { break }
+                await loadOne(playlist)
+            }
+            isLoading = false
+        }
+        // Guide phase: the targets whose guides have
+        // never loaded — including sources whose channels
+        // were already in (the guidePending sources this
+        // flow exists to resolve) and ones whose channels
+        // landed in the phase above. A cancelled channel
+        // phase does not start a guide download on top of
+        // it (v1's rule).
+        if !Task.isCancelled {
+            await runGuidePhase(targets: targets, force: false)
         }
     }
 
@@ -222,6 +249,13 @@ final class GuideLoadRunner: ObservableObject {
         // errors here; the runner tracks its own, because
         // the rows it was handed belong to the view's
         // context and may not have re-fetched yet.)
+        // Guide phase: a full refresh forces a fresh
+        // guide download for every target that has one
+        // (v1's refreshAll did the same) — unless the
+        // channel phase was cancelled.
+        if !Task.isCancelled {
+            await runGuidePhase(targets: targets, force: true)
+        }
     }
 
     // MARK: - One playlist
@@ -256,6 +290,93 @@ final class GuideLoadRunner: ObservableObject {
             loadError = message
             return nil
         }
+    }
+
+    // MARK: - The guide phase (M8)
+
+    /// The guide phase of a load flow: prune stale
+    /// programmes ONCE, then ingest the guide of every
+    /// eligible target, in target order. Eligibility is
+    /// read FRESH off the rows (the instances handed in
+    /// belong to the view's context and may lag the
+    /// stamps the channel phase just wrote): a live-kind
+    /// target with a guide URL whose channels are loaded,
+    /// and — in the missing flow — whose guide has never
+    /// loaded. A full refresh passes force, which drops
+    /// the never-loaded test (and the service's throttle).
+    /// A target whose channels never landed is skipped in
+    /// both flows: an ingest over zero channels would
+    /// store nothing yet stamp the guide as loaded.
+    private func runGuidePhase(targets: [PlaylistV2], force: Bool) async {
+        let eligible = targets.filter { playlist in
+            guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
+                  let facts = freshFacts(slug: playlist.slug),
+                  facts.channelsLoaded
+            else { return false }
+            return force || !facts.guideLoaded
+        }
+        guard !eligible.isEmpty else { return }
+        await epg.pruneStaleProgrammes()
+        for playlist in eligible {
+            if Task.isCancelled { break }
+            await loadGuide(playlist, force: force)
+        }
+    }
+
+    /// Ingest one playlist's guide, reporting the guide
+    /// stage into the centre: the stage change publishes
+    /// at once, and the service's progress (coverage
+    /// first, then the running programme count) rides the
+    /// centre's publish gate. The service stamps the row
+    /// itself — success and failure alike — so there is
+    /// no runner stamp here: when the centre clears, the
+    /// snapshot derives from the row's facts, which is
+    /// how a guide failure survives (failed, failedStage
+    /// .loadingGuide) without touching loadError — v1
+    /// surfaced channel failures there; a guide failure
+    /// lives on the source's own label and the bar's
+    /// failed count.
+    private func loadGuide(_ playlist: PlaylistV2, force: Bool) async {
+        let slug = playlist.slug
+        center.report(
+            slug: slug,
+            progress: SourceLoadProgressV2(stage: .loadingGuide))
+        defer { center.finish(slug: slug) }
+        do {
+            _ = try await epg.ingest(
+                input: EpgIngestInput(playlist: playlist), force: force,
+                progress: { [center] progress in
+                    // The service calls this on its own
+                    // executor; hop to the centre's actor
+                    // (the player models' idiom).
+                    Task { @MainActor in
+                        center.report(
+                            slug: slug,
+                            progress: SourceLoadProgressV2(
+                                stage: .loadingGuide,
+                                guideCovered: progress.coveredChannels,
+                                programmesStored: progress.programmesStored))
+                    }
+                })
+        } catch {
+            // Cancellation and failure alike: the service
+            // recorded what there is to record (nothing
+            // for a stopped load; the error on the row
+            // for a failed one). The centre's finish in
+            // the defer hands the snapshot back to the
+            // row's facts.
+        }
+    }
+
+    /// One target's resting facts, read fresh on a
+    /// user-scale context — the guide phase's eligibility
+    /// test, for the reason runGuidePhase's comment
+    /// gives.
+    private func freshFacts(slug: String) -> SourceLoadFactsV2? {
+        let context = ModelContext(container)
+        let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            predicate: #Predicate { $0.slug == slug })))?.first
+        return row.map(SourceLoadFactsV2.init)
     }
 
     /// Write one playlist row's load stamps on a fresh
