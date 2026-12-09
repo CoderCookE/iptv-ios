@@ -207,6 +207,11 @@ struct GuideContentViewV2: View {
     /// back on the next launch if the load is still
     /// missing.
     @State private var missingLoadDismissed = false
+    /// The Load sample sources button's answer (the
+    /// per-sample result's one line), shown in the
+    /// no-playlists empty state while that state lasts.
+    @State private var sampleSeedMessage: String?
+    @State private var isSeedingSamples = false
     @State private var selectedChannel: ChannelRow?
     /// The mini-player's collapse state (M7): the slot
     /// reads it, the expand-on-new-session rule writes
@@ -668,9 +673,21 @@ struct GuideContentViewV2: View {
                     } description: {
                         Text("This app ships with no channels. Add a playlist in Settings to see its channels here.")
                     } actions: {
-                        Text("Open the Settings tab to add one.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        VStack(spacing: 8) {
+                            Button("Load sample sources") {
+                                loadSampleSources()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(isSeedingSamples)
+                            Text("Open the Settings tab to add one.")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            if let sampleSeedMessage {
+                                Text(sampleSeedMessage)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 } else if runner.isLoading, visibleChannels.isEmpty, runner.loadError == nil {
                     // A load with nothing stored yet: the
@@ -1047,6 +1064,26 @@ struct GuideContentViewV2: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
             }
+        }
+    }
+
+    /// The empty state's Load sample sources button:
+    /// insert whichever samples are missing, per sample
+    /// (this state can also occur with the Archive
+    /// sample already present but no live playlist,
+    /// where the launch seed's both-empty guard would
+    /// never fire). The inserted playlist row arrives
+    /// through this view's own @Query: the slug list
+    /// moves the derived key, the rebuild runs, and the
+    /// load bar offers the new source's first load —
+    /// the same path as a playlist added in Settings.
+    private func loadSampleSources() {
+        isSeedingSamples = true
+        Task {
+            let result = await SampleSeedService(
+                container: modelContext.container).loadSamples()
+            sampleSeedMessage = result.message
+            isSeedingSamples = false
         }
     }
 
