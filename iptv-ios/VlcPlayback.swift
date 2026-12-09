@@ -212,7 +212,7 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
         probedOriginIndex = nil
         bridgeVerdict = nil
         currentPlayURL = nil
-        saveResume()
+        saveResume(force: true)
         mediaPlayer?.stop()
         mediaPlayer?.delegate = nil
         mediaPlayer = nil
@@ -251,18 +251,27 @@ final class VlcVodPlayerViewModel: NSObject, ObservableObject {
     // MARK: Resume
 
     /// Save the current position as a VodResume row — the
-    /// same behaviour as VodPlayerViewModel.saveResume: about
-    /// once a second while playing (VLCKit's time-changed
-    /// callbacks arrive more often than that, so they are
-    /// throttled here), nothing before playback has really
-    /// started or in the first 5 seconds, and a position
-    /// within 10 seconds of the end deletes the row instead
-    /// (the film is finished).
+    /// same contract as VodPlayerViewModel.saveResume,
+    /// nothing before playback has really started or in the
+    /// first 5 seconds, and a position within 10 seconds of
+    /// the end deletes the row instead (the film is
+    /// finished). One difference, deliberate (Dec 8 VLC CPU
+    /// audit): the periodic save runs at most every 5
+    /// seconds, not every second. This context is the view's
+    /// MAIN context, so every save is a full SQLite commit
+    /// plus SwiftData change propagation on the main thread,
+    /// once a second for the whole playback, competing with
+    /// the player's rendering — the AVPlayer player pays the
+    /// same cost, but there it is the only cost; here it
+    /// stacks on VLC's decode. stop() and the ended state
+    /// force a final save, so the resume point a user
+    /// actually leaves with is exact; the periodic save only
+    /// bounds what a crash or kill can lose, to 5 seconds.
     private func saveResume(force: Bool = false) {
         guard let context = modelContext, let film, let player = mediaPlayer, isPlaying
         else { return }
         let now = Date()
-        if !force, now.timeIntervalSince(lastResumeSave) < 1 { return }
+        if !force, now.timeIntervalSince(lastResumeSave) < 5 { return }
         let position = Double(player.time.intValue) / 1000
         guard position.isFinite, position > 5 else { return }
         lastResumeSave = now
