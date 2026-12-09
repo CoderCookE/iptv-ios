@@ -39,9 +39,26 @@ struct iptv_iosApp: App {
         }
     }()
 
+    /// The v2 store (Rebuild/RebuildStore.swift), created
+    /// alongside the v1 store. From M5 the gate warms the
+    /// v2 preload behind the picker and ContentView hosts
+    /// the v2 Guide / On Demand against this container;
+    /// the v1 store remains the app's root container
+    /// (Settings and the management surface stay v1 until
+    /// M6, and the one-time setup copy that populates the
+    /// v2 store from v1's is M10 — until then the v2 tabs
+    /// show their empty states in the production app).
+    var rebuildModelContainer: ModelContainer = {
+        do {
+            return try RebuildSchema.makeContainer()
+        } catch {
+            fatalError("Could not create v2 ModelContainer: \(error)")
+        }
+    }()
+
     var body: some Scene {
         WindowGroup {
-            ProfileGateView()
+            ProfileGateView(rebuildContainer: rebuildModelContainer)
                 .task {
                     // Start the local proxy at launch so the player
                     // never waits on it for a first play.

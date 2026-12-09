@@ -35,6 +35,16 @@
 // working exactly as before, and profile switching in Settings
 // (ProfileStore.switchProfile) is untouched — the picker just
 // calls the same switch, then records the choice.
+//
+// M5: when the app hands the gate the v2 container, the gate
+// ALSO warms the v2 preload (AppPreloadV2) behind the picker,
+// the entry wait races THAT preload, and entry runs the B.3
+// post-entry sequence on the v2 store instead of v1's
+// post-entry dedupe call; ContentView then hosts the v2
+// Guide / On Demand. The v1 preload still warms in parallel
+// while both layers exist (Settings remains v1 until M6);
+// its post-entry dedupe is superseded by the v2 sequence on
+// the v2 path.
 
 import SwiftUI
 import SwiftData
@@ -51,10 +61,19 @@ enum ProfileGatePolicy {
 struct ProfileGateView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppSettingsKey.profileChosen) private var profileChosen = false
+    /// The v2 store, handed down from the app (M5). When
+    /// present, the gate warms the V2 preload behind the
+    /// picker, the entry wait races it, the post-entry
+    /// sequence runs on it, and ContentView hosts the v2
+    /// Guide / On Demand against it. Nil only in previews.
+    var rebuildContainer: ModelContainer? = nil
     /// The launch preload, warmed behind the picker and handed
     /// to ContentView (and through it to the Guide / On Demand)
     /// via the environment.
     @StateObject private var preload = AppPreload()
+    /// The v2 preload holder, created in prepare() when a
+    /// v2 container was handed down.
+    @State private var preloadV2: AppPreloadV2?
     @State private var ready = false
     @State private var entered = false
     /// The profile Eric just tapped, while the loading screen
@@ -65,7 +84,7 @@ struct ProfileGateView: View {
     var body: some View {
         Group {
             if entered {
-                ContentView()
+                ContentView(rebuildContainer: rebuildContainer, rebuildPreload: preloadV2)
             } else if let enteringProfileName {
                 ProfileLoadingView(profileName: enteringProfileName)
                     .task {
@@ -112,6 +131,21 @@ struct ProfileGateView: View {
     /// it landed.
     @MainActor
     private func beginEntry() async {
+        if let preloadV2 {
+            // The v2 path (M5): make sure the running
+            // preload is the chosen profile's (a no-op when
+            // the picker's warm was already for it), race
+            // the entry wait against it, then run the B.3
+            // post-entry sequence on the v2 store — dedupe
+            // first, the M9 slots after (see AppPreloadV2).
+            startV2Preload(preloadV2)
+            await preloadV2.waitForEntry()
+            entered = true
+            Task {
+                await preloadV2.runPostEntrySequence()
+            }
+            return
+        }
         if let built = GuidePreloadBuilder.defaultFilter(context: modelContext) {
             preload.start(filter: built.filter, signature: built.signature, context: modelContext)
         }
@@ -170,6 +204,31 @@ struct ProfileGateView: View {
         if let built = GuidePreloadBuilder.defaultFilter(context: modelContext) {
             preload.start(filter: built.filter, signature: built.signature, context: modelContext)
         }
+        // The v2 warm (M5): the same discipline over the
+        // v2 store — the v2 Guide's scan + first page and
+        // On Demand's first film slice, built by
+        // V2PreloadBuilder from the v2 store and the same
+        // persisted settings.
+        if let rebuildContainer, preloadV2 == nil {
+            let holder = AppPreloadV2(container: rebuildContainer)
+            preloadV2 = holder
+            startV2Preload(holder)
+        }
+    }
+
+    /// (Re)start the v2 preload for the currently active
+    /// profile: the builders read the v2 store through a
+    /// fresh context, and AppPreloadV2.start is a no-op
+    /// when the running warm is already for these
+    /// signatures.
+    @MainActor
+    private func startV2Preload(_ holder: AppPreloadV2) {
+        guard let rebuildContainer else { return }
+        let context = ModelContext(rebuildContainer)
+        guard let built = V2PreloadBuilder.guideFilter(context: context) else { return }
+        holder.start(
+            guideFilter: built.filter, signature: built.signature,
+            filmFilter: V2PreloadBuilder.filmFilter(context: context))
     }
 }
 

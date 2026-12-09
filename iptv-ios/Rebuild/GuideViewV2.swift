@@ -26,13 +26,13 @@
 //     blank content already on screen.
 //
 // Deliberately NOT here yet, each with its milestone:
-//   - Hosting: this view is not wired into ContentView.
-//     The entry/preload sequence that hosts the migrated
-//     screens is M5; until then the v1 Guide remains the
-//     app's Guide and this view is exercised through its
-//     logic suites. The host injects the v2 container
-//     (.modelContainer) and this view derives its
-//     services from it.
+//   - Hosting (M5): ContentView hosts this view as the
+//     Guide tab against the v2 container, with the
+//     gate's preload holder passed in — the first rebuild
+//     adopts the warmed scan/page and the load plumbing
+//     is the app's shared pair. The v1 Guide is no longer
+//     the visible surface (it remains in the tree until
+//     M10's deletion).
 //   - Playback and the mini-player (M7): channel taps
 //     open the detail sheet (info, stream, favourite,
 //     now playing) — there is no Play button yet, rather
@@ -81,15 +81,36 @@ final class GuideServicesV2: ObservableObject {
     /// pop in per playlist rather than per flow.
     @Published var loadProgressTick = 0
 
-    init(container: ModelContainer) {
+    /// The preload holder the host handed over (M5's
+    /// entry wiring), when it did: the centre and runner
+    /// are the app's shared pair, and the epochs mirror
+    /// the holder's load events instead of the runner's
+    /// callbacks (the holder owns those). Without a
+    /// holder this view creates its own pair, as in M4.
+    let preload: AppPreloadV2?
+    private var cancellables: Set<AnyCancellable> = []
+
+    init(container: ModelContainer, preload: AppPreloadV2? = nil) {
+        self.preload = preload
         catalog = GuideCatalogService(container: container)
-        center = GuideLoadCenter()
-        runner = GuideLoadRunner(container: container, center: center)
-        runner.onLoadsFinished = { [weak self] in
-            self?.refreshEpoch += 1
-        }
-        runner.onPlaylistLoaded = { [weak self] _ in
-            self?.loadProgressTick += 1
+        if let preload {
+            center = preload.loadCenter
+            runner = preload.loadRunner
+            preload.loadEvents.$finished
+                .sink { [weak self] in self?.refreshEpoch = $0 }
+                .store(in: &cancellables)
+            preload.loadEvents.$playlistLoaded
+                .sink { [weak self] in self?.loadProgressTick = $0 }
+                .store(in: &cancellables)
+        } else {
+            center = GuideLoadCenter()
+            runner = GuideLoadRunner(container: container, center: center)
+            runner.onLoadsFinished = { [weak self] in
+                self?.refreshEpoch += 1
+            }
+            runner.onPlaylistLoaded = { [weak self] _ in
+                self?.loadProgressTick += 1
+            }
         }
     }
 }
@@ -103,6 +124,11 @@ struct GuideViewV2: View {
     @Environment(\.modelContext) private var modelContext
     @State private var services: GuideServicesV2?
 
+    /// The host's preload holder (M5): shared load
+    /// plumbing plus the warmed first scan/page the
+    /// content view's first rebuild adopts.
+    var preload: AppPreloadV2? = nil
+
     var body: some View {
         Group {
             if let services {
@@ -113,7 +139,8 @@ struct GuideViewV2: View {
         }
         .task {
             if services == nil {
-                services = GuideServicesV2(container: modelContext.container)
+                services = GuideServicesV2(
+                    container: modelContext.container, preload: preload)
             }
         }
     }
@@ -230,6 +257,9 @@ struct GuideContentViewV2: View {
     /// version changes — NOT on every tab switch back.
     @State private var launchGate = AppearanceGateV2()
     @State private var rebuildGate = AppearanceGateV2()
+    /// The preload adoption is attempted once, on the
+    /// first rebuild (see rebuildDerived).
+    @State private var didTryPreloadAdoption = false
     /// Normalised channel ids whose programme titles
     /// match the current search query, from the service's
     /// bounded search — empty unless a search is typed.
@@ -394,6 +424,20 @@ struct GuideContentViewV2: View {
             if !Task.isCancelled { rebuildGate.markLoaded(rebuildKey) }
         }
         let filter = guideFilter
+        // First rebuild only: adopt the launch preload's
+        // warmed scan + first page when they were computed
+        // for exactly this filter (M5 — the entry absorbed
+        // this work behind the picker, A.5). A mismatch
+        // takes nothing and the scan below runs as usual.
+        if !didTryPreloadAdoption, let preload = services.preload {
+            didTryPreloadAdoption = true
+            if let taken = preload.takeGuidePreload(matching: filter) {
+                applyScanResult(
+                    taken.scan, firstPage: taken.page,
+                    pageKeyCount: taken.pageKeyCount)
+                return
+            }
+        }
         let result = await services.catalog.scan(
             filter,
             refreshEpoch: services.refreshEpoch,

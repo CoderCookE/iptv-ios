@@ -39,6 +39,16 @@ struct ContentView: View {
     @Environment(\.modelContext) private var modelContext
     @AppStorage(AppSettingsKey.lastTab) private var selectedTabRaw: String = AppTab.guide.rawValue
 
+    /// The v2 store and its preload holder, handed down
+    /// from the app through the gate (M5's entry wiring).
+    /// When present, the Guide and On Demand tabs are the
+    /// v2 surfaces against the v2 store; Settings stays
+    /// v1 against the root container (the management
+    /// surface until M6). Nil only in previews, which keep
+    /// the v1 tabs.
+    var rebuildContainer: ModelContainer? = nil
+    var rebuildPreload: AppPreloadV2? = nil
+
     /// The one live-channel player and the one film player for
     /// the whole app (mini-player checkpoint). They live here, not
     /// inside the player sheets, so the Guide / On Demand lists
@@ -56,10 +66,24 @@ struct ContentView: View {
             get: { AppTab(rawValue: selectedTabRaw) ?? .guide },
             set: { selectedTabRaw = $0.rawValue }
         )) {
-            GuideView()
+            Group {
+                if let rebuildContainer {
+                    GuideViewV2(preload: rebuildPreload)
+                        .modelContainer(rebuildContainer)
+                } else {
+                    GuideView()
+                }
+            }
                 .tabItem { Label(AppTab.guide.title, systemImage: AppTab.guide.systemImage) }
                 .tag(AppTab.guide)
-            OnDemandView()
+            Group {
+                if let rebuildContainer {
+                    OnDemandViewV2(preload: rebuildPreload)
+                        .modelContainer(rebuildContainer)
+                } else {
+                    OnDemandView()
+                }
+            }
                 .tabItem { Label(AppTab.vod.title, systemImage: AppTab.vod.systemImage) }
                 .tag(AppTab.vod)
             SettingsView()
