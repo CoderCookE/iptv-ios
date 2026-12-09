@@ -521,12 +521,30 @@ private struct TVChannelRow: View {
 /// Focused rows lift and tint; unfocused rows stay flat. The
 /// focus ring itself is the system's — this only makes the
 /// focused row unmistakable at TV distance.
+///
+/// The chrome lives in a wrapper view rather than directly
+/// in the style: `ButtonStyleConfiguration` has no focus
+/// member (only `label` and `isPressed` — reading
+/// `configuration.isFocused` was a compile error). On tvOS
+/// the focus state reaches a button's content through the
+/// `\.isFocused` environment value, which only a `View` can
+/// read, so the style hands its label to `TVChannelRowBody`
+/// and the body reads the environment.
 private struct TVChannelRowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isFocused ? Color.accentColor.opacity(0.3) : Color.secondary.opacity(0.12))
+        TVChannelRowBody(label: configuration.label)
+    }
+}
+
+private struct TVChannelRowBody<Label: View>: View {
+    @Environment(\.isFocused) private var isFocused
+    let label: Label
+
+    var body: some View {
+        label
+            .background(isFocused ? Color.accentColor.opacity(0.3) : Color.secondary.opacity(0.12))
             .clipShape(RoundedRectangle(cornerRadius: 12))
-            .scaleEffect(configuration.isFocused ? 1.02 : 1.0)
+            .scaleEffect(isFocused ? 1.02 : 1.0)
     }
 }
 
