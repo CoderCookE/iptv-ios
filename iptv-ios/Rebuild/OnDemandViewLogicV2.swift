@@ -70,8 +70,12 @@ struct RailFreezeV2<Frozen: Equatable>: Equatable {
 
 // MARK: - Rails
 
-/// One rail of films: a stable id (its Settings toggle
-/// key), a display title, and its rows in display order.
+/// One rail of films: a stable id, a display title, and
+/// its rows in display order. The id is the bare rail
+/// name — the genre name, the decade label — because
+/// that is the string v1's HiddenRailSet stores for the
+/// per-rail Settings toggles, so a hidden id names
+/// exactly the rail built here.
 struct FilmRailV2: Equatable, Identifiable, Sendable {
     var id: String
     var title: String
@@ -122,7 +126,7 @@ enum OnDemandRailBuilderV2 {
         return FilmGenresV2.canonical.compactMap { genre in
             guard let members = byGenre[genre], !members.isEmpty else { return nil }
             return FilmRailV2(
-                id: "genre:\(genre)", title: genre,
+                id: genre, title: genre,
                 rows: members.sorted(by: titleOrder))
         }
     }
@@ -140,7 +144,7 @@ enum OnDemandRailBuilderV2 {
             guard let members = byDecade[start], members.count >= decadeMinimum
             else { return nil }
             return FilmRailV2(
-                id: "decade:\(start)", title: "\(start)s",
+                id: "\(start)s", title: "\(start)s",
                 rows: members.sorted(by: titleOrder))
         }
     }

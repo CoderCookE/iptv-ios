@@ -69,7 +69,9 @@ struct OnDemandViewLogicTests {
         // Drama, whatever order the rows arrived in.
         #expect(rails.map(\.title) == ["Action", "Comedy", "Drama"])
         #expect(rails[0].rows.map(\.title) == ["Alpha", "Beta"])
-        #expect(rails[0].id == "genre:Action")
+        // The rail id is the bare genre name — the string
+        // HiddenRailSet stores for the per-rail toggle.
+        #expect(rails[0].id == "Action")
         // The non-canonical genre and the genre-less row
         // earn no rail.
         #expect(!rails.flatMap(\.rows).contains { $0.key == "k4" })

@@ -1,0 +1,605 @@
+#if os(iOS)
+// OnDemandViewV2.swift
+//
+// The v2 On Demand — Milestone 5 of the rebuild
+// (docs/REBUILD.md B.7): v1's On Demand screen rebuilt
+// on the M3 film catalog service, the M5 logic file
+// (OnDemandViewLogicV2), and the B.4 view discipline.
+// It is hosted from M5 on (ContentView shows this tab
+// in place of v1's On Demand).
+//
+// The plumbing, and how it differs from v1's:
+//
+//   - The catalog is FilmRow VALUES paged in through
+//     FilmCatalogService and held in @State — no @Query
+//     over catalog tables, no @Model objects, nothing
+//     derived in body (A.3). The rebuild runs from
+//     .task(id:) on the catalog key; search runs from
+//     .task(id:) on the full key and re-filters only
+//     (the two-key split, OnDemandKeysV2).
+//   - The first rebuild ADOPTS the launch preload's
+//     warmed slice when the filter signature matches
+//     (AppPreloadV2) and pages on from where it stopped;
+//     on a mismatch it loads under its own filter — the
+//     entry never lands on a page that still owes the
+//     load the preload could have absorbed (A.5).
+//   - Rails render from a RailFreezeV2, refrozen only
+//     at the named boundaries: a catalog rebuild (an
+//     appearance-gate reload, a load completion, a
+//     dedupe completion — each moves the catalog key)
+//     and pull-to-refresh. The A–Z grid and search read
+//     the held rows live; Continue Watching reads the
+//     resume rows live — v1's named exceptions (A.3.3).
+//   - Missing sources are OFFERED, never auto-loaded
+//     (A.5): the bar runs the shared GuideLoadRunner,
+//     and a completed film load is followed by a dedupe
+//     pass (the B.3 post-entry rule, applied to later
+//     loads too), whose completion refreezes the rails.
+//
+// Deliberately NOT here, each with its milestone:
+//   - The TMDB rails (Featured today, Trending, For
+//     you, curated lists), Highest rated, and the
+//     imported-videos rail (M9 — no TMDB layer exists
+//     in v2 yet; see OnDemandViewLogicV2's header).
+//   - Playback (M7): cards open the detail sheet,
+//     which has no Play button yet, rather than a dead
+//     one — the M4 channel detail set the same rule.
+//   - Archive / API On Demand sources are part of the
+//     filter's source set, but LOADING them is not in
+//     M5's B.7 line (the M2 ingest is playlist-shaped);
+//     the missing-load bar covers playlist sources.
+//     Flagged in the M5 report.
+
+import Combine
+import SwiftData
+import SwiftUI
+
+/// On Demand's v2 plumbing, owned by the shell view:
+/// the catalog and related services, the load centre /
+/// runner / dedupe the host shares between tabs (from
+/// the preload holder when the host provides one), and
+/// the load-finish epochs mirrored into @Published so
+/// the content view's catalog key can key on them.
+@MainActor
+final class OnDemandServicesV2: ObservableObject {
+    let catalog: FilmCatalogService
+    let related: RelatedFilmsService
+    let center: GuideLoadCenter
+    let runner: GuideLoadRunner
+    let dedupe: DedupeService
+    let dedupeCompletion: FilmDedupeCompletionV2
+    let preload: AppPreloadV2?
+
+    /// Bumped when a load flow finishes (mirrors the
+    /// shared load events when a preload holder exists).
+    @Published var refreshEpoch = 0
+    /// Bumped as each playlist inside a flow lands.
+    @Published var loadTick = 0
+
+    private var cancellables: Set<AnyCancellable> = []
+
+    init(container: ModelContainer, preload: AppPreloadV2?) {
+        self.preload = preload
+        catalog = FilmCatalogService(container: container)
+        related = RelatedFilmsService(container: container)
+        if let preload {
+            center = preload.loadCenter
+            runner = preload.loadRunner
+            dedupe = preload.dedupeService
+            dedupeCompletion = preload.dedupeCompletion
+            preload.loadEvents.$finished
+                .sink { [weak self] in self?.refreshEpoch = $0 }
+                .store(in: &cancellables)
+            preload.loadEvents.$playlistLoaded
+                .sink { [weak self] in self?.loadTick = $0 }
+                .store(in: &cancellables)
+        } else {
+            let center = GuideLoadCenter()
+            self.center = center
+            runner = GuideLoadRunner(container: container, center: center)
+            dedupe = DedupeService(container: container)
+            dedupeCompletion = .shared
+            runner.onLoadsFinished = { [weak self] in
+                self?.refreshEpoch += 1
+            }
+            runner.onPlaylistLoaded = { [weak self] _ in
+                self?.loadTick += 1
+            }
+        }
+    }
+}
+
+/// The shell: builds the services from the injected
+/// container on first appearance, then hands over to
+/// the content view. The host passes the preload holder
+/// (entry wiring, M5) so the first rebuild can adopt
+/// the warmed slice and share the load plumbing.
+struct OnDemandViewV2: View {
+    @Environment(\.modelContext) private var modelContext
+    @State private var services: OnDemandServicesV2?
+
+    var preload: AppPreloadV2? = nil
+
+    var body: some View {
+        Group {
+            if let services {
+                OnDemandContentViewV2(services: services)
+            } else {
+                ProgressView()
+            }
+        }
+        .task {
+            if services == nil {
+                services = OnDemandServicesV2(
+                    container: modelContext.container, preload: preload)
+            }
+        }
+    }
+}
+
+struct OnDemandContentViewV2: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
+    @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    @Query(sort: \ResumePositionV2.updatedAt, order: .reverse)
+    private var resumeRows: [ResumePositionV2]
+
+    @ObservedObject var services: OnDemandServicesV2
+    @ObservedObject var runner: GuideLoadRunner
+    @ObservedObject var dedupeCompletion: FilmDedupeCompletionV2
+
+    init(services: OnDemandServicesV2) {
+        self.services = services
+        self._runner = ObservedObject(wrappedValue: services.runner)
+        self._dedupeCompletion = ObservedObject(wrappedValue: services.dedupeCompletion)
+    }
+
+    @AppStorage(AppSettingsKey.moviesOrTV) private var moviesOrTV: String = "movies"
+    @AppStorage(AppSettingsKey.localOnly) private var localOnly: Bool = false
+    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.activeProfileId) private var activeProfileIdRaw: String = ""
+    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails: Bool = true
+    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
+    @AppStorage(AppSettingsKey.showNewlyAdded) private var showNewlyAdded: Bool = true
+    @AppStorage(AppSettingsKey.showContinueWatching) private var showContinueWatching: Bool = true
+    @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw: String = ""
+    @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw: String = ""
+
+    @State private var searchText: String = ""
+    /// The held catalog: FilmRow values in the service's
+    /// title order, paged in by rebuildCatalog.
+    @State private var heldRows: [FilmRow] = []
+    @State private var toggleHiddenCount = 0
+    @State private var catalogLoaded = false
+    /// Search results (keys resolved to rows) — nil when
+    /// no search is typed, so the grid reads heldRows.
+    @State private var searchRows: [FilmRow]?
+    /// The frozen rails (see the file header).
+    @State private var railsFreeze = RailFreezeV2<OnDemandRailsV2>()
+    /// The catalog key the rails were last frozen for; a
+    /// change invalidates the freeze before the rebuild,
+    /// so a new filter never renders the old one's rails.
+    @State private var frozenForKey = ""
+    @State private var rebuildGate = AppearanceGateV2()
+    @State private var didAdoptPreload = false
+    @State private var selectedFilm: FilmRow?
+    @State private var missingLoadDismissed = false
+    /// The load-finish epoch the post-load dedupe last
+    /// ran for (one dedupe per finished film load).
+    @State private var dedupedForEpoch = 0
+
+    // MARK: Inputs as values
+
+    private var activeProfile: ViewingProfileV2? {
+        GuideProfileSelection.activeProfile(
+            profiles: profiles,
+            activeId: activeProfileIdRaw.isEmpty ? nil : activeProfileIdRaw)
+    }
+
+    /// Playlists feeding On Demand for the active
+    /// profile (enabled, film-carrying kinds).
+    private var vodPlaylists: [PlaylistV2] {
+        let profile = activeProfile
+        return playlists.filter {
+            GuideProfileSelection.isPlaylistEnabled($0, profile: profile) && $0.kind.isVod
+        }
+    }
+
+    /// The current filter as a catalog value — the same
+    /// construction V2PreloadBuilder uses, so the warmed
+    /// signature can match it.
+    private var filmFilter: FilmLoadFilterV2 {
+        let settings = GuideProfileSelection.settings(of: activeProfile)
+        var sourceIds = Set(vodPlaylists.map(\.slug))
+        sourceIds.formUnion(archiveSources
+            .filter { settings.sourceEnabled[$0.id] ?? $0.isEnabled }
+            .map(\.id))
+        return FilmLoadFilterV2(
+            sourceIds: sourceIds, mode: moviesOrTV, localOnly: localOnly,
+            hideWebmOnly: hideWebmOnly, hideUnplayable: hideUnplayable,
+            adultVisible: adultVisible)
+    }
+
+    /// What the catalog rebuild keys on: the filter, the
+    /// source set, and every store-change signal that
+    /// reaches this tab — a load finishing, a playlist
+    /// landing mid-load, a dedupe pass that changed the
+    /// store. The search text is NOT in it (the two-key
+    /// split).
+    private var catalogKey: String {
+        OnDemandKeysV2(filter: filmFilter, searchText: "").catalog
+            + "|\(services.refreshEpoch)|\(services.loadTick)"
+            + "|\(dedupeCompletion.changedPasses)"
+    }
+
+    private var fullKey: String {
+        catalogKey + "|q:" + searchText
+    }
+
+    private var hiddenGenreRails: Set<String> { HiddenRailSet.decode(hiddenGenreRailsRaw) }
+    private var hiddenDecadeRails: Set<String> { HiddenRailSet.decode(hiddenDecadeRailsRaw) }
+
+    /// Vod playlists whose first load never finished —
+    /// the missing-load offer's targets.
+    private var missingPlaylists: [PlaylistV2] {
+        vodPlaylists.filter { $0.lastFetchedAt == nil }
+    }
+
+    /// Continue Watching's live values (the named
+    /// RailFreeze exception): resume rows copied to
+    /// snapshots, newest first.
+    private var continueWatching: [ResumeSnapshotV2] {
+        ContinueWatchingBuilderV2.entries(resumeRows.map {
+            ResumeSnapshotV2(
+                key: $0.key, title: $0.title, year: $0.year,
+                posterURL: $0.posterURL, group: $0.group,
+                positionSeconds: $0.positionSeconds,
+                durationSeconds: $0.durationSeconds, updatedAt: $0.updatedAt)
+        })
+    }
+
+    private var gridRows: [FilmRow] { searchRows ?? heldRows }
+    private var isSearching: Bool { !searchText.isEmpty }
+
+    // MARK: Body
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if !missingPlaylists.isEmpty && !missingLoadDismissed
+                        && !runner.isLoadingMissing {
+                        missingLoadBar
+                    }
+                    if let error = runner.loadError {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal)
+                    }
+                    if !isSearching {
+                        railsSections
+                    }
+                    gridSection
+                }
+                .padding(.vertical)
+            }
+            .navigationTitle(moviesOrTV == "tv" ? "TV Shows" : "Movies")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Picker("Type", selection: $moviesOrTV) {
+                        Text("Movies").tag("movies")
+                        Text("TV").tag("tv")
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 160)
+                }
+            }
+            .searchable(text: $searchText, prompt: "Search titles")
+            .refreshable {
+                runner.refreshAll(targets: vodPlaylists)
+            }
+            .sheet(item: $selectedFilm) { film in
+                FilmDetailViewV2(
+                    film: film, services: services,
+                    enabledSourceIds: filmFilter.sourceIds,
+                    onSelectFilm: { selectedFilm = $0 })
+            }
+        }
+        .task(id: catalogKey) { await rebuildCatalog() }
+        .task(id: fullKey) { await runSearch() }
+        .onChange(of: services.refreshEpoch) { _, epoch in
+            // A finished load flow that included film
+            // sources is followed by a dedupe pass (the
+            // B.3 rule); its completion moves the catalog
+            // key and refreezes the rails. Single-flight
+            // inside the service makes a Guide-side
+            // finish harmless.
+            guard epoch > dedupedForEpoch else { return }
+            dedupedForEpoch = epoch
+            guard vodPlaylists.contains(where: { $0.lastFetchedAt != nil }) else { return }
+            Task {
+                let outcome = await services.dedupe.run()
+                services.dedupeCompletion.record(outcome: outcome)
+            }
+        }
+    }
+
+    // MARK: Sections
+
+    private var missingLoadBar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(missingPlaylists.count == 1
+                 ? "1 source hasn't been loaded yet"
+                 : "\(missingPlaylists.count) sources haven't been loaded yet")
+                .font(.subheadline.weight(.semibold))
+            Text("Loading fetches their film lists. Nothing loads automatically.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Load") {
+                    runner.startLoad(for: missingPlaylists, guideIsEmpty: heldRows.isEmpty)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Not now") { missingLoadDismissed = true }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+    }
+
+    @ViewBuilder
+    private var railsSections: some View {
+        if showContinueWatching && !continueWatching.isEmpty {
+            continueWatchingSection
+        }
+        if let rails = railsFreeze.current {
+            if showGenreRails {
+                ForEach(rails.genreRails.filter { !hiddenGenreRails.contains($0.id) }) { rail in
+                    railSection(rail)
+                }
+            }
+            if showNewlyAdded && !rails.newlyAdded.isEmpty {
+                filmRailSection(title: "Newly added", rows: rails.newlyAdded)
+            }
+            if showDecadeRails {
+                ForEach(rails.decadeRails.filter { !hiddenDecadeRails.contains($0.id) }) { rail in
+                    railSection(rail)
+                }
+            }
+        }
+    }
+
+    private var continueWatchingSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Continue Watching")
+                .font(.headline)
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(continueWatching) { entry in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Button { openContinueWatching(entry) } label: {
+                                FilmCardV2(
+                                    title: entry.title, year: entry.year,
+                                    posterURL: entry.posterURL)
+                            }
+                            .buttonStyle(.plain)
+                            ProgressView(value: entry.progress)
+                                .frame(width: 110)
+                            if let label = entry.timeLeftLabel {
+                                Text(label)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .contextMenu {
+                            Button("Remove", role: .destructive) {
+                                removeContinueWatching(entry)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    private func railSection(_ rail: FilmRailV2) -> some View {
+        filmRailSection(title: rail.title, rows: rail.rows)
+    }
+
+    private func filmRailSection(title: String, rows: [FilmRow]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(rows) { film in
+                        Button { selectedFilm = film } label: {
+                            FilmCardV2(
+                                title: film.title, year: film.year,
+                                posterURL: film.posterURL)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    private var gridSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(isSearching ? "Results" : "All titles")
+                .font(.headline)
+                .padding(.horizontal)
+            if gridRows.isEmpty {
+                Text(emptyMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            } else {
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 110), spacing: 12)],
+                    spacing: 16
+                ) {
+                    ForEach(gridRows) { film in
+                        Button { selectedFilm = film } label: {
+                            FilmCardV2(
+                                title: film.title, year: film.year,
+                                posterURL: film.posterURL)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+            if toggleHiddenCount > 0 && !isSearching {
+                Text("\(toggleHiddenCount) titles hidden by your filters")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            }
+        }
+    }
+
+    private var emptyMessage: String {
+        if isSearching { return "No titles match your search." }
+        if !missingPlaylists.isEmpty {
+            return "Nothing loaded yet — load a source above to fill this in."
+        }
+        return "No titles match your filters."
+    }
+
+    // MARK: Rebuild + search (never in body, A.3)
+
+    /// Load the catalog for the current catalog key:
+    /// adopt the preload's slice on the first rebuild
+    /// when the signature matches, then page through the
+    /// service until the store is exhausted, and freeze
+    /// the rails from the held rows. Runs from
+    /// .task(id: catalogKey) only.
+    private func rebuildCatalog() async {
+        let key = catalogKey
+        guard rebuildGate.shouldLoad(forKey: key) else { return }
+        defer {
+            if !Task.isCancelled { rebuildGate.markLoaded(key) }
+        }
+        if key != frozenForKey {
+            railsFreeze.invalidate()
+            frozenForKey = key
+        }
+        let filter = filmFilter
+        var rows: [FilmRow] = []
+        var offset = 0
+        var hidden = 0
+        var exhausted = false
+
+        if !didAdoptPreload, let preload = services.preload,
+           let taken = preload.takeFilmPreload(matching: filter.signature) {
+            didAdoptPreload = true
+            rows = taken.rows
+            offset = taken.nextOffset
+            hidden = taken.toggleHiddenCount
+            exhausted = taken.isComplete
+        }
+        while !exhausted {
+            if Task.isCancelled { return }
+            let slice = await services.catalog.page(filter: filter, offset: offset)
+            guard !Task.isCancelled else { return }
+            hidden = slice.toggleHiddenCount
+            offset = slice.nextOffset
+            exhausted = slice.isExhausted
+            if !slice.keys.isEmpty {
+                let page = await services.catalog.byKeys(slice.keys)
+                guard !Task.isCancelled else { return }
+                rows.append(contentsOf: page.rows)
+            }
+            if slice.keys.isEmpty && !exhausted { break }
+        }
+        heldRows = rows
+        toggleHiddenCount = hidden
+        catalogLoaded = true
+        railsFreeze.refresh { OnDemandRailBuilderV2.rails(rows: rows) }
+    }
+
+    /// Search re-filters only: the service finds the
+    /// matching keys under the current filter, and the
+    /// rows resolve through byKeys. An empty query clears
+    /// back to the held catalog.
+    private func runSearch() async {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else {
+            searchRows = nil
+            return
+        }
+        let result = await services.catalog.search(filter: filmFilter, query: query)
+        guard !Task.isCancelled else { return }
+        let rows = await services.catalog.byKeys(result.keys)
+        guard !Task.isCancelled else { return }
+        searchRows = rows.rows
+    }
+
+    // MARK: Continue Watching actions
+
+    private func openContinueWatching(_ entry: ResumeSnapshotV2) {
+        if let held = heldRows.first(where: { $0.key == entry.key }) {
+            selectedFilm = held
+            return
+        }
+        Task {
+            let rows = await services.catalog.byKeys([entry.key])
+            if let film = rows.rows.first { selectedFilm = film }
+        }
+    }
+
+    /// Remove a Continue Watching entry: the resume row
+    /// goes, and any recently-watched row for the same
+    /// film with it (v1's remove did both).
+    private func removeContinueWatching(_ entry: ResumeSnapshotV2) {
+        if let row = resumeRows.first(where: { $0.key == entry.key }) {
+            modelContext.delete(row)
+        }
+        let key = entry.key
+        let watched = (try? modelContext.fetch(
+            FetchDescriptor<RecentlyWatchedV2>(
+                predicate: #Predicate { $0.key == key }))) ?? []
+        for row in watched { modelContext.delete(row) }
+        try? modelContext.save()
+    }
+}
+
+/// One film card: poster, title, year. Posters load
+/// async inside the card (CachedPosterImage), so a
+/// frozen rail's rows never block on the network.
+struct FilmCardV2: View {
+    var title: String
+    var year: Int
+    var posterURL: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CachedPosterImage(
+                urlString: posterURL,
+                width: 110, height: 165,
+                cornerRadius: 8,
+                placeholderSystemImage: "film")
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .lineLimit(2)
+                .frame(width: 110, alignment: .leading)
+            if year > 0 {
+                Text(String(year))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+#endif // os(iOS)
