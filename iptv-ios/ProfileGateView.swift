@@ -42,9 +42,17 @@
 // post-entry sequence on the v2 store instead of v1's
 // post-entry dedupe call; ContentView then hosts the v2
 // Guide / On Demand. The v1 preload still warms in parallel
-// while both layers exist (Settings remains v1 until M6);
-// its post-entry dedupe is superseded by the v2 sequence on
-// the v2 path.
+// while both layers exist; its post-entry dedupe is
+// superseded by the v2 sequence on the v2 path.
+//
+// M6: the picker itself is v2 when a v2 container was
+// handed down — ProfilePickerViewV2 over ViewingProfileV2
+// rows, switched through ProfileStoreV2, so the id the
+// picker makes active is the id the v2 Guide / On Demand
+// read (one profile system on the live path). prepare()
+// ensures the v2 Default profile before the v2 preload
+// warms. The v1 picker remains only for the no-container
+// path (previews).
 
 import SwiftUI
 import SwiftData
@@ -91,9 +99,17 @@ struct ProfileGateView: View {
                         await beginEntry()
                     }
             } else if ready {
-                ProfilePickerView { profile in
-                    profileChosen = true
-                    enteringProfileName = profile.name
+                if let rebuildContainer {
+                    ProfilePickerViewV2 { profile in
+                        profileChosen = true
+                        enteringProfileName = profile.name
+                    }
+                    .modelContainer(rebuildContainer)
+                } else {
+                    ProfilePickerView { profile in
+                        profileChosen = true
+                        enteringProfileName = profile.name
+                    }
                 }
             } else {
                 ProgressView("Loading…")
@@ -197,6 +213,15 @@ struct ProfileGateView: View {
         // active (ensureDefaultProfile also restores the active
         // id if it was ever lost). Either way the picker shows.
         ProfileStore.ensureDefaultProfile(context: modelContext)
+        // The v2 Default, ensured on the v2 store BEFORE
+        // the v2 preload warms (M6): the picker shows
+        // ViewingProfileV2 rows and the preload builders
+        // read the active v2 profile, so it must exist
+        // first — the same fresh-install guarantee the v1
+        // ensure gives the v1 picker.
+        if let rebuildContainer {
+            ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
+        }
         ready = true
         // Warm the Guide's first scan/page and On Demand's first
         // page for the ACTIVE profile, behind the picker. Local
