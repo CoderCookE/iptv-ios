@@ -34,7 +34,19 @@
 // value functions so the tests pin them without a store
 // or a Keychain; the import itself is user-scale row
 // work on the caller's (main) context, per B.3.3.
+//
+// iOS-only, like the Settings surface it serves: the
+// export side borrows its document types (Exported-
+// ConfigFile and friends, and ConfigExporter.Result)
+// from v1's ConfigExport.swift, which is itself wrapped
+// whole-file in #if os(iOS) — it also carries the UIKit
+// share sheet. Ungated, this file broke the tvOS
+// target's compile ("Cannot find type 'ConfigExporter'")
+// even though the reference resolves on iOS. The TV app
+// has no config transfer (v1 parity); M10 gives it its
+// own layer.
 
+#if os(iOS)
 import Foundation
 import SwiftData
 
@@ -291,3 +303,4 @@ enum ConfigExportV2 {
         return message
     }
 }
+#endif // os(iOS)
