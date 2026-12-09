@@ -37,13 +37,17 @@
 //     loads too), whose completion refreezes the rails.
 //
 // Deliberately NOT here, each with its milestone:
-//   - The TMDB rails (Featured today, Trending, For
-//     you, curated lists), Highest rated, and the
-//     imported-videos rail (M9 — no TMDB layer exists
-//     in v2 yet; see OnDemandViewLogicV2's header).
+//   - The imported-videos rail (M9e's step).
 //   - Playback (M7): cards open the detail sheet,
 //     which has no Play button yet, rather than a dead
 //     one — the M4 channel detail set the same rule.
+//
+// M9d added the TMDB rails: at each rebuild boundary
+// the tab runs the enrichment warm (cache-only) over
+// the held rows and fills the frozen set — Featured
+// today (hero), Trending, For you, the curated lists,
+// Highest rated — honouring the Settings rail toggles.
+// TMDB cards open TmdbTitleSheetV2, never a player.
 //   - Archive / API On Demand sources are part of the
 //     filter's source set, but LOADING them is not in
 //     M5's B.7 line (the M2 ingest is playlist-shaped);
@@ -70,6 +74,12 @@ final class OnDemandServicesV2: ObservableObject {
     /// instance over the shared container, the M9a
     /// shape — cache rows are shared through the store.
     let tmdb: TmdbServiceV2
+    /// The enrichment service (M9): the boundary warm
+    /// that fills the TMDB rails is run on it. The
+    /// preload holder's instance when the host provides
+    /// one (the same service the post-entry sequence
+    /// runs), else this tab's own.
+    let enrichment: EnrichmentService
     let center: GuideLoadCenter
     let runner: GuideLoadRunner
     let dedupe: DedupeService
@@ -99,6 +109,7 @@ final class OnDemandServicesV2: ObservableObject {
         catalog = FilmCatalogService(container: container)
         related = RelatedFilmsService(container: container)
         tmdb = TmdbServiceV2(container: container)
+        enrichment = preload?.enrichmentService ?? EnrichmentService(container: container)
         if let preload {
             center = preload.loadCenter
             runner = preload.loadRunner
@@ -194,8 +205,13 @@ struct OnDemandContentViewV2: View {
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
     @AppStorage(AppSettingsKey.showNewlyAdded) private var showNewlyAdded: Bool = true
     @AppStorage(AppSettingsKey.showContinueWatching) private var showContinueWatching: Bool = true
+    @AppStorage(AppSettingsKey.showFeatured) private var showFeatured: Bool = true
+    @AppStorage(AppSettingsKey.showTrending) private var showTrending: Bool = true
+    @AppStorage(AppSettingsKey.showSuggestions) private var showSuggestions: Bool = true
+    @AppStorage(AppSettingsKey.showHighestRated) private var showHighestRated: Bool = true
     @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw: String = ""
     @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw: String = ""
+    @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw: String = ""
 
     @State private var searchText: String = ""
     /// The held catalog: FilmRow values in the service's
@@ -215,6 +231,15 @@ struct OnDemandContentViewV2: View {
     @State private var rebuildGate = AppearanceGateV2()
     @State private var didAdoptPreload = false
     @State private var selectedFilm: FilmRow?
+    /// The TMDB sheet's request (M9d): the tapped TMDB
+    /// title plus the library row it matched, resolved
+    /// at tap time through the boundary-built index.
+    @State private var tmdbSheet: TmdbSheetRequestV2?
+    /// The library index for TMDB matching (M9d), built
+    /// from the held rows at each rebuild boundary —
+    /// rendering a TMDB card is a dictionary lookup,
+    /// never a catalog scan.
+    @State private var libraryIndex: [String: [FilmRow]] = [:]
     /// The mini-player's collapse state (M7) — see
     /// GuideViewV2's note; the slot reads it, the
     /// expand-on-new-session rule writes it.
@@ -280,6 +305,9 @@ struct OnDemandContentViewV2: View {
 
     private var hiddenGenreRails: Set<String> { HiddenRailSet.decode(hiddenGenreRailsRaw) }
     private var hiddenDecadeRails: Set<String> { HiddenRailSet.decode(hiddenDecadeRailsRaw) }
+    private var hiddenCuratedRails: Set<String> { HiddenRailSet.decode(hiddenCuratedRailsRaw) }
+
+    private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
 
     /// Vod playlists whose first load never finished —
     /// the missing-load offer's targets.
@@ -371,6 +399,12 @@ struct OnDemandContentViewV2: View {
                     enabledSourceIds: filmFilter.sourceIds,
                     onSelectFilm: { selectedFilm = $0 })
             }
+            .sheet(item: $tmdbSheet) { request in
+                TmdbTitleSheetV2(
+                    title: request.title, services: services,
+                    libraryFilm: request.libraryFilm,
+                    onOpenLibraryFilm: { selectedFilm = $0 })
+            }
         }
         .task(id: catalogKey) { await rebuildCatalog() }
         .task(id: fullKey) { await runSearch() }
@@ -460,10 +494,20 @@ struct OnDemandContentViewV2: View {
 
     @ViewBuilder
     private var railsSections: some View {
+        if let rails = railsFreeze.current,
+           showFeatured, let featured = rails.featured {
+            featuredSection(featured)
+        }
         if showContinueWatching && !continueWatching.isEmpty {
             continueWatchingSection
         }
         if let rails = railsFreeze.current {
+            if showSuggestions && !rails.suggestions.isEmpty {
+                filmRailSection(title: "For you", rows: rails.suggestions)
+            }
+            if showTrending && !rails.trending.isEmpty {
+                tmdbRailSection(title: "Trending", titles: rails.trending)
+            }
             if showGenreRails {
                 ForEach(rails.genreRails.filter { !hiddenGenreRails.contains($0.id) }) { rail in
                     railSection(rail)
@@ -477,7 +521,110 @@ struct OnDemandContentViewV2: View {
                     railSection(rail)
                 }
             }
+            ForEach(rails.curated.filter { !hiddenCuratedRails.contains($0.id) }) { rail in
+                tmdbRailSection(title: rail.title, titles: rail.titles)
+            }
+            if showHighestRated && !rails.highestRated.isEmpty {
+                highestRatedSection(rows: rails.highestRated, ratings: rails.ratingsByKey)
+            }
         }
+    }
+
+    /// The featured hero (M9d): the warm's first
+    /// trending title, backdrop-wide, opening the TMDB
+    /// sheet like every TMDB card.
+    private func featuredSection(_ title: TmdbTitleV2) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Featured today")
+                .font(.headline)
+                .padding(.horizontal)
+            GeometryReader { geo in
+                Button { openTmdbTitle(title) } label: {
+                    ZStack(alignment: .bottomLeading) {
+                        CachedPosterImage(
+                            urlString: title.backdropURL,
+                            width: geo.size.width, height: 200,
+                            cornerRadius: 12,
+                            placeholderSystemImage: "film")
+                        LinearGradient(
+                            colors: [.clear, .black.opacity(0.75)],
+                            startPoint: .center, endPoint: .bottom)
+                            .cornerRadius(12)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(title.displayTitle)
+                                .font(.title3.weight(.bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if let overview = title.overview, !overview.isEmpty {
+                                Text(overview)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.85))
+                                    .lineLimit(2)
+                            }
+                        }
+                        .padding(12)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .frame(height: 200)
+            .padding(.horizontal)
+        }
+    }
+
+    /// A rail of TMDB titles (Trending, the curated
+    /// lists): cards open the TMDB sheet; a title in
+    /// the library says so on its card.
+    private func tmdbRailSection(title: String, titles: [TmdbTitleV2]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title)
+                .font(.headline)
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(titles) { tmdbTitle in
+                        Button { openTmdbTitle(tmdbTitle) } label: {
+                            TmdbCardV2(
+                                title: tmdbTitle,
+                                inLibrary: TmdbLibraryMatchV2.match(
+                                    for: tmdbTitle, in: libraryIndex) != nil)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    /// The Highest rated rail: library cards carrying
+    /// their cached rating.
+    private func highestRatedSection(rows: [FilmRow], ratings: [String: Double]) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Highest rated")
+                .font(.headline)
+                .padding(.horizontal)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(rows) { film in
+                        Button { selectedFilm = film } label: {
+                            FilmCardV2(
+                                title: film.title, year: film.year,
+                                posterURL: film.posterURL,
+                                rating: ratings[film.key])
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
+
+    private func openTmdbTitle(_ title: TmdbTitleV2) {
+        tmdbSheet = TmdbSheetRequestV2(
+            title: title,
+            libraryFilm: TmdbLibraryMatchV2.match(for: title, in: libraryIndex))
     }
 
     private var continueWatchingSection: some View {
@@ -632,7 +779,43 @@ struct OnDemandContentViewV2: View {
         heldRows = rows
         toggleHiddenCount = hidden
         catalogLoaded = true
-        railsFreeze.refresh { OnDemandRailBuilderV2.rails(rows: rows) }
+        libraryIndex = TmdbLibraryMatchV2.index(rows: rows)
+        var rails = OnDemandRailBuilderV2.rails(rows: rows)
+        if hasTmdbKey {
+            // The boundary warm (M9d): cache-only TMDB
+            // rails over the held rows, plus the cached
+            // ratings — all inside this task, never in a
+            // body (the Dec 8 rule). One genre-list read
+            // (cache-first in the service) bridges the
+            // trending genre ids to names for scoring.
+            let inputs = rows.map {
+                TmdbFilmInputV2(key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
+            }
+            let warm = await services.enrichment.warm(mode: moviesOrTV, films: inputs)
+            guard !Task.isCancelled else { return }
+            rails.featured = warm.trending.first
+            rails.trending = warm.trending
+            rails.curated = TmdbCuratedListV2.forMode(moviesOrTV).compactMap { list in
+                guard let titles = warm.curated[list.rawValue], !titles.isEmpty
+                else { return nil }
+                return TmdbCuratedRailV2(list: list, titles: titles)
+            }
+            if !warm.trending.isEmpty {
+                let genreIds = Set(warm.trending.flatMap(\.genreIds))
+                let names = await services.tmdb.genreNames(
+                    forIds: genreIds,
+                    mediaKind: moviesOrTV == "tv" ? "tv" : "movie")
+                guard !Task.isCancelled else { return }
+                rails.suggestions = OnDemandRailBuilderV2.suggestions(
+                    rows: rows, genresByFilmKey: warm.genresByFilmKey,
+                    trendingGenreNames: names)
+            }
+            let ratings = await services.tmdb.cachedRatings(for: inputs)
+            rails.ratingsByKey = ratings
+            rails.highestRated = OnDemandRailBuilderV2.highestRated(
+                rows: rows, ratings: ratings)
+        }
+        railsFreeze.refresh { rails }
     }
 
     /// Search re-filters only: the service finds the
@@ -688,6 +871,9 @@ struct FilmCardV2: View {
     var title: String
     var year: Int
     var posterURL: String
+    /// The cached TMDB rating, shown when the rail is
+    /// the rating rail (M9d); nil everywhere else.
+    var rating: Double? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -705,7 +891,59 @@ struct FilmCardV2: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            if let rating {
+                Text("★ \(String(format: "%.1f", rating))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
+}
+
+/// One TMDB card (M9d): poster, title, year, the TMDB
+/// rating, and — when the title is in the library —
+/// the marker that says so.
+struct TmdbCardV2: View {
+    var title: TmdbTitleV2
+    var inLibrary: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            CachedPosterImage(
+                urlString: title.posterURL,
+                width: 110, height: 165,
+                cornerRadius: 8,
+                placeholderSystemImage: "film")
+            Text(title.displayTitle)
+                .font(.caption.weight(.semibold))
+                .lineLimit(2)
+                .frame(width: 110, alignment: .leading)
+            HStack(spacing: 6) {
+                if title.year > 0 {
+                    Text(String(title.year))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                if let vote = title.voteAverage, vote > 0 {
+                    Text("★ \(String(format: "%.1f", vote))")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            if inLibrary {
+                Text("In your library")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.green)
+            }
+        }
+    }
+}
+
+/// What a TMDB card tap hands the sheet (M9d): the
+/// title and the library row it matched at tap time.
+private struct TmdbSheetRequestV2: Identifiable {
+    var title: TmdbTitleV2
+    var libraryFilm: FilmRow?
+    var id: String { "\(title.mediaKind)-\(title.id)" }
 }
 #endif // os(iOS)
