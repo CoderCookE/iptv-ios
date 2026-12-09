@@ -1,0 +1,250 @@
+// TmdbModelsV2.swift
+//
+// TMDB response values for the v2 layer — Milestone 9 of
+// the rebuild (docs/REBUILD.md B.7). These are v1's
+// TmdbModels response shapes carried over with V2 names:
+// v1's types remain in the module until M10 deletes the
+// v1 layer, and the v2 layer must own its shapes so the
+// deletion needs no rename sweep.
+//
+// The API key is never part of any value here. It lives
+// in the Keychain only (service
+// "com.codercooke.iptv-ios", account "tmdb-api-key") and
+// is read by TmdbServiceV2 at request time.
+
+import Foundation
+
+struct TmdbGenreV2: Codable, Equatable, Hashable, Sendable {
+    var id: Int
+    var name: String
+}
+
+struct TmdbTitleV2: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var id: Int
+    var mediaType: String?
+    var title: String?
+    var name: String?
+    var overview: String?
+    var posterPath: String?
+    var backdropPath: String?
+    var voteAverage: Double?
+    var releaseDate: String?
+    var firstAirDate: String?
+    var genreIds: [Int]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, overview
+        case mediaType = "media_type"
+        case title, name
+        case posterPath = "poster_path"
+        case backdropPath = "backdrop_path"
+        case voteAverage = "vote_average"
+        case releaseDate = "release_date"
+        case firstAirDate = "first_air_date"
+        case genreIds = "genre_ids"
+    }
+
+    var displayTitle: String { title ?? name ?? "" }
+
+    var year: Int {
+        let date = releaseDate ?? firstAirDate ?? ""
+        return Int(date.prefix(4)) ?? 0
+    }
+
+    var posterURL: String {
+        guard let posterPath, !posterPath.isEmpty else { return "" }
+        return "https://image.tmdb.org/t/p/w500\(posterPath)"
+    }
+
+    /// The media kind a rail should use for this title:
+    /// TMDB's own media_type when the endpoint carries
+    /// one, else the kind the caller asked for.
+    func mediaKind(fallback: String) -> String {
+        if let mediaType, mediaType == "tv" || mediaType == "movie" {
+            return mediaType
+        }
+        return fallback == "tv" ? "tv" : "movie"
+    }
+}
+
+struct TmdbSearchResponseV2: Codable, Equatable, Sendable {
+    var results: [TmdbTitleV2]
+}
+
+struct TmdbCastMemberV2: Codable, Equatable, Hashable, Sendable {
+    var id: Int
+    var name: String
+    var character: String?
+    var order: Int?
+}
+
+struct TmdbCrewMemberV2: Codable, Equatable, Hashable, Sendable {
+    var id: Int
+    var name: String
+    var job: String?
+}
+
+struct TmdbCreditsV2: Codable, Equatable, Hashable, Sendable {
+    var cast: [TmdbCastMemberV2]
+    var crew: [TmdbCrewMemberV2]
+}
+
+struct TmdbDetailsV2: Codable, Equatable, Sendable {
+    var id: Int
+    var title: String?
+    var name: String?
+    var overview: String?
+    var posterPath: String?
+    var backdropPath: String?
+    var voteAverage: Double?
+    var releaseDate: String?
+    var firstAirDate: String?
+    var genres: [TmdbGenreV2]?
+    var runtime: Int?
+    var numberOfSeasons: Int?
+    var credits: TmdbCreditsV2?
+
+    enum CodingKeys: String, CodingKey {
+        case id, overview, genres, runtime, credits
+        case title, name
+        case posterPath = "poster_path"
+        case backdropPath = "backdrop_path"
+        case voteAverage = "vote_average"
+        case releaseDate = "release_date"
+        case firstAirDate = "first_air_date"
+        case numberOfSeasons = "number_of_seasons"
+    }
+
+    var displayTitle: String { title ?? name ?? "" }
+
+    var year: Int {
+        let date = releaseDate ?? firstAirDate ?? ""
+        return Int(date.prefix(4)) ?? 0
+    }
+
+    var posterURL: String {
+        guard let posterPath, !posterPath.isEmpty else { return "" }
+        return "https://image.tmdb.org/t/p/w500\(posterPath)"
+    }
+
+    var director: String? {
+        credits?.crew.first { $0.job == "Director" }?.name
+    }
+
+    var topCast: [String] {
+        (credits?.cast ?? []).sorted { ($0.order ?? 99) < ($1.order ?? 99) }.prefix(5).map(\.name)
+    }
+
+    var genresList: [String] {
+        (genres ?? []).map(\.name)
+    }
+}
+
+struct TmdbProviderV2: Codable, Equatable, Hashable, Identifiable, Sendable {
+    var providerId: Int
+    var providerName: String
+    var logoPath: String?
+    var displayPriority: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case providerId = "provider_id"
+        case providerName = "provider_name"
+        case logoPath = "logo_path"
+        case displayPriority = "display_priority"
+    }
+
+    var id: Int { providerId }
+
+    var logoURL: String {
+        guard let logoPath, !logoPath.isEmpty else { return "" }
+        return "https://image.tmdb.org/t/p/w92\(logoPath)"
+    }
+}
+
+struct TmdbRegionProvidersV2: Codable, Equatable, Sendable {
+    var link: String?
+    var flatrate: [TmdbProviderV2]?
+    var rent: [TmdbProviderV2]?
+    var buy: [TmdbProviderV2]?
+    var free: [TmdbProviderV2]?
+    var ads: [TmdbProviderV2]?
+}
+
+struct TmdbWatchProvidersResponseV2: Codable, Equatable, Sendable {
+    var id: Int?
+    var results: [String: TmdbRegionProvidersV2]
+}
+
+struct TmdbProviderDirectoryResponseV2: Codable, Equatable, Sendable {
+    var results: [TmdbProviderV2]
+}
+
+/// One provider carrying one title, in one category.
+struct WatchProviderEntryV2: Equatable, Hashable, Identifiable, Sendable {
+    var id: String { "\(category)-\(provider.providerId)" }
+    var provider: TmdbProviderV2
+    var category: String
+
+    var categoryRank: Int {
+        WatchProviderCategoryV2.canonical(category).rank
+    }
+}
+
+/// How a title can be had from a provider — TMDB's own
+/// provider categories (free, ads, flatrate, rent, buy)
+/// as the source of truth. This is the one place that
+/// names the categories and their order, so the film
+/// detail's Where to watch and Settings' Watch providers
+/// list always section the same way: Free, Ads,
+/// Subscription, Rent, Buy, then Other. "Other" is for a
+/// provider with no type at all — it is shown, never
+/// dropped, and never invented as free or paid. Legacy
+/// stored strings ("Free with ads", "Other providers")
+/// canonicalise to Ads / Other.
+enum WatchProviderCategoryV2: String, CaseIterable, Hashable, Sendable {
+    case free = "Free"
+    case ads = "Ads"
+    case subscription = "Subscription"
+    case rent = "Rent"
+    case buy = "Buy"
+    case other = "Other"
+
+    /// Display order: Free, Ads, Subscription, Rent, Buy, Other.
+    static let ordered: [WatchProviderCategoryV2] = [.free, .ads, .subscription, .rent, .buy, .other]
+
+    var rank: Int {
+        switch self {
+        case .free: return 0
+        case .ads: return 1
+        case .subscription: return 2
+        case .rent: return 3
+        case .buy: return 4
+        case .other: return 5
+        }
+    }
+
+    static func canonical(_ raw: String) -> WatchProviderCategoryV2 {
+        switch raw {
+        case "Free": return .free
+        case "Ads", "Free with ads": return .ads
+        case "Subscription": return .subscription
+        case "Rent": return .rent
+        case "Buy": return .buy
+        default: return .other
+        }
+    }
+}
+
+/// One film as enrichment / warm inputs see it: plain
+/// values copied off the catalog row by the caller, so
+/// no @Model object ever crosses into the TMDB layer.
+struct TmdbFilmInputV2: Equatable, Sendable {
+    var key: String
+    var title: String
+    var year: Int
+    /// "movies" or "tv" (the stored FilmV2.kind values).
+    var kind: String
+
+    /// The TMDB search kind for this film.
+    var mediaKind: String { kind == "tv" ? "tv" : "movie" }
+}

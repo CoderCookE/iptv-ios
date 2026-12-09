@@ -1,0 +1,237 @@
+// TmdbServiceV2Tests.swift
+//
+// Milestone 9 of the rebuild (docs/REBUILD.md B.7):
+// the v2 TMDB service's cache policy, exercised
+// through the injected fetch seam — no network, no
+// Keychain. What is pinned:
+//
+//   - Namespaced keys: the same bare title key holds
+//     a metadata row AND a providers row at once
+//     (L4 — v1's kind-less unique key collided).
+//   - Cache-first: a fresh row answers with zero
+//     fetcher calls.
+//   - TTLs: an expired trending row (24h TTL) is
+//     refetched; an expired row plus a failing
+//     network returns the STALE row, not nothing.
+//   - The free rule: a provider carried as
+//     flatrate/rent/buy is never also listed Free/Ads.
+//   - Provider toggles filter entries on read, and a
+//     provider change invalidates only provider rows.
+//   - No key means no fetches and empty results.
+
+import Foundation
+import SwiftData
+import Testing
+@testable import iptv_ios
+
+@Suite(.serialized)
+struct TmdbServiceV2Tests {
+
+    /// Counts fetcher calls and answers from a script.
+    private final class FetchScript: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var requests: [TmdbFetchRequestV2] = []
+        var handler: (TmdbFetchRequestV2) throws -> Data
+
+        init(handler: @escaping (TmdbFetchRequestV2) throws -> Data) {
+            self.handler = handler
+        }
+
+        func fetch(_ request: TmdbFetchRequestV2) async throws -> Data {
+            lock.lock()
+            requests.append(request)
+            lock.unlock()
+            return try handler(request)
+        }
+    }
+
+    private func makeService(
+        container: ModelContainer,
+        script: FetchScript,
+        key: String? = "test-key"
+    ) -> TmdbServiceV2 {
+        TmdbServiceV2(
+            container: container,
+            fetcher: { request in try await script.fetch(request) },
+            keyProvider: { key })
+    }
+
+    private func trendingJSON(_ titles: [String]) -> Data {
+        let results = titles.enumerated().map { index, title in
+            "{\"id\":\(index + 1),\"title\":\"\(title)\",\"release_date\":\"2020-01-01\",\"vote_average\":7.5}"
+        }.joined(separator: ",")
+        return Data("{\"results\":[\(results)]}".utf8)
+    }
+
+    private func seedTrending(
+        _ context: ModelContext, titles: [String], fetchedAt: Date
+    ) throws {
+        let response = try JSONDecoder().decode(
+            TmdbSearchResponseV2.self, from: trendingJSON(titles))
+        let data = try JSONEncoder().encode(response)
+        context.insert(TmdbCacheEntryV2(
+            kind: "trending", key: "trending|movie",
+            json: String(data: data, encoding: .utf8) ?? "",
+            fetchedAt: fetchedAt))
+        try context.save()
+    }
+
+    @Test func namespacedKeysHoldTwoKindsForOneTitleKey() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { _ in throw TmdbErrorV2.requestFailed("offline") }
+        let service = makeService(container: container, script: script)
+        let store = await service.store
+
+        let details = TmdbDetailsV2(id: 7, title: "Dune")
+        await store.write(key: "title|dune|2021", kind: "metadata", value: details)
+        let providers = TmdbWatchProvidersResponseV2(id: 7, results: [:])
+        await store.write(key: "title|dune|2021", kind: "providers", value: providers)
+
+        let readDetails: TmdbDetailsV2? = await store.read(
+            key: "title|dune|2021", kind: "metadata", ttlDays: 30)
+        #expect(readDetails?.id == 7)
+        let readProviders: TmdbWatchProvidersResponseV2? = await store.read(
+            key: "title|dune|2021", kind: "providers", ttlDays: 7)
+        #expect(readProviders?.id == 7)
+        let stats = await store.stats()
+        #expect(stats.count == 2)
+    }
+
+    @Test func freshCacheAnswersWithoutFetching() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        try seedTrending(context, titles: ["Cached Film"], fetchedAt: Date())
+        let script = FetchScript { _ in throw TmdbErrorV2.requestFailed("must not be called") }
+        let service = makeService(container: container, script: script)
+
+        let titles = await service.trending(mode: "movies")
+        #expect(titles.map(\.displayTitle) == ["Cached Film"])
+        #expect(script.requests.isEmpty)
+    }
+
+    @Test func expiredTrendingRefetchesAndRecaches() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        try seedTrending(
+            context, titles: ["Old Film"],
+            fetchedAt: Date().addingTimeInterval(-2 * 86_400))
+        let script = FetchScript { _ in self.trendingJSON(["Fresh Film"]) }
+        let service = makeService(container: container, script: script)
+
+        let titles = await service.trending(mode: "movies")
+        #expect(titles.map(\.displayTitle) == ["Fresh Film"])
+        #expect(script.requests.count == 1)
+        // The recache means a second read fetches nothing.
+        let again = await service.trending(mode: "movies")
+        #expect(again.map(\.displayTitle) == ["Fresh Film"])
+        #expect(script.requests.count == 1)
+    }
+
+    @Test func expiredRowPlusNetworkFailureReturnsStale() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        try seedTrending(
+            context, titles: ["Stale Film"],
+            fetchedAt: Date().addingTimeInterval(-2 * 86_400))
+        let script = FetchScript { _ in throw TmdbErrorV2.rateLimited }
+        let service = makeService(container: container, script: script)
+
+        let titles = await service.trending(mode: "movies")
+        #expect(titles.map(\.displayTitle) == ["Stale Film"])
+        #expect(script.requests.count == 1)
+    }
+
+    @Test func noKeyMeansNoFetchAndEmptyResults() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { _ in throw TmdbErrorV2.noAPIKey }
+        let service = makeService(container: container, script: script, key: nil)
+
+        let titles = await service.trending(mode: "movies")
+        #expect(titles.isEmpty)
+        let details = await service.details(title: "Dune", year: 2021, mediaKind: "movie")
+        #expect(details == nil)
+        #expect(script.requests.isEmpty)
+    }
+
+    @Test func freeRuleExcludesPaidCarriersFromFreeAndAds() {
+        let paid = TmdbProviderV2(
+            providerId: 8, providerName: "Disney Plus", logoPath: nil, displayPriority: 1)
+        let freeOnly = TmdbProviderV2(
+            providerId: 73, providerName: "Tubi TV", logoPath: nil, displayPriority: 2)
+        let region = TmdbRegionProvidersV2(
+            link: nil, flatrate: [paid], rent: nil, buy: nil,
+            free: [paid, freeOnly], ads: [paid])
+        let response = TmdbWatchProvidersResponseV2(id: 1, results: ["US": region])
+
+        let sightings = TmdbServiceV2.providerSightings(from: response)
+        let categories = Dictionary(
+            grouping: sightings, by: { $0.provider.providerId })
+            .mapValues { $0.map(\.category) }
+        // Disney+ is carried as Subscription only —
+        // never Free or Ads.
+        #expect(categories[8] == ["Subscription"])
+        #expect(categories[73] == ["Free"])
+    }
+
+    @Test func providerToggleFiltersEntriesAndInvalidationIsScoped() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let netflix = TmdbProviderV2(
+            providerId: 8, providerName: "Netflix", logoPath: nil, displayPriority: 1)
+        let region = TmdbRegionProvidersV2(
+            link: nil, flatrate: [netflix], rent: nil, buy: nil, free: nil, ads: nil)
+        let response = TmdbWatchProvidersResponseV2(id: 5, results: ["US": region])
+        let providersData = try JSONEncoder().encode(response)
+        let script = FetchScript { request in
+            if request.path.hasPrefix("/search/") {
+                return Data("{\"results\":[{\"id\":5,\"title\":\"Some Film\",\"release_date\":\"2020-01-01\"}]}".utf8)
+            }
+            if request.path.contains("/watch/providers") {
+                return providersData
+            }
+            throw TmdbErrorV2.notFound
+        }
+        let service = makeService(container: container, script: script)
+
+        let entries = await service.watchProviders(
+            title: "Some Film", year: 2020, mediaKind: "movie")
+        #expect(entries.map(\.provider.providerName) == ["Netflix"])
+        #expect(entries.first?.category == "Subscription")
+
+        // Turn Netflix off: the cached response is
+        // re-filtered on read, so it disappears without
+        // any new fetch.
+        let store = await service.store
+        await store.setProviderEnabled(providerId: 8, name: "Netflix", isEnabled: false)
+        let fetchCountBefore = script.requests.count
+        let filtered = await service.watchProviders(
+            title: "Some Film", year: 2020, mediaKind: "movie")
+        #expect(filtered.isEmpty)
+        #expect(script.requests.count == fetchCountBefore)
+
+        // A provider change clears ONLY provider rows:
+        // seed a metadata row and confirm it survives.
+        let details = TmdbDetailsV2(id: 5, title: "Some Film")
+        await store.write(key: "title|some film|2020", kind: "metadata", value: details)
+        let cleared = await service.invalidateForProviderChange()
+        #expect(cleared == 1)
+        let surviving: TmdbDetailsV2? = await store.read(
+            key: "title|some film|2020", kind: "metadata", ttlDays: 30)
+        #expect(surviving?.id == 5)
+    }
+
+    @Test func titleCleaningAndCacheKeyMatchV1() {
+        #expect(TmdbServiceV2.cleanTitle("Dune (2021) director Denis Villeneuve") == "Dune")
+        #expect(TmdbServiceV2.cleanTitle("\"Alien\" [Director's Cut]") == "Alien")
+        #expect(TmdbServiceV2.cacheKey(title: "Dune", year: 2021) == "title|dune|2021")
+    }
+
+    @Test func bestMatchPrefersExactTitleAndYear() {
+        let results = [
+            TmdbTitleV2(id: 1, title: "Dune Part Two", releaseDate: "2024-03-01"),
+            TmdbTitleV2(id: 2, title: "Dune", releaseDate: "1984-12-14"),
+            TmdbTitleV2(id: 3, title: "Dune", releaseDate: "2021-10-22"),
+        ]
+        let best = TmdbServiceV2.bestMatch(in: results, title: "Dune", year: 2021)
+        #expect(best?.id == 3)
+    }
+}
