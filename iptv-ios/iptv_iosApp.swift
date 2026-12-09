@@ -43,11 +43,11 @@ struct iptv_iosApp: App {
     /// alongside the v1 store. From M5 the gate warms the
     /// v2 preload behind the picker and ContentView hosts
     /// the v2 Guide / On Demand against this container;
-    /// the v1 store remains the app's root container
-    /// (Settings and the management surface stay v1 until
-    /// M6, and the one-time setup copy that populates the
-    /// v2 store from v1's is M10 — until then the v2 tabs
-    /// show their empty states in the production app).
+    /// from M6 Settings is the v2 surface too, and the v2
+    /// store is populated through it (add / import) ahead
+    /// of M10's one-time setup copy from v1's store. The
+    /// v1 store remains the app's root container until
+    /// the M10 cutover deletes the v1 layer.
     var rebuildModelContainer: ModelContainer = {
         do {
             return try RebuildSchema.makeContainer()

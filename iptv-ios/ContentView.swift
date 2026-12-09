@@ -41,10 +41,9 @@ struct ContentView: View {
 
     /// The v2 store and its preload holder, handed down
     /// from the app through the gate (M5's entry wiring).
-    /// When present, the Guide and On Demand tabs are the
-    /// v2 surfaces against the v2 store; Settings stays
-    /// v1 against the root container (the management
-    /// surface until M6). Nil only in previews, which keep
+    /// When present, all three tabs are the v2 surfaces
+    /// against the v2 store — Guide and On Demand from M5,
+    /// Settings from M6. Nil only in previews, which keep
     /// the v1 tabs.
     var rebuildContainer: ModelContainer? = nil
     var rebuildPreload: AppPreloadV2? = nil
@@ -86,7 +85,14 @@ struct ContentView: View {
             }
                 .tabItem { Label(AppTab.vod.title, systemImage: AppTab.vod.systemImage) }
                 .tag(AppTab.vod)
-            SettingsView()
+            Group {
+                if let rebuildContainer {
+                    SettingsViewV2(preload: rebuildPreload)
+                        .modelContainer(rebuildContainer)
+                } else {
+                    SettingsView()
+                }
+            }
                 .tabItem { Label(AppTab.settings.title, systemImage: AppTab.settings.systemImage) }
                 .tag(AppTab.settings)
         }
@@ -97,6 +103,13 @@ struct ContentView: View {
             // exist before the Guide or On Demand read which sources
             // are switched on for it.
             ProfileStore.ensureDefaultProfile(context: modelContext)
+            // The v2 Default likewise (M6) — the gate's
+            // prepare already ensured it before entry; this
+            // is the same guarantee on the ContentView path
+            // (previews and any future direct host).
+            if let rebuildContainer {
+                ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
+            }
             // iCloud settings sync (Key-Value Storage, Apple only,
             // no server). Start after the default profile exists
             // so the first push has a profile to send.
