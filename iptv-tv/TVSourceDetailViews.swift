@@ -12,13 +12,20 @@
 // with a confirmation — shaped for a remote rather
 // than dragged in.
 //
-// The one deliberate gap is sign-in ENTRY: the section
-// below is its home and shows the saved state honestly
-// (kind, username, whether the Keychain secret is
-// actually there — a config import can bring both),
-// but typing a username and password on TV is M11e's
-// slice, with its own keyboard and Keychain work. No
-// half-built auth form lands here.
+// M11e filled the one deliberate gap: sign-in ENTRY
+// is in the section M11d built as its home. The rules
+// are not spelled here — PlaylistSignInLogicV2 is the
+// one decision both platforms' forms run (blank keeps
+// a same-kind saved secret only, a synced definition
+// with kind + username and no secret needs the
+// password typed, "No sign-in" deletes the Keychain
+// secret, the row carries kind + username only), and
+// saving refreshes through the shared runner so the
+// row's stamp says whether the sign-in works. The
+// tvOS keyboard is the honest cost: a password typed
+// with the remote, or dictated / typed from the
+// iPhone keyboard tvOS offers; the secure field never
+// shows it back.
 //
 // Switches write through ProfileStoreV2 (the active
 // profile's map), header overrides and the VPN flag
@@ -55,6 +62,11 @@ struct TVPlaylistDetailView: View {
     @State private var showingDeleteConfirm = false
     @State private var showingClearConfirm = false
     @State private var storedChannels: Int?
+    @State private var editAuthKind: PlaylistAuthKind
+    @State private var editAuthUsername: String
+    @State private var editAuthSecret: String = ""
+    @State private var authMessage: String?
+    @State private var authIsError: Bool = false
 
     init(playlist: PlaylistV2, container: ModelContainer,
          channelCount: Int? = nil, titleCount: Int? = nil) {
@@ -65,6 +77,8 @@ struct TVPlaylistDetailView: View {
         _editReferer = State(initialValue: playlist.refererOverride)
         _editUserAgent = State(initialValue: playlist.userAgentOverride)
         _storedChannels = State(initialValue: channelCount)
+        _editAuthKind = State(initialValue: playlist.authKind)
+        _editAuthUsername = State(initialValue: playlist.authUsername)
     }
 
     private var activeProfile: ViewingProfileV2? {
@@ -215,16 +229,32 @@ struct TVPlaylistDetailView: View {
         }
     }
 
-    /// The sign-in's home, honest about what is here and
-    /// what is M11e: the saved kind and username, whether
-    /// the secret is really in the Keychain, and where a
-    /// sign-in can come from today.
+    /// The saved sign-in as the shared rules read it.
+    private var savedAuth: PlaylistSignInLogicV2.Saved {
+        PlaylistSignInLogicV2.savedState(of: playlist)
+    }
+
+    private var authDirty: Bool {
+        PlaylistSignInLogicV2.isDirty(
+            saved: savedAuth, kind: editAuthKind,
+            username: editAuthUsername, typedSecret: editAuthSecret)
+    }
+
+    /// Sign-in state and entry (M11e). The state first,
+    /// honestly — bare Xtream server, saved kind and
+    /// username, whether the secret is really on this
+    /// TV — then the form the iPhone has, shaped for a
+    /// remote: a picker, the fields that kind needs,
+    /// one Save. Focus: the picker is a focus stop in
+    /// every state (Save disables when nothing changed,
+    /// the section never does), and the screen around
+    /// it is full of stops, so Menu always pops.
     @ViewBuilder
     private var signInState: some View {
         if let bareURL = URL(string: playlist.url), XtreamURL.isBareServer(bareURL) {
             Text(playlist.authKind == .basic
-                 ? "This is an Xtream server address — the app fetches get.php from this server with the sign-in below."
-                 : "This is an Xtream server address, not a playlist — it needs a username and password before it can be fetched.")
+                 ? "This is an Xtream server address — the app fetches get.php from this server with the sign-in below. No get.php needed in the address."
+                 : "This is an Xtream server address, not a playlist — it needs a username and password before it can be fetched. Pick Username + password below.")
                 .foregroundStyle(playlist.authKind == .basic ? Color.secondary : Color.red)
         }
         if playlist.authKind == .none {
@@ -234,14 +264,91 @@ struct TVPlaylistDetailView: View {
                 label: "Sign-in saved",
                 value: playlist.authKind.label
                     + (playlist.authUsername.isEmpty ? "" : " as \(playlist.authUsername)"))
-            if !KeychainHelper.hasPlaylistSecret(forSlug: playlist.slug) {
-                Text("The secret for this sign-in is missing on this TV — the playlist arrived without it. Re-import a config that carries it, or wait for sign-in entry here.")
+            if !savedAuth.hasSecret {
+                Text("The secret for this sign-in is missing on this TV — the playlist arrived without it, because secrets never sync. Type it below and Save; the address and username are already here.")
                     .foregroundStyle(.red)
             }
         }
-        Text("Typing a sign-in on this TV is the next slice. Today a sign-in arrives with a config import (Settings → Data), which moves it straight to the Keychain — it is never shown, never stored with the playlist, and never synced.")
+        Picker("Sign-in", selection: $editAuthKind) {
+            ForEach(PlaylistAuthKind.allCases, id: \.self) { kind in
+                Text(kind.label).tag(kind)
+            }
+        }
+        if editAuthKind == .basic {
+            TextField("Username", text: $editAuthUsername)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField(PlaylistSignInLogicV2.secretFieldLabel(
+                            saved: savedAuth, kind: editAuthKind),
+                        text: $editAuthSecret)
+                .textContentType(.password)
+        } else if editAuthKind == .bearer {
+            SecureField(PlaylistSignInLogicV2.secretFieldLabel(
+                            saved: savedAuth, kind: editAuthKind),
+                        text: $editAuthSecret)
+                .textContentType(.password)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+        }
+        Button("Save sign-in") { saveAuth() }
+            .disabled(!authDirty || isRefreshing)
+        if let authMessage {
+            Text(authMessage)
+                .font(.callout)
+                .foregroundStyle(authIsError ? Color.red : Color.secondary)
+        }
+        Text("The password or token goes in the Keychain on this Apple TV — it is never shown, never stored with the playlist, and never synced, which is why each device asks once. Saving “No sign-in” removes the saved secret. Tip: when the keyboard is up, your iPhone can type for this TV.")
             .font(.callout)
             .foregroundStyle(.secondary)
+    }
+
+    /// Save through the shared rules, then refresh this
+    /// one playlist through the runner and report the
+    /// row's stamp — a synced sanitized get.php /
+    /// xmltv.php address is completed from the Keychain
+    /// secret at fetch time, so this refresh is the
+    /// moment a synced Xtream panel starts working here.
+    /// A refusal (a kind with no secret typed and none
+    /// saved) changes nothing and says what is missing.
+    private func saveAuth() {
+        switch PlaylistSignInLogicV2.editOutcome(
+            saved: savedAuth, kind: editAuthKind,
+            username: editAuthUsername, typedSecret: editAuthSecret) {
+        case .refuse(let message):
+            authIsError = true
+            authMessage = message
+        case .save(let decision):
+            PlaylistSignInLogicV2.apply(decision, to: playlist)
+            editAuthUsername = decision.username
+            editAuthSecret = ""
+            try? modelContext.save()
+            authIsError = false
+            authMessage = decision.kind == .none
+                ? "Sign-in removed — refreshing playlist…"
+                : "Sign-in saved — refreshing playlist…"
+            guard !isRefreshing else { return }
+            isRefreshing = true
+            let runner = runner
+            let playlist = playlist
+            let container = container
+            Task {
+                runner.refreshAll(targets: [playlist])
+                await runner.waitForCurrentJob()
+                isRefreshing = false
+                if let error = playlist.lastFetchError {
+                    authIsError = true
+                    authMessage = "Sign-in saved, but the playlist could not be refreshed: \(error)"
+                } else {
+                    authIsError = false
+                    authMessage = "Sign-in saved — playlist refreshed."
+                }
+                if playlist.kind.isLive {
+                    storedChannels = await SourceAdminService(container: container)
+                        .channelCounts(slugs: [playlist.slug])
+                        .countsBySlug[playlist.slug]
+                }
+            }
+        }
     }
 
     private func refreshNow() {

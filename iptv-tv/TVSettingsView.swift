@@ -233,20 +233,26 @@ struct TVInfoRow: View {
 
 // MARK: - Add source
 
-/// The TV's own minimal Add source form — Checkpoint 8's, moved
-/// onto the v2 layer at M10: name + URL + type, validated the
-/// same way the iPhone validates (M3UValidator, shared), saved
-/// as a PlaylistV2 in the TV's own store, and loaded through
-/// the Guide's runner. No sign-in here: a playlist that needs a
-/// username / password has to be added on the iPhone app for
-/// now (each device keeps its own store), and the form says so.
-/// M11a moved it here from the Guide unchanged (the
-/// Guide's empty state still opens it directly).
-/// M11d left the form itself alone — typing a name and
-/// an address IS the minimal add, and everything else
-/// about a source is managed on its detail screen once
-/// it exists; the faster path for many sources is the
-/// config import in Data. Sign-in entry is M11e.
+/// The TV's Add source form — Checkpoint 8's, moved
+/// onto the v2 layer at M10, given sign-in at M11e:
+/// name + URL + type + the same optional sign-in the
+/// iPhone sheet has, validated the same way
+/// (M3UValidator, shared) WITH the typed credentials,
+/// saved as a PlaylistV2 in the TV's own store, and
+/// loaded through the Guide's runner. Sign-in had to
+/// land here and not only on the detail screen: a
+/// bare Xtream server address cannot become a get.php
+/// URL, and an authenticated playlist answers 401,
+/// until the credentials exist — validation before
+/// save would refuse exactly the sources sign-in is
+/// for. The rules are PlaylistSignInLogicV2's, shared:
+/// a query-credentialed Xtream address needs no
+/// separate sign-in, a kind with no secret is refused
+/// before the network, and the secret reaches the
+/// Keychain only after validation succeeds, so a
+/// wrong password is never stored. A config import
+/// (Settings → Data) is still the fast path for many
+/// sources; this is the one-source path, complete.
 struct TVAddSourceView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -256,6 +262,10 @@ struct TVAddSourceView: View {
     @State private var urlText = ""
     @State private var kind: PlaylistKind = .live
     @State private var vpnOnly = false
+    @State private var authKind: PlaylistAuthKind = .none
+    @State private var authUsername = ""
+    @State private var authSecret = ""
+    @State private var isValidating = false
     @State private var errorText: String?
     @State private var successText: String?
 
@@ -274,10 +284,46 @@ struct TVAddSourceView: View {
                     }
                     Toggle("VPN only — only load and play while a VPN is connected", isOn: $vpnOnly)
                 }
+                if PlaylistSignInLogicV2.addressCarriesCredentials(urlText) {
+                    Section {
+                        Text("This Xtream address already carries its username and password — a separate sign-in below is not needed and will be ignored.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let bareURL = URL(string: urlText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                   XtreamURL.isBareServer(bareURL) {
+                    Section {
+                        Text(authKind == .basic
+                             ? "This is an Xtream server address, not a playlist — with the username and password below, the app will fetch get.php from this server. No get.php needed in the address."
+                             : "This is an Xtream server address, not a playlist — a username and password are needed. Pick Username + password below and the app will fetch get.php from this server with them.")
+                            .font(.callout)
+                            .foregroundStyle(authKind == .basic ? Color.secondary : Color.red)
+                    }
+                }
                 Section {
-                    Text("Playlists that need a username and password can't be typed in here yet. A config import can bring them in with their sign-ins — Settings → Data → Import config — and each device keeps its own sources.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                    Picker("Sign-in", selection: $authKind) {
+                        ForEach(PlaylistAuthKind.allCases, id: \.self) { kind in
+                            Text(kind.label).tag(kind)
+                        }
+                    }
+                    if authKind == .basic {
+                        TextField("Username", text: $authUsername)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        SecureField("Password", text: $authSecret)
+                            .textContentType(.password)
+                    } else if authKind == .bearer {
+                        SecureField("Token (or a full “Scheme value” header)",
+                                    text: $authSecret)
+                            .textContentType(.password)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                    }
+                } header: {
+                    Text("Sign-in (optional)")
+                } footer: {
+                    Text("Only for playlists that ask. The password or token is saved in the Keychain on this Apple TV, after the address checks out — never in the playlist, never shown again, never synced. When the keyboard is up, your iPhone can type for this TV.")
                 }
                 if let errorText {
                     Section { Text(errorText).foregroundStyle(.red) }
@@ -286,9 +332,12 @@ struct TVAddSourceView: View {
                     Section { Text(successText).foregroundStyle(.green) }
                 }
                 Section {
-                    Button("Add source") { addSource() }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
-                                  || urlText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button(isValidating ? "Checking the playlist…" : "Add source") {
+                        addSource()
+                    }
+                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
+                              || urlText.trimmingCharacters(in: .whitespaces).isEmpty
+                              || isValidating)
                 }
             }
             .navigationTitle("Add source")
@@ -296,22 +345,45 @@ struct TVAddSourceView: View {
     }
 
     private func addSource() {
+        guard !isValidating else { return }
+        isValidating = true
         errorText = nil
         successText = nil
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
-        let trimmedURL = urlText.trimmingCharacters(in: .whitespaces)
+        let trimmedURL = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        // The shared sign-in rules, decided before the
+        // network: a refusal here (a kind with no secret
+        // typed) never fetches, and the decision builds
+        // the header validation runs with.
+        let decision: PlaylistSignInLogicV2.Decision
+        switch PlaylistSignInLogicV2.addOutcome(
+            urlString: trimmedURL, kind: authKind,
+            username: authUsername, typedSecret: authSecret) {
+        case .refuse(let message):
+            isValidating = false
+            errorText = message
+            return
+        case .save(let decided):
+            decision = decided
+        }
+        let authorization = PlaylistSignInLogicV2.authorizationHeader(
+            for: decision)
         // The same validation the iPhone applies: a parseable
         // http(s) URL that really does point at an M3U playlist.
         // The file is fetched and checked here, so a typo'd URL
         // is reported in the form instead of landing as a dead
         // source (the runner would only stamp the row).
         Task {
+            let entries: Int
             do {
-                _ = try await M3UValidator.validate(urlString: trimmedURL)
+                entries = try await M3UValidator.validate(
+                    urlString: trimmedURL, authorization: authorization)
             } catch let error as PlaylistValidationError {
+                isValidating = false
                 errorText = error.errorDescription ?? "That playlist could not be loaded."
                 return
             } catch {
+                isValidating = false
                 errorText = error.localizedDescription
                 return
             }
@@ -323,15 +395,23 @@ struct TVAddSourceView: View {
                 name: trimmedName,
                 url: trimmedURL,
                 kind: kind,
+                authKind: decision.kind,
+                authUsername: decision.username,
                 vpnOnly: vpnOnly
             )
             modelContext.insert(playlist)
             do {
                 try modelContext.save()
             } catch {
+                isValidating = false
                 errorText = "The source could not be saved: \(error.localizedDescription)"
                 return
             }
+            // Only now, after validation succeeded: the
+            // secret to the Keychain, kind + username
+            // already on the row.
+            PlaylistSignInLogicV2.apply(decision, to: playlist)
+            authSecret = ""
             ICloudSettingsSync.shared.pushSoon()
             // Load it through the runner (its job outlives
             // this form): a live source's channels appear in
@@ -340,7 +420,8 @@ struct TVAddSourceView: View {
             // loads immediately, unlike a missing source
             // found at launch.
             runner.startLoad(for: [playlist], guideIsEmpty: false)
-            successText = "Added “\(trimmedName)”. It is loading — close this form to watch it land."
+            isValidating = false
+            successText = "Added “\(trimmedName)” — \(entries.formatted()) entries. It is loading — close this form to watch it land."
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             dismiss()
         }
