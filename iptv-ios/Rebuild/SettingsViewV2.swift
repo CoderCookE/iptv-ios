@@ -188,6 +188,15 @@ struct SettingsContentViewV2: View {
     }()
     /// Slug of the playlist whose detail sheet is open.
     @State private var detailPlaylistSlug: String?
+    /// Swipe-to-remove confirmation targets (Eric, Dec 10:
+    /// "so I don't have to keep clicking into the menu").
+    /// The swipe NEVER deletes directly — the old onDelete
+    /// did, unconfirmed, which at a 1.2M-entry catalog is
+    /// one gesture from a very long reload. Same dialog
+    /// wording and same cascade as the detail screens.
+    @State private var pendingRemovalSlug: String?
+    @State private var pendingRemovalSourceId: String?
+    @State private var sourceRemovalMessage: String?
     @State private var detailSourceId: String?
     @State private var showingClearRecentlyWatched = false
     @State private var showingAddProfile = false
@@ -471,6 +480,26 @@ struct SettingsContentViewV2: View {
         return facts.isEmpty ? base : base + " · " + facts.joined(separator: " · ")
     }
 
+    @ViewBuilder
+    private func playlistRemoveSwipe(_ playlist: PlaylistV2) -> some View {
+        Button(role: .destructive) {
+            pendingRemovalSlug = playlist.slug
+        } label: {
+            Label("Remove", systemImage: "trash")
+        }
+    }
+
+    @ViewBuilder
+    private func playlistRefreshSwipe(_ playlist: PlaylistV2) -> some View {
+        Button {
+            runner.refreshAll(targets: [playlist])
+        } label: {
+            Label(playlist.lastFetchedAt == nil ? "Load" : "Refresh",
+                  systemImage: "arrow.clockwise")
+        }
+        .tint(.blue)
+    }
+
     // MARK: - Rows
 
     private func vodPlaylistRow(_ playlist: PlaylistV2) -> some View {
@@ -491,6 +520,12 @@ struct SettingsContentViewV2: View {
             Toggle("", isOn: playlistEnabledBinding(for: playlist))
                 .labelsHidden()
         }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            playlistRemoveSwipe(playlist)
+        }
+        .swipeActions(edge: .leading, allowsFullSwipe: false) {
+            playlistRefreshSwipe(playlist)
+        }
     }
 
     private func archiveSourceRow(_ source: OnDemandSourceV2) -> some View {
@@ -510,6 +545,13 @@ struct SettingsContentViewV2: View {
             .buttonStyle(.borderless)
             Toggle("", isOn: sourceEnabledBinding(for: source))
                 .labelsHidden()
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(role: .destructive) {
+                pendingRemovalSourceId = source.id
+            } label: {
+                Label("Remove", systemImage: "trash")
+            }
         }
     }
 
@@ -708,8 +750,51 @@ struct SettingsContentViewV2: View {
                     importConfigScreen
                 }
             }
+            if let sourceRemovalMessage {
+                Section {
+                    Text(sourceRemovalMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
         }
         .navigationTitle("Sources")
+        .confirmationDialog(
+            "Remove “\(playlists.first { $0.slug == pendingRemovalSlug }?.name ?? "")”?",
+            isPresented: Binding(
+                get: { pendingRemovalSlug != nil },
+                set: { if !$0 { pendingRemovalSlug = nil } })
+        ) {
+            Button("Remove playlist", role: .destructive) {
+                if let playlist = playlists.first(where: { $0.slug == pendingRemovalSlug }) {
+                    sourceRemovalMessage =
+                        "Removing \(playlist.name) — its catalog clears in the background."
+                    deletePlaylists([playlist])
+                }
+                pendingRemovalSlug = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRemovalSlug = nil }
+        } message: {
+            Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
+        }
+        .confirmationDialog(
+            "Remove “\(archiveSources.first { $0.id == pendingRemovalSourceId }?.name ?? "")”?",
+            isPresented: Binding(
+                get: { pendingRemovalSourceId != nil },
+                set: { if !$0 { pendingRemovalSourceId = nil } })
+        ) {
+            Button("Remove source", role: .destructive) {
+                if let source = archiveSources.first(where: { $0.id == pendingRemovalSourceId }) {
+                    sourceRemovalMessage =
+                        "Removing \(source.name) — its titles clear in the background."
+                    deleteArchiveSources([source])
+                }
+                pendingRemovalSourceId = nil
+            }
+            Button("Cancel", role: .cancel) { pendingRemovalSourceId = nil }
+        } message: {
+            Text("Its titles go with it, unless another source has the same title. It can be added again from Not imported yet or a config import.")
+        }
     }
 
     /// Profile: who's watching first, then what that
@@ -972,7 +1057,6 @@ struct SettingsContentViewV2: View {
                     ForEach(vodPlaylists) { playlist in
                         vodPlaylistRow(playlist)
                     }
-                    .onDelete(perform: deleteVodPlaylists)
                     Button("Add VOD playlist") {
                         addPlaylistKind = .vod
                         showingAddPlaylist = true
@@ -986,9 +1070,6 @@ struct SettingsContentViewV2: View {
                     ForEach(archiveCollections) { source in
                         archiveSourceRow(source)
                     }
-                    .onDelete { offsets in
-                        deleteArchiveSources(offsets.map { archiveCollections[$0] })
-                    }
                 } header: {
                     Text("Archive collections")
                 }
@@ -998,9 +1079,6 @@ struct SettingsContentViewV2: View {
                     ForEach(apiSources) { source in
                         archiveSourceRow(source)
                     }
-                    .onDelete { offsets in
-                        deleteArchiveSources(offsets.map { apiSources[$0] })
-                    }
                 } header: {
                     Text("API sources")
                 }
@@ -1009,9 +1087,6 @@ struct SettingsContentViewV2: View {
                 Section {
                     ForEach(otherArchiveSources) { source in
                         archiveSourceRow(source)
-                    }
-                    .onDelete { offsets in
-                        deleteArchiveSources(offsets.map { otherArchiveSources[$0] })
                     }
                 } header: {
                     Text("Other sources")
@@ -1228,8 +1303,13 @@ struct SettingsContentViewV2: View {
                     Toggle("", isOn: playlistEnabledBinding(for: playlist))
                         .labelsHidden()
                 }
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    playlistRemoveSwipe(playlist)
+                }
+                .swipeActions(edge: .leading, allowsFullSwipe: false) {
+                    playlistRefreshSwipe(playlist)
+                }
             }
-            .onDelete(perform: deleteLivePlaylists)
             Button("Add Playlist") {
                 addPlaylistKind = .live
                 showingAddPlaylist = true
@@ -2031,13 +2111,7 @@ struct SettingsContentViewV2: View {
         }
     }
 
-    private func deleteLivePlaylists(at offsets: IndexSet) {
-        deletePlaylists(offsets.map { livePlaylists[$0] })
-    }
 
-    private func deleteVodPlaylists(at offsets: IndexSet) {
-        deletePlaylists(offsets.map { vodPlaylists[$0] })
-    }
 
     private func deleteArchiveSources(_ toDelete: [OnDemandSourceV2]) {
         let admin = services.admin
