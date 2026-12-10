@@ -89,10 +89,15 @@ struct IngestPlaylistInput: Sendable {
 /// the name or group:
 /// - a direct video file (mp4, m4v, mov, webm, ogv, mkv,
 ///   mpg, mpeg, avi) is a film;
-/// - an Xtream VOD URL (a /movie/ path — see isXtreamMovie)
-///   is a film WHATEVER its extension, including .m3u8, .ts
-///   and no extension at all: on an Xtream panel /movie/ is
-///   unambiguously video on demand, never a live channel;
+/// - an Xtream VOD URL (a /movie/ or /series/ path — see
+///   isXtreamVod) is a film WHATEVER its extension, including
+///   .m3u8, .ts and no extension at all: on an Xtream panel
+///   both are unambiguously video on demand, never a live
+///   channel. (/series/ joined Dec 10, 2026, in the CRLF
+///   regression sweep: episodes with a video extension were
+///   always films, but an extensionless or .ts episode fell
+///   through to the Guide as a channel — the panel had said
+///   outright what it was and nobody read it.);
 /// - anything else — an HLS .m3u8 playlist, a stream URL
 ///   with no file extension, any other URL — is a live
 ///   channel.
@@ -104,7 +109,7 @@ struct IngestPlaylistInput: Sendable {
 /// never appears as a channel.
 nonisolated enum EntryClassifierV2 {
     static func isFilm(urlString: String) -> Bool {
-        if isXtreamMovie(urlString: urlString) { return true }
+        if isXtreamVod(urlString: urlString) { return true }
         let format = FilmFormatV2.format(of: urlString)
         return FilmFormatV2.isVideoFormat(format) && format != "m3u8"
     }
@@ -129,6 +134,14 @@ nonisolated enum EntryClassifierV2 {
         hasPathComponent(urlString, "series")
     }
 
+    /// Either Xtream VOD shape, in ONE path scan — the
+    /// question isFilm, the film parser's acceptance and
+    /// extensionless routing all ask, once per entry, so
+    /// it must not cost two scans.
+    static func isXtreamVod(urlString: String) -> Bool {
+        hasPathComponent(urlString, anyOf: ["movie", "series"])
+    }
+
     /// Whether the address's PATH has this component,
     /// case-insensitively — plain string work, not URL
     /// parsing (M11e trace: URL(string:) + .path, three
@@ -138,6 +151,10 @@ nonisolated enum EntryClassifierV2 {
     /// named "movie" is not a path component), then query
     /// and fragment, exactly the parts URL.path excluded.
     static func hasPathComponent(_ urlString: String, _ name: String) -> Bool {
+        hasPathComponent(urlString, anyOf: [name])
+    }
+
+    static func hasPathComponent(_ urlString: String, anyOf names: [String]) -> Bool {
         var rest = Substring(urlString)
         if let scheme = rest.range(of: "://") {
             rest = rest[scheme.upperBound...]
@@ -148,7 +165,7 @@ nonisolated enum EntryClassifierV2 {
             rest = rest[..<cut]
         }
         return rest.lowercased().split(separator: "/")
-            .contains { $0 == Substring(name) }
+            .contains { component in names.contains { component == Substring($0) } }
     }
 }
 
@@ -228,7 +245,7 @@ nonisolated enum IngestRouting {
     static func engineRaw(format: String, url: String) -> String {
         if avPlayerFormats.contains(format) { return "avPlayer" }
         if vlcFormats.contains(format) { return "vlc" }
-        if format == "other", EntryClassifierV2.isXtreamMovie(urlString: url) {
+        if format == "other", EntryClassifierV2.isXtreamVod(urlString: url) {
             return "avPlayer"
         }
         return ""
@@ -1089,7 +1106,7 @@ nonisolated enum FilmParserV2 {
                 // a film file the panel serves by content
                 // type, not a channel.
                 let entryFormat = FilmFormatV2.format(of: fileURL)
-                let isAcceptedFilm = EntryClassifierV2.isXtreamMovie(urlString: fileURL)
+                let isAcceptedFilm = EntryClassifierV2.isXtreamVod(urlString: fileURL)
                     || (FilmFormatV2.isVideoFormat(entryFormat) && !(excludeHls && entryFormat == "m3u8"))
                     || (!excludeHls && entryFormat == "other")
                 if !p.title.isEmpty, isAcceptedFilm {
@@ -1353,6 +1370,58 @@ nonisolated enum IngestTextV2 {
             body(String(line), &stop)
             if stop { return }
         }
+    }
+}
+
+// MARK: - Empty-parse diagnostics
+
+/// Why a chunk that holds entry markers parsed to
+/// nothing, in counts only — never a line of the file
+/// itself, because Xtream address lines carry the
+/// sign-in. Dec 10, 2026: "none could be read" saved
+/// Eric's catalog but named no cause, and the cause
+/// (CRLF never splitting) would have been one glance
+/// at "1 line, 0 entry lines, 5,000 markers". The
+/// refresh runs this over its FIRST chunk only, and
+/// only when the whole parse came back empty, so a
+/// healthy load never pays for it.
+nonisolated enum IngestParseDiagnosticsV2 {
+    struct Counts: Equatable, Sendable {
+        var lines = 0
+        var entryLines = 0
+        var addressLines = 0
+    }
+
+    static func counts(in text: String) -> Counts {
+        var counts = Counts()
+        IngestTextV2.enumerateLines(text) { line, _ in
+            counts.lines += 1
+            if line.hasPrefix("#EXTINF:") {
+                counts.entryLines += 1
+            } else if !line.isEmpty, !line.hasPrefix("#") {
+                counts.addressLines += 1
+            }
+        }
+        return counts
+    }
+
+    /// One plain sentence naming the shape of the
+    /// failure. `entryMarkers` is the byte counter's
+    /// #EXTINF count for the same chunk — bytes and
+    /// lines disagreeing IS the line-splitting verdict.
+    static func summary(text: String, entryMarkers: Int) -> String {
+        let counts = counts(in: text)
+        let shape = "first chunk: \(counts.lines.formatted()) lines, "
+            + "\(counts.entryLines.formatted()) entry lines, "
+            + "\(counts.addressLines.formatted()) address lines, "
+            + "\(entryMarkers.formatted()) entry markers"
+        if entryMarkers > 0, counts.entryLines == 0 {
+            return "Diagnostics (\(shape)): the markers are in the bytes but no line starts an entry, so line splitting or the file's line endings are the suspect."
+        }
+        if counts.entryLines > 0, counts.addressLines == 0 {
+            return "Diagnostics (\(shape)): entries arrived with no addresses under them."
+        }
+        return "Diagnostics (\(shape)): entries and addresses both arrived, so names, kinds or address shapes were rejected."
     }
 }
 

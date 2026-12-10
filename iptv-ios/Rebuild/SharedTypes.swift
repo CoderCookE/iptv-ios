@@ -109,7 +109,7 @@ enum PlaybackRouting {
     static func engine(format: String, url: String) -> PlaybackEngine? {
         if avPlayerFormats.contains(format) { return .avPlayer }
         if vlcFormats.contains(format) { return .vlc }
-        if format == "other", EntryClassifierV2.isXtreamMovie(urlString: url) {
+        if format == "other", EntryClassifierV2.isXtreamVod(urlString: url) {
             return .avPlayer
         }
         return nil

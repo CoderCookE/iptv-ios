@@ -836,10 +836,17 @@ nonisolated enum IngestProgressLogicV2 {
 /// entries out of it. Never a success, never a wipe.
 struct IngestEmptyError: LocalizedError {
     var entriesTotal: Int
+    /// Counts-only shape of the failure (see
+    /// IngestParseDiagnosticsV2), when the refresh had
+    /// a first chunk to measure. The plain line stays
+    /// first; this is what lets the next parser
+    /// regression name itself in a screenshot.
+    var diagnostics: String = ""
     var errorDescription: String? {
-        entriesTotal == 0
+        let plain = entriesTotal == 0
             ? "The playlist came back empty (no entries) — nothing was changed. The panel may be rate-limiting, or the address/sign-in now points somewhere empty; try Refresh again."
             : "The playlist held \(entriesTotal.formatted()) entries but none could be read as channels or titles — nothing was changed."
+        return diagnostics.isEmpty ? plain : plain + " " + diagnostics
     }
 }
 
@@ -948,6 +955,11 @@ actor IngestService {
         // regression where it happens, not at the door.
         var chunker = PlaylistChunkerV2(text: text, maxEntries: IngestConstants.entriesPerChunk)
         var entriesDone = 0
+        // Held only so an all-empty parse can name its
+        // own shape (see IngestParseDiagnosticsV2): one
+        // chunk, a few thousand entries, dropped with
+        // the refresh.
+        var firstChunk: (text: String, entries: Int)? = nil
         progress?(IngestProgressV2(phase: .reading,
                                    entriesTotal: entriesTotal,
                                    storedChannelsAtStart: storedChannels,
@@ -958,6 +970,7 @@ actor IngestService {
             // the committed count must not sit unexplained
             // while a chunk is being read.
             let chunkEntries = IngestProgressLogicV2.entryCount(in: chunkText)
+            if firstChunk == nil { firstChunk = (chunkText, chunkEntries) }
             progress?(IngestProgressV2(
                 phase: .reading,
                 entriesDone: min(entriesDone, entriesTotal),
@@ -1005,7 +1018,12 @@ actor IngestService {
         let parsedChannels = await channelSession?.processed ?? 0
         let parsedFilms = await filmSession?.processed ?? 0
         guard parsedChannels + parsedFilms > 0 else {
-            throw IngestEmptyError(entriesTotal: entriesTotal)
+            throw IngestEmptyError(
+                entriesTotal: entriesTotal,
+                diagnostics: firstChunk.map {
+                    IngestParseDiagnosticsV2.summary(
+                        text: $0.text, entryMarkers: $0.entries)
+                } ?? "")
         }
         progress?(IngestProgressV2(phase: .finishing,
                                    entriesDone: entriesTotal,
