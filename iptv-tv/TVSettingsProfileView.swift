@@ -1,0 +1,573 @@
+// TVSettingsProfileView.swift
+//
+// Settings → Profile on the Apple TV — M11d of the
+// rebuild (docs/REBUILD.md B.7): who's watching, and
+// what that profile shows. This is the screen that
+// unlocks the filters M11b/c deliberately did not
+// apply ("a filter with no TV control is a filter the
+// user cannot undo from the couch"): Guide country and
+// only-guide-data, adult visibility, the film toggles
+// (hide unplayable, Hide WEBM-only, Local only), the
+// rail switches for the rails the TV actually draws,
+// film-detail toggles and watch providers. Each family
+// is its own sub-screen, so no screen is dozens of
+// unrelated focusable switches.
+//
+// Semantics are the iPhone's, exactly, because they are
+// the same stored keys: toggles are AppStorage over
+// AppSettingsKey (a profile switch rewrites them
+// through ProfileStoreV2, so every tab follows),
+// hidden rails are the same HiddenRailSet strings, the
+// country list comes from one GuideCatalogService
+// scan's byproducts held in state, providers are
+// SettingsViewLogicV2's groups over the TMDB directory
+// plus the recorded preferences. What is NOT here:
+// switches for the TMDB rails and the imported-video
+// rail — M11c cut those surfaces on TV deliberately,
+// and a switch for a rail the TV does not draw would
+// be a lie with a toggle on it.
+//
+// Profiles on TV are the TV store's own (the targets'
+// iCloud key-value stores are separate, so the
+// iPhone's profiles never arrive here). Switching,
+// adding, renaming and deleting all work; identity
+// sign-in is not a thing this app has — M11e is
+// PLAYLIST sign-in, not people.
+//
+// Not compiled here (no Xcode); Swift verified by
+// inspection only.
+
+#if os(tvOS)
+import Combine
+import SwiftUI
+import SwiftData
+
+struct TVSettingsProfileView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse)
+    private var recentlyWatched: [RecentlyWatchedV2]
+
+    let container: ModelContainer
+
+    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
+    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
+    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails = true
+    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails = true
+
+    @State private var newProfileName = ""
+    @State private var renameName = ""
+    @State private var showingDeleteConfirm = false
+    @State private var message: String?
+
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    private var guideStatus: String {
+        var parts: [String] = []
+        if favoritesOnly { parts.append("Favorites only") }
+        if onlyGuideData { parts.append("Only guide data") }
+        if !defaultGuideCountry.isEmpty {
+            parts.append(defaultGuideCountry == "xx"
+                ? "Unknown country" : defaultGuideCountry.uppercased())
+        }
+        return parts.isEmpty ? "Everything shows" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        List {
+            Section("Who's watching") {
+                ForEach(profiles) { profile in
+                    Button {
+                        ProfileStoreV2.switchProfile(
+                            to: profile, profiles: profiles, context: modelContext)
+                        message = "Now watching as \(profile.name). The Guide and On Demand follow this profile's sources and filters."
+                    } label: {
+                        HStack(spacing: 20) {
+                            Image(systemName: profile.id == activeProfile?.id
+                                  ? "checkmark.circle.fill" : "circle")
+                            Text(profile.name).font(.title3)
+                            Spacer()
+                            if profile.id == activeProfile?.id {
+                                Text("Watching").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                if let message {
+                    Text(message)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                TVSettingsSubRow(title: "Manage profiles",
+                                 subtitle: "Add, rename or delete a profile") {
+                    manageProfiles
+                }
+            }
+            Section("What shows") {
+                TVSettingsSubRow(title: "Guide", subtitle: guideStatus) {
+                    TVGuideSettingsView(container: container)
+                }
+                TVSettingsSubRow(title: "On Demand",
+                                 subtitle: "Title filters and the main rails") {
+                    TVOnDemandSettingsView()
+                }
+                TVSettingsSubRow(title: "Genre rails",
+                                 subtitle: showGenreRails ? "On" : "Off") {
+                    TVGenreRailsView()
+                }
+                TVSettingsSubRow(title: "Decade rails",
+                                 subtitle: showDecadeRails ? "On" : "Off") {
+                    TVDecadeRailsView(container: container)
+                }
+                TVSettingsSubRow(title: "Film details",
+                                 subtitle: "TMDB details and Where to watch") {
+                    TVFilmDetailSettingsView()
+                }
+                TVSettingsSubRow(title: "Watch providers",
+                                 subtitle: KeychainHelper.tmdbAPIKey == nil
+                                     ? "Needs a TMDB key"
+                                     : "Which services Where to watch may name") {
+                    TVWatchProvidersView(container: container)
+                }
+            }
+            Section("History") {
+                TVSettingsSubRow(
+                    title: "Recently Watched",
+                    subtitle: recentlyWatched.isEmpty
+                        ? "Nothing watched yet"
+                        : "\(recentlyWatched.count) channel\(recentlyWatched.count == 1 ? "" : "s")") {
+                    TVRecentlyWatchedView()
+                }
+            }
+        }
+        .navigationTitle("Profile")
+    }
+
+    private var manageProfiles: some View {
+        List {
+            Section {
+                Text("Profiles share this TV's playlists — a profile only remembers which sources are shown and which filters are on. These profiles are this TV's own; the iPhone's do not sync to it.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Add a profile") {
+                TextField("Profile name", text: $newProfileName)
+                Button("Add and switch to it") { addProfile() }
+                    .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty)
+                Text("The new profile starts as a copy of the settings on screen now.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            if let active = activeProfile {
+                Section("This profile · \(active.name)") {
+                    TextField("New name", text: $renameName)
+                    Button("Rename") {
+                        let name = renameName.trimmingCharacters(in: .whitespaces)
+                        guard !name.isEmpty else { return }
+                        active.name = name
+                        try? modelContext.save()
+                        renameName = ""
+                        NotificationCenter.default.post(
+                            name: .iptvProfilesChanged, object: nil)
+                    }
+                    .disabled(renameName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    if profiles.count > 1 {
+                        Button("Delete this profile", role: .destructive) {
+                            showingDeleteConfirm = true
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Manage profiles")
+        .confirmationDialog("Delete this profile?",
+                            isPresented: $showingDeleteConfirm) {
+            Button("Delete", role: .destructive) {
+                if let active = activeProfile {
+                    ProfileStoreV2.deleteProfile(
+                        active, profiles: profiles, context: modelContext)
+                }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("The profile's saved settings go with it. Playlists, films and favourites are shared and stay.")
+        }
+    }
+
+    private func addProfile() {
+        let name = newProfileName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        let profile = ViewingProfileV2(name: name)
+        profile.settings = ProfileStoreV2.snapshotCurrentSettings(
+            preserving: activeProfile)
+        modelContext.insert(profile)
+        try? modelContext.save()
+        newProfileName = ""
+        ProfileStoreV2.switchProfile(
+            to: profile, profiles: profiles + [profile], context: modelContext)
+    }
+}
+
+// MARK: - Guide
+
+struct TVGuideSettingsView: View {
+    @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
+    let container: ModelContainer
+
+    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
+    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
+    /// Country codes present in the store, from ONE
+    /// scan's byproducts, held in state (the iPhone's
+    /// rule — never a view-side channel pass).
+    @State private var countryCodes: [String] = []
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("Favorites only", isOn: $favoritesOnly)
+                Toggle("Only guide data", isOn: $onlyGuideData)
+                Toggle("Show adult playlists", isOn: $adultVisible)
+            } footer: {
+                Text("Only guide data hides channels with no programme listings. Channels with no playable address are always hidden on this TV — a row Select cannot play is a dead stop for the remote.")
+            }
+            Section("Country") {
+                countryRow("All countries", value: "")
+                countryRow("Unknown", value: "xx")
+                ForEach(countryCodes, id: \.self) { code in
+                    countryRow(code.uppercased(), value: code)
+                }
+                if countryCodes.isEmpty {
+                    Text("No country data in the loaded channels yet.")
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Guide")
+        .task {
+            guard countryCodes.isEmpty, !playlists.isEmpty else { return }
+            let scan = await GuideCatalogService(container: container)
+                .scan(GuideFilterV2(slugs: playlists.map(\.slug)))
+            countryCodes = scan.countryCounts.keys
+                .filter { !$0.isEmpty }
+                .sorted()
+        }
+    }
+
+    private func countryRow(_ label: String, value: String) -> some View {
+        Button {
+            defaultGuideCountry = value
+        } label: {
+            HStack(spacing: 20) {
+                Image(systemName: defaultGuideCountry == value
+                      ? "checkmark.circle.fill" : "circle")
+                Text(label)
+            }
+        }
+    }
+}
+
+// MARK: - On Demand + rails
+
+struct TVOnDemandSettingsView: View {
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable = true
+    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly = false
+    @AppStorage(AppSettingsKey.localOnly) private var localOnly = false
+    @AppStorage(AppSettingsKey.showContinueWatching) private var showContinueWatching = true
+    @AppStorage(AppSettingsKey.showNewlyAdded) private var showNewlyAdded = true
+
+    var body: some View {
+        List {
+            Section("Titles") {
+                Toggle("Hide titles with no playable source", isOn: $hideUnplayable)
+                Toggle("Hide WEBM-only titles", isOn: $hideWebmOnly)
+                Toggle("Local only — only titles that play in this app", isOn: $localOnly)
+            }
+            Section {
+                Toggle("Show Continue Watching", isOn: $showContinueWatching)
+                Toggle("Show Newly added to the library", isOn: $showNewlyAdded)
+            } header: {
+                Text("Rails")
+            } footer: {
+                Text("Genre and decade rails have their own screens in Profile. The TMDB rails (Featured, Trending, For you, Highest rated, the curated lists) and the YouTube & Vimeo rail are iPhone surfaces for now, so there are no switches for them here.")
+            }
+        }
+        .navigationTitle("On Demand")
+    }
+}
+
+/// One hidden-rail family's switches, over the same
+/// HiddenRailSet string the iPhone writes.
+func tvRailShownBinding(raw: Binding<String>, id: String) -> Binding<Bool> {
+    Binding(
+        get: { !HiddenRailSet.decode(raw.wrappedValue).contains(id) },
+        set: { shown in
+            var ids = HiddenRailSet.decode(raw.wrappedValue)
+            if shown { ids.remove(id) } else { ids.insert(id) }
+            raw.wrappedValue = HiddenRailSet.encode(ids)
+        }
+    )
+}
+
+struct TVGenreRailsView: View {
+    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails = true
+    @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenRaw = ""
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("Show genre rails", isOn: $showGenreRails)
+            }
+            Section {
+                ForEach(FilmGenresV2.canonical, id: \.self) { genre in
+                    Toggle("Show \(genre)",
+                           isOn: tvRailShownBinding(raw: $hiddenRaw, id: genre))
+                        .disabled(!showGenreRails)
+                }
+            } footer: {
+                Text("The master hides every genre rail; one genre off hides just that rail. The genre menu in On Demand still reaches every title.")
+            }
+        }
+        .navigationTitle("Genre rails")
+    }
+}
+
+struct TVDecadeRailsView: View {
+    let container: ModelContainer
+    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails = true
+    @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenRaw = ""
+    /// Decades with a rail, from the catalog service's
+    /// counts pass — held, never derived in body.
+    @State private var decades: [String]?
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("Show decade rails", isOn: $showDecadeRails)
+            }
+            Section {
+                if let decades {
+                    if decades.isEmpty {
+                        Text("No decade has 4 titles yet — a decade earns a rail, and a switch here, once 4 titles from it are in the library.")
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(decades, id: \.self) { decade in
+                        Toggle("Show \(decade)",
+                               isOn: tvRailShownBinding(raw: $hiddenRaw, id: decade))
+                            .disabled(!showDecadeRails)
+                    }
+                } else {
+                    ProgressView("Counting decades…")
+                }
+            }
+        }
+        .navigationTitle("Decade rails")
+        .task {
+            decades = await FilmCatalogService(container: container)
+                .counts().decadesPresent
+        }
+    }
+}
+
+struct TVFilmDetailSettingsView: View {
+    @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails = true
+    @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch = true
+
+    var body: some View {
+        List {
+            Section {
+                Toggle("Show TMDB details (synopsis, cast, rating)", isOn: $showTmdbDetails)
+                Toggle("Show Where to watch", isOn: $showWhereToWatch)
+            } footer: {
+                Text("Both need a TMDB API key — Settings → Data → TMDB. Where to watch is display-only on this TV: there is no browser to open a service in.")
+            }
+        }
+        .navigationTitle("Film details")
+    }
+}
+
+// MARK: - Watch providers
+
+/// Providers per category, one sub-screen each: the
+/// directory runs to dozens, and a remote should never
+/// scroll them all to reach Rent. Same held values and
+/// same writes as the iPhone (directory ∪ preferences,
+/// toggle writes the store and invalidates the cached
+/// per-title rows).
+struct TVWatchProvidersView: View {
+    let container: ModelContainer
+    @State private var directory: [TmdbProviderV2] = []
+    @State private var prefs: [Int: ProviderPrefStateV2] = [:]
+    @State private var groups: [SettingsViewLogicV2.ProviderToggleGroupV2] = []
+    @State private var loaded = false
+    @State private var loadError: String?
+
+    private var tmdb: TmdbServiceV2 { TmdbServiceV2(container: container) }
+
+    var body: some View {
+        List {
+            if KeychainHelper.tmdbAPIKey == nil {
+                Section {
+                    Text("Add a TMDB API key in Settings → Data → TMDB to load the provider list. Providers you turn off never appear in film details.")
+                        .foregroundStyle(.secondary)
+                }
+            } else if !loaded {
+                Section { ProgressView("Loading providers…") }
+            } else if groups.isEmpty {
+                Section {
+                    Text(loadError ?? "TMDB returned no providers.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    ForEach(groups) { group in
+                        let hidden = group.rows.filter { !$0.isEnabled }.count
+                        TVSettingsSubRow(
+                            title: group.category.rawValue,
+                            subtitle: hidden == 0
+                                ? "\(group.rows.count) providers, all showing"
+                                : "\(group.rows.count) providers · \(hidden) hidden") {
+                            groupScreen(categoryId: group.id)
+                        }
+                    }
+                } footer: {
+                    Text("Providers you turn off never appear in film details' Where to watch.")
+                }
+            }
+        }
+        .navigationTitle("Watch providers")
+        .task {
+            guard KeychainHelper.tmdbAPIKey != nil, !loaded else { return }
+            loaded = true
+            directory = await tmdb.providerDirectory()
+            prefs = await tmdb.store.providerPrefs()
+            groups = SettingsViewLogicV2.watchProviderGroups(
+                directory: directory, prefs: prefs)
+            if directory.isEmpty && prefs.isEmpty {
+                loadError = "Couldn't load providers from TMDB — check the key and try again later."
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func groupScreen(categoryId: String) -> some View {
+        if let group = groups.first(where: { $0.id == categoryId }) {
+            List {
+                Section {
+                    Button(group.allOn ? "All off" : "All on") {
+                        setGroup(group, on: !group.allOn)
+                    }
+                }
+                Section {
+                    ForEach(group.rows) { row in
+                        Toggle(row.name, isOn: Binding(
+                            get: { prefs[row.providerId]?.isEnabled ?? row.isEnabled },
+                            set: { setProvider(row, on: $0) }))
+                    }
+                }
+            }
+            .navigationTitle(group.category.rawValue)
+        } else {
+            Text("These providers are no longer listed.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func apply(_ row: SettingsViewLogicV2.ProviderToggleRowV2, on: Bool) {
+        let existing = prefs[row.providerId]
+        prefs[row.providerId] = ProviderPrefStateV2(
+            name: existing?.name ?? row.name,
+            isEnabled: on,
+            lastSeenCategory: existing?.lastSeenCategory ?? row.category.rawValue)
+        groups = SettingsViewLogicV2.watchProviderGroups(
+            directory: directory, prefs: prefs)
+    }
+
+    private func setProvider(_ row: SettingsViewLogicV2.ProviderToggleRowV2, on: Bool) {
+        apply(row, on: on)
+        let tmdb = tmdb
+        Task {
+            await tmdb.store.setProviderEnabled(
+                providerId: row.providerId, name: row.name, isEnabled: on)
+            _ = await tmdb.invalidateForProviderChange()
+        }
+    }
+
+    private func setGroup(_ group: SettingsViewLogicV2.ProviderToggleGroupV2, on: Bool) {
+        let changed = group.rows.filter { $0.isEnabled != on }
+        guard !changed.isEmpty else { return }
+        for row in changed { apply(row, on: on) }
+        let tmdb = tmdb
+        Task {
+            for row in changed {
+                await tmdb.store.setProviderEnabled(
+                    providerId: row.providerId, name: row.name, isEnabled: on)
+            }
+            _ = await tmdb.invalidateForProviderChange()
+        }
+    }
+}
+
+// MARK: - Recently Watched
+
+struct TVRecentlyWatchedView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse)
+    private var rows: [RecentlyWatchedV2]
+    @State private var showingClearConfirm = false
+
+    var body: some View {
+        List {
+            if rows.isEmpty {
+                Section {
+                    Text("Nothing watched yet — channels you play will show up here, newest first.")
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    ForEach(rows) { row in
+                        HStack(spacing: 24) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.name).font(.title3)
+                                Text(row.watchedAt.formatted(
+                                    date: .abbreviated, time: .shortened))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Remove", role: .destructive) {
+                                modelContext.delete(row)
+                                try? modelContext.save()
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+                } footer: {
+                    Text("Removing one only removes it from this list — the channel, its playlist and your favourites stay.")
+                }
+                Section {
+                    Button("Clear all", role: .destructive) {
+                        showingClearConfirm = true
+                    }
+                }
+            }
+        }
+        .navigationTitle("Recently Watched")
+        .confirmationDialog("Clear Recently Watched?",
+                            isPresented: $showingClearConfirm) {
+            Button("Clear all", role: .destructive) {
+                for row in rows { modelContext.delete(row) }
+                try? modelContext.save()
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Removes every channel from Recently Watched. The channels, their playlists and your favourites stay.")
+        }
+    }
+}
+
+#endif // os(tvOS)
