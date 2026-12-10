@@ -1143,6 +1143,53 @@ test stops the line).
 - **M10 — TV + cutover:** the TV app on the new layer (its own
   store, as v1), the cutover (B.6 — the one-time setup copy
   runs; no catalog or activity data moves), v1 layer deletion.
+  *M10 amendment (Dec 10, 2026, as built):* (1) The setup
+  copy reads the legacy store FILE directly via SQLite3
+  (read-only, runtime table/column introspection over the
+  Core Data Z-layout, defensive throughout), not "read-only
+  against the v1 models" as B.6 worded it — the v1 SwiftData
+  model classes are deleted in this same release, so there
+  are no v1 models left to read through. (2) Collision rule
+  (B.6 was silent; conservative reading): an existing v2 row
+  always wins — the copy inserts only missing keys and never
+  overwrites a row the user has since created or edited. The
+  durable done marker is set only after a successful save, so
+  an interrupted copy retries whole; the legacy store file
+  (plus -wal/-shm) is removed after success. (3) Fetch
+  bookkeeping resets to never-fetched: explicit in B.6 for
+  playlists, and the same reading was taken for On Demand
+  sources, whose titles likewise do not move. Secrets never
+  move through any store — the Keychain identifiers are
+  shared verbatim. (4) Sequencing: extractions of the shared
+  machinery first (SharedTypes, profile definitions, config
+  format, loader types, playback/B1-probe types), then the
+  iCloud sync port, the TV move, the entry cutover (copy →
+  ensure Default → seed → warm, which also closes the
+  seed-vs-preload slug-snapshot race), then M10j: the
+  ImportedVideoPlatform enum moved verbatim into
+  ImportedVideoServiceV2.swift with v1's ImportedVideo.swift
+  tombstoned in the same commit (never delete first, never
+  duplicate), the tombstone itself removed in the sweep.
+  Between M10j and the sweep the tree deliberately does not
+  compile as a whole — remaining v1 files reference the
+  tombstoned model; all of them are in the deletion set.
+  (5) Deletion inventory (M10k): a fresh reference search
+  over the 116 keep files (Rebuild/, iptv-tv/, the 15 shared
+  root files, 48 surviving test files) against every type
+  declared across the 69 delete candidates found only false
+  positives (v2 namesake nested types, SetupCopyService's
+  SQLite entity-name string literals, a UI string) plus two
+  real references, fixed in the prep commit (a KeychainHelper
+  overload whose only callers were being deleted; one routing
+  test ported to resolved values). Deleted: 42 v1 app files
+  (the v1 models, loaders, catalogs, views, player models,
+  TMDB layer, and the ConfigExport/NativePlayerBridge/
+  ImportedVideo/Item tombstones) and 27 v1-only test suites.
+  MiniPlayerView.swift and PlayDiagnostics.swift stay as
+  shared foundation, as do the other shared root files
+  (DesignSystem, StreamOrigin, LocalProxyServer, …); the
+  project uses filesystem-synchronised groups, so no pbxproj
+  edit was needed. main remains the untouched v1 reference.
 - **M11 — Apple TV UI** *(added Dec 9, 2026, Eric's decision)*:
   bring the TV app from its v1 minimal surface (Guide +
   full-screen player + Add source / Sources) up to a sorted,
