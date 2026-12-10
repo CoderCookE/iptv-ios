@@ -268,7 +268,7 @@ enum TmdbLibraryMatchV2 {
     static func match(for title: TmdbTitleV2, among rows: [FilmRow]) -> FilmRow? {
         let wanted = normalized(title.displayTitle)
         return rows.first { row in
-            guard (row.kind == "tv") == (title.mediaKind == "tv") else { return false }
+            guard (row.kind == "tv") == (title.resolvedMediaKind == "tv") else { return false }
             guard row.year == title.year || row.year == 0 || title.year == 0
             else { return false }
             return normalized(row.title) == wanted
@@ -304,7 +304,7 @@ enum TmdbLibraryMatchV2 {
     static func match(
         for title: TmdbTitleV2, in index: [String: [FilmRow]]
     ) -> FilmRow? {
-        let kind = title.mediaKind == "tv" ? "tv" : "movies"
+        let kind = title.resolvedMediaKind == "tv" ? "tv" : "movies"
         let candidates = index["\(kind)|\(normalized(title.displayTitle))"] ?? []
         return candidates.first {
             $0.year == title.year || $0.year == 0 || title.year == 0

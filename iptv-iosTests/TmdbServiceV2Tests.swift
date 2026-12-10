@@ -18,6 +18,9 @@
 //   - Provider toggles filter entries on read, and a
 //     provider change invalidates only provider rows.
 //   - No key means no fetches and empty results.
+//   - Media-kind stamping: TV endpoints that omit
+//     media_type still come back TV, fresh, cached,
+//     and cache-only; a valid media_type is kept.
 
 import Foundation
 import SwiftData
@@ -278,5 +281,90 @@ struct TmdbServiceV2Tests {
         let ratings = await service.cachedRatings(for: films)
         #expect(ratings == ["film|rated": 8.4])
         #expect(script.requests.isEmpty)
+    }
+    @Test func resolvedMediaKindAndStampingRules() {
+        // Direct fixtures: unstamped is a movie (the
+        // rails tests' rule), an explicit media_type wins.
+        #expect(TmdbTitleV2(id: 1, title: "Dune").resolvedMediaKind == "movie")
+        #expect(TmdbTitleV2(id: 2, mediaType: "tv", name: "Show").resolvedMediaKind == "tv")
+        // Stamping fills a missing or unusable media_type
+        // and never overwrites a valid one.
+        let stamped = TmdbTitleV2(id: 3, name: "Show").stampingMediaKindIfMissing("tv")
+        #expect(stamped.mediaType == "tv")
+        let invalid = TmdbTitleV2(id: 4, mediaType: "person").stampingMediaKindIfMissing("tv")
+        #expect(invalid.mediaType == "tv")
+        let explicit = TmdbTitleV2(id: 5, mediaType: "movie").stampingMediaKindIfMissing("tv")
+        #expect(explicit.mediaType == "movie")
+    }
+
+    @Test func tvEndpointsStampMissingMediaType() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { request in
+            switch request.path {
+            case "/tv/popular":
+                // The curated TV shape: no media_type on
+                // the first result, one already tagged.
+                return Data("{\"results\":[{\"id\":11,\"name\":\"Popular Show\",\"first_air_date\":\"2022-01-01\"},{\"id\":12,\"media_type\":\"tv\",\"name\":\"Tagged Show\",\"first_air_date\":\"2023-01-01\"}]}".utf8)
+            case "/trending/tv/week":
+                return Data("{\"results\":[{\"id\":13,\"name\":\"Trending Show\",\"first_air_date\":\"2024-01-01\"}]}".utf8)
+            case "/movie/popular":
+                return Data("{\"results\":[{\"id\":14,\"title\":\"Popular Film\",\"release_date\":\"2024-01-01\"}]}".utf8)
+            default:
+                throw TmdbErrorV2.notFound
+            }
+        }
+        let service = makeService(container: container, script: script)
+
+        let curated = await service.curatedList(.popularTV)
+        #expect(curated.map(\.resolvedMediaKind) == ["tv", "tv"])
+        #expect(curated.map(\.mediaType) == ["tv", "tv"])
+        // The stamp is cached with the response: the
+        // second read fetches nothing and stays TV.
+        let again = await service.curatedList(.popularTV)
+        #expect(again.map(\.resolvedMediaKind) == ["tv", "tv"])
+        #expect(script.requests.count == 1)
+
+        let trending = await service.trending(mode: "tv")
+        #expect(trending.map(\.resolvedMediaKind) == ["tv"])
+        let movies = await service.curatedList(.popularMovie)
+        #expect(movies.map(\.resolvedMediaKind) == ["movie"])
+    }
+
+    @Test func unstampedCachedRowIsStampedOnRead() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { _ in throw TmdbErrorV2.requestFailed("must not fetch") }
+        let service = makeService(container: container, script: script)
+        let store = await service.store
+
+        // A row cached before stamping existed.
+        await store.write(
+            key: "curated|popular-tv", kind: "curated",
+            value: TmdbSearchResponseV2(results: [
+                TmdbTitleV2(id: 21, name: "Legacy Show", firstAirDate: "2021-01-01")
+            ]))
+        let titles = await service.curatedList(.popularTV)
+        #expect(titles.map(\.resolvedMediaKind) == ["tv"])
+        let cacheOnly = await service.cachedCuratedList(.popularTV)
+        #expect(cacheOnly.map(\.resolvedMediaKind) == ["tv"])
+        #expect(script.requests.isEmpty)
+    }
+
+    @Test func tvRecommendationsStampMissingMediaType() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { request in
+            if request.path.hasPrefix("/search/") {
+                return Data("{\"results\":[{\"id\":5,\"name\":\"Some Show\",\"first_air_date\":\"2022-01-01\"}]}".utf8)
+            }
+            if request.path == "/tv/5/recommendations" {
+                return Data("{\"results\":[{\"id\":6,\"name\":\"Related Show\",\"first_air_date\":\"2023-01-01\"}]}".utf8)
+            }
+            throw TmdbErrorV2.notFound
+        }
+        let service = makeService(container: container, script: script)
+
+        let titles = await service.recommendations(
+            title: "Some Show", year: 2022, mediaKind: "tv")
+        #expect(titles.map(\.displayTitle) == ["Related Show"])
+        #expect(titles.map(\.resolvedMediaKind) == ["tv"])
     }
 }

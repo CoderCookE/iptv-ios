@@ -81,6 +81,27 @@ struct TmdbTitleV2: Codable, Equatable, Hashable, Identifiable, Sendable {
         }
         return fallback == "tv" ? "tv" : "movie"
     }
+
+    /// The kind display / library-matching code should
+    /// use, with no fallback to supply: titles that came
+    /// through TmdbServiceV2 always carry a media_type
+    /// (the service stamps the endpoint's known kind when
+    /// TMDB omits one — /tv/popular and recommendations
+    /// may), so the only titles reaching here unstamped
+    /// are direct fixtures, and an unstamped title is a
+    /// movie (the rails tests' rule).
+    var resolvedMediaKind: String { mediaKind(fallback: "movie") }
+
+    /// This title with `kind` stamped into media_type
+    /// when TMDB sent none (or something that is neither
+    /// "movie" nor "tv"). A valid media_type TMDB did
+    /// send is never overwritten.
+    func stampingMediaKindIfMissing(_ kind: String) -> TmdbTitleV2 {
+        guard mediaType != "movie", mediaType != "tv" else { return self }
+        var copy = self
+        copy.mediaType = kind == "tv" ? "tv" : "movie"
+        return copy
+    }
 }
 
 struct TmdbSearchResponseV2: Codable, Equatable, Sendable {

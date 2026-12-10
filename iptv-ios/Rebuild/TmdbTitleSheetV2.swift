@@ -101,7 +101,7 @@ struct TmdbTitleSheetV2: View {
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
-                Text(title.mediaKind == "tv" ? "TV series" : "Movie")
+                Text(title.resolvedMediaKind == "tv" ? "TV series" : "Movie")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -177,7 +177,7 @@ struct TmdbTitleSheetV2: View {
                             Spacer()
                             if let link = WatchProviderLinksV2.link(
                                 for: entry.provider, title: title.displayTitle,
-                                tmdbId: title.id, mediaKind: title.mediaKind) {
+                                tmdbId: title.id, mediaKind: title.resolvedMediaKind) {
                                 Link(link.isTmdbFallback ? "Open via TMDB" : "Open",
                                      destination: link.url)
                             }
@@ -198,7 +198,7 @@ struct TmdbTitleSheetV2: View {
     /// film detail's diagnostic, same rule).
     private func load() async {
         let result = await services.tmdb.titleDetails(
-            id: title.id, mediaKind: title.mediaKind)
+            id: title.id, mediaKind: title.resolvedMediaKind)
         guard !Task.isCancelled else { return }
         details = result.details
         providers = result.providers

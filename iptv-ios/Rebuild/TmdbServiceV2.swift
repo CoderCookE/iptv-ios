@@ -500,6 +500,27 @@ actor TmdbServiceV2 {
         try await fetcher(TmdbFetchRequestV2(path: path, query: query))
     }
 
+    /// Stamps the endpoint's known kind into any result
+    /// TMDB sent without a usable media_type. Trending
+    /// carries media_type, but the curated lists
+    /// (/tv/popular and friends) and recommendations may
+    /// omit it — and an unstamped TV title reads as a
+    /// movie downstream (TmdbTitleV2.resolvedMediaKind),
+    /// which would break library matching and send the
+    /// title sheet to /movie/<id>. Applied to fresh
+    /// responses BEFORE they are cached (so the cache
+    /// carries the stamp; media_type is already in the
+    /// Codable shape, no format change) and again on
+    /// cached / stale reads, so rows written before this
+    /// stamping existed come back classified too.
+    private static func stamped(
+        _ response: TmdbSearchResponseV2, kind: String
+    ) -> TmdbSearchResponseV2 {
+        TmdbSearchResponseV2(results: response.results.map {
+            $0.stampingMediaKindIfMissing(kind)
+        })
+    }
+
     // MARK: Details / providers / recommendations (cache-first)
 
     /// Full details for a title: synopsis, cast,
@@ -587,7 +608,12 @@ actor TmdbServiceV2 {
         let key = Self.cacheKey(title: title, year: year)
         if let cached: TmdbSearchResponseV2 = await store.read(
             key: key, kind: "recommendations", ttlDays: Self.recommendationsTTL) {
-            return cached.results
+            // Fresh rows are stamped with the MATCHED
+            // kind before caching; a row cached before
+            // stamping existed gets the requested kind,
+            // the best knowledge a cache read has (the
+            // search tries that kind first).
+            return Self.stamped(cached, kind: mediaKind).results
         }
         do {
             guard let match = try await search(title: title, year: year, mediaKind: mediaKind) else {
@@ -597,13 +623,15 @@ actor TmdbServiceV2 {
                 ? "/tv/\(match.id)/recommendations"
                 : "/movie/\(match.id)/recommendations"
             let data = try await get(path: path, query: [:])
-            let decoded = try JSONDecoder().decode(TmdbSearchResponseV2.self, from: data)
+            let decoded = Self.stamped(
+                try JSONDecoder().decode(TmdbSearchResponseV2.self, from: data),
+                kind: match.mediaKind)
             await store.write(key: key, kind: "recommendations", value: decoded)
             return decoded.results
         } catch {
             if let stale: TmdbSearchResponseV2 = await store.readIgnoringTTL(
                 key: key, kind: "recommendations") {
-                return stale.results
+                return Self.stamped(stale, kind: mediaKind).results
             }
             return []
         }
@@ -620,17 +648,19 @@ actor TmdbServiceV2 {
         let key = "trending|\(kind)"
         if let cached: TmdbSearchResponseV2 = await store.read(
             key: key, kind: "trending", ttlDays: Self.trendingTTL) {
-            return cached.results
+            return Self.stamped(cached, kind: kind).results
         }
         do {
             let data = try await get(path: "/trending/\(kind)/week", query: [:])
-            let decoded = try JSONDecoder().decode(TmdbSearchResponseV2.self, from: data)
+            let decoded = Self.stamped(
+                try JSONDecoder().decode(TmdbSearchResponseV2.self, from: data),
+                kind: kind)
             await store.write(key: key, kind: "trending", value: decoded)
             return decoded.results
         } catch {
             if let stale: TmdbSearchResponseV2 = await store.readIgnoringTTL(
                 key: key, kind: "trending") {
-                return stale.results
+                return Self.stamped(stale, kind: kind).results
             }
             return []
         }
@@ -643,17 +673,19 @@ actor TmdbServiceV2 {
         let key = "curated|\(list.rawValue)"
         if let cached: TmdbSearchResponseV2 = await store.read(
             key: key, kind: "curated", ttlDays: Self.trendingTTL) {
-            return cached.results
+            return Self.stamped(cached, kind: list.mediaKind).results
         }
         do {
             let data = try await get(path: list.path, query: [:])
-            let decoded = try JSONDecoder().decode(TmdbSearchResponseV2.self, from: data)
+            let decoded = Self.stamped(
+                try JSONDecoder().decode(TmdbSearchResponseV2.self, from: data),
+                kind: list.mediaKind)
             await store.write(key: key, kind: "curated", value: decoded)
             return decoded.results
         } catch {
             if let stale: TmdbSearchResponseV2 = await store.readIgnoringTTL(
                 key: key, kind: "curated") {
-                return stale.results
+                return Self.stamped(stale, kind: list.mediaKind).results
             }
             return []
         }
@@ -812,7 +844,7 @@ actor TmdbServiceV2 {
         guard let cached: TmdbSearchResponseV2 = await store.read(
             key: "trending|\(kind)", kind: "trending", ttlDays: Self.trendingTTL)
         else { return [] }
-        return cached.results
+        return Self.stamped(cached, kind: kind).results
     }
 
     /// One curated list from the cache only (TTL-fresh).
@@ -820,7 +852,7 @@ actor TmdbServiceV2 {
         guard let cached: TmdbSearchResponseV2 = await store.read(
             key: "curated|\(list.rawValue)", kind: "curated", ttlDays: Self.trendingTTL)
         else { return [] }
-        return cached.results
+        return Self.stamped(cached, kind: list.mediaKind).results
     }
 
     /// The cache-only half of provider priming: for

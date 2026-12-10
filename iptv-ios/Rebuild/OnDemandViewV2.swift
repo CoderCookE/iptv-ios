@@ -1028,6 +1028,6 @@ struct TmdbCardV2: View {
 private struct TmdbSheetRequestV2: Identifiable {
     var title: TmdbTitleV2
     var libraryFilm: FilmRow?
-    var id: String { "\(title.mediaKind)-\(title.id)" }
+    var id: String { "\(title.resolvedMediaKind)-\(title.id)" }
 }
 #endif // os(iOS)
