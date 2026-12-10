@@ -1292,6 +1292,55 @@ imported-videos-only. Twitch / Dailymotion / Vimeo pages in a
 live playlist are recognised and refused plainly as web pages,
 not streams; no Twitch resolver was built.
 
+### Per-playlist Referer/User-Agent overrides *(recorded Dec 10, 2026, Eric's decision)*
+
+"Add per-playlist Referer/User-Agent overrides" — closing
+the B.9 question about per-playlist fields. `PlaylistV2`
+gains `refererOverride` / `userAgentOverride` (defaulted
+stored strings; the schema is unversioned, so SwiftData's
+inferred lightweight migration adds them to an existing
+`iptv-v2` store in place and existing rows read empty).
+THE precedence rule lives in one pure value,
+`PlaylistHeaderOverrides` (SharedTypes.swift): a non-empty
+manual override wins over the headers the playlist file
+supplied per channel / film source (`#EXTVLCOPT`, EXTINF
+attributes, pipe suffixes), each field independently;
+empty or whitespace-only leaves the stored headers — or a
+fetch's default User-Agent — untouched; values are
+trimmed. Resolution is at play / fetch time only, never
+written onto catalog rows, so clearing an override needs
+no re-ingest: `PlaybackService` applies a channel's
+playlist overrides to its origins and each film source's
+OWN playlist overrides to that source (an Archive / API
+slug names no playlist and is untouched), the playlist
+fetch stamps them over the request builder's Xtream /
+default User-Agent, and the guide fetch carries them too.
+The proxy already sent the origin's pair on playlist,
+variant, audio, segment, key, and init fetches; what was
+missing was redirects — `AuthRedirectDelegate` now
+re-applies the original request's Referer / User-Agent on
+every hop (FAST listing-host → stitcher / DAI chains are
+the case: URLSession's proposed redirect request is not
+guaranteed to carry the headers the request was built
+with), while Authorization is still restored same-host
+only and now stripped explicitly cross-host. Headers are
+not credentials: Authorization stays Keychain-only, and
+the overrides travel whole in config export/import
+(omitted when empty; legacy configs decode with none) and
+in the iCloud key-value map by slug (empty-string
+tombstones, unknown slugs preserved — a missing slug is a
+playlist only the other device knows, never "cleared").
+Editing is the iPhone playlist-detail "Request headers"
+section; the TV has no playlist-detail surface until M11,
+but its playback honors overrides already in its store
+(shared slugs arrive via iCloud). A YouTube page origin
+resolved at play time drops the overrides with the rest of
+the origin's headers — the resolved manifest keeps the
+proxy's YouTube header set, per the YouTube decision
+above. What this does NOT do: generate or refresh provider
+session parameters, or get past an IP allowlist / region
+lock — a host refusing the network itself still refuses.
+
 ## B.8 Decisions reversed from v1
 
 1. `sourcesJSON` / `originsJSON` as the only representation of
@@ -1336,8 +1385,7 @@ probe ships either way; its SCHEDULING was settled Dec 9,
 2026: deferred, to be tested last, after the milestones —
 the attempt-or-drop question itself stays open); the YouTube embed endgame (remove the
 embed fallback / remove YouTube import / keep and fix the copy);
-per-playlist Referer/User-Agent fields in the config file; lazy
-per-category EPG ingest (v2 keeps v1's all-or-nothing ingest
+lazy per-category EPG ingest (v2 keeps v1's all-or-nothing ingest
 per playlist; the trade-off — programme search would cover only
 loaded categories — is Eric's to accept or reject); Chromecast
 via VLCKit's renderer discovery (mentioned, never requested).
