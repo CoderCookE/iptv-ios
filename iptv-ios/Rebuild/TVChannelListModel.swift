@@ -107,6 +107,12 @@ final class TVChannelListModel: ObservableObject {
     /// so an in-flight page from the old list can tell.
     private var generation = 0
     private var rebuildGate = AppearanceGateV2()
+    /// The filter the last landed rebuild applied: only a
+    /// load tick under the SAME filter debounces (Dec 10,
+    /// 2026, the iPhone category-delay fix, same shape
+    /// here — a category pick must never sit out the load
+    /// debounce).
+    private var lastAppliedFilter: GuideFilterV2?
 
     init(container: ModelContainer, pageSize: Int = GuideCatalogConstants.pageSize) {
         self.catalog = GuideCatalogService(container: container)
@@ -125,7 +131,7 @@ final class TVChannelListModel: ObservableObject {
         loadInFlight: Bool = false
     ) async {
         guard rebuildGate.shouldLoad(forKey: key) else { return }
-        if loadInFlight {
+        if loadInFlight, lastAppliedFilter == filter {
             // The iPhone Guide's debounce: this task is
             // cancelled and restarted by the next key
             // change, so rebuilds happen at most about once
@@ -151,6 +157,7 @@ final class TVChannelListModel: ObservableObject {
         let firstPage = await catalog.page(
             keys: result.keys, offset: 0, limit: firstKeyCount)
         guard !Task.isCancelled else { return }
+        lastAppliedFilter = filter
         apply(result, firstPage: firstPage.rows, pageKeyCount: firstKeyCount)
         rebuildGate.markLoaded(key)
     }

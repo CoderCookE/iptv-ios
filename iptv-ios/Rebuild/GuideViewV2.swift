@@ -724,6 +724,21 @@ struct GuideContentViewV2: View {
             }
             VStack(spacing: 0) {
                 loadStatusBar
+                if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    // The search contract, on screen (Dec 10,
+                    // 2026): a query searches every enabled
+                    // source by name, category and programme,
+                    // with the narrowing filters paused — said,
+                    // never silent, with the real count.
+                    Text(hasRebuiltOnce
+                        ? "Searching all channels by name, category and programme — category and guide filters paused · \(matchingCount.formatted()) match\(matchingCount == 1 ? "" : "es")"
+                        : "Searching all channels by name, category and programme — category and guide filters paused")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                }
                 if livePlaylists.isEmpty, playlists.contains(where: { $0.kind.isLive }) {
                     // Stored channels, every live source
                     // switched off for this profile — never
@@ -944,7 +959,17 @@ struct GuideContentViewV2: View {
                 // pop in as playlists land, and the
                 // refreshEpoch bump when the load ends
                 // rebuilds once more with the final data.
-                if loadInFlight {
+                // ONLY a load tick debounces (Dec 10, 2026
+                // — Eric: "the side panel close then the
+                // menu changes"). The sleep used to run for
+                // EVERY key change while a load ran, so a
+                // category tap closed the panel, sat out
+                // two dead seconds, and only then scanned.
+                // A filter change — category, search, a
+                // toggle — rebuilds at once, over the
+                // catalog's held light rows.
+                if loadInFlight, hasRebuiltOnce,
+                   filterSignature == lastDerivedFilterSignature {
                     do {
                         try await Task.sleep(nanoseconds: 2_000_000_000)
                     } catch {
