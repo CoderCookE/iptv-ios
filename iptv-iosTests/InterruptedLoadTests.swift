@@ -189,6 +189,14 @@ struct InterruptedLoadTests {
             identityHash: "abc", startedAt: now)
         marker.fetchedAt = now.addingTimeInterval(-3600)
         marker.hasPayload = true
+        // A marker a real load could have written (Dec 10,
+        // 2026: the decision now refuses inconsistent
+        // numbers, so the fixture carries whole ones).
+        marker.payloadBytes = 10_000
+        marker.entriesTotal = 1_000
+        marker.entriesDone = 400
+        marker.byteOffset = 4_000
+        marker.seenBytes = 90
         #expect(IngestResumeDecisionV2.decide(
             marker: marker, identityHash: "abc",
             payloadUsable: true, now: now) == .resume)

@@ -1918,3 +1918,27 @@ via VLCKit's renderer discovery (mentioned, never requested).
 *Written Dec 8, 2026, at the start of the `rebuild` branch.
 Amend it in the same commit as any design change it governs —
 a design that drifts from its document is how v1 happened.*
+
+---
+
+## Dec 10, 2026 evening: resume loop, category delay, search
+
+Eric's four reports and the contracts now pinned. (1) A
+checkpoint write that fails its bounded retries stops the
+load plainly at the last whole chunk — never a silent
+uncheckpointed run under a frozen marker; inconsistent or
+attempt-capped (three) checkpoints are discarded out loud;
+a takeover cancels and waits; progress within a load never
+goes backward and each chunk is reported once. (2) The
+Guide's light channel rows are held in the catalog actor,
+invalidated only by store-changed signals; only a load tick
+under the same filter debounces, iPhone and TV. (3) Guide
+search matches every query word against name, categories
+and guide id, plus programme titles, whole enabled catalog,
+narrowing filters paused and said; On Demand search is a
+kind-plus-anchor store predicate with every word checked
+against title, year and group — never a catalog walk, never
+the TMDB index. (4) Search is an overlay: cancel restores
+category/mode/filters and scroll. Tests:
+SearchAndResumeLoopTests, written not run on the build
+machine.
