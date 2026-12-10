@@ -62,6 +62,36 @@ struct IngestScaleTests {
         #expect(!second.ranOnMainThread)
     }
 
+    @Test("A partial ingest resumes, and the load says what it found")
+    func messyMiddle() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let service = IngestService(container: container)
+        // A killed build's partial catalog: some rows,
+        // no stamp anywhere ingest can see.
+        _ = try await service.refresh(
+            input: input(), text: bigText(channels: 300, films: 200))
+        let box = ProgressBox()
+        let report = try await service.refresh(
+            input: input(), text: bigText(channels: 500, films: 500),
+            progress: { box.record($0) })
+        let reading = box.values.first { $0.phase == .reading }
+        #expect(reading?.storedChannelsAtStart == 300)
+        #expect(reading?.storedFilmsAtStart == 200)
+        #expect(report.channels.added == 200)
+        #expect(report.films.added == 300)
+        #expect(report.channels.removed == 0)
+        // The words a screenshot carries.
+        var snap = SourceLoadSnapshotV2(stage: .loadingChannels)
+        #expect(SourceLoadPresentationV2.storedText(for: snap) == nil)
+        snap.storedChannelsAtStart = 0
+        snap.storedFilmsAtStart = 0
+        #expect(SourceLoadPresentationV2.storedText(for: snap)?
+            .contains("First load") == true)
+        snap.storedChannelsAtStart = 300
+        #expect(SourceLoadPresentationV2.storedText(for: snap)?
+            .contains("300 channels") == true)
+    }
+
     @Test("A smaller refresh removes exactly the vanished keys")
     func staleByKeys() async throws {
         let container = try RebuildSchema.makeContainer(inMemory: true)

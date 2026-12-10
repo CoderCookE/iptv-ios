@@ -122,6 +122,18 @@ struct SourceLoadProgressV2: Equatable, Sendable {
     var guideCovered: Int = 0
     /// Programmes stored so far in the guide stage.
     var programmesStored: Int = 0
+    /// What this source already held when the load began
+    /// (M11d, Eric: "I'm not sure the state we were in
+    /// since we've done a bunch of builds"). nil until
+    /// the stored check has counted; a kind the playlist
+    /// does not carry stays nil. The load handles every
+    /// state the same way — first load, refresh, a
+    /// partial ingest from a killed build, rows present
+    /// but never stamped — because it diffs against
+    /// stored keys, never against the stamp; these say
+    /// which state it was, so a screenshot answers itself.
+    var storedChannelsAtStart: Int? = nil
+    var storedFilmsAtStart: Int? = nil
 }
 
 /// The one snapshot a view reads for a source: stage, the
@@ -135,6 +147,8 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
     var channelsTotal: Int = 0
     var guideCovered: Int = 0
     var programmesStored: Int = 0
+    var storedChannelsAtStart: Int? = nil
+    var storedFilmsAtStart: Int? = nil
     var failureReason: String? = nil
     var failedStage: SourceLoadStageV2? = nil
 
@@ -164,7 +178,9 @@ enum SourceLoadStateV2 {
                 channelsStored: progress.channelsStored,
                 channelsTotal: progress.channelsTotal,
                 guideCovered: progress.guideCovered,
-                programmesStored: progress.programmesStored)
+                programmesStored: progress.programmesStored,
+                storedChannelsAtStart: progress.storedChannelsAtStart,
+                storedFilmsAtStart: progress.storedFilmsAtStart)
         }
         var snap = SourceLoadSnapshotV2(hasGuide: facts.hasGuide)
         guard facts.channelsLoaded else {
@@ -448,5 +464,26 @@ extension SourceLoadPresentationV2 {
         else { return nil }
         return min(1, max(0, Double(snap.channelsStored)
             / Double(snap.channelsTotal)))
+    }
+}
+
+extension SourceLoadPresentationV2 {
+    /// What the source held when this load began, in
+    /// words — nil until counted. Zero says first load;
+    /// a partial count says an earlier build got part
+    /// way; either way the load resumes by diffing keys.
+    static func storedText(for snap: SourceLoadSnapshotV2) -> String? {
+        var parts: [String] = []
+        if let n = snap.storedChannelsAtStart {
+            parts.append("\(n.formatted()) channel\(n == 1 ? "" : "s")")
+        }
+        if let n = snap.storedFilmsAtStart {
+            parts.append("\(n.formatted()) film\(n == 1 ? "" : "s")")
+        }
+        guard !parts.isEmpty else { return nil }
+        let total = (snap.storedChannelsAtStart ?? 0) + (snap.storedFilmsAtStart ?? 0)
+        return total == 0
+            ? "First load — nothing stored for this source yet."
+            : "Already stored when this load began: " + parts.joined(separator: ", ") + "."
     }
 }

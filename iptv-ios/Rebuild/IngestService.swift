@@ -187,7 +187,7 @@ actor ChannelIngestSession {
     /// as models). Rows are fetched per chunk, for the
     /// chunk's keys only; an empty store skips the diff
     /// reads entirely.
-    func prepare() {
+    func prepare() -> Int {
         noteExecutor()
         let slug = slug
         var descriptor = FetchDescriptor<ChannelV2>(
@@ -195,6 +195,7 @@ actor ChannelIngestSession {
         descriptor.propertiesToFetch = [\.key]
         storedKeys = Set(((try? context.fetch(descriptor)) ?? []).map(\.key))
         wasIncremental = !storedKeys.isEmpty
+        return storedKeys.count
     }
 
     /// This chunk's existing rows and origins, in bulk
@@ -482,7 +483,7 @@ actor FilmIngestSession {
     /// needs is which film keys carried this playlist's
     /// sources; films and sources are fetched per chunk,
     /// for the chunk's keys.
-    func prepare() {
+    func prepare() -> Int {
         noteExecutor()
         let slug = slug
         var descriptor = FetchDescriptor<FilmSourceV2>(
@@ -490,6 +491,7 @@ actor FilmIngestSession {
         descriptor.propertiesToFetch = [\.filmKey]
         slugFilmKeys = Set(((try? context.fetch(descriptor)) ?? []).map(\.filmKey))
         wasIncremental = !slugFilmKeys.isEmpty
+        return slugFilmKeys.count
     }
 
     /// This chunk's existing films and their full source
@@ -776,6 +778,8 @@ struct IngestProgressV2: Equatable, Sendable {
     var phase: SourceLoadPhaseV2
     var entriesDone: Int = 0
     var entriesTotal: Int = 0
+    var storedChannelsAtStart: Int? = nil
+    var storedFilmsAtStart: Int? = nil
 }
 
 enum IngestProgressLogicV2 {
@@ -901,11 +905,13 @@ actor IngestService {
         let channelSession = isLive
             ? ChannelIngestSession(slug: input.slug, container: container)
             : nil
-        if let channelSession { await channelSession.prepare() }
+        var storedChannels: Int? = nil
+        if let channelSession { storedChannels = await channelSession.prepare() }
         let filmSession = isVod
             ? FilmIngestSession(slug: input.slug, container: container)
             : nil
-        if let filmSession { await filmSession.prepare() }
+        var storedFilms: Int? = nil
+        if let filmSession { storedFilms = await filmSession.prepare() }
 
         // The parse runs here, in the refresh's own task —
         // off the main thread by the actor's executor, and
@@ -915,7 +921,9 @@ actor IngestService {
         var chunker = PlaylistChunkerV2(text: text, maxEntries: IngestConstants.entriesPerChunk)
         var entriesDone = 0
         progress?(IngestProgressV2(phase: .reading,
-                                   entriesTotal: entriesTotal))
+                                   entriesTotal: entriesTotal,
+                                   storedChannelsAtStart: storedChannels,
+                                   storedFilmsAtStart: storedFilms))
         while let chunkText = chunker.next() {
             try Task.checkCancellation()
             if let channelSession {
@@ -936,11 +944,15 @@ actor IngestService {
             progress?(IngestProgressV2(
                 phase: .reading,
                 entriesDone: min(entriesDone, entriesTotal),
-                entriesTotal: entriesTotal))
+                entriesTotal: entriesTotal,
+                storedChannelsAtStart: storedChannels,
+                storedFilmsAtStart: storedFilms))
         }
         progress?(IngestProgressV2(phase: .finishing,
                                    entriesDone: entriesTotal,
-                                   entriesTotal: entriesTotal))
+                                   entriesTotal: entriesTotal,
+                                   storedChannelsAtStart: storedChannels,
+                                   storedFilmsAtStart: storedFilms))
 
         var report = IngestReport(ranOnMainThread: probe.lastRunOnMainThread ?? true)
         if let channelSession {

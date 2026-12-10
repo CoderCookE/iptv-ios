@@ -305,7 +305,9 @@ final class GuideLoadRunner: ObservableObject {
                                 stage: .loadingChannels,
                                 phase: update.phase,
                                 channelsStored: update.entriesDone,
-                                channelsTotal: update.entriesTotal))
+                                channelsTotal: update.entriesTotal,
+                                storedChannelsAtStart: update.storedChannelsAtStart,
+                                storedFilmsAtStart: update.storedFilmsAtStart))
                         guard let self, update.phase == .reading else { return }
                         let mark = self.visibilityMarkBySlug[slug] ?? 0
                         if update.entriesDone - mark

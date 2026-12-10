@@ -46,6 +46,13 @@ struct SourceLoadProgressViewV2: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            if let snap = aggregate.loadingSnapshot,
+               let stored = SourceLoadPresentationV2.storedText(for: snap) {
+                Text(stored)
+                    .font(.footnote)
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+            }
             if aggregate.loadingSnapshot?.stage == .loadingChannels {
                 Text("Channels and films appear as they land, in batches. Other sources stay browsable.")
                     .font(.footnote)

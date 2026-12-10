@@ -53,6 +53,7 @@ struct TVPlaylistDetailView: View {
     @State private var refreshMessage: String?
     @State private var isRefreshing = false
     @State private var showingDeleteConfirm = false
+    @State private var showingClearConfirm = false
     @State private var storedChannels: Int?
 
     init(playlist: PlaylistV2, container: ModelContainer,
@@ -187,9 +188,14 @@ struct TVPlaylistDetailView: View {
                 Text("This Apple TV cannot detect a VPN — tvOS has no API that reports one — so a VPN-only source stays locked here. The flag syncs with the source through iCloud; on the iPhone, where detection works, it does its job.")
             }
             Section {
+                Button("Clear downloaded catalog", role: .destructive) {
+                    showingClearConfirm = true
+                }
                 Button("Remove playlist", role: .destructive) {
                     showingDeleteConfirm = true
                 }
+            } footer: {
+                Text("Clearing keeps the playlist and its sign-in and deletes only what was downloaded — the known-state reset after a run of builds left a load half done. It does not sync; other devices keep their own catalogs.")
             }
         }
         .navigationTitle(playlist.name)
@@ -199,6 +205,13 @@ struct TVPlaylistDetailView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text(removePlaylistMessage)
+        }
+        .confirmationDialog("Clear “\(playlist.name)”'s downloaded catalog?",
+                            isPresented: $showingClearConfirm) {
+            Button("Clear downloaded catalog", role: .destructive) { clearCatalog() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Its channels, titles and guide data on this device go; the playlist, its sign-in and your settings stay. The next load is a true first load. A large catalog clears in the background.")
         }
     }
 
@@ -277,6 +290,22 @@ struct TVPlaylistDetailView: View {
         let head = counts.map { "Its \($0), guide data and saved sign-in go with it." }
             ?? "Its channels, titles, guide data and saved sign-in go with it."
         return head + " The removal syncs to your other devices. Favourites and resume positions stay, but will point at a source that is gone. A large playlist clears in the background — the source itself goes at once."
+    }
+
+    private func clearCatalog() {
+        let slug = playlist.slug
+        let container = container
+        playlist.lastFetchedAt = nil
+        playlist.lastFetchError = nil
+        playlist.epgLastFetchedAt = nil
+        playlist.epgLastFetchError = nil
+        try? modelContext.save()
+        storedChannels = 0
+        refreshMessage = "Catalog cleared — load this playlist again for a clean first load."
+        Task {
+            _ = await SourceAdminService(container: container)
+                .purgePlaylist(slug: slug)
+        }
     }
 
     private func deletePlaylist() {

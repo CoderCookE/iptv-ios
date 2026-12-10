@@ -51,6 +51,7 @@ struct PlaylistDetailViewV2: View {
     @State private var refreshMessage: String?
     @State private var isRefreshing = false
     @State private var showingDeleteConfirm = false
+    @State private var showingClearConfirm = false
 
     @StateObject private var vpnMonitor = VpnMonitor.shared
     @State private var editAuthKind: PlaylistAuthKind
@@ -243,9 +244,14 @@ struct PlaylistDetailViewV2: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
+                    Button("Clear downloaded catalog", role: .destructive) {
+                        showingClearConfirm = true
+                    }
                     Button("Remove playlist", role: .destructive) {
                         showingDeleteConfirm = true
                     }
+                } footer: {
+                    Text("Clearing keeps the playlist and its sign-in and deletes only what was downloaded — the known-state reset after a run of builds left a load half done. It does not sync; other devices keep their own catalogs.")
                 }
             }
             .confirmationDialog("Remove “\(playlist.name)”?",
@@ -254,6 +260,13 @@ struct PlaylistDetailViewV2: View {
                 Button("Cancel", role: .cancel) { }
             } message: {
                 Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
+            }
+            .confirmationDialog("Clear “\(playlist.name)”'s downloaded catalog?",
+                                isPresented: $showingClearConfirm) {
+                Button("Clear downloaded catalog", role: .destructive) { clearCatalog() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Its channels, titles and guide data on this device go; the playlist, its sign-in and your settings stay. The next load is a true first load. A large catalog clears in the background.")
             }
             .task {
                 guard playlist.kind.isLive else { return }
@@ -393,6 +406,21 @@ struct PlaylistDetailViewV2: View {
 
     /// Delete: the catalog cascade in the admin actor,
     /// the Keychain secret, and the row itself.
+    private func clearCatalog() {
+        let slug = playlist.slug
+        let admin = admin
+        playlist.lastFetchedAt = nil
+        playlist.lastFetchError = nil
+        playlist.epgLastFetchedAt = nil
+        playlist.epgLastFetchError = nil
+        try? modelContext.save()
+        channelCount = 0
+        refreshMessage = "Catalog cleared — load this playlist again for a clean first load."
+        Task {
+            _ = await admin.purgePlaylist(slug: slug)
+        }
+    }
+
     private func deletePlaylist() {
         let slug = playlist.slug
         let admin = admin
