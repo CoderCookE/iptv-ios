@@ -128,7 +128,7 @@ struct OnDemandRailsV2: Equatable, Sendable {
 }
 
 /// Pure rail derivations over held FilmRow values.
-enum OnDemandRailBuilderV2 {
+nonisolated enum OnDemandRailBuilderV2 {
 
     /// How many titles a decade needs to earn a rail
     /// (v1's rule, also FilmCatalogCounts' threshold).
@@ -191,10 +191,21 @@ enum OnDemandRailBuilderV2 {
     }
 
     /// All three frozen surfaces in one pass.
-    static func rails(rows: [FilmRow]) -> OnDemandRailsV2 {
-        OnDemandRailsV2(
-            genreRails: genreRails(rows: rows),
-            decadeRails: decadeRails(rows: rows),
+    static func rails(rows: [FilmRow], perRailLimit: Int? = nil) -> OnDemandRailsV2 {
+        // A rail is a shelf, not the catalog: at 1.17M
+        // rows an uncapped genre rail is hundreds of
+        // thousands of cards. The grid and search carry
+        // the whole set; rails carry a bounded front.
+        func capped(_ rails: [FilmRailV2]) -> [FilmRailV2] {
+            guard let perRailLimit else { return rails }
+            return rails.map {
+                FilmRailV2(id: $0.id, title: $0.title,
+                           rows: Array($0.rows.prefix(perRailLimit)))
+            }
+        }
+        return OnDemandRailsV2(
+            genreRails: capped(genreRails(rows: rows)),
+            decadeRails: capped(decadeRails(rows: rows)),
             newlyAdded: newlyAdded(rows: rows))
     }
 

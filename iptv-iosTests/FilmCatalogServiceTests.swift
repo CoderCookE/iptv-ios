@@ -108,7 +108,9 @@ struct FilmCatalogServiceTests {
         #expect(slice.keys == ["a", "e", "eta", "z"])
         #expect(slice.toggleHiddenCount == 1)
         #expect(slice.isExhausted)
-        #expect(slice.nextOffset == 8)
+        // Offset is within the kind now (the mode is a predicate):
+        // 7 movies walked, the TV row never read.
+        #expect(slice.nextOffset == 7)
     }
 
     @Test func tvModeSelectsOnlyTV() async throws {

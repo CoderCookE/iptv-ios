@@ -98,7 +98,7 @@ actor EnrichmentService {
     /// (v1's providerPrimeCap, unchanged).
     nonisolated static let providerPrimeCap = 30
     /// Light rows per scan page.
-    private static let pageSize = 5000
+    private static let pageSize = 50000
 
     private let container: ModelContainer
     let tmdb: TmdbServiceV2
@@ -156,8 +156,9 @@ actor EnrichmentService {
         var offset = 0
         while true {
             if Task.isCancelled { return outcome }
-            var descriptor = FetchDescriptor<FilmV2>(
-                sortBy: [SortDescriptor(\.key)])
+            // No sort: sorted offset pages re-sort the
+            // whole catalog per page (Dec 10 trace law).
+            var descriptor = FetchDescriptor<FilmV2>()
             descriptor.propertiesToFetch = [\.key, \.title, \.year, \.kind, \.genreKeys]
             descriptor.fetchLimit = Self.pageSize
             descriptor.fetchOffset = offset

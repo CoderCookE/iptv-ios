@@ -429,7 +429,12 @@ actor GuideCatalogService {
         result.keys = matched.map(\.key)
         result.ranOnMainThread = probe.lastRunOnMainThread ?? true
 
-        if !Task.isCancelled {
+        // An empty scan over enabled slugs is never
+        // cached: a fetch that failed under a heavy
+        // ingest (try? above) must not become the
+        // Guide's settled opinion that 26,624 stored
+        // channels do not exist.
+        if !Task.isCancelled, result.total > 0 || slugs.isEmpty {
             cachedKey = key
             cachedResult = result
         }

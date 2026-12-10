@@ -231,6 +231,10 @@ struct OnDemandContentViewV2: View {
     @State private var heldRows: [FilmRow] = []
     @State private var toggleHiddenCount = 0
     @State private var catalogLoaded = false
+    /// Titles published so far while a large catalog is
+    /// still paging in (nil at rest) — browsable first,
+    /// honest about the rest.
+    @State private var catalogPagingCount: Int?
     /// Search results (keys resolved to rows) — nil when
     /// no search is typed, so the grid reads heldRows.
     @State private var searchRows: [FilmRow]?
@@ -764,6 +768,12 @@ struct OnDemandContentViewV2: View {
 
     private var gridSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let catalogPagingCount {
+                Text("Showing \(catalogPagingCount.formatted()) titles so far — the rest of the catalog is still paging in.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            }
             Text(isSearching ? "Results" : "All titles")
                 .font(.headline)
                 .padding(.horizontal)
@@ -850,12 +860,35 @@ struct OnDemandContentViewV2: View {
                 rows.append(contentsOf: page.rows)
             }
             if slice.keys.isEmpty && !exhausted { break }
+            // Publish EVERY slice (Dec 10, Riverman:
+            // 1,169,375 stored films and an empty tab,
+            // because heldRows was assigned only after the
+            // store was exhausted — at that scale, never).
+            // The grid is browsable from the first slice;
+            // rails freeze from the first slice too, then
+            // again at the end with the whole set.
+            heldRows = rows
+            catalogLoaded = true
+            catalogPagingCount = exhausted ? nil : rows.count
+            if railsFreeze.current == nil, !rows.isEmpty {
+                let first = rows
+                let early = await Task.detached {
+                    OnDemandRailBuilderV2.rails(rows: first, perRailLimit: 80)
+                }.value
+                guard !Task.isCancelled else { return }
+                railsFreeze.refresh { early }
+            }
         }
+        catalogPagingCount = nil
         heldRows = rows
         toggleHiddenCount = hidden
         catalogLoaded = true
         libraryIndex = TmdbLibraryMatchV2.index(rows: rows)
-        var rails = OnDemandRailBuilderV2.rails(rows: rows)
+        // Off main, bounded shelves: sorting a million
+        // rows into rails is not view work.
+        var rails = await Task.detached {
+            OnDemandRailBuilderV2.rails(rows: rows, perRailLimit: 80)
+        }.value
         if hasTmdbKey {
             // The boundary warm (M9d): cache-only TMDB
             // rails over the held rows, plus the cached

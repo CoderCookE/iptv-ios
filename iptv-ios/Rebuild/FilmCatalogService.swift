@@ -298,7 +298,7 @@ enum FilmCatalogConstants {
     /// FilmCatalog.pageSize — On Demand's rails are built
     /// from the whole loaded catalog, so pages are sized to
     /// fill it in a handful of fetches).
-    nonisolated static let pageSize = 2000
+    nonisolated static let pageSize = 10000
     /// Raw rows per internal scan page.
     nonisolated static let scanPageSize = 20000
     /// Counts pages: unsorted, so they can be large —
@@ -366,7 +366,7 @@ actor FilmCatalogService {
         var scanned = offset
         while slice.keys.count < limit {
             if Task.isCancelled { break }
-            let rows = rawPage(context: context, offset: scanned, limit: scanPageSize)
+            let rows = rawPage(context: context, offset: scanned, limit: scanPageSize, kind: filter.mode)
             guard !rows.isEmpty else {
                 slice.nextOffset = scanned
                 slice.isExhausted = true
@@ -422,11 +422,25 @@ actor FilmCatalogService {
     /// per-row offset bookkeeping above relies on. The
     /// title index (L3) carries the sort.
     private func rawPage(
-        context: ModelContext, offset: Int, limit: Int
+        context: ModelContext, offset: Int, limit: Int, kind: String? = nil
     ) -> [FilmLightRow] {
         probe.record()
-        var descriptor = FetchDescriptor<FilmV2>(
-            sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        // The mode is a PREDICATE, not a Swift clause over
+        // the whole store (Dec 10, Riverman: 1,169,375
+        // film rows, most of them series episodes — the
+        // Movies tab walked every episode in title-sorted
+        // 2,000-row offset pages, the store re-sorting
+        // 1.17M rows per page, and published nothing until
+        // the end). [kind, title] is a stored index.
+        var descriptor: FetchDescriptor<FilmV2>
+        if let kind {
+            descriptor = FetchDescriptor<FilmV2>(
+                predicate: #Predicate { $0.kind == kind },
+                sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        } else {
+            descriptor = FetchDescriptor<FilmV2>(
+                sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        }
         descriptor.propertiesToFetch = [
             \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
             \.nameSearch, \.isPlayable, \.isWebmOnly,
@@ -490,7 +504,7 @@ actor FilmCatalogService {
         var hidden = 0
         var offset = 0
         while !Task.isCancelled {
-            let rows = rawPage(context: context, offset: offset, limit: scanPageSize)
+            let rows = rawPage(context: context, offset: offset, limit: scanPageSize, kind: filter.mode)
             if rows.isEmpty { break }
             let visible = enabledFilmKeys(
                 forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
