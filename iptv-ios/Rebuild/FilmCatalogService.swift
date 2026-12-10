@@ -616,10 +616,32 @@ actor FilmCatalogService {
     /// Title search over the catalog: the keys of films that
     /// pass `filter` (the same visible set page(...) loads —
     /// toggle-hidden films are not held, so they are not
-    /// searchable, as in v1) whose stored nameSearch contains
-    /// the query, in title order, up to `limit`. One walk in
-    /// raw pages; the search text never enters any filter
-    /// signature (B.4).
+    /// searchable, as in v1), in title order, up to `limit`.
+    ///
+    /// Dec 10, 2026 — Eric typed an exact movie title and
+    /// got nothing. The old search WALKED the store: raw
+    /// title-sorted offset pages over all 1.17M rows, no
+    /// kind predicate (so the store re-sorted the million
+    /// per page, the exact Dec 10 trace law page(...) had
+    /// already learned), a whole-phrase substring test in
+    /// Swift, restarted by every keystroke with no
+    /// debounce and queued in this actor behind the
+    /// catalog rebuild paging itself in. A title deep in
+    /// the alphabet was minutes away; "nothing" was the
+    /// only answer a person would wait for. It was not the
+    /// TMDB index (search never read it), not an empty
+    /// field (nameSearch is stamped at ingest), and not
+    /// the slice — it was a million-row walk per keystroke.
+    ///
+    /// Now the store does the narrowing: kind plus the
+    /// query's longest word against nameSearch or group,
+    /// as a predicate, then every query word is checked in
+    /// Swift against title, year and group together — so
+    /// an exact title, a title with its year typed (the
+    /// stored title has the year stripped into its own
+    /// field), and words in any order all match, case- and
+    /// diacritic-insensitive. Unenriched rows need nothing
+    /// but their stored fields, which is all this reads.
     func search(
         filter: FilmLoadFilterV2,
         query: String,
@@ -629,19 +651,57 @@ actor FilmCatalogService {
         probe.record()
         var result = FilmSearchResult(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
-        let needle = query.lowercased()
-        guard !needle.isEmpty, limit > 0 else { return result }
+        let tokens = GuideSearchLogicV2.tokens(query)
+        guard !tokens.isEmpty, limit > 0 else { return result }
         let context = ModelContext(container)
+        let mode = filter.mode
+        // The predicate's anchor: the longest word that is
+        // not a bare year (the year lives in its own field,
+        // not in nameSearch). A year-only query predicates
+        // on the year itself.
+        let anchor = tokens
+            .filter { Int($0) == nil || $0.count != 4 }
+            .max { $0.count < $1.count }
         var offset = 0
         while result.keys.count < limit {
             if Task.isCancelled { break }
-            let rows = rawPage(context: context, offset: offset, limit: scanPageSize)
+            var descriptor: FetchDescriptor<FilmV2>
+            if let anchor {
+                descriptor = FetchDescriptor<FilmV2>(
+                    predicate: #Predicate {
+                        $0.kind == mode
+                            && ($0.nameSearch.localizedStandardContains(anchor)
+                                || $0.group.localizedStandardContains(anchor))
+                    },
+                    sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+            } else {
+                let year = Int(tokens[0]) ?? 0
+                descriptor = FetchDescriptor<FilmV2>(
+                    predicate: #Predicate { $0.kind == mode && $0.year == year },
+                    sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+            }
+            descriptor.propertiesToFetch = [
+                \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
+                \.nameSearch, \.isPlayable, \.isWebmOnly,
+            ]
+            descriptor.fetchLimit = scanPageSize
+            descriptor.fetchOffset = offset
+            let rows: [FilmLightRow] = autoreleasepool {
+                probe.record()
+                return ((try? context.fetch(descriptor)) ?? [])
+                    .map(FilmLightRow.init)
+            }
             if rows.isEmpty { break }
             let visible = enabledSlugsByKey(
                 forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
                 in: context)
             for row in rows {
-                guard row.nameSearch.contains(needle) else { continue }
+                let haystack = GuideSearchLogicV2.fold(
+                    row.nameSearch + " " + String(row.year)
+                        + " " + row.group + " " + row.genreKeys)
+                guard GuideSearchLogicV2.matches(
+                    tokens: tokens, haystack: haystack)
+                else { continue }
                 let hasSource = visible[row.key] ?? []
                 guard filter.passes(row, enabledSlugs: hasSource),
                       !filter.isToggleHidden(row, enabledSlugs: hasSource)
@@ -653,6 +713,7 @@ actor FilmCatalogService {
             if rows.count < scanPageSize { break }
             await Task.yield()
         }
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
         return result
     }
 

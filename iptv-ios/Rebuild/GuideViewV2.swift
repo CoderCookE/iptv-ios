@@ -331,6 +331,14 @@ struct GuideContentViewV2: View {
     /// so a rebuild triggered by a filter change can
     /// restart the grid at its first row.
     @State private var lastDerivedFilterSignature = ""
+    /// The grid's top row before a search, restored on
+    /// cancel (Dec 10, 2026): the category, toggles and
+    /// held rows were never touched by searching — the
+    /// scan pauses the narrowing filters, it does not
+    /// clear them — but the rebuild reset the grid to its
+    /// first row, so cancelling landed at the top of the
+    /// category instead of where Eric was.
+    @State private var preSearchTopRowID: String?
 
     // MARK: Inputs as values
 
@@ -564,8 +572,19 @@ struct GuideContentViewV2: View {
         // A rebuild triggered by a filter change restarts
         // the Guide at its first row.
         if filterSignature != lastDerivedFilterSignature {
+            let searching = !searchText
+                .trimmingCharacters(in: .whitespaces).isEmpty
+            if searching, preSearchTopRowID == nil {
+                preSearchTopRowID = topRowID
+            }
             lastDerivedFilterSignature = filterSignature
-            topRowID = visibleChannels.first?.key
+            if !searching, let saved = preSearchTopRowID {
+                preSearchTopRowID = nil
+                topRowID = visibleChannels.contains { $0.key == saved }
+                    ? saved : visibleChannels.first?.key
+            } else {
+                topRowID = visibleChannels.first?.key
+            }
         }
         // Default category seeding retries from here:
         // the counts just stored are what it reads.

@@ -408,7 +408,24 @@ struct OnDemandContentViewV2: View {
         importedVideos.map(ImportedVideoValueV2.init)
     }
 
-    private var gridRows: [FilmRow] { searchRows ?? heldRows }
+    /// While a query is typed the grid is the search's —
+    /// empty (and honestly "Searching…") until it lands,
+    /// never the held catalog standing in for an answer
+    /// (Dec 10, 2026). Cancelling returns the held rows,
+    /// rails, mode and filters exactly as they were: search
+    /// never touched any of them, it only hid the rails.
+    private var gridRows: [FilmRow] {
+        isSearching ? (searchRows ?? []) : heldRows
+    }
+    /// Where the catalog was scrolled to when search began
+    /// (Dec 10, 2026 — Eric: "the search also defaults
+    /// back to all titles after you cancel out of it": the
+    /// mode, filters, held rows and rails were in fact
+    /// preserved, but the rails leaving the hierarchy
+    /// collapsed the scroll to the All titles grid, which
+    /// is what a reset looks like from the couch).
+    @State private var catalogScroll = ScrollPosition()
+    @State private var preSearchScroll: ScrollPosition?
     private var isSearching: Bool { !searchText.isEmpty }
 
     // MARK: Body
@@ -446,6 +463,21 @@ struct OnDemandContentViewV2: View {
                     }
                 }
                 .padding(.vertical)
+            }
+            .scrollPosition($catalogScroll)
+            .onChange(of: isSearching) { _, searching in
+                if searching {
+                    preSearchScroll = catalogScroll
+                } else if let saved = preSearchScroll {
+                    preSearchScroll = nil
+                    // After the rails are back in the
+                    // hierarchy, or the position has no
+                    // content to land on.
+                    Task { @MainActor in
+                        await Task.yield()
+                        catalogScroll = saved
+                    }
+                }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // The mini-player slot (M7): pinned above
@@ -842,7 +874,9 @@ struct OnDemandContentViewV2: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             }
-            Text(isSearching ? "Results" : "All titles")
+            Text(isSearching
+                ? "Results in \(moviesOrTV == "tv" ? "TV Shows" : "Movies")\(searchRows.map { " · \($0.count.formatted())" } ?? "")"
+                : "All titles")
                 .font(.headline)
                 .padding(.horizontal)
             if gridRows.isEmpty {
@@ -1230,6 +1264,16 @@ struct OnDemandContentViewV2: View {
         guard !query.isEmpty else {
             searchRows = nil
             finishedSearchQuery = nil
+            return
+        }
+        // Debounced (Dec 10, 2026): every keystroke used
+        // to start its own catalog search in the service
+        // actor, queueing behind the last. The task is
+        // keyed on the text, so a newer keystroke cancels
+        // this sleep and only the settled query searches.
+        do {
+            try await Task.sleep(nanoseconds: 250_000_000)
+        } catch {
             return
         }
         let result = await services.catalog.search(filter: filmFilter, query: query)
