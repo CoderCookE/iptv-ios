@@ -24,9 +24,13 @@
 //    expired, or wrong-host certificate, or an old TLS version iOS
 //    no longer accepts; the fetch failed with a bare
 //    "A TLS error caused the secure connection to fail" naming
-//    nothing. (A cleartext http:// panel is a separate case: iOS
-//    blocks it under App Transport Security, and this app has no
-//    cleartext exception — see `transportAdvice`.)
+//    nothing. (A cleartext http:// panel is NOT this case: the
+//    app allows HTTP sources — ATS arbitrary loads, Eric's
+//    decision Dec 10, 2026, see the root Info.plist and
+//    docs/REBUILD.md — so an http-only panel fetches as-is.
+//    An ATS refusal reaching `transportAdvice` now means the
+//    running build predates that setting, and the advice says
+//    so instead of blaming the panel.)
 //
 // 3. A bare server address — `https://panel.example.com` with no
 //    path — is not a playlist at all. Fetching it returns the
@@ -257,7 +261,7 @@ enum XtreamURL {
         }
         switch code {
         case .appTransportSecurityRequiresSecureConnection:
-            return "iOS blocked the cleartext http:// connection to \(host): the app has no cleartext exception, so this panel needs its https:// address. Try the same URL with https:// — if the panel only serves http, it cannot be fetched on iOS as the app stands."
+            return "The system refused the http:// connection to \(host) as insecure, even though this app allows HTTP sources. That points at the build, not the panel — reinstall the current version and try again. If it repeats, the panel's https:// address is the workaround."
         case .secureConnectionFailed:
             return "The secure connection to \(host) failed (TLS error). The panel may serve a self-signed or expired certificate, or an old TLS version iOS no longer accepts. Check the panel's certificate in a browser — the app will not accept an invalid certificate."
         case .serverCertificateUntrusted:
