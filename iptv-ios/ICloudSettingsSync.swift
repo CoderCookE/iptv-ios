@@ -14,9 +14,16 @@
 // - Each playlist's VPN-only flag and manual Referer /
 //   User-Agent overrides (by slug, for playlists the other
 //   device already has — the playlists themselves never
-//   travel; this is how an override typed on the iPhone
-//   reaches the TV, which has no playlist-detail editing
-//   surface until M11).
+//   travel). M11d correction, on entitlement evidence:
+//   "the other device" means another device running the
+//   SAME target. The iPhone (codercooke.iptv-ios) and TV
+//   (codercooke.iptv-tv) targets have different bundle
+//   ids and both entitlements use the per-app
+//   $(TeamIdentifierPrefix)$(CFBundleIdentifier) KVS id,
+//   so they hold SEPARATE key-value stores and cannot see
+//   each other at all — an override typed on the iPhone
+//   never reached the TV, whatever an earlier version of
+//   this comment hoped. Config import is the bridge.
 // What NEVER syncs:
 // - Credentials: playlist passwords / tokens and the TMDB key stay
 //   in the Keychain on the device that entered them.

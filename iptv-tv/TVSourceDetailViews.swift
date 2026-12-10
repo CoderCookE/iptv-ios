@@ -1,0 +1,430 @@
+// TVSourceDetailViews.swift
+//
+// One source's detail screen on the Apple TV — M11d of
+// the rebuild (docs/REBUILD.md B.7). Before this, a TV
+// source was a row and a Remove button: no enable /
+// disable, no address, no guide state, no header
+// overrides, no way to refresh one source or see why
+// it failed beyond a red line. The iPhone detail
+// (PlaylistDetailViewV2) is the surface mirrored, in
+// the same order — what the source is, on/off, load,
+// sign-in, request headers, VPN, delete at the bottom
+// with a confirmation — shaped for a remote rather
+// than dragged in.
+//
+// The one deliberate gap is sign-in ENTRY: the section
+// below is its home and shows the saved state honestly
+// (kind, username, whether the Keychain secret is
+// actually there — a config import can bring both),
+// but typing a username and password on TV is M11e's
+// slice, with its own keyboard and Keychain work. No
+// half-built auth form lands here.
+//
+// Switches write through ProfileStoreV2 (the active
+// profile's map), header overrides and the VPN flag
+// write the row itself exactly as on iPhone, counts
+// arrive as held values from the Sources screen's
+// service pass, and deletes run the SourceAdminService
+// cascade. Nothing catalog-scale runs in a body.
+//
+// Not compiled here (no Xcode); Swift verified by
+// inspection only.
+
+#if os(tvOS)
+import Combine
+import SwiftUI
+import SwiftData
+
+struct TVPlaylistDetailView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var runner: GuideLoadRunner
+    @EnvironmentObject private var center: GuideLoadCenter
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+
+    let playlist: PlaylistV2
+    let container: ModelContainer
+    var channelCount: Int? = nil
+    var titleCount: Int? = nil
+
+    @State private var editReferer: String
+    @State private var editUserAgent: String
+    @State private var headersMessage: String?
+    @State private var refreshMessage: String?
+    @State private var isRefreshing = false
+    @State private var showingDeleteConfirm = false
+    @State private var storedChannels: Int?
+
+    init(playlist: PlaylistV2, container: ModelContainer,
+         channelCount: Int? = nil, titleCount: Int? = nil) {
+        self.playlist = playlist
+        self.container = container
+        self.channelCount = channelCount
+        self.titleCount = titleCount
+        _editReferer = State(initialValue: playlist.refererOverride)
+        _editUserAgent = State(initialValue: playlist.userAgentOverride)
+        _storedChannels = State(initialValue: channelCount)
+    }
+
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    private var headersDirty: Bool {
+        PlaylistHeaderOverrides(referer: editReferer, userAgent: editUserAgent)
+            != playlist.headerOverrides
+    }
+
+    var body: some View {
+        List {
+            Section("Source") {
+                TVSettingsFactRow(label: "Type", value: playlist.kind.label)
+                TVSettingsFactRow(
+                    label: "Address",
+                    value: SettingsStatusLogicV2.displayURL(playlist.url),
+                    monospaced: true)
+                if !playlist.epgURL.isEmpty {
+                    TVSettingsFactRow(
+                        label: playlist.epgLabel.isEmpty
+                            ? "Guide (EPG)" : "Guide (EPG) · \(playlist.epgLabel)",
+                        value: SettingsStatusLogicV2.displayURL(playlist.epgURL),
+                        monospaced: true)
+                    if let error = playlist.epgLastFetchError {
+                        Text("Guide last failed: \(error)")
+                            .foregroundStyle(.red)
+                    } else if let fetched = playlist.epgLastFetchedAt {
+                        Text("Guide loaded \(fetched, style: .relative) ago")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let counts = SettingsStatusLogicV2.countsText(
+                    isLive: playlist.kind.isLive, isVod: playlist.kind.isVod,
+                    channels: storedChannels, titles: titleCount) {
+                    TVSettingsFactRow(label: "Stored", value: counts)
+                }
+            }
+            Section {
+                Toggle("Enabled for \(activeProfile?.name ?? "this profile")", isOn: Binding(
+                    get: { ProfileStoreV2.isPlaylistEnabled(playlist, profile: activeProfile) },
+                    set: { newValue in
+                        if let profile = activeProfile {
+                            ProfileStoreV2.setPlaylistEnabled(
+                                newValue, for: playlist, profile: profile,
+                                context: modelContext)
+                        } else {
+                            playlist.isEnabled = newValue
+                            try? modelContext.save()
+                        }
+                    }
+                ))
+                if center.progress(for: playlist.slug) != nil {
+                    HStack(spacing: 16) {
+                        ProgressView()
+                        Text("Loading…").foregroundStyle(.secondary)
+                    }
+                } else if let state = SettingsStatusLogicV2.loadStateText(
+                    lastFetchedAt: playlist.lastFetchedAt,
+                    lastFetchError: playlist.lastFetchError) {
+                    Text(state)
+                        .foregroundStyle(playlist.lastFetchError == nil
+                                         ? Color.secondary : Color.red)
+                } else if let fetched = playlist.lastFetchedAt {
+                    Text("Last loaded \(fetched, style: .relative) ago")
+                        .foregroundStyle(.secondary)
+                }
+                Button(isRefreshing ? "Refreshing…"
+                       : playlist.lastFetchedAt == nil ? "Load now" : "Refresh now") {
+                    refreshNow()
+                }
+                .disabled(isRefreshing)
+                if let refreshMessage {
+                    Text(refreshMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section("Sign-in") {
+                signInState
+            }
+            Section {
+                TextField("Referer — e.g. https://example.com/", text: $editReferer)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("User-Agent — e.g. Mozilla/5.0 …", text: $editUserAgent)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Save headers") { saveHeaders() }
+                    .disabled(!headersDirty)
+                if !playlist.headerOverrides.isEmpty {
+                    Button("Clear headers", role: .destructive) {
+                        editReferer = ""
+                        editUserAgent = ""
+                        saveHeaders()
+                    }
+                }
+                if let headersMessage {
+                    Text(headersMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Request headers")
+            } footer: {
+                Text("For hosts that only serve certain players. A value here wins over any Referer or User-Agent the playlist file itself supplies — channels, films, refresh and guide, each field on its own. Leave a field blank to keep the playlist's own. Typing a User-Agent with the remote is miserable; a config import carries these too, which is the sane way to get a long one here — the iPhone's settings cannot sync to this TV (separate iCloud stores), so an override typed there stays there unless it travels in a config.")
+            }
+            Section {
+                Toggle("Only when VPN is connected", isOn: Binding(
+                    get: { playlist.vpnOnly },
+                    set: {
+                        playlist.vpnOnly = $0
+                        try? modelContext.save()
+                        ICloudSettingsSync.shared.pushSoon()
+                    }
+                ))
+            } header: {
+                Text("VPN")
+            } footer: {
+                Text("This Apple TV cannot detect a VPN — tvOS has no API that reports one — so a VPN-only source stays locked here. The flag is still yours to set here; it does not sync with the iPhone (separate iCloud stores), where detection works and the flag is set separately.")
+            }
+            Section {
+                Button("Delete playlist", role: .destructive) {
+                    showingDeleteConfirm = true
+                }
+            }
+        }
+        .navigationTitle(playlist.name)
+        .confirmationDialog("Delete “\(playlist.name)”?",
+                            isPresented: $showingDeleteConfirm) {
+            Button("Delete playlist", role: .destructive) { deletePlaylist() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
+        }
+    }
+
+    /// The sign-in's home, honest about what is here and
+    /// what is M11e: the saved kind and username, whether
+    /// the secret is really in the Keychain, and where a
+    /// sign-in can come from today.
+    @ViewBuilder
+    private var signInState: some View {
+        if let bareURL = URL(string: playlist.url), XtreamURL.isBareServer(bareURL) {
+            Text(playlist.authKind == .basic
+                 ? "This is an Xtream server address — the app fetches get.php from this server with the sign-in below."
+                 : "This is an Xtream server address, not a playlist — it needs a username and password before it can be fetched.")
+                .foregroundStyle(playlist.authKind == .basic ? Color.secondary : Color.red)
+        }
+        if playlist.authKind == .none {
+            TVSettingsFactRow(label: "Sign-in", value: "None saved")
+        } else {
+            TVSettingsFactRow(
+                label: "Sign-in saved",
+                value: playlist.authKind.label
+                    + (playlist.authUsername.isEmpty ? "" : " as \(playlist.authUsername)"))
+            if !KeychainHelper.hasPlaylistSecret(forSlug: playlist.slug) {
+                Text("The secret for this sign-in is missing on this TV — the playlist arrived without it. Re-import a config that carries it, or wait for sign-in entry here.")
+                    .foregroundStyle(.red)
+            }
+        }
+        Text("Typing a sign-in on this TV is the next slice. Today a sign-in arrives with a config import (Settings → Data), which moves it straight to the Keychain — it is never shown, never stored with the playlist, and never synced.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
+    }
+
+    private func refreshNow() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        refreshMessage = nil
+        let runner = runner
+        let playlist = playlist
+        let container = container
+        Task {
+            runner.refreshAll(targets: [playlist])
+            await runner.waitForCurrentJob()
+            isRefreshing = false
+            refreshMessage = playlist.lastFetchError.map {
+                "Could not refresh: \($0)"
+            } ?? "Refreshed."
+            if playlist.kind.isLive {
+                storedChannels = await SourceAdminService(container: container)
+                    .channelCounts(slugs: [playlist.slug])
+                    .countsBySlug[playlist.slug]
+            }
+        }
+    }
+
+    /// The iPhone editor's save, rule for rule: trimmed
+    /// values on the row, no refresh (overrides resolve
+    /// at play / fetch time), sync push behind it.
+    private func saveHeaders() {
+        let overrides = PlaylistHeaderOverrides(
+            referer: editReferer, userAgent: editUserAgent)
+        playlist.refererOverride = overrides.referer
+        playlist.userAgentOverride = overrides.userAgent
+        editReferer = overrides.referer
+        editUserAgent = overrides.userAgent
+        try? modelContext.save()
+        ICloudSettingsSync.shared.pushSoon()
+        headersMessage = overrides.isEmpty
+            ? "Headers cleared — this playlist's own headers apply again."
+            : "Headers saved — they apply the next time a channel or film from this playlist plays."
+    }
+
+    private func deletePlaylist() {
+        let slug = playlist.slug
+        let container = container
+        KeychainHelper.deletePlaylistSecret(forSlug: slug)
+        modelContext.delete(playlist)
+        try? modelContext.save()
+        Task {
+            _ = await SourceAdminService(container: container)
+                .purgePlaylist(slug: slug)
+        }
+        ICloudSettingsSync.shared.pushSoon()
+        dismiss()
+    }
+}
+
+/// One On Demand (Archive / API) source on TV — the
+/// iPhone detail's twin: what it is, the profile
+/// switch, load state, load just this source, delete
+/// with a confirmation. M11c's rows were read-only.
+struct TVOnDemandSourceDetailView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var center: GuideLoadCenter
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+
+    let source: OnDemandSourceV2
+    let container: ModelContainer
+    var titleCount: Int? = nil
+
+    @State private var loadMessage: String?
+    @State private var isLoading = false
+    @State private var showingDeleteConfirm = false
+
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    var body: some View {
+        List {
+            Section("Source") {
+                TVSettingsFactRow(label: "Type", value: source.kindLabel)
+                if let collection = source.collection, !collection.isEmpty {
+                    TVSettingsFactRow(label: "Collection", value: collection)
+                }
+                if let api = source.apiBaseUrl, !api.isEmpty {
+                    TVSettingsFactRow(
+                        label: "Address",
+                        value: SettingsStatusLogicV2.displayURL(api),
+                        monospaced: true)
+                }
+                TVSettingsFactRow(label: "Titles",
+                                  value: source.mediaType == "tv" ? "Shows" : "Movies")
+                if let titleCount {
+                    TVSettingsFactRow(label: "Stored",
+                                      value: SettingsViewLogicV2.titlesText(titleCount))
+                }
+                if !source.notes.isEmpty {
+                    Text(source.notes).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Toggle("Enabled for \(activeProfile?.name ?? "this profile")", isOn: Binding(
+                    get: { ProfileStoreV2.isSourceEnabled(source, profile: activeProfile) },
+                    set: { newValue in
+                        if let profile = activeProfile {
+                            ProfileStoreV2.setSourceEnabled(
+                                newValue, id: source.id, profile: profile,
+                                context: modelContext)
+                        } else {
+                            source.isEnabled = newValue
+                            try? modelContext.save()
+                        }
+                    }
+                ))
+                if center.progress(for: source.id) != nil {
+                    HStack(spacing: 16) {
+                        ProgressView()
+                        Text("Loading…").foregroundStyle(.secondary)
+                    }
+                } else if let state = SettingsStatusLogicV2.loadStateText(
+                    lastFetchedAt: source.lastFetchedAt,
+                    lastFetchError: source.lastFetchError) {
+                    Text(state)
+                        .foregroundStyle(source.lastFetchError == nil
+                                         ? Color.secondary : Color.red)
+                } else if let fetched = source.lastFetchedAt {
+                    Text("Last loaded \(fetched, style: .relative) ago")
+                        .foregroundStyle(.secondary)
+                }
+                Button(isLoading ? "Loading…"
+                       : source.lastFetchedAt == nil ? "Load titles" : "Refresh titles") {
+                    loadNow()
+                }
+                .disabled(isLoading)
+                if let loadMessage {
+                    Text(loadMessage)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Button("Delete source", role: .destructive) {
+                    showingDeleteConfirm = true
+                }
+            }
+        }
+        .navigationTitle(source.name)
+        .confirmationDialog("Delete “\(source.name)”?",
+                            isPresented: $showingDeleteConfirm) {
+            Button("Delete source", role: .destructive) { deleteSource() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Its titles go with it, unless another source has the same title. It can be added again from Not imported yet or a config import.")
+        }
+    }
+
+    private func loadNow() {
+        guard !isLoading else { return }
+        isLoading = true
+        loadMessage = nil
+        let container = container
+        let spec = ArchiveSourceSpecV2(source)
+        center.report(slug: source.id,
+                      progress: SourceLoadProgressV2(stage: .loadingChannels))
+        Task {
+            do {
+                let result = try await ArchiveSourceService(container: container)
+                    .refresh(spec: spec)
+                center.finish(slug: source.id)
+                if result.resolvedCount > 0 {
+                    let dedupe = await DedupeService(container: container).run()
+                    FilmDedupeCompletionV2.shared.record(outcome: dedupe)
+                }
+                loadMessage = result.resolvedCount == 0
+                    ? "Loaded — nothing new."
+                    : "Loaded \(result.resolvedCount) new title\(result.resolvedCount == 1 ? "" : "s")."
+            } catch {
+                center.finish(slug: source.id)
+                loadMessage = "Could not load: \(error.localizedDescription)"
+            }
+            isLoading = false
+        }
+    }
+
+    private func deleteSource() {
+        let id = source.id
+        let container = container
+        modelContext.delete(source)
+        try? modelContext.save()
+        Task {
+            _ = await SourceAdminService(container: container)
+                .purgeFilmSources(slug: id)
+        }
+        dismiss()
+    }
+}
+
+#endif // os(tvOS)

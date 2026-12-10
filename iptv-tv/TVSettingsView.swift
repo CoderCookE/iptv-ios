@@ -1,36 +1,43 @@
 // TVSettingsView.swift
 //
-// The Apple TV Settings tab — M11a of the rebuild
-// (docs/REBUILD.md B.7, the M11 slice plan).
+// The Apple TV Settings tab — redesigned at M11d of
+// the rebuild (docs/REBUILD.md B.7), Eric's Dec 10,
+// 2026 call: Settings was "1 long disorganized list of
+// options", and the TV tab M11a–c accreted (sources
+// with a Remove button, read-only Archive rows,
+// samples, an About paragraph) was becoming the same
+// thing at ten feet. Both platforms now open to the
+// same five sections — Sources / Profile / Playback /
+// Data / About (SettingsOrganizationV2, which also
+// holds the inventory that nothing was lost) — each
+// row saying its status without drilling in, each
+// section its own screen, sub-screens wherever a
+// section would make the remote scroll past dozens of
+// unrelated focusable rows (hidden rails, watch
+// providers per category, one source's detail).
 //
-// M11a ABSORBS, it does not redesign: this tab is the
-// M10 Guide's Sources sheet and Add source form given a
-// permanent home, behaviour unchanged — every playlist
-// in the TV's own store with its kind, stored channel
-// count, load state and a Remove action (the M6 cascade
-// through SourceAdminService plus the Keychain secret),
-// the sample list's live rows, and the minimal Add
-// source form (name + URL + type, no sign-in yet). The
-// full source surface — playlist detail, enable/disable,
-// per-playlist header-override editing, Guide defaults,
-// config import — is M11d, and sign-in is M11e; the
-// copy below says what is still iPhone-only rather than
-// pretending this tab is finished.
+// This file is the root, the shared row shapes, and
+// Add source. The screens live beside it:
+// TVSourcesView (the source list, samples, not
+// imported), TVSourceDetailViews (one playlist / one
+// On Demand source), TVSettingsProfileView (who's
+// watching and what shows), TVSettingsDataView
+// (Playback, Data, About — config import, sync, TMDB).
 //
-// One change is not cosmetic: the per-source channel
-// count. The sheet @Query'd every ChannelV2 in the store
-// and tallied rows in the view body — catalog scale in a
-// getter, the B.3/B.4 shape. Counts now come from
-// SourceAdminService.channelCounts (an indexed
-// fetchCount per slug in the background actor), refetched
-// when the slug list or a load signal moves, and a row
-// shows no count at all until the first result lands
-// (never a made-up zero).
+// Standing rules, unchanged: no catalog @Query anywhere
+// in iptv-tv/ (counts come from the services at load
+// boundaries and are held in state), source switches
+// write through ProfileStoreV2 so every tab reads one
+// truth, and a filter is applied only once the TV has
+// a control for it — M11d is where those controls
+// arrive, so country, only-guide-data and the film
+// toggles start applying in this slice, through the one
+// logic place each.
 //
-// Focus: a plain List of focusable buttons — up/down
-// walks it, Remove and Load are the stops, Menu returns
-// to the tab bar. No custom focus handling to trap the
-// remote in.
+// Focus: plain Lists of navigation rows, toggles and
+// buttons. Up/down walks a screen, Select drills in,
+// Menu comes back. No custom focus handling to trap
+// the remote in, and no screen long enough to need it.
 //
 // Not compiled here (no Xcode); Swift verified by
 // inspection only.
@@ -41,267 +48,158 @@ import SwiftUI
 import SwiftData
 
 struct TVSettingsView: View {
-    @Environment(\.modelContext) private var modelContext
-    @EnvironmentObject private var runner: GuideLoadRunner
-    @EnvironmentObject private var signals: TVLoadSignals
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
-    @EnvironmentObject private var center: GuideLoadCenter
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    @StateObject private var icloudSync = ICloudSettingsSync.shared
 
-    /// The TV store, for the services (counts, the delete
-    /// cascade, samples).
+    /// The TV store, for the services every screen builds.
     let container: ModelContainer
 
-    @State private var showingAddSource = false
-    @State private var sampleMessage: String?
-    /// Stored channels per slug, nil until the first
-    /// counted fetch lands.
-    @State private var channelCounts: SourceChannelCounts?
+    @State private var proxyEntryCount = 0
+    /// TMDB key PRESENCE, re-read when this screen's
+    /// task runs — never any part of the key.
+    @State private var tmdbKeySaved = KeychainHelper.tmdbAPIKey != nil
 
-    /// What the counts are built from: the slugs on
-    /// screen and the load signals (a finished load or a
-    /// landed playlist is exactly when a count can have
-    /// moved). Cheap to compute; the fetch runs only when
-    /// it changes.
-    private var countsKey: String {
-        "\(signals.refreshEpoch)|\(signals.loadProgressTick)|"
-            + playlists.map(\.slug).joined(separator: ",")
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    private var sourcesStatus: String {
+        let onPlaylists = playlists.filter {
+            ProfileStoreV2.isPlaylistEnabled($0, profile: activeProfile)
+        }
+        let onArchive = archiveSources.filter {
+            ProfileStoreV2.isSourceEnabled($0, profile: activeProfile)
+        }
+        return SettingsStatusLogicV2.sourcesSubtitle(
+            total: playlists.count + archiveSources.count,
+            on: onPlaylists.count + onArchive.count,
+            failed: onPlaylists.filter { $0.lastFetchError != nil }.count
+                + onArchive.filter { $0.lastFetchError != nil }.count,
+            notLoaded: onPlaylists.filter { $0.lastFetchedAt == nil }.count
+                + onArchive.filter { $0.lastFetchedAt == nil }.count)
     }
 
     var body: some View {
         NavigationStack {
             List {
-                Section("Sources") {
-                    if playlists.isEmpty {
-                        Text("No sources added yet.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(playlists) { playlist in
-                        sourceRow(playlist)
-                    }
-                    Button("Add source") { showingAddSource = true }
+                TVSettingsAreaRow(area: .sources, subtitle: sourcesStatus) {
+                    TVSourcesView(container: container)
                 }
-                if !archiveSources.isEmpty {
-                    Section("On Demand sources") {
-                        ForEach(archiveSources) { source in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(source.name)
-                                    .font(.title3)
-                                    .bold()
-                                if let error = source.lastFetchError {
-                                    Text(error)
-                                        .font(.callout)
-                                        .foregroundStyle(.red)
-                                        .lineLimit(2)
-                                } else if source.lastFetchedAt == nil {
-                                    Text("Not loaded yet — the On Demand tab offers the load")
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
-                                } else {
-                                    Text("Loaded")
-                                        .font(.callout)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            .padding(.vertical, 8)
-                        }
-                    }
+                TVSettingsAreaRow(area: .profile,
+                                  subtitle: SettingsStatusLogicV2.profileSubtitle(
+                                      activeName: activeProfile?.name,
+                                      profileCount: profiles.count)) {
+                    TVSettingsProfileView(container: container)
                 }
-                Section("Sample sources") {
-                    // All three samples since M11c: the Archive
-                    // row joined with the tab that can show it.
-                    ForEach(SampleSourceV2.allCases, id: \.self) { sample in
-                        sampleRow(sample)
-                    }
-                    if let sampleMessage {
-                        Text(sampleMessage)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
+                TVSettingsAreaRow(area: .playback,
+                                  subtitle: SettingsStatusLogicV2.playbackSubtitle(
+                                      proxyEntries: proxyEntryCount)) {
+                    TVSettingsPlaybackView()
                 }
-                Section("About") {
-                    Text(RebuildInfo.versionLabel)
-                        .foregroundStyle(.secondary)
-                    Text("This Apple TV keeps its own sources — the iPhone's do not sync to it. Playlist detail, source switches and sign-in are iPhone / iPad-only for now.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
+                TVSettingsAreaRow(area: .data,
+                                  subtitle: SettingsStatusLogicV2.dataSubtitle(
+                                      iCloudAvailable: icloudSync.isICloudAvailable,
+                                      tmdbKeySaved: tmdbKeySaved)) {
+                    TVSettingsDataView(container: container)
+                }
+                TVSettingsAreaRow(area: .about, subtitle: RebuildInfo.versionLabel) {
+                    TVSettingsAboutView()
                 }
             }
             .navigationTitle("Settings")
-            .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
-            .task(id: countsKey) {
-                let slugs = playlists.map(\.slug)
-                guard !slugs.isEmpty else {
-                    channelCounts = nil
-                    return
-                }
-                let result = await SourceAdminService(container: container)
-                    .channelCounts(slugs: slugs)
-                guard !Task.isCancelled else { return }
-                channelCounts = result
+            .task {
+                proxyEntryCount = ProxyLog.shared.snapshot().count
+                tmdbKeySaved = KeychainHelper.tmdbAPIKey != nil
+            }
+            .onAppear {
+                // Coming back from Data after saving a key
+                // (or from Playback after a load) must not
+                // leave the root saying the old thing.
+                proxyEntryCount = ProxyLog.shared.snapshot().count
+                tmdbKeySaved = KeychainHelper.tmdbAPIKey != nil
             }
         }
     }
+}
 
-    private func sourceRow(_ playlist: PlaylistV2) -> some View {
-        HStack(spacing: 24) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(playlist.name)
-                    .font(.title3)
-                    .bold()
-                Text(sourceDetail(playlist))
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                if let error = playlist.lastFetchError {
-                    Text(error)
-                        .font(.callout)
-                        .foregroundStyle(.red)
-                        .lineLimit(2)
-                } else if playlist.lastFetchedAt == nil {
-                    Text("Not loaded yet")
+// MARK: - Shared row shapes
+
+/// One of the five sections, at ten feet: symbol, name,
+/// status. The same symbols and names as the iPhone.
+struct TVSettingsAreaRow<Destination: View>: View {
+    let area: SettingsAreaV2
+    let subtitle: String
+    @ViewBuilder let destination: () -> Destination
+
+    var body: some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack(spacing: 28) {
+                Image(systemName: area.systemImage)
+                    .font(.title2)
+                    .frame(width: 56)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(area.title)
+                        .font(.title3)
+                        .bold()
+                    Text(subtitle)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
             }
-            Spacer()
-            Button("Remove", role: .destructive) { remove(playlist) }
+            .padding(.vertical, 10)
         }
-        .padding(.vertical, 8)
     }
+}
 
-    /// Kind, stored count (only once counted — a row
-    /// never invents a zero), and the VPN mark.
-    private func sourceDetail(_ playlist: PlaylistV2) -> String {
-        var parts = [kindLabel(playlist.kind)]
-        // A VOD-only source has no channels to count;
-        // "0 channels" beside a loaded film playlist is
-        // a false alarm (its title count is M11d's
-        // source detail).
-        if playlist.kind.isLive,
-           let count = channelCounts?.countsBySlug[playlist.slug] {
-            parts.append("\(count) channels")
-        }
-        if playlist.vpnOnly { parts.append("VPN only") }
-        return parts.joined(separator: " · ")
-    }
+/// A sub-screen row: name, what is in it, chevron.
+struct TVSettingsSubRow<Destination: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    @ViewBuilder let destination: () -> Destination
 
-    private func sampleRow(_ sample: SampleSourceV2) -> some View {
-        HStack(spacing: 24) {
+    var body: some View {
+        NavigationLink {
+            destination()
+        } label: {
             VStack(alignment: .leading, spacing: 4) {
-                Text(sample.label)
+                Text(title)
                     .font(.title3)
-                    .bold()
-                Text(sample.detail)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 6)
+        }
+    }
+}
+
+/// A label/value line that is a focus stop, so a screen
+/// of facts (a source's address, the About screen) can
+/// be scrolled with the remote. Select does nothing:
+/// the line is the record.
+struct TVSettingsFactRow: View {
+    let label: String
+    let value: String
+    var monospaced = false
+
+    var body: some View {
+        Button {
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(label)
                     .font(.callout)
                     .foregroundStyle(.secondary)
+                Text(value)
+                    .font(monospaced ? .callout.monospaced() : .title3)
+                    .multilineTextAlignment(.leading)
             }
-            Spacer()
-            if sampleIsPresent(sample) {
-                Text("Loaded")
-                    .foregroundStyle(.secondary)
-            } else {
-                Button("Load") {
-                    if sample == .archiveFilms {
-                        loadArchiveSample()
-                    } else {
-                        loadLiveSample(sample)
-                    }
-                }
-            }
-        }
-        .padding(.vertical, 8)
-    }
-
-    private func sampleIsPresent(_ sample: SampleSourceV2) -> Bool {
-        if let slug = sample.playlistSlug {
-            return playlists.contains(where: { $0.slug == slug })
-        }
-        return archiveSources.contains(where: { $0.id == SampleSeedV2.archiveSourceId })
-    }
-
-    /// The Archive sample (M11c): insert through the
-    /// shared per-sample service, then load its titles
-    /// through ArchiveSourceService at once — an explicit
-    /// Load is the user asking for exactly this source,
-    /// so the On Demand tab's missing-load offer would
-    /// only ask again. A dedupe pass follows new titles,
-    /// and the outcome (or the failure) is said here.
-    private func loadArchiveSample() {
-        let container = container
-        Task {
-            let outcome = await SampleSeedService(container: container)
-                .loadSample(.archiveFilms)
-            sampleMessage = SampleSourceV2.archiveFilms.message(for: outcome)
-            guard outcome != .failed else { return }
-            ICloudSettingsSync.shared.pushSoon()
-            let sampleId = SampleSeedV2.archiveSourceId
-            guard let source = (try? modelContext.fetch(FetchDescriptor<OnDemandSourceV2>(
-                predicate: #Predicate { $0.id == sampleId })))?.first
-            else { return }
-            center.report(
-                slug: source.id,
-                progress: SourceLoadProgressV2(stage: .loadingChannels))
-            do {
-                let result = try await ArchiveSourceService(container: container)
-                    .refresh(spec: ArchiveSourceSpecV2(source))
-                center.finish(slug: source.id)
-                if result.resolvedCount > 0 {
-                    let dedupe = await DedupeService(container: container).run()
-                    FilmDedupeCompletionV2.shared.record(outcome: dedupe)
-                }
-                sampleMessage = "Internet Archive sample loaded — \(result.resolvedCount) new titles in On Demand."
-            } catch {
-                center.finish(slug: source.id)
-                sampleMessage = "The Archive sample was added, but its titles could not load: \(error.localizedDescription) The On Demand tab will offer the load again."
-            }
-        }
-    }
-
-    private func kindLabel(_ kind: PlaylistKind) -> String {
-        switch kind {
-        case .live: return "Live TV"
-        case .vod: return "Movies / series"
-        case .both: return "Both"
-        }
-    }
-
-    /// One sample row: insert through the shared service,
-    /// then load through the runner like an added source
-    /// (the empty state's path, reachable once sources
-    /// already exist — how Pluto lands on a TV that
-    /// already has Free-TV).
-    private func loadLiveSample(_ sample: SampleSourceV2) {
-        let container = container
-        Task {
-            let outcome = await SampleSeedService(container: container).loadSample(sample)
-            sampleMessage = sample.message(for: outcome)
-            guard outcome != .failed, let slug = sample.playlistSlug,
-                  let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
-                      predicate: #Predicate { $0.slug == slug })))?.first
-            else { return }
-            ICloudSettingsSync.shared.pushSoon()
-            // Not the full-screen loading state: Settings
-            // is on screen, and the Guide rebuilds off the
-            // load signals when channels land. (The sheet
-            // passed its channels @Query's emptiness here;
-            // that query is gone, and the spinner question
-            // does not need the catalog.)
-            runner.startLoad(for: [playlist], guideIsEmpty: false)
-        }
-    }
-
-    /// Remove a source for good: the cascade deletes its
-    /// channels (and any film sources it contributed), the
-    /// Keychain secret goes with it, then the row itself —
-    /// the iPhone delete's shape, through the same service.
-    private func remove(_ playlist: PlaylistV2) {
-        let slug = playlist.slug
-        Task {
-            _ = await SourceAdminService(container: container).purgePlaylist(slug: slug)
-            KeychainHelper.deletePlaylistSecret(forSlug: slug)
-            modelContext.delete(playlist)
-            try? modelContext.save()
-            ICloudSettingsSync.shared.pushSoon()
+            .padding(.vertical, 4)
         }
     }
 }
@@ -316,8 +214,12 @@ struct TVSettingsView: View {
 /// username / password has to be added on the iPhone app for
 /// now (each device keeps its own store), and the form says so.
 /// M11a moved it here from the Guide unchanged (the
-/// Guide's empty state still opens it directly); the
-/// full source surface is M11d and sign-in M11e.
+/// Guide's empty state still opens it directly).
+/// M11d left the form itself alone — typing a name and
+/// an address IS the minimal add, and everything else
+/// about a source is managed on its detail screen once
+/// it exists; the faster path for many sources is the
+/// config import in Data. Sign-in entry is M11e.
 struct TVAddSourceView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
@@ -346,7 +248,7 @@ struct TVAddSourceView: View {
                     Toggle("VPN only — only load and play while a VPN is connected", isOn: $vpnOnly)
                 }
                 Section {
-                    Text("Playlists that need a username and password can't be added here yet — sign-in is iPhone / iPad-only for now, and each device keeps its own sources.")
+                    Text("Playlists that need a username and password can't be typed in here yet. A config import can bring them in with their sign-ins — Settings → Data → Import config — and each device keeps its own sources.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
