@@ -37,6 +37,7 @@
 // inspection only.
 
 #if os(tvOS)
+import Combine
 import SwiftUI
 import SwiftData
 

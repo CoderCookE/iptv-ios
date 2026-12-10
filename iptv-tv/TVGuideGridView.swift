@@ -36,6 +36,7 @@
 // inspection only.
 
 #if os(tvOS)
+import Combine
 import SwiftUI
 
 /// Clock labels for the TV Guide ("7:30 PM"). One cached
