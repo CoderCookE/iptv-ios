@@ -207,3 +207,70 @@ enum HiddenRailSet {
         return json
     }
 }
+
+/// The manual Referer / User-Agent overrides for one
+/// playlist (Eric's decision, Dec 10, 2026), as a plain
+/// value, plus THE precedence rule in one place — playback,
+/// playlist fetches, and guide fetches all read it here, so
+/// they can never disagree:
+///
+///   - a non-empty manual override WINS over the headers
+///     the playlist file itself supplied for a channel or
+///     film source (`#EXTVLCOPT`, EXTINF attributes, pipe
+///     suffixes) — that is what "override" means;
+///   - an empty override leaves the playlist-supplied
+///     headers (or the fetch's own default User-Agent)
+///     exactly as they were;
+///   - Referer and User-Agent override INDEPENDENTLY:
+///     setting one never disturbs the other;
+///   - whitespace is trimmed, and whitespace-only counts
+///     as empty.
+///
+/// Overrides are applied at play / fetch time only. The
+/// stored ChannelOriginV2 / FilmSourceV2 rows keep what the
+/// playlist file said, so clearing an override restores the
+/// original behaviour with no re-ingest. Plain header
+/// strings, never credential material: Authorization stays
+/// Keychain-only and is not part of this value.
+struct PlaylistHeaderOverrides: Equatable, Sendable {
+    var referer: String
+    var userAgent: String
+
+    init(referer: String = "", userAgent: String = "") {
+        self.referer = referer.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.userAgent = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// No overrides at all.
+    static let none = PlaylistHeaderOverrides()
+
+    var isEmpty: Bool { referer.isEmpty && userAgent.isEmpty }
+
+    /// The headers one origin / source actually plays with.
+    struct Resolved: Equatable, Sendable {
+        var referer: String
+        var userAgent: String
+    }
+
+    /// Apply the precedence rule to the headers the playlist
+    /// file supplied for one channel origin or film source.
+    func resolved(playlistReferer: String, playlistUserAgent: String) -> Resolved {
+        Resolved(
+            referer: referer.isEmpty ? playlistReferer : referer,
+            userAgent: userAgent.isEmpty ? playlistUserAgent : userAgent)
+    }
+
+    /// Stamp the overrides onto a fetch request whose
+    /// defaults are already set (the playlist / guide fetch
+    /// builders pick a default User-Agent first): a non-empty
+    /// override replaces its header, an empty one touches
+    /// nothing.
+    func apply(to request: inout URLRequest) {
+        if !referer.isEmpty {
+            request.setValue(referer, forHTTPHeaderField: "Referer")
+        }
+        if !userAgent.isEmpty {
+            request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        }
+    }
+}

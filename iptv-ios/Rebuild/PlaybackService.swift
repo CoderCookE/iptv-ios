@@ -141,13 +141,24 @@ actor PlaybackService {
         result.playlistSlug = channel.playlistSlug
         let authorization = authorizationHeader(
             forSlug: channel.playlistSlug, in: context)
-        result.vpnOnly = playlist(forSlug: channel.playlistSlug, in: context)?.vpnOnly ?? false
+        let playlistRow = playlist(forSlug: channel.playlistSlug, in: context)
+        result.vpnOnly = playlistRow?.vpnOnly ?? false
+        // Manual header overrides resolve here, at play
+        // time, like auth: the stored origins keep what the
+        // playlist file said, so clearing an override needs
+        // no re-ingest. A YouTube page origin resolved later
+        // (LivePageResolverV2) drops these headers with the
+        // rest of the origin's — the resolved manifest keeps
+        // the proxy's YouTube header set by contract.
+        let overrides = playlistRow?.headerOverrides ?? .none
         let origins = (try? context.fetch(FetchDescriptor<ChannelOriginV2>(
             predicate: #Predicate { $0.channelKey == key },
             sortBy: [SortDescriptor(\.rank)]))) ?? []
-        result.origins = origins.map {
-            StreamOrigin(url: $0.url, referer: $0.referer,
-                         userAgent: $0.userAgent, authorization: authorization)
+        result.origins = origins.map { origin in
+            let headers = overrides.resolved(
+                playlistReferer: origin.referer, playlistUserAgent: origin.userAgent)
+            return StreamOrigin(url: origin.url, referer: headers.referer,
+                                userAgent: headers.userAgent, authorization: authorization)
         }
         return result
     }
@@ -200,29 +211,37 @@ actor PlaybackService {
             !$0.sourceSlug.isEmpty && lockedSlugs.contains($0.sourceSlug)
         }
 
-        // Auth is resolved once per distinct slug, not
-        // once per source.
-        var headerBySlug: [String: String] = [:]
+        // Auth and the manual header overrides are resolved
+        // once per distinct slug, not once per source. Each
+        // source gets ITS OWN playlist's overrides — a film's
+        // sources can span playlists, and an Archive / API
+        // slug names no playlist, so it keeps its stored
+        // headers untouched.
+        var headerBySlug: [String: (authorization: String, overrides: PlaylistHeaderOverrides)] = [:]
         result.sources = stored.compactMap { source in
             if let enabledSourceIds, !source.sourceSlug.isEmpty,
                !enabledSourceIds.contains(source.sourceSlug) {
                 return nil
             }
             if lockedSlugs.contains(source.sourceSlug) { return nil }
-            let authorization: String
+            let resolved: (authorization: String, overrides: PlaylistHeaderOverrides)
             if let cached = headerBySlug[source.sourceSlug] {
-                authorization = cached
+                resolved = cached
             } else {
-                authorization = authorizationHeader(forSlug: source.sourceSlug, in: context)
-                headerBySlug[source.sourceSlug] = authorization
+                resolved = (
+                    authorization: authorizationHeader(forSlug: source.sourceSlug, in: context),
+                    overrides: playlist(forSlug: source.sourceSlug, in: context)?.headerOverrides ?? .none)
+                headerBySlug[source.sourceSlug] = resolved
             }
+            let headers = resolved.overrides.resolved(
+                playlistReferer: source.referer, playlistUserAgent: source.userAgent)
             return FilmPlaySourceV2(
                 url: source.url,
                 format: source.format,
                 sourceSlug: source.sourceSlug,
-                referer: source.referer,
-                userAgent: source.userAgent,
-                authorization: authorization,
+                referer: headers.referer,
+                userAgent: headers.userAgent,
+                authorization: resolved.authorization,
                 engine: PlaybackRouting.engine(format: source.format, url: source.url))
         }
         return result

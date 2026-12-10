@@ -58,6 +58,21 @@ final class PlaylistV2 {
     /// VpnMonitor semantics: Apple Private Relay alone does
     /// not count). Default off.
     var vpnOnly: Bool = false
+    /// Manual Referer / User-Agent overrides for this
+    /// playlist (Dec 10, 2026): "" means none. A non-empty
+    /// value wins over the headers the playlist file
+    /// supplied per channel / film source, each field
+    /// independently — the rule lives in
+    /// PlaylistHeaderOverrides (SharedTypes.swift), applied
+    /// at play / fetch time, never written onto catalog
+    /// rows. Plain header strings, not credentials.
+    /// Defaulted stored properties, so SwiftData's inferred
+    /// lightweight migration adds them to an existing
+    /// "iptv-v2" store in place (RebuildSchema has no
+    /// versioned schema / migration plan to extend — see
+    /// RebuildStore.swift); existing rows read "".
+    var refererOverride: String = ""
+    var userAgentOverride: String = ""
     var createdAt: Date
     var lastFetchedAt: Date?
     var lastFetchError: String?
@@ -74,6 +89,12 @@ final class PlaylistV2 {
         set { authKindRaw = newValue.rawValue }
     }
 
+    /// The manual header overrides as the shared value
+    /// (trimmed; whitespace-only reads as none).
+    var headerOverrides: PlaylistHeaderOverrides {
+        PlaylistHeaderOverrides(referer: refererOverride, userAgent: userAgentOverride)
+    }
+
     init(
         slug: String,
         name: String,
@@ -87,6 +108,8 @@ final class PlaylistV2 {
         authKind: PlaylistAuthKind = .none,
         authUsername: String = "",
         vpnOnly: Bool = false,
+        refererOverride: String = "",
+        userAgentOverride: String = "",
         createdAt: Date = Date()
     ) {
         self.slug = slug
@@ -101,6 +124,8 @@ final class PlaylistV2 {
         self.authKindRaw = authKind.rawValue
         self.authUsername = authUsername
         self.vpnOnly = vpnOnly
+        self.refererOverride = refererOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.userAgentOverride = userAgentOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         self.createdAt = createdAt
     }
 }
