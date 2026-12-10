@@ -70,6 +70,11 @@ final class TVOnDemandModel: ObservableObject {
     /// can say "loading" instead of flashing an empty
     /// state it has not earned.
     @Published private(set) var hasLoadedOnce = false
+    /// False until a rail scan (or its cache) has
+    /// landed once: the grid paints first now, and the
+    /// header must not say "0 titles" over a painted
+    /// grid while the shelves are still being counted.
+    @Published private(set) var hasScannedOnce = false
 
     /// This surface's own catalog service (the detail's
     /// sources / related reads run on it too).
@@ -89,6 +94,24 @@ final class TVOnDemandModel: ObservableObject {
     private var gridOffset = 0
     private var isPaging = false
     private var generation = 0
+    /// Rail scans by catalog key (Dec 10 mode swap):
+    /// the scan is the one whole-mode walk this tab
+    /// does, and swapping Movies/TV used to pay it
+    /// before ANYTHING painted, then pay it again
+    /// swapping back. Rails are bounded shelves, so
+    /// caching them per key is cheap; the key carries
+    /// filter, load signals and stamps, so a refresh or
+    /// toggle is a different key. Bounded to four.
+    private var railsCache: [String: RailsSnapshot] = [:]
+    private var railsCacheOrder: [String] = []
+
+    private struct RailsSnapshot {
+        var genreRails: [TVFilmRail]
+        var decadeRails: [TVFilmRail]
+        var newlyAdded: [FilmRow]
+        var totalCount: Int
+        var toggleHiddenCount: Int
+    }
 
     init(
         container: ModelContainer,
@@ -116,31 +139,74 @@ final class TVOnDemandModel: ObservableObject {
         let gridKey = catalogKey + "|genre:" + (genre ?? "")
         let gridStale = gridGate.shouldLoad(forKey: gridKey)
         guard railsStale || gridStale else { return }
-        if loadInFlight && railsStale {
-            // The channel model's debounce, for the scan:
-            // the next key change cancels this task and
-            // restarts the wait, so scans run at most about
-            // once per two seconds during a load and once
-            // more with the final data. A genre pick during
-            // a load is not debounced — it is one page.
-            do {
-                try await Task.sleep(nanoseconds: 2_000_000_000)
-            } catch {
-                return
-            }
+        if railsStale, railsCache[catalogKey] == nil {
+            // A different catalog with no cached shelves:
+            // the old mode's rails do not stand over the
+            // new mode's grid while the scan runs.
+            genreRails = []; decadeRails = []; newlyAdded = []
+            totalCount = 0; hasScannedOnce = false
         }
-        if railsStale {
-            let scan = await catalog.railScan(
-                filter: filter, perRailLimit: railLimit)
-            guard !Task.isCancelled else { return }
-            await applyRails(scan)
-            guard !Task.isCancelled else { return }
-            railsGate.markLoaded(catalogKey)
-        }
+        // THE GRID FIRST (Dec 10, Eric: empty on cold
+        // launch, slow mode swap). This used to run the
+        // rail scan - a whole-mode walk over up to a
+        // million rows - BEFORE the first grid page, with
+        // hasLoadedOnce false until both landed: a
+        // spinner for as long as the walk took, over a
+        // fully stored catalog, on every cold launch and
+        // every Movies/TV swap. The grid is one bounded
+        // indexed page; it paints, then the shelves fill
+        // in behind it.
         if gridStale {
             await loadFirstGridPage(filter: filter, genre: genre)
             guard !Task.isCancelled else { return }
             gridGate.markLoaded(gridKey)
+            hasLoadedOnce = true
+        }
+        if railsStale {
+            if let cached = railsCache[catalogKey] {
+                // An unchanged catalog seen before: the
+                // swap back restores the shelves with no
+                // walk at all.
+                genreRails = cached.genreRails
+                decadeRails = cached.decadeRails
+                newlyAdded = cached.newlyAdded
+                totalCount = cached.totalCount
+                toggleHiddenCount = cached.toggleHiddenCount
+                hasScannedOnce = true
+                railsGate.markLoaded(catalogKey)
+            } else {
+                if loadInFlight {
+                    // The channel model's debounce, for the
+                    // scan only - the grid above was never
+                    // debounced: the next key change cancels
+                    // this task and restarts the wait, so
+                    // scans run at most about once per two
+                    // seconds during a load and once more
+                    // with the final data.
+                    do {
+                        try await Task.sleep(nanoseconds: 2_000_000_000)
+                    } catch {
+                        return
+                    }
+                }
+                let scan = await catalog.railScan(
+                    filter: filter, perRailLimit: railLimit)
+                guard !Task.isCancelled else { return }
+                await applyRails(scan)
+                guard !Task.isCancelled else { return }
+                hasScannedOnce = true
+                if railsCache[catalogKey] == nil {
+                    railsCacheOrder.append(catalogKey)
+                    while railsCacheOrder.count > 4 {
+                        railsCache[railsCacheOrder.removeFirst()] = nil
+                    }
+                }
+                railsCache[catalogKey] = RailsSnapshot(
+                    genreRails: genreRails, decadeRails: decadeRails,
+                    newlyAdded: newlyAdded, totalCount: totalCount,
+                    toggleHiddenCount: toggleHiddenCount)
+                railsGate.markLoaded(catalogKey)
+            }
         }
         hasLoadedOnce = true
     }

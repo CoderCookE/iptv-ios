@@ -289,6 +289,12 @@ struct GuideContentViewV2: View {
     /// The preload adoption is attempted once, on the
     /// first rebuild (see rebuildDerived).
     @State private var didTryPreloadAdoption = false
+    /// False until a scan (adopted or run) has been
+    /// applied once (Dec 10 cold-launch sweep): an empty
+    /// Guide before that is loading, not "no channels" -
+    /// the same bare-empty defect On Demand had, in the
+    /// tab whose preload usually hides it.
+    @State private var hasRebuiltOnce = false
     /// Normalised channel ids whose programme titles
     /// match the current search query, from the service's
     /// bounded search — empty unless a search is typed.
@@ -513,6 +519,7 @@ struct GuideContentViewV2: View {
             .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
             .map { (name: $0, count: categoryCounts[$0] ?? 0) }
 
+        hasRebuiltOnce = true
         derivedKeys = result.keys
         matchingCount = result.matchingCount
         derivedKeysLoaded = pageKeyCount
@@ -719,6 +726,14 @@ struct GuideContentViewV2: View {
                     // names the stage — never a bare
                     // spinner standing in for the state.
                     SourceLoadProgressViewV2(aggregate: loadAggregate)
+                } else if visibleChannels.isEmpty && !hasRebuiltOnce {
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("Loading your guide…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if visibleChannels.isEmpty {
                     ContentUnavailableView {
                         Label(emptyTitle, systemImage: "tv.slash")

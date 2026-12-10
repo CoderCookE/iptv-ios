@@ -343,7 +343,7 @@ struct TVOnDemandView: View {
                 Text("On Demand")
                     .font(.largeTitle)
                     .bold()
-                if model.hasLoadedOnce {
+                if model.hasScannedOnce {
                     Text("\(model.totalCount) \(moviesOrTV == "tv" ? "shows" : "titles") · \(vodPlaylists.count + enabledArchive.count) sources")
                         .font(.title3)
                         .foregroundStyle(.secondary)
