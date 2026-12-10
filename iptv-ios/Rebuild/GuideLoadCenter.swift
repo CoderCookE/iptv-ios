@@ -282,6 +282,23 @@ struct LoadProgressPublishGateV2: Equatable {
     /// or nil (the value is stashed as pending, or dropped
     /// as a duplicate of what's already published).
     mutating func offer(_ value: SourceLoadProgressV2, now: Date) -> SourceLoadProgressV2? {
+        // Progress never goes backward within a load
+        // (Dec 10, 2026 — Eric's banner flashing between
+        // counts). Reports hop to the main actor as
+        // unstructured tasks, so a straggler can arrive
+        // after a newer count; a reading report behind
+        // the published (or pending) count is stale by
+        // construction and is dropped, never shown. A
+        // genuinely new load starts from finish()'s reset,
+        // so this can never freeze a fresh attempt.
+        if value.phase == .reading {
+            let floor = max(
+                lastPublished?.phase == .reading
+                    ? lastPublished?.channelsStored ?? 0 : 0,
+                pending?.phase == .reading
+                    ? pending?.channelsStored ?? 0 : 0)
+            if value.channelsStored < floor { return nil }
+        }
         if value == lastPublished {
             pending = nil
             return nil

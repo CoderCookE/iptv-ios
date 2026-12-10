@@ -950,10 +950,34 @@ actor IngestService {
         checkpoint: IngestCheckpointPlanV2? = nil,
         progress: (@Sendable (IngestProgressV2) -> Void)? = nil
     ) async throws -> IngestReport {
-        if let running = inFlight[input.slug], !running.task.isCancelled {
-            // Joiner: wait for the owner's result. If this
-            // caller is cancelled, only the wait ends.
-            return try await running.task.value
+        if let running = inFlight[input.slug] {
+            if !running.task.isCancelled {
+                // Joiner: wait for the owner's result. If
+                // this caller is cancelled, only the wait
+                // ends.
+                return try await running.task.value
+            }
+            // Cancelled but still unwinding (Dec 10, 2026):
+            // this used to fall through and start a SECOND
+            // runRefresh for the slug beside it — actor
+            // reentrancy made that two interleaved loads
+            // reporting one slug's counts, the banner
+            // jumping between them, each writing the same
+            // checkpoint files. Wait for the old job to
+            // actually finish (its next chunk boundary),
+            // then start clean. Its result is the old
+            // caller's, not this one's.
+            _ = try? await running.task.value
+            if inFlight[input.slug]?.token == running.token {
+                inFlight[input.slug] = nil
+            }
+            try Task.checkCancellation()
+            // A caller that arrived during the wait may
+            // have started the slug already.
+            if let again = inFlight[input.slug],
+               !again.task.isCancelled {
+                return try await again.task.value
+            }
         }
         let token = UUID()
         let container = container
@@ -1223,19 +1247,23 @@ actor IngestService {
                             keysLanded = false
                         }
                     }
-                    if keysLanded {
-                        current.marker.favoritesFirstDone = true
-                        current.marker.phase = "favoritesFirst"
-                        current.marker.channels = await channelSession
-                            .checkpointState(storedAtStart: storedChannels)
-                        current.store.save(current.marker)
-                        plan = current
-                    } else {
-                        // As a chunk whose keys did not land:
-                        // stop checkpointing rather than record
-                        // a pass whose keys are not on disk.
-                        plan = nil
+                    guard keysLanded else {
+                        // Dec 10, 2026: this used to set the
+                        // plan nil and run the whole load
+                        // uncheckpointed under a marker frozen
+                        // at 0. Stop plainly instead.
+                        throw IngestCheckpointError(
+                            entriesDone: entriesDone)
                     }
+                    current.marker.favoritesFirstDone = true
+                    current.marker.phase = "favoritesFirst"
+                    current.marker.channels = await channelSession
+                        .checkpointState(storedAtStart: storedChannels)
+                    guard current.store.save(current.marker) else {
+                        throw IngestCheckpointError(
+                            entriesDone: entriesDone)
+                    }
+                    plan = current
                 }
                 if checkpoint?.favoritesInterruption == .afterCheckpoint {
                     throw CancellationError()
@@ -1341,6 +1369,17 @@ actor IngestService {
                         keysLanded = false
                     }
                 }
+                guard keysLanded else {
+                    // Never the silent plan = nil this used
+                    // to be (Dec 10, 2026, Eric's "resumed
+                    // at 0" loop): chunks kept committing
+                    // in memory under a frozen marker, so
+                    // no relaunch kept any of it. The load
+                    // stops at the last whole checkpoint,
+                    // with the reason on the row.
+                    throw IngestCheckpointError(
+                        entriesDone: entriesDone)
+                }
                 if keysLanded {
                     current.marker.phase = "reading"
                     current.marker.entriesDone = entriesDone
@@ -1353,10 +1392,11 @@ actor IngestService {
                         current.marker.films = await filmSession
                             .checkpointState(storedAtStart: storedFilms)
                     }
-                    current.store.save(current.marker)
+                    guard current.store.save(current.marker) else {
+                        throw IngestCheckpointError(
+                            entriesDone: entriesDone)
+                    }
                     plan = current
-                } else {
-                    plan = nil
                 }
             }
             if let stop = checkpoint?.interruptionAfterEntries,
@@ -1365,14 +1405,26 @@ actor IngestService {
                 // cleanup, exactly as a kill between chunks.
                 throw CancellationError()
             }
-            progress?(IngestProgressV2(
-                phase: .reading,
-                entriesDone: min(entriesDone, entriesTotal),
-                entriesTotal: entriesTotal,
-                storedChannelsAtStart: storedChannels,
-                storedFilmsAtStart: storedFilms,
-                favoritesStored: favoritesStored))
+            // No post-chunk report (Dec 10, 2026 — Eric:
+            // "it flashes loading 5000 on and off"). The
+            // old loop reported every chunk twice, in
+            // flight then not, and the publish gate made
+            // the "not" visible for a beat at every
+            // boundary: a banner strobing its own chunk
+            // size. The next chunk's report carries this
+            // chunk's committed count the moment it is
+            // cut, and one final reading report below
+            // closes the phase. Progress within a load
+            // only ever moves forward, and says each
+            // count once.
         }
+        progress?(IngestProgressV2(
+            phase: .reading,
+            entriesDone: min(entriesDone, entriesTotal),
+            entriesTotal: entriesTotal,
+            storedChannelsAtStart: storedChannels,
+            storedFilmsAtStart: storedFilms,
+            favoritesStored: favoritesStored))
         // A playlist that yielded NOTHING must never reach
         // finish(): finish deletes every stored key the
         // refresh did not see, so an empty answer (a panel
