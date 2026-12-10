@@ -45,6 +45,7 @@
 import Combine
 import Foundation
 import MobileVLCKit
+import SwiftUI
 import UIKit
 
 // MARK: - Film player model
