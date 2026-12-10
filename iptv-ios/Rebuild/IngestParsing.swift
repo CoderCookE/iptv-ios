@@ -245,8 +245,17 @@ nonisolated enum IngestRouting {
     static func engineRaw(format: String, url: String) -> String {
         if avPlayerFormats.contains(format) { return "avPlayer" }
         if vlcFormats.contains(format) { return "vlc" }
-        if format == "other", EntryClassifierV2.isXtreamVod(urlString: url) {
-            return "avPlayer"
+        if EntryClassifierV2.isXtreamVod(urlString: url) {
+            // The panel said outright this is VOD
+            // (Dec 10 Xtream audit): extensionless keeps
+            // AVPlayer, and an UNKNOWN extension - a
+            // disguised .txt, an .flv, whatever a panel
+            // invents - goes to VLC instead of stamping
+            // the title unplayable, which Hide-unplayable
+            // then excluded from On Demand wholesale.
+            // Stored rows heal on the next refresh, when
+            // the merge sees the routing verdict change.
+            return format == "other" ? "avPlayer" : "vlc"
         }
         return ""
     }
