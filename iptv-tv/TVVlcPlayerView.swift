@@ -1,59 +1,56 @@
 // TVVlcPlayerView.swift
 //
-// The Apple TV VLC player — live .ts channels only.
+// The Apple TV VLC player — live .ts channels only;
+// moved onto the v2 layer at M10 (docs/REBUILD.md B.7).
 //
 // TVPlayerView's shape, for the channels LivePlaybackRouting
 // sends to VLC (their first origin is a raw .ts stream, which
 // AVPlayer refuses outright): full-screen video from the
-// shared VlcLivePlayerViewModel (TVApp owns it), fed only by
+// shared VlcLivePlayerModelV2 (TVApp owns it), fed only by
 // the local proxy — origins tried in order, a fresh proxy
 // session per origin, Recently Watched written when playback
-// starts. That is the iPhone VLC live player's behaviour
-// (VlcPlayback.swift), minus the iPhone-only parts: no sheet,
-// no Stop button over the picture, no Copy diagnostics — the
-// view model still keeps the per-play diagnostic record, and
-// this view surfaces the plain status and error, exactly as
-// TVPlayerView does for AVPlayer plays.
+// starts. That is the iPhone VLC live player's behaviour,
+// minus the iPhone-only parts: no sheet, no Stop button over
+// the picture, no Copy diagnostics — the model still keeps
+// the per-play diagnostic record, and this view surfaces the
+// plain status and error, exactly as TVPlayerView does for
+// AVPlayer plays.
 //
 // Transport is the remote: Play/Pause toggles pause
-// (onPlayPauseCommand), Menu leaves — and leaving stops
-// playback: onDisappear ends the session, because there is
-// no mini-player on TV to keep playing under. Starting this
-// player stops the AVPlayer player and vice versa (see
-// TVPlayerView), so the two never play over each other.
+// (onPlayPauseCommand — the model gained v1's
+// togglePlayPause at M10 for this), Menu leaves — and
+// leaving stops playback: onDisappear ends the session,
+// because there is no mini-player on TV to keep playing
+// under. Starting this player stops the AVPlayer model and
+// vice versa (see TVPlayerView), so the two never play over
+// each other.
 //
-// A failed play shows the plain error with Retry, which
-// starts a fresh proxy session from the first origin, same
-// as iPhone. A VPN-only channel with no VPN detected is
-// refused by the view model with the plain VPN message
-// (tvOS cannot detect a VPN at all — see VpnMonitor — so
-// VPN-only sources stay locked on TV until that changes).
+// A failed play shows the plain error with Retry, which starts
+// a fresh proxy session from the first origin, same as iPhone.
+// A VPN-only channel with no VPN detected is refused by the
+// model with the plain VPN message (tvOS cannot detect a VPN
+// at all — see VpnMonitor — so VPN-only sources stay locked on
+// TV until that changes).
 //
 // Not compiled here (no Xcode); Swift verified by inspection only.
 
 #if os(tvOS)
 import SwiftUI
-import SwiftData
 
 struct TVVlcPlayerView: View {
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var modelContext
-    @Query(sort: \UserPlaylist.createdAt) private var playlists: [UserPlaylist]
 
     /// The shared VLC live player (TVApp owns it), and the
     /// shared AVPlayer live player: starting one stops the
     /// other, so the two never play over each other.
-    @EnvironmentObject private var viewModel: VlcLivePlayerViewModel
-    @EnvironmentObject private var avViewModel: PlayerViewModel
+    @EnvironmentObject private var viewModel: VlcLivePlayerModelV2
+    @EnvironmentObject private var avViewModel: LivePlayerModelV2
 
-    let channel: GuideChannel
-
-    /// Whether this channel's playlist is VPN-only — looked up
-    /// here so the view model can refuse the play with a plain
-    /// message when no VPN is detected.
-    private var vpnOnly: Bool {
-        playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false
-    }
+    /// The channel's play data, resolved by the Guide through
+    /// PlaybackService (origins in rank order, auth resolved
+    /// at play time, the playlist's VPN-only flag carried on
+    /// the value).
+    let data: ChannelPlayDataV2
 
     var body: some View {
         ZStack {
@@ -87,7 +84,7 @@ struct TVVlcPlayerView: View {
                     }
                 }
             } else {
-                ProgressView("Loading \(channel.name)…")
+                ProgressView("Loading \(data.channelName)…")
                     .tint(.white)
                     .foregroundStyle(.white)
             }
@@ -100,14 +97,11 @@ struct TVVlcPlayerView: View {
             // already playing: reopening the player for the same
             // channel must resume the same session, not restart
             // the stream.
-            if viewModel.currentKey != channel.key {
+            if viewModel.currentKey != data.channelKey {
                 avViewModel.stop()
                 await viewModel.play(
-                    channelName: channel.name,
-                    channelKey: channel.key,
-                    origins: channel.origins,
-                    context: modelContext,
-                    vpnOnly: vpnOnly)
+                    data: data,
+                    vpnDetected: VpnMonitor.shared.isVpnDetected)
             }
         }
         .onDisappear {
@@ -126,7 +120,10 @@ struct TVVlcPlayerView: View {
             Text(error)
         } actions: {
             Button("Retry") {
-                Task { await viewModel.retry() }
+                Task {
+                    await viewModel.retry(
+                        vpnDetected: VpnMonitor.shared.isVpnDetected)
+                }
             }
             .buttonStyle(.borderedProminent)
             Button("Back") { dismiss() }

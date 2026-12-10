@@ -1,6 +1,7 @@
 // TVApp.swift
 //
-// Apple TV entry point — Checkpoint 8 (Apple TV).
+// Apple TV entry point — Checkpoint 8 (Apple TV);
+// moved onto the v2 layer at M10 (docs/REBUILD.md B.7).
 //
 // The tvOS target shares the iptv-ios/ sources (the "iptv-tv"
 // target includes the same filesystem-synchronised "iptv-ios"
@@ -9,14 +10,13 @@
 // (os(iOS) guard), and this one is compiled out on iOS
 // (os(tvOS) guard) — two entry points, one per platform, never both.
 //
-// The data layer is the same SwiftData schema as the iPhone app,
-// so a playlist is the same shape of row on both — but each
-// device keeps its own store: tvOS and iOS apps have separate
-// sandboxes, and nothing here syncs playlists, channels, or
-// credentials between them. Settings sync via iCloud Key-Value
-// Storage uses this target's own store id (see
-// iptv-tv.entitlements), so TV settings do not overwrite the
-// iPhone's either.
+// The data layer is the v2 schema (RebuildSchema) — the same
+// shape of rows as the iPhone app — but each device keeps its
+// own store: tvOS and iOS apps have separate sandboxes, and
+// nothing here syncs playlists, channels, or credentials
+// between them. Settings sync via iCloud Key-Value Storage
+// uses this target's own store id (see iptv-tv.entitlements),
+// so TV settings do not overwrite the iPhone's either.
 //
 // Not compiled here (no Xcode); Swift verified by inspection only.
 
@@ -26,48 +26,53 @@ import SwiftData
 
 @main
 struct IPTVTVApp: App {
+    /// The TV's own v2 store (its sandbox's "iptv-v2"
+    /// file — the iPhone's store of the same name lives
+    /// in a different sandbox and is never shared).
     var sharedModelContainer: ModelContainer = {
-        let schema = Schema([
-            UserPlaylist.self,
-            Favorite.self,
-            RecentlyWatched.self,
-            VodResume.self,
-            GuideChannel.self,
-            VodFilm.self,
-            OnDemandSource.self,
-            TmdbCacheEntry.self,
-            WatchProviderPref.self,
-            EpgProgramme.self,
-            ImportedVideo.self,
-            ViewingProfile.self,
-        ])
-
-        let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
-
         do {
-            return try ModelContainer(for: schema, configurations: [modelConfiguration])
+            return try RebuildSchema.makeContainer()
         } catch {
-            fatalError("Could not create ModelContainer: \(error)")
+            fatalError("Could not create v2 ModelContainer: \(error)")
         }
     }()
 
     /// The one AVPlayer live-channel player for the whole TV
-    /// app (same shape as ContentView on iPhone): TVGuideView
-    /// and TVPlayerView are two views of this one AVPlayer and
+    /// app (same shape as the v1 TVApp): TVGuideView and
+    /// TVPlayerView are two views of this one model and its
     /// proxy session, never two players.
-    @StateObject private var livePlayer = PlayerViewModel()
+    @StateObject private var livePlayer: LivePlayerModelV2
 
-    /// The VLC live player, for the channels LivePlaybackRouting
-    /// sends to VLC (first origin a .ts stream): TVVlcPlayerView
-    /// is its screen. The two player views stop each other's
-    /// player when they start, so only one ever plays.
-    @StateObject private var vlcLivePlayer = VlcLivePlayerViewModel()
+    /// The VLC live player, for the channels
+    /// LivePlaybackRouting sends to VLC (first origin a .ts
+    /// stream): TVVlcPlayerView is its screen. The two player
+    /// views stop each other's model when they start, so only
+    /// one ever plays.
+    @StateObject private var vlcLivePlayer: VlcLivePlayerModelV2
+
+    /// The Guide's load centre + runner on the TV store:
+    /// the one load path (missing loads, refresh, the M8
+    /// guide phase) for the whole TV app, owned here so
+    /// the Guide observes the same pair for its lifetime.
+    @StateObject private var loadCenter: GuideLoadCenter
+    @StateObject private var loadRunner: GuideLoadRunner
+
+    init() {
+        let service = PlaybackService(container: sharedModelContainer)
+        _livePlayer = StateObject(wrappedValue: LivePlayerModelV2(service: service))
+        _vlcLivePlayer = StateObject(wrappedValue: VlcLivePlayerModelV2(service: service))
+        let center = GuideLoadCenter()
+        _loadCenter = StateObject(wrappedValue: center)
+        _loadRunner = StateObject(wrappedValue: GuideLoadRunner(
+            container: sharedModelContainer, center: center))
+    }
 
     var body: some Scene {
         WindowGroup {
-            TVGuideView()
+            TVGuideView(container: sharedModelContainer)
                 .environmentObject(livePlayer)
                 .environmentObject(vlcLivePlayer)
+                .environmentObject(loadRunner)
                 .task {
                     // Start the local proxy at launch so the player
                     // never waits on it for a first play — same as
