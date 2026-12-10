@@ -70,12 +70,14 @@ import SwiftData
 /// the TabView order is the UI).
 enum TVTab: String, Hashable {
     case guide
+    case onDemand
     case search
     case settings
 
     var title: String {
         switch self {
         case .guide: return "Guide"
+        case .onDemand: return "On Demand"
         case .search: return "Search"
         case .settings: return "Settings"
         }
@@ -84,6 +86,7 @@ enum TVTab: String, Hashable {
     var systemImage: String {
         switch self {
         case .guide: return "list.bullet.rectangle"
+        case .onDemand: return "film.stack"
         case .search: return "magnifyingglass"
         case .settings: return "gear"
         }
@@ -247,6 +250,9 @@ struct TVRootView: View {
             TVGuideView(container: container)
                 .tabItem { Label(TVTab.guide.title, systemImage: TVTab.guide.systemImage) }
                 .tag(TVTab.guide)
+            TVOnDemandView(container: container)
+                .tabItem { Label(TVTab.onDemand.title, systemImage: TVTab.onDemand.systemImage) }
+                .tag(TVTab.onDemand)
             TVSearchView(container: container)
                 .tabItem { Label(TVTab.search.title, systemImage: TVTab.search.systemImage) }
                 .tag(TVTab.search)

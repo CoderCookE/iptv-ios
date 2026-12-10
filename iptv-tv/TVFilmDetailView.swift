@@ -1,0 +1,501 @@
+// TVFilmDetailView.swift
+//
+// The Apple TV film detail — M11c of the rebuild
+// (docs/REBUILD.md B.7, the M11 slice plan). The
+// iPhone detail's contents at ten feet, over the same
+// values and services: backdrop and poster, badges,
+// Play / Resume, the per-source play list, TMDB
+// details, where-to-watch, related films. Sources,
+// resume, TMDB and related are computed in
+// .task(id:) into @State — body renders values only
+// (A.3.1 designed out, as on iPhone).
+//
+// What ten feet changes, and why:
+//   - Play and Resume are the first focus stops, big,
+//     above everything except the title: the common
+//     case is "watch this", and a remote should reach
+//     it without walking a cast list. Playback goes
+//     through the root presenter (one seam), so the
+//     player covers the tab bar and Menu returns here.
+//   - Source rows are whole-row buttons naming the
+//     SOURCE (not its slug) and the player it opens.
+//     A source no player can play is a line of text,
+//     not a dead focus stop.
+//   - Where to watch is DISPLAY-ONLY: tvOS has no web
+//     browser to open a provider search in and no
+//     WebKit to embed, and a link that cannot open is
+//     a lie with a focus ring. The providers and their
+//     categories are still worth knowing from the
+//     couch — "it is on the service we already pay
+//     for" is the decision — so they are listed, and
+//     the copy says opening them is an iPhone thing.
+//   - No favourite button: films have no favourites on
+//     iPhone either (FavoriteV2 is channels), and M11c
+//     does not invent a data model one platform has.
+//   - No TMDB key on this TV degrades honestly: the
+//     library detail is complete without it, and the
+//     where-to-watch line says what would unlock it.
+//     Key entry is a Settings surface (M11d), not a
+//     text field smuggled into a detail.
+//
+// Not compiled here (no Xcode); Swift verified by
+// inspection only.
+
+#if os(tvOS)
+import Combine
+import SwiftUI
+import SwiftData
+
+struct TVFilmDetailView: View {
+    @EnvironmentObject private var presenter: TVPlaybackPresenter
+
+    /// The film on screen. State, not a let: a related
+    /// film replaces it in place (the iPhone sheet's
+    /// behaviour), and .task(id:) reloads every section
+    /// for the new key.
+    @State private var film: FilmRow
+    let catalog: FilmCatalogService
+    let services: TVOnDemandServices
+    let enabledSourceIds: Set<String>
+    let namesBySlug: [String: String]
+
+    @State private var sources: [FilmSourceRow] = []
+    @State private var related: [FilmRow] = []
+    @State private var didLoad = false
+    @State private var resumePosition: Double?
+    @State private var tmdbDetails: TmdbDetailsV2?
+    @State private var watchProviders: [WatchProviderEntryV2] = []
+    @State private var tmdbLoaded = false
+    @State private var tmdbError: String?
+
+    init(
+        film: FilmRow,
+        catalog: FilmCatalogService,
+        services: TVOnDemandServices,
+        enabledSourceIds: Set<String>,
+        namesBySlug: [String: String]
+    ) {
+        _film = State(initialValue: film)
+        self.catalog = catalog
+        self.services = services
+        self.enabledSourceIds = enabledSourceIds
+        self.namesBySlug = namesBySlug
+    }
+
+    private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
+    private var mediaKind: String { film.kind == "tv" ? "tv" : "movie" }
+
+    /// TMDB's poster wins when the details loaded one
+    /// (the iPhone rule); the library's is the fallback.
+    private var heroPosterURL: String {
+        if let poster = tmdbDetails?.posterURL, !poster.isEmpty { return poster }
+        return film.posterURL
+    }
+
+    private var playableSources: [FilmSourceRow] {
+        sources.filter { !$0.engineRaw.isEmpty }
+    }
+
+    var body: some View {
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 36) {
+                header
+                if didLoad && !playableSources.isEmpty {
+                    playRow
+                } else if didLoad {
+                    Text("No source for this title can play in this app.")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                }
+                if let details = tmdbDetails {
+                    tmdbDetailsSection(details)
+                }
+                if !sources.isEmpty {
+                    sourcesSection
+                }
+                whereToWatchSection
+                if !related.isEmpty {
+                    relatedSection
+                }
+            }
+            .padding(.horizontal, 64)
+            .padding(.vertical, 32)
+        }
+        .task(id: film.key) { await load() }
+    }
+
+    // MARK: - Header
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            // The backdrop, when TMDB has one: hero-wide,
+            // behind nothing — text over a backdrop at ten
+            // feet is a contrast gamble, so the picture
+            // gets its own band and the words keep theirs.
+            if let backdrop = tmdbDetails?.backdropURL, !backdrop.isEmpty {
+                CachedPosterImage(
+                    urlString: backdrop,
+                    width: 1720, height: 420,
+                    cornerRadius: 20,
+                    placeholderSystemImage: "film")
+            }
+            HStack(alignment: .top, spacing: 40) {
+                CachedPosterImage(
+                    urlString: heroPosterURL,
+                    width: 260, height: 390,
+                    cornerRadius: 14,
+                    placeholderSystemImage: "film")
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(film.title)
+                        .font(.largeTitle)
+                        .bold()
+                    if !film.group.isEmpty {
+                        Text(film.group)
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(spacing: 12) {
+                        ForEach(FilmDetailLogicV2.badges(for: film), id: \.self) { badge in
+                            Text(badge)
+                                .font(.callout)
+                                .bold()
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 7)
+                                .background(Capsule().fill(Color.secondary.opacity(0.18)))
+                        }
+                        if let vote = tmdbDetails?.voteAverage, vote > 0 {
+                            Text("★ \(String(format: "%.1f", vote)) TMDB")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let genres = tmdbDetails?.genresList, !genres.isEmpty {
+                        Text(genres.joined(separator: " · "))
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    } else if !OnDemandRailBuilderV2.genres(of: film).isEmpty {
+                        Text(OnDemandRailBuilderV2.genres(of: film)
+                            .joined(separator: " · "))
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !didLoad {
+                        HStack(spacing: 14) {
+                            ProgressView()
+                            Text("Loading sources…")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+        }
+    }
+
+    // MARK: - Play
+
+    /// Play / Resume through the root presenter, which
+    /// fetches the play data fresh (auth and header
+    /// overrides at play time) and routes it. Resume
+    /// appears only for a position the resume rules
+    /// would actually seek to, and says where it lands.
+    private var playRow: some View {
+        HStack(spacing: 24) {
+            if let resumeLabel = TVFilmDetailLogic.resumeLabel(
+                positionSeconds: resumePosition) {
+                Button {
+                    presenter.playFilm(
+                        filmKey: film.key,
+                        enabledSourceIds: enabledSourceIds,
+                        resumeFrom: resumePosition)
+                } label: {
+                    Label(resumeLabel, systemImage: "play.circle.fill")
+                }
+                .buttonStyle(.borderedProminent)
+                Button {
+                    presenter.playFilm(
+                        filmKey: film.key,
+                        enabledSourceIds: enabledSourceIds,
+                        resumeFrom: nil)
+                } label: {
+                    Label("Play from the beginning", systemImage: "play.fill")
+                }
+            } else {
+                Button {
+                    presenter.playFilm(
+                        filmKey: film.key,
+                        enabledSourceIds: enabledSourceIds,
+                        resumeFrom: nil)
+                } label: {
+                    Label("Play", systemImage: "play.fill")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .focusSection()
+    }
+
+    // MARK: - Sources
+
+    private var sourcesSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Sources")
+                .font(.title2)
+                .bold()
+            ForEach(sources) { source in
+                if source.engineRaw.isEmpty {
+                    sourceLine(source)
+                        .padding(18)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button {
+                        presenter.playFilm(
+                            filmKey: film.key,
+                            enabledSourceIds: enabledSourceIds,
+                            resumeFrom: nil,
+                            preferredSourceURL: source.url)
+                    } label: {
+                        HStack(spacing: 20) {
+                            Image(systemName: "play.circle.fill")
+                                .font(.title2)
+                            sourceLine(source)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(18)
+                    }
+                    .buttonStyle(TVRowButtonStyle())
+                }
+            }
+        }
+        .focusSection()
+    }
+
+    private func sourceLine(_ source: FilmSourceRow) -> some View {
+        HStack(spacing: 20) {
+            Text(FilmDetailLogicV2.sourceBadge(for: source))
+                .font(.callout)
+                .bold()
+                .frame(width: 110, alignment: .leading)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(TVFilmDetailLogic.sourceName(
+                    slug: source.sourceSlug, namesBySlug: namesBySlug))
+                    .font(.title3)
+                    .lineLimit(1)
+                Text(sourceDetail(source))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func sourceDetail(_ source: FilmSourceRow) -> String {
+        var parts = [TVFilmDetailLogic.engineLabel(engineRaw: source.engineRaw)]
+        if source.durationSec > 0,
+           let label = OnDemandFormatV2.durationLabel(seconds: source.durationSec) {
+            parts.append(label)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    // MARK: - TMDB details
+
+    @ViewBuilder
+    private func tmdbDetailsSection(_ details: TmdbDetailsV2) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let overview = details.overview, !overview.isEmpty {
+                Text(overview)
+                    .font(.title3)
+                    .frame(maxWidth: 1400, alignment: .leading)
+            }
+            HStack(spacing: 28) {
+                if let runtime = details.runtime, runtime > 0 {
+                    Text("\(runtime / 60)h \(runtime % 60)m")
+                }
+                if let seasons = details.numberOfSeasons, seasons > 0 {
+                    Text(seasons == 1 ? "1 season" : "\(seasons) seasons")
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            if let director = details.director {
+                labelledLine("Director", director)
+            }
+            if !details.topCast.isEmpty {
+                labelledLine("Cast", details.topCast.joined(separator: ", "))
+            }
+        }
+    }
+
+    private func labelledLine(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.caption)
+                .bold()
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.title3)
+        }
+    }
+
+    // MARK: - Where to watch (display-only, see header)
+
+    @ViewBuilder
+    private var whereToWatchSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Where to watch")
+                .font(.title2)
+                .bold()
+            if !hasTmdbKey {
+                Text("No TMDB API key on this Apple TV yet, so streaming and rental listings are off. Key entry arrives with the TV Settings surface; the library above needs none of it.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if let tmdbError {
+                Text(tmdbError)
+                    .font(.callout)
+                    .foregroundStyle(.red)
+            } else if tmdbLoaded && watchProviders.isEmpty {
+                Text("TMDB has no streaming, rental, or purchase listing for this title.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            } else if !watchProviders.isEmpty {
+                Text("Also available on these services. Opening one is an iPhone thing — this TV has no browser to send you to.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                ForEach(WatchProviderLinksV2.grouped(watchProviders)) { group in
+                    HStack(alignment: .top, spacing: 20) {
+                        Text(group.category.rawValue)
+                            .font(.callout)
+                            .bold()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 180, alignment: .leading)
+                        Text(group.entries
+                            .map(\.provider.providerName)
+                            .joined(separator: " · "))
+                            .font(.title3)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Related
+
+    private var relatedSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Related")
+                .font(.title2)
+                .bold()
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 32) {
+                    ForEach(related) { relatedFilm in
+                        Button { film = relatedFilm } label: {
+                            TVFilmCard(
+                                title: relatedFilm.title, year: relatedFilm.year,
+                                posterURL: relatedFilm.posterURL)
+                        }
+                        .buttonStyle(TVPosterButtonStyle())
+                    }
+                }
+                .padding(.vertical, 16)
+                .padding(.horizontal, 8)
+            }
+            .focusSection()
+        }
+    }
+
+    // MARK: - Loading (never in body)
+
+    /// The iPhone detail's load, service for service:
+    /// sources, the resume read, TMDB details +
+    /// providers + recommendation keys when a key
+    /// exists, then related with TMDB's picks first
+    /// (RelatedFilmsV2.mergedKeys). State resets first,
+    /// so a related film never renders the previous
+    /// film's sources under its own title.
+    private func load() async {
+        didLoad = false
+        sources = []
+        related = []
+        resumePosition = nil
+        tmdbDetails = nil
+        watchProviders = []
+        tmdbLoaded = false
+        tmdbError = nil
+
+        let sourceResult = await catalog.sources(forFilmKey: film.key)
+        guard !Task.isCancelled else { return }
+        sources = sourceResult.sources
+        let resume = await services.playback.resumePosition(forKey: film.key)
+        guard !Task.isCancelled else { return }
+        resumePosition = resume.positionSeconds
+        didLoad = true
+
+        var tmdbKeys: [String] = []
+        if hasTmdbKey {
+            await loadTmdb()
+            guard !Task.isCancelled else { return }
+            tmdbKeys = await tmdbRelatedKeys()
+            guard !Task.isCancelled else { return }
+        }
+        let relatedResult = await services.related.related(
+            target: FilmDetailLogicV2.relatedTarget(for: film),
+            enabledSourceIds: enabledSourceIds,
+            tmdbKeys: Set(tmdbKeys))
+        guard !Task.isCancelled else { return }
+        let mergedKeys = RelatedFilmsV2.mergedKeys(
+            tmdbOrder: tmdbKeys,
+            matchesByKey: relatedResult.matchesByKey,
+            related: relatedResult.related)
+        if !mergedKeys.isEmpty {
+            let rows = await catalog.byKeys(mergedKeys)
+            guard !Task.isCancelled else { return }
+            related = rows.rows
+        }
+    }
+
+    private func loadTmdb() async {
+        async let detailsFetch = services.tmdb.details(
+            title: film.title, year: film.year, mediaKind: mediaKind)
+        async let providersFetch = services.tmdb.watchProviders(
+            title: film.title, year: film.year, mediaKind: mediaKind)
+        let details = await detailsFetch
+        let providers = await providersFetch
+        guard !Task.isCancelled else { return }
+        tmdbDetails = details
+        watchProviders = providers
+        if details == nil && providers.isEmpty,
+           let error = await services.tmdb.checkKey() {
+            tmdbError = error.localizedDescription
+        }
+        tmdbLoaded = true
+    }
+
+    /// TMDB-aware related, the iPhone's path: the
+    /// service's recommendations resolved to library
+    /// keys through the bounded catalog search and the
+    /// one match rule.
+    private func tmdbRelatedKeys() async -> [String] {
+        let recommendations = await services.tmdb.recommendations(
+            title: film.title, year: film.year, mediaKind: mediaKind)
+        guard !recommendations.isEmpty else { return [] }
+        let filter = FilmLoadFilterV2(
+            sourceIds: enabledSourceIds, mode: film.kind,
+            localOnly: false, hideWebmOnly: false,
+            hideUnplayable: false, adultVisible: true)
+        var keys: [String] = []
+        for recommendation in recommendations.prefix(10) {
+            let found = await catalog.search(
+                filter: filter, query: recommendation.displayTitle)
+            guard !found.keys.isEmpty else { continue }
+            let rows = await catalog.byKeys(found.keys)
+            if let match = TmdbLibraryMatchV2.match(
+                for: recommendation, among: rows.rows),
+               match.key != film.key, !keys.contains(match.key) {
+                keys.append(match.key)
+            }
+        }
+        return keys
+    }
+}
+#endif // os(tvOS)
