@@ -351,7 +351,8 @@ final class LivePlayerModelV2: ObservableObject {
         if let startedAt = currentDiagnostic?.startedAt {
             currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt)
         }
-        var detail = PlaybackFailureTextV2.describe(error, subject: .live, failedHost: failedHost)
+        var detail = PlaybackFailureTextV2.describe(error, subject: .live, failedHost: failedHost,
+            upstreamVerdict: ProxyLog.shared.lastFailureNote())
         // Surface a 414 plainly (v1's rule): the player
         // only ever reports -1008 → -16848 for it, so
         // without this the 414 in the attempt's proxy

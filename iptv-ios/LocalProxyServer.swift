@@ -163,7 +163,7 @@ enum LocalProxyError: LocalizedError {
         case .upstream(let host, let status, let authSent):
             if status == 403 {
                 if authSent {
-                    return "The stream host (\(host)) answered HTTP 403 — the username/password were rejected, or were not sent (the host may have redirected to a different address, where the sign-in is not forwarded). Check the sign-in in Settings for that playlist."
+                    return "The stream host (\(host)) answered HTTP 403 — the sign-in was rejected, the account may be at its connection limit (panels often allow one or two streams at once, and a just-closed stream can count for a minute), or a redirect dropped the sign-in. If another channel was just playing, wait a moment and retry."
                 }
                 return "The stream host (\(host)) answered HTTP 403 — it refused this request. No sign-in was involved: public streams answer this way when they are region-locked, only serve certain players or networks, or are no longer public."
             }
@@ -172,6 +172,9 @@ enum LocalProxyError: LocalizedError {
                     return "The stream host (\(host)) answered HTTP 401 — it rejected the sign-in that was sent. Check the sign-in in Settings for that playlist."
                 }
                 return "The stream host (\(host)) answered HTTP 401 — it wants a sign-in this playlist doesn't carry, so this stream is not public as listed."
+            }
+            if status == 429 || status == 509 {
+                return "The stream host (\(host)) answered HTTP \(status) — that is a panel saying too many streams at once for this account. Close other streams, wait a moment, and retry."
             }
             return "The stream host (\(host)) answered HTTP \(status)."
         case .notAPlaylist(let host, let contentType):
@@ -741,7 +744,19 @@ final class LocalProxyServer {
         do {
             // Fetch whole, with no Range: a playlist must be
             // returned whole with 200, never as a truncated 206.
-            let (status, contentType, _, data, finalURL) = try await fetchUpstream(url, origin: origin, range: nil)
+            var fetched = try await fetchUpstream(url, origin: origin, range: nil)
+            if fetched.0 >= 500 {
+                // One retry (Dec 10): panels redirect to
+                // rotating hosts and a 5xx is often that
+                // host, not the channel. Never on 403 -
+                // that can be a connection limit, and
+                // hammering it helps nobody.
+                try? await Task.sleep(for: .milliseconds(600))
+                if let again = try? await fetchUpstream(url, origin: origin, range: nil) {
+                    fetched = again
+                }
+            }
+            let (status, contentType, _, data, finalURL) = fetched
             guard (200..<300).contains(status) else {
                 throw LocalProxyError.upstreamFailure(url: url, status: status, origin: origin)
             }

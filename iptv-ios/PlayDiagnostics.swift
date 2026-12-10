@@ -220,6 +220,17 @@ final class ProxyLog: ObservableObject {
         snapshot().filter { $0.time >= date }
     }
 
+    /// The proxy's most recent 502 verdict (Dec 10):
+    /// the error screen carries what the host answered
+    /// itself instead of sending Eric to Settings.
+    /// Already redacted at append.
+    func lastFailureNote(within seconds: TimeInterval = 120) -> String? {
+        snapshot().reversed().first {
+            $0.status == 502 && Date().timeIntervalSince($0.time) < seconds
+                && !$0.note.isEmpty
+        }?.note
+    }
+
     func clear() {
         lock.lock()
         stored = []

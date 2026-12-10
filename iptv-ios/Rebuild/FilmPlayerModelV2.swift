@@ -316,7 +316,8 @@ final class FilmPlayerModelV2: ObservableObject {
             self.sessionId = nil
         }
         finishDiagnostic(errorChain: chain, failingURL: failingURL)
-        var detail = PlaybackFailureTextV2.describe(error, subject: .film, failedHost: failedHost)
+        var detail = PlaybackFailureTextV2.describe(error, subject: .film, failedHost: failedHost,
+            upstreamVerdict: ProxyLog.shared.lastFailureNote())
         if (currentDiagnostic?.proxyLog ?? []).contains(where: { $0.status == 414 }) {
             detail += PlaybackFailureTextV2.uriTooLongAddendum
         }
