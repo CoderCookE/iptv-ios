@@ -106,7 +106,9 @@ struct TVOnDemandLogicTests {
             sourceIds: ["v1"], mode: "tv", adultVisible: false)
         #expect(filter.mode == "tv")
         #expect(filter.hideUnplayable)
-        // No TV control until M11d: never applied.
+        // The iPhone defaults when no toggle is passed;
+        // since M11d the stored toggles apply
+        // (SettingsOrganizationV2Tests).
         #expect(!filter.localOnly)
         #expect(!filter.hideWebmOnly)
         #expect(!filter.adultVisible)

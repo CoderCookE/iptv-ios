@@ -197,7 +197,7 @@ struct TVGuideLogicTests {
 
     // MARK: - Filters and search
 
-    @Test func tvFilterAppliesOnlyWhatItHasControlsFor() {
+    @Test func tvFilterDefaultsAndControls() {
         let filter = TVGuideFilterLogic.filter(
             slugs: ["panel"], category: "News",
             favoritesOnly: true, favoriteKeys: ["a"],
@@ -206,8 +206,10 @@ struct TVGuideLogicTests {
         #expect(filter.slugs == ["panel"])
         #expect(filter.category == "News")
         #expect(filter.favoritesOnly)
-        // No TV control exists for these two until M11d: a
-        // filter the couch cannot undo is not applied.
+        // Defaults: no country, no only-guide-data. Since
+        // M11d the TV HAS those controls and the stored
+        // values apply — SettingsOrganizationV2Tests pins
+        // that half.
         #expect(filter.country == nil)
         #expect(!filter.onlyGuideData)
         // A row Select cannot play is a dead focus stop.
