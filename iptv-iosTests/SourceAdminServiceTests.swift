@@ -107,4 +107,22 @@ struct SourceAdminServiceTests {
         #expect(after.channels == 3)
         #expect(after.films == 2)
     }
+
+    /// M11a: the sources list's per-playlist counts are
+    /// counted fetches, not a whole-catalog `@Query`
+    /// tallied in a view body. Every asked-for slug is
+    /// present (unknown counts 0, duplicates collapse),
+    /// so a row can tell "no channels" from "not counted
+    /// yet" (no result at all).
+    @Test func channelCountsArePerSlugWithUnknownAtZero() async throws {
+        let container = try seed()
+        let service = SourceAdminService(container: container)
+
+        let result = await service.channelCounts(
+            slugs: ["panel", "other", "nope", "panel"])
+        #expect(result.countsBySlug == ["panel": 2, "other": 1, "nope": 0])
+
+        let none = await service.channelCounts(slugs: [])
+        #expect(none.countsBySlug.isEmpty)
+    }
 }

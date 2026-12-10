@@ -44,6 +44,21 @@ struct SourcePurgeReport: Equatable, Sendable {
     var ranOnMainThread: Bool = false
 }
 
+/// Stored channel counts per playlist slug (M11a): what a
+/// sources list renders beside each row. A counted fetch
+/// per slug — user-scale slugs, catalog-scale rows never
+/// materialised. The TV Sources sheet used to `@Query`
+/// every ChannelV2 and count in the view body, the exact
+/// B.3/B.4 shape this replaces. A slug with no channels
+/// (or no playlist) counts 0 and is still present, so a
+/// row never has to guess whether a missing key means
+/// "none" or "not counted yet" — not counted yet is the
+/// caller holding no result at all.
+struct SourceChannelCounts: Equatable, Sendable {
+    var countsBySlug: [String: Int] = [:]
+    var ranOnMainThread: Bool = false
+}
+
 actor SourceAdminService {
     private let container: ModelContainer
     let probe = ExecutorProbe()
@@ -95,6 +110,23 @@ actor SourceAdminService {
         report.filmSourcesRemoved = films.sourcesRemoved
         report.filmsRemoved = films.filmsRemoved
         return report
+    }
+
+    /// Stored channels per playlist slug, one
+    /// `fetchCount` per slug (an indexed COUNT — no row
+    /// is fetched, however large the playlist). Duplicate
+    /// slugs collapse; unknown slugs count 0.
+    func channelCounts(slugs: [String]) async -> SourceChannelCounts {
+        probe.record()
+        var result = SourceChannelCounts(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        let context = ModelContext(container)
+        for slug in Set(slugs) {
+            result.countsBySlug[slug] = (try? context.fetchCount(
+                FetchDescriptor<ChannelV2>(
+                    predicate: #Predicate { $0.playlistSlug == slug }))) ?? 0
+        }
+        return result
     }
 
     /// Drop one source's film sources (an Archive / API

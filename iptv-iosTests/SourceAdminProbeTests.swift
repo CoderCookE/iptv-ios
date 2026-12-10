@@ -33,5 +33,10 @@ struct SourceAdminProbeTests {
 
         let filmReport = await service.purgeFilmSources(slug: "ia-feature")
         #expect(filmReport.ranOnMainThread == false)
+
+        // M11a's counted fetch is a catalog entry point
+        // like the purges: same probe rule (B.3.2).
+        let counts = await service.channelCounts(slugs: ["panel"])
+        #expect(counts.ranOnMainThread == false)
     }
 }
