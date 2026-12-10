@@ -701,13 +701,7 @@ struct GuideContentViewV2: View {
                     // aggregate progress, so this area just
                     // names the stage — never a bare
                     // spinner standing in for the state.
-                    VStack(spacing: 8) {
-                        ProgressView()
-                        Text(loadAggregate.loadingText ?? "Loading channels…")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    SourceLoadProgressViewV2(aggregate: loadAggregate)
                 } else if visibleChannels.isEmpty {
                     ContentUnavailableView {
                         Label(emptyTitle, systemImage: "tv.slash")

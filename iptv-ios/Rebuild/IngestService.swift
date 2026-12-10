@@ -40,9 +40,14 @@
 // stale rows in finish(), after the last chunk has landed
 // — an earlier finish would mistake every not-yet-seen row
 // for a stale one. Fetching the text (network, auth) is
-// the caller's job, as is progress display (M4); this
-// service takes the playlist snapshot + the fetched text
-// and returns a report value.
+// the caller's job; this service takes the playlist
+// snapshot + the fetched text and returns a report
+// value. Progress (M11d) is reported at the chunk
+// boundaries the streaming already has — entries
+// consumed of entries held, value projections only,
+// no recount of anything stored — because until then
+// the load centre's counts existed and nothing fed
+// them, and a 103,000-entry load was static text.
 
 import Foundation
 import SwiftData
@@ -700,6 +705,45 @@ actor FilmIngestSession {
     }
 }
 
+/// One progress report from a playlist refresh: the
+/// phase, and in the reading phase the entries the
+/// chunker has consumed of the entries the file holds.
+/// Both numbers are byproducts of the work itself —
+/// the total is one scan of the fetched text, the
+/// running count is the chunks already applied — so
+/// displaying progress never recounts the catalog.
+struct IngestProgressV2: Equatable, Sendable {
+    var phase: SourceLoadPhaseV2
+    var entriesDone: Int = 0
+    var entriesTotal: Int = 0
+}
+
+enum IngestProgressLogicV2 {
+    /// Entries in playlist text: `#EXTINF:` lines, the
+    /// same marker the chunker counts, found in one
+    /// byte scan (a 103,000-entry file is tens of
+    /// megabytes; splitting it into lines to count
+    /// would be the memory spike the chunking exists
+    /// to avoid).
+    nonisolated static func entryCount(in text: String) -> Int {
+        // Foundation's byte search, not a Swift loop:
+        // this runs in Debug builds too, and a
+        // byte-at-a-time scan of tens of megabytes
+        // unoptimised would be seconds of the load it
+        // is supposed to be reporting.
+        let data = Data(text.utf8)
+        let marker = Data("#EXTINF:".utf8)
+        var count = 0
+        var start = 0
+        while start < data.count,
+              let found = data.range(of: marker, in: start..<data.count) {
+            count += 1
+            start = found.upperBound
+        }
+        return count
+    }
+}
+
 // MARK: - The service
 
 /// Playlist refresh for the v2 store: parse + diff,
@@ -729,7 +773,10 @@ actor IngestService {
     /// Channels are parsed when the kind feeds the Guide,
     /// films when it feeds On Demand; a `both` playlist
     /// splits its entries by URL (see EntryClassifierV2).
-    func refresh(input: IngestPlaylistInput, text: String) async throws -> IngestReport {
+    func refresh(
+        input: IngestPlaylistInput, text: String,
+        progress: (@Sendable (IngestProgressV2) -> Void)? = nil
+    ) async throws -> IngestReport {
         if let running = inFlight[input.slug], !running.task.isCancelled {
             // Joiner: wait for the owner's result. If this
             // caller is cancelled, only the wait ends.
@@ -744,7 +791,9 @@ actor IngestService {
                 }
             }
             guard let self else { throw CancellationError() }
-            return try await self.runRefresh(input: input, text: text, container: container)
+            return try await self.runRefresh(
+                input: input, text: text, container: container,
+                progress: progress)
         }
         inFlight[input.slug] = (task: job, token: token)
         return try await job.value
@@ -759,12 +808,16 @@ actor IngestService {
     private func runRefresh(
         input: IngestPlaylistInput,
         text: String,
-        container: ModelContainer
+        container: ModelContainer,
+        progress: (@Sendable (IngestProgressV2) -> Void)? = nil
     ) async throws -> IngestReport {
         probe.record()
         let isLive = input.kind.isLive
         let isVod = input.kind.isVod
         let isBoth = input.kind == .both
+        let entriesTotal = IngestProgressLogicV2.entryCount(in: text)
+        progress?(IngestProgressV2(phase: .preparing,
+                                   entriesTotal: entriesTotal))
 
         // The sessions load the stored rows once, up front,
         // on their own background contexts, and apply one
@@ -789,6 +842,9 @@ actor IngestService {
         // cancellation (a detached parse task would not;
         // that was one of v1's stacked-parse bugs).
         var chunker = PlaylistChunkerV2(text: text, maxEntries: IngestConstants.entriesPerChunk)
+        var entriesDone = 0
+        progress?(IngestProgressV2(phase: .reading,
+                                   entriesTotal: entriesTotal))
         while let chunkText = chunker.next() {
             try Task.checkCancellation()
             if let channelSession {
@@ -801,7 +857,19 @@ actor IngestService {
                     text: chunkText, input: input, excludeHls: isBoth)
                 try await filmSession.applyChunk(parsed)
             }
+            // The chunk is committed (each session saves
+            // per batch): the count moves by exactly the
+            // entries that chunk held, and the centre's
+            // publish gate leashes the display.
+            entriesDone += IngestProgressLogicV2.entryCount(in: chunkText)
+            progress?(IngestProgressV2(
+                phase: .reading,
+                entriesDone: min(entriesDone, entriesTotal),
+                entriesTotal: entriesTotal))
         }
+        progress?(IngestProgressV2(phase: .finishing,
+                                   entriesDone: entriesTotal,
+                                   entriesTotal: entriesTotal))
 
         var report = IngestReport(ranOnMainThread: probe.lastRunOnMainThread ?? true)
         if let channelSession {

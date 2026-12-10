@@ -302,3 +302,86 @@ struct GuideLoadCenterTests {
         #expect(loaded.channelError == "500")
     }
 }
+
+// MARK: - Chunk progress (M11d, the static Xtream load)
+
+@Suite("Ingest chunk progress")
+struct IngestChunkProgressTests {
+    @Test("Entry count is the chunker's marker, exact")
+    func entryCount() {
+        let text = """
+        #EXTM3U
+        #EXTINF:-1,One
+        http://h/1.ts
+        #EXTINF:-1 tvg-id="x",Two #EXTINF: in a name counts as text
+        http://h/2.ts
+        """
+        // Three markers in the bytes — the count is the
+        // file's markers, and the chunk counts use the
+        // same function, so done and total can never
+        // disagree about what an entry is.
+        #expect(IngestProgressLogicV2.entryCount(in: text) == 3)
+        #expect(IngestProgressLogicV2.entryCount(in: "#EXTM3U\n") == 0)
+        #expect(IngestProgressLogicV2.entryCount(in: "") == 0)
+    }
+
+    @Test("Phases read plainly, counts only when real")
+    func phaseLabels() {
+        func snap(_ phase: SourceLoadPhaseV2?, done: Int = 0,
+                  total: Int = 0) -> SourceLoadSnapshotV2 {
+            SourceLoadSnapshotV2(stage: .loadingChannels, phase: phase,
+                                 channelsStored: done, channelsTotal: total)
+        }
+        #expect(SourceLoadPresentationV2.label(for: snap(.downloading), isVod: false)
+                == "Downloading the playlist…")
+        #expect(SourceLoadPresentationV2.label(
+                    for: snap(.preparing, total: 103_000), isVod: false)
+                .contains("103"))
+        #expect(SourceLoadPresentationV2.label(
+                    for: snap(.reading, done: 40_000, total: 103_000), isVod: false)
+                .hasSuffix("entries"))
+        #expect(SourceLoadPresentationV2.label(for: snap(.finishing), isVod: false)
+                == "Finishing up…")
+        // No fake percentages: only the reading phase
+        // (and finishing, at the end) has a fraction.
+        #expect(SourceLoadPresentationV2.fraction(for: snap(.downloading)) == nil)
+        #expect(SourceLoadPresentationV2.fraction(
+                    for: snap(.preparing, total: 10)) == nil)
+        #expect(SourceLoadPresentationV2.fraction(
+                    for: snap(.reading, done: 5, total: 10)) == 0.5)
+        #expect(SourceLoadPresentationV2.fraction(
+                    for: snap(.reading, done: 12, total: 10)) == 1)
+        var guide = SourceLoadSnapshotV2(stage: .loadingGuide)
+        guide.programmesStored = 50_000
+        #expect(SourceLoadPresentationV2.fraction(for: guide) == nil)
+    }
+
+    @Test("A phase change publishes at once; counts stay leashed")
+    func phaseGate() {
+        var gate = LoadProgressPublishGateV2()
+        let start = Date()
+        let downloading = SourceLoadProgressV2(
+            stage: .loadingChannels, phase: .downloading)
+        #expect(gate.offer(downloading, now: start) == downloading)
+        // Same phase, inside the interval: pending, not published.
+        var reading = SourceLoadProgressV2(
+            stage: .loadingChannels, phase: .reading,
+            channelsStored: 0, channelsTotal: 100)
+        // The phase change itself is immediate…
+        #expect(gate.offer(reading, now: start.addingTimeInterval(0.01)) == reading)
+        reading.channelsStored = 10
+        #expect(gate.offer(reading, now: start.addingTimeInterval(0.02)) == nil)
+        #expect(gate.flush(now: start.addingTimeInterval(0.30)) == reading)
+    }
+
+    @Test("The aggregate carries the loading name and snapshot")
+    func aggregateStructured() {
+        let aggregate = SourceLoadAggregateBuilderV2.build([
+            (name: "Panel", snapshot: SourceLoadSnapshotV2(
+                stage: .loadingChannels, phase: .reading,
+                channelsStored: 40_000, channelsTotal: 103_000))])
+        #expect(aggregate.loadingName == "Panel")
+        #expect(aggregate.loadingSnapshot?.channelsStored == 40_000)
+        #expect(aggregate.loadingText?.hasPrefix("Panel — ") == true)
+    }
+}

@@ -499,18 +499,25 @@ struct TVGuideView: View {
     // MARK: - States
 
     private var loadingState: some View {
-        VStack(spacing: 20) {
-            Spacer()
-            ProgressView()
-            Text(loadAggregate.loadingText ?? "Loading channels…")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .frame(maxWidth: .infinity)
+        // Name, phase, live chunk counts, a bar when a
+        // real fraction exists (M11d) — the shared view,
+        // fed by the centre the runner reports into.
+        SourceLoadProgressViewV2(aggregate: loadAggregate)
     }
 
+    @ViewBuilder
     private var emptyState: some View {
+        if loadInFlight, model.total == 0 {
+            // Nothing stored and a load running: the load
+            // IS the state, with its counts — not an empty
+            // grid apologising while 103,000 entries land.
+            SourceLoadProgressViewV2(aggregate: loadAggregate)
+        } else {
+            emptyGridState
+        }
+    }
+
+    private var emptyGridState: some View {
         ContentUnavailableView {
             Label("No channels to show", systemImage: "tv.slash")
         } description: {

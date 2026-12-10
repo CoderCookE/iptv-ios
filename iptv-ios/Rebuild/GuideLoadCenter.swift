@@ -85,12 +85,34 @@ struct SourceLoadFactsV2: Equatable, Sendable {
     }
 }
 
+/// Which part of a channel load is running (M11d).
+/// The stage machine always had the counts to show;
+/// nothing fed them, so a 103,000-entry Xtream load
+/// read "Loading channels…" from the first second to
+/// the last (Eric, Dec 10 2026). The phases are the
+/// loader's real boundaries: the download (one buffered
+/// fetch — no honest count exists yet), checking the
+/// stored rows the diff compares against, reading the
+/// playlist in 10,000-entry chunks (counts exact: the
+/// entries the chunker has consumed, of the entries
+/// the file holds), and the finishing pass that deletes
+/// what the playlist no longer carries.
+enum SourceLoadPhaseV2: Equatable, Sendable {
+    case downloading
+    case preparing
+    case reading
+    case finishing
+}
+
 /// In-flight progress for one source, reported by the
 /// loaders while a load runs. Only the loading stages
 /// appear here; the resting stages are derived from the
 /// facts.
 struct SourceLoadProgressV2: Equatable, Sendable {
     var stage: SourceLoadStageV2
+    /// The channel load's phase, when the loader knows
+    /// it (nil for guide loads and older callers).
+    var phase: SourceLoadPhaseV2? = nil
     /// Entries stored so far in the channels stage.
     var channelsStored: Int = 0
     /// Entries the playlist holds in total, once counted
@@ -107,6 +129,7 @@ struct SourceLoadProgressV2: Equatable, Sendable {
 /// there is any.
 struct SourceLoadSnapshotV2: Equatable, Sendable {
     var stage: SourceLoadStageV2 = .notLoaded
+    var phase: SourceLoadPhaseV2? = nil
     var hasGuide: Bool = false
     var channelsStored: Int = 0
     var channelsTotal: Int = 0
@@ -136,6 +159,7 @@ enum SourceLoadStateV2 {
         if let progress {
             return SourceLoadSnapshotV2(
                 stage: progress.stage,
+                phase: progress.phase,
                 hasGuide: facts.hasGuide,
                 channelsStored: progress.channelsStored,
                 channelsTotal: progress.channelsTotal,
@@ -201,6 +225,7 @@ struct LoadProgressPublishGateV2: Equatable {
             return nil
         }
         let stageChanged = lastPublished?.stage != value.stage
+            || lastPublished?.phase != value.phase
         let due = lastPublishAt.map {
             now.timeIntervalSince($0) >= Self.minInterval
         } ?? true
@@ -314,6 +339,11 @@ final class GuideLoadCenter: ObservableObject {
 /// up to date (the bar then shows nothing at all).
 struct SourceLoadAggregateV2: Equatable {
     var loadingText: String? = nil
+    /// The loading source by name, and its snapshot —
+    /// the full-screen loading state draws the real
+    /// fraction from these, not from parsing the text.
+    var loadingName: String? = nil
+    var loadingSnapshot: SourceLoadSnapshotV2? = nil
     var needsLoadCount: Int = 0
     var failedCount: Int = 0
     var allUpToDate: Bool = true
@@ -343,6 +373,8 @@ enum SourceLoadAggregateBuilderV2 {
             if aggregate.loadingText == nil, snap.isLoading {
                 aggregate.loadingText =
                     "\(item.name) — \(SourceLoadPresentationV2.label(for: snap, isVod: false))"
+                aggregate.loadingName = item.name
+                aggregate.loadingSnapshot = snap
             }
         }
         return aggregate
@@ -359,6 +391,24 @@ enum SourceLoadPresentationV2 {
             return "Not loaded"
         case .loadingChannels:
             let noun = isVod ? "films" : "channels"
+            switch snap.phase {
+            case .downloading:
+                return "Downloading the playlist…"
+            case .preparing:
+                return snap.channelsTotal > 0
+                    ? "Checking what's already stored… \(snap.channelsTotal.formatted()) entries to read"
+                    : "Checking what's already stored…"
+            case .reading:
+                // Entries, not channels: a both-kind
+                // Xtream file is channels and films in
+                // one list, and the count is the file's
+                // entries consumed — exact either way.
+                return "Loading \(noun)… \(snap.channelsStored.formatted()) of \(snap.channelsTotal.formatted()) entries"
+            case .finishing:
+                return "Finishing up…"
+            case nil:
+                break
+            }
             if snap.channelsTotal > 0 {
                 return "Loading \(noun)… \(snap.channelsStored.formatted()) of \(snap.channelsTotal.formatted())"
             }
@@ -382,5 +432,21 @@ enum SourceLoadPresentationV2 {
                 ? "Guide load failed — \(reason)"
                 : "Load failed — \(reason)"
         }
+    }
+}
+
+extension SourceLoadPresentationV2 {
+    /// The real fraction, when one exists: the reading
+    /// phase's entries consumed of entries held. Nil
+    /// everywhere else — a download with no declared
+    /// count and a guide load whose total is unknown
+    /// get a moving indicator, never a fake percentage.
+    static func fraction(for snap: SourceLoadSnapshotV2) -> Double? {
+        guard snap.stage == .loadingChannels,
+              snap.phase == .reading || snap.phase == .finishing,
+              snap.channelsTotal > 0
+        else { return nil }
+        return min(1, max(0, Double(snap.channelsStored)
+            / Double(snap.channelsTotal)))
     }
 }

@@ -270,13 +270,29 @@ final class GuideLoadRunner: ObservableObject {
         let slug = playlist.slug
         center.report(
             slug: slug,
-            progress: SourceLoadProgressV2(stage: .loadingChannels))
+            progress: SourceLoadProgressV2(stage: .loadingChannels,
+                                           phase: .downloading))
         defer { center.finish(slug: slug) }
         do {
             let text = try await fetchText(playlist)
             try Task.checkCancellation()
+            // The chunk counts ride the centre's publish
+            // gate (at most one publish per 0.25s,
+            // change-only, phase changes at once) — the
+            // EPG progress idiom, hop included.
             let report = try await ingest.refresh(
-                input: IngestPlaylistInput(playlist: playlist), text: text)
+                input: IngestPlaylistInput(playlist: playlist), text: text,
+                progress: { [center] update in
+                    Task { @MainActor in
+                        center.report(
+                            slug: slug,
+                            progress: SourceLoadProgressV2(
+                                stage: .loadingChannels,
+                                phase: update.phase,
+                                channelsStored: update.entriesDone,
+                                channelsTotal: update.entriesTotal))
+                    }
+                })
             try Task.checkCancellation()
             stamp(slug: slug, fetchedAt: Date(), error: nil)
             onPlaylistLoaded?(slug)
