@@ -79,6 +79,10 @@ final class TVChannelListModel: ObservableObject {
     @Published private(set) var guideDataCount = 0
     @Published private(set) var guideDataBlockedCount = 0
     @Published private(set) var hasUnplayableChannels = false
+    /// Live categories the current filters leave empty —
+    /// said in the footer, never silently shorter than
+    /// Settings (Eric, Dec 10).
+    @Published private(set) var categoriesHiddenByFilters = 0
     @Published private(set) var hasMorePages = false
     /// False until the first rebuild lands, so a tab can
     /// say "loading" instead of flashing an empty state
@@ -162,6 +166,7 @@ final class TVChannelListModel: ObservableObject {
         guideDataBlockedCount = result.guideDataBlockedCount
         hasUnplayableChannels = result.hasUnplayableChannels
         categories = TVGuideFilterLogic.categories(from: result.categoryCounts)
+        categoriesHiddenByFilters = result.categoriesHiddenByFilters
         keys = result.keys
         keysLoaded = pageKeyCount
         rows = firstPage

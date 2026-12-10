@@ -287,6 +287,11 @@ struct GuideContentViewV2: View {
     /// Guide is empty (see GuideEmptyStateV2).
     @State private var derivedGuideDataBlockedCount = 0
     @State private var derivedGuideDataCount = 0
+    /// Live categories the current filters leave empty
+    /// (the scan's byproduct) — the sidebar footer says
+    /// it, so a shorter list than Settings' explains
+    /// itself (Eric, Dec 10).
+    @State private var derivedCategoriesHiddenByFilters = 0
     /// The stage-1 scan's key list for the current
     /// filter. The grid pages over THIS — visibleChannels
     /// holds only the pages fetched so far — so a rebuild
@@ -537,6 +542,7 @@ struct GuideContentViewV2: View {
         hasUnplayableChannels = result.hasUnplayableChannels
         derivedGuideDataBlockedCount = result.guideDataBlockedCount
         derivedGuideDataCount = result.guideDataCount
+        derivedCategoriesHiddenByFilters = result.categoriesHiddenByFilters
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
         derivedCountries = countryCounts.keys.sorted { a, b in
@@ -1067,6 +1073,12 @@ struct GuideContentViewV2: View {
                 }
             }
             .listStyle(.plain)
+            if derivedCategoriesHiddenByFilters > 0 {
+                Text("\(derivedCategoriesHiddenByFilters) live categor\(derivedCategoriesHiddenByFilters == 1 ? "y" : "ies") hidden by your filters (country, guide data, hidden categories, unplayable, search). Settings lists every category, On Demand included.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(12)
+            }
         }
         .frame(width: 280)
         .frame(maxHeight: .infinity)

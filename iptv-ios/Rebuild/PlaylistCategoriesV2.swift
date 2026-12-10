@@ -170,23 +170,21 @@ actor PlaylistCategoryServiceV2 {
             predicate: #Predicate { $0.playlistSlug == wanted })
         descriptor.propertiesToFetch = [\.categoryKeys]
         var counts: [String: Int] = [:]
-        var offset = 0
-        while !Task.isCancelled {
-            descriptor.fetchOffset = offset
-            descriptor.fetchLimit = 20000
-            let page: [String] = autoreleasepool {
-                probe.record()
-                return ((try? context.fetch(descriptor)) ?? []).map(\.categoryKeys)
+        // One light fetch, never unsorted offset pages:
+        // the Guide scan's Dec 10 lesson (a shifting scan
+        // order between pages silently misses rows, and a
+        // categories list that disagrees with itself by
+        // load state is how this was found). Tens of
+        // thousands of strings is nothing; the VOD walk
+        // below is the million-row one and dedupes by key.
+        let all: [String] = autoreleasepool {
+            probe.record()
+            return ((try? context.fetch(descriptor)) ?? []).map(\.categoryKeys)
+        }
+        for keys in all {
+            for name in keys.split(separator: ";") {
+                counts[String(name), default: 0] += 1
             }
-            if page.isEmpty { break }
-            for keys in page {
-                for name in keys.split(separator: ";") {
-                    counts[String(name), default: 0] += 1
-                }
-            }
-            offset += page.count
-            if page.count < 20000 { break }
-            await Task.yield()
         }
         return Self.sorted(counts, kind: .live)
     }

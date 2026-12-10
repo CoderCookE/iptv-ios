@@ -77,6 +77,19 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// below.
     var countryCounts: [String: Int] = [:]
     var categoryCounts: [String: Int] = [:]
+    /// Every live category the enabled playlists hold,
+    /// before any filter — the number Settings' live
+    /// section reconciles with (same stored categoryKeys,
+    /// same identity, checked Dec 10 when Eric found the
+    /// Guide's list shorter than Settings').
+    var liveCategoryCount: Int = 0
+    /// Of those, how many the current filters leave with
+    /// no visible channel: the Settings-chosen country,
+    /// Only guide data, favourites only, hide-unplayable,
+    /// the adult rule, per-profile hidden categories, a
+    /// search. The sidebar says this out loud instead of
+    /// just being shorter than Settings.
+    var categoriesHiddenByFilters: Int = 0
     /// The base set contains at least one exact-"Adult"
     /// channel / at least one unplayable channel (the
     /// empty-state copy names a toggle only when it actually
@@ -262,8 +275,10 @@ struct GuideSearchResult: Equatable, Sendable {
 /// nonisolated default arguments. `nonisolated static let`:
 /// the project's companion-trap rule (A.2).
 enum GuideCatalogConstants {
-    /// Light rows per stage-1 chunk (v1's scanChunkSize).
-    nonisolated static let scanChunkSize = 20000
+    // No scan chunk size any more (Dec 10): unsorted
+    // offset pages could silently miss channels when an
+    // ingest shifted the store's scan order between
+    // pages. The scan is one light fetch; see scan().
     /// Rows per stage-2 page (v1's Guide page size).
     nonisolated static let pageSize = 300
     /// Channel ids per window-fetch IN list — the cap
@@ -325,9 +340,10 @@ actor GuideCatalogService {
     /// match the cached scan's key, the cached result is
     /// returned and the store is not touched.
     ///
-    /// The fetch is chunked (scanChunkSize light rows at a
-    /// time, an autoreleasepool per chunk, sorted by key so
-    /// chunk boundaries are stable), and its descriptor's
+    /// The fetch is ONE light fetch (Dec 10: unsorted
+    /// offset pages missed rows under a running ingest;
+    /// the channel table is tens of thousands, never the
+    /// film catalog), and its descriptor's
     /// ONLY predicate is the enabled-slugs test — one
     /// condition, the shape every fetch in this app uses.
     /// Every remaining filter clause is plain Swift over the
@@ -360,10 +376,18 @@ actor GuideCatalogService {
         // No store sort (Dec 10 trace law): sorted offset
         // pages made the store re-sort the whole set under
         // a localised compare for EVERY page (dedupe: 140 s
-        // and counting). Nothing here needs scan order —
-        // matched rows are name-sorted in Swift below — and
-        // a key seen twice (a load inserting mid-scan) is
-        // dropped by `seenKeys`.
+        // and counting). And no UNSORTED offset pages
+        // either, the Dec 10 categories lesson: this scan
+        // used to page 20,000 at a time with no order at
+        // all, which deduplicates a row seen twice but can
+        // silently MISS rows when the store's scan order
+        // shifts between pages — exactly what an ingest
+        // inserting underneath it does, at exactly
+        // Riverman's 26,624 channels. The channel table is
+        // tens of thousands of light rows, never the film
+        // catalog, and the matched key list is held whole
+        // anyway: one light fetch, values copied out in an
+        // autoreleasepool, order nobody needs.
         var descriptor = FetchDescriptor<ChannelV2>(
             predicate: #Predicate { slugs.contains($0.playlistSlug) }
         )
@@ -381,23 +405,22 @@ actor GuideCatalogService {
         var result = GuideScanResultV2()
         var matched: [(name: String, key: String)] = []
         var seenKeys = Set<String>()
+        var allCategories = Set<String>()
 
-        var offset = 0
-        while !Task.isCancelled {
-            let chunk: [LightChannel] = autoreleasepool {
-                probe.record()
-                descriptor.fetchOffset = offset
-                descriptor.fetchLimit = GuideCatalogConstants.scanChunkSize
-                let rows = (try? context.fetch(descriptor)) ?? []
-                return rows.map(LightChannel.init)
-            }
-            if chunk.isEmpty { break }
-            for row in chunk where seenKeys.insert(row.key).inserted {
+        let lightRows: [LightChannel] = autoreleasepool {
+            probe.record()
+            let rows = (try? context.fetch(descriptor)) ?? []
+            return rows.map(LightChannel.init)
+        }
+        for (index, row) in lightRows.enumerated()
+        where seenKeys.insert(row.key).inserted {
+            if index % 5_000 == 0, Task.isCancelled { break }
                 // Counts, over the whole base set — v1's
                 // counts pass, clause for clause.
                 result.total += 1
                 let cats = row.categoryKeys
                     .split(separator: ";").map { String($0) }
+                allCategories.formUnion(cats)
                 // Hidden categories (Dec 10): out of the
                 // list, the drawer counts and search alike,
                 // unless the channel is a favourite.
@@ -455,12 +478,11 @@ actor GuideCatalogService {
                     result.guideDataBlockedCount += 1
                     continue
                 }
-                matched.append((name: row.name, key: row.key))
-            }
-            offset += chunk.count
-            if chunk.count < GuideCatalogConstants.scanChunkSize { break }
-            await Task.yield()
+            matched.append((name: row.name, key: row.key))
         }
+        result.liveCategoryCount = allCategories.count
+        result.categoriesHiddenByFilters = allCategories
+            .subtracting(result.categoryCounts.keys).count
 
         // Name order, as the Guide has always shown; key as
         // the tie-break so the order — and therefore the
