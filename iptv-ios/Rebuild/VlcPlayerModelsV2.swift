@@ -524,8 +524,15 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     /// The key of the channel this player is set to —
     /// the live AVPlayer model's currentKey contract, so
     /// the sheet can tell "reopened for the channel
-    /// already playing" from a new channel.
-    var currentKey: String { lastPlayData?.channelKey ?? "" }
+    /// already playing" from a new channel. Active
+    /// sessions only: lastPlayData survives stop() and
+    /// terminal failure (Retry reads it), so naming it
+    /// unconditionally made the TV player refuse to
+    /// ever restart the same .ts channel after leaving
+    /// or failing it (Dec 10 2026).
+    var currentKey: String {
+        (isPlaying || isLoading) ? (lastPlayData?.channelKey ?? "") : ""
+    }
 
     func attachDrawable(_ view: UIView) {
         drawableView = view
