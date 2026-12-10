@@ -141,3 +141,25 @@ enum PlaybackFailureTextV2 {
     nonisolated static let uriTooLongAddendum =
         " The stream host answered 414 URI Too Long for the variant/audio playlist — its address was too long for the host to accept."
 }
+
+/// Which surface a full AVPlayer view shows. A
+/// terminal error ALWAYS wins over a player object:
+/// a failed AVPlayerItem left on screen is a blank
+/// VideoPlayer with AVKit's little red error icon,
+/// and the plain error + Retry never shows (Eric,
+/// Apple TV, Dec 10 2026 — TVPlayerView checked the
+/// player first, and the models kept the dead player
+/// after terminal failure). The models now also clear
+/// the dead player; this decision is the belt to that
+/// braces, shared so TV and the iPhone sheets can
+/// never drift apart on it.
+enum AvPlayerSurfaceV2: Equatable {
+    case error
+    case player
+    case loading
+
+    static func decide(errorMessage: String?, hasPlayer: Bool) -> AvPlayerSurfaceV2 {
+        if errorMessage != nil { return .error }
+        return hasPlayer ? .player : .loading
+    }
+}

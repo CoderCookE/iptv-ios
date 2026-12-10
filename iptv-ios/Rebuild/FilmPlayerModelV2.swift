@@ -280,9 +280,29 @@ final class FilmPlayerModelV2: ObservableObject {
             Task { await tryOrigin(at: nextIndex, attempt: nextAttempt) }
             return
         }
+        // A mid-play terminal failure keeps the exit
+        // point: save before isPlaying drops.
+        saveResumeNow()
         isLoading = false
         isPlaying = false
         statusMessage = nil
+        // Terminal: clear the dead player + session, as
+        // the live model does — a failed item left on
+        // screen hides the plain error behind a blank
+        // VideoPlayer (Apple TV, Dec 10 2026).
+        // lastPlayData stays, so replay still works.
+        if let timeObserver, let player {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        player?.pause()
+        player = nil
+        currentTitle = nil
+        currentKey = ""
+        if let sessionId {
+            LocalProxyServer.shared.endSession(sessionId)
+            self.sessionId = nil
+        }
         finishDiagnostic(errorChain: chain, failingURL: failingURL)
         var detail = PlaybackFailureTextV2.describe(error, subject: .film, failedHost: failedHost)
         if (currentDiagnostic?.proxyLog ?? []).contains(where: { $0.status == 414 }) {

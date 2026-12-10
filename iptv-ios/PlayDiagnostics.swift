@@ -195,6 +195,27 @@ struct PlayDiagnostic: Equatable {
     var failingURL: String = ""
     var proxyLog: [ProxyLogEntry] = []
 
+    /// The short failure record a TV error screen can
+    /// show whole (no copy button on a remote): the
+    /// player error chain plus the last proxy-log lines
+    /// for this attempt — enough to tell a 403 upstream
+    /// from an ATS refusal from a proxy that was never
+    /// asked, from a photo of the screen. Hosts + paths
+    /// only, like the rest of the record.
+    var failureSummary: String {
+        var lines: [String] = []
+        if !errorChain.isEmpty {
+            lines.append("Player error: \(errorChain)")
+        }
+        if proxyLog.isEmpty {
+            lines.append("Proxy: no requests recorded for this attempt — the player never asked the proxy, or the attempt ended before it could.")
+        } else {
+            lines.append("Proxy (last \(min(proxyLog.count, 6)) of \(proxyLog.count)):")
+            lines.append(contentsOf: proxyLog.suffix(6).map { "  " + $0.line })
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// The full record as plain text, for Copy diagnostics.
     var text: String {
         var lines: [String] = []

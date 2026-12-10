@@ -57,7 +57,16 @@ struct TVPlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let player = viewModel.player {
+            // A terminal error wins over any player object
+            // (AvPlayerSurfaceV2): a failed item on screen
+            // is a blank player with a red icon, and the
+            // plain error + Retry must be what shows.
+            if AvPlayerSurfaceV2.decide(
+                errorMessage: viewModel.errorMessage,
+                hasPlayer: viewModel.player != nil) == .error,
+               let error = viewModel.errorMessage {
+                errorView(error)
+            } else if let player = viewModel.player {
                 VideoPlayer(player: player)
                     .ignoresSafeArea()
                 // Status line over the picture's lower edge: the
@@ -80,8 +89,6 @@ struct TVPlayerView: View {
                             .padding(.bottom, 32)
                     }
                 }
-            } else if let error = viewModel.errorMessage {
-                errorView(error)
             } else {
                 ProgressView("Loading \(data.channelName)…")
                     .tint(.white)
@@ -113,7 +120,20 @@ struct TVPlayerView: View {
         ContentUnavailableView {
             Label("Couldn't play", systemImage: "exclamationmark.triangle")
         } description: {
-            Text(error)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(error)
+                // No copy button on a remote: the error
+                // chain and the proxy's last lines go on
+                // the screen itself, so a photo of this
+                // screen is a complete failure report.
+                if let diagnostic = viewModel.diagnostic {
+                    Text(diagnostic.failureSummary)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .frame(maxWidth: 1400, alignment: .leading)
         } actions: {
             Button("Retry") {
                 Task {

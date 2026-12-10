@@ -117,7 +117,16 @@ struct TVVlcPlayerView: View {
         ContentUnavailableView {
             Label("Couldn't play", systemImage: "exclamationmark.triangle")
         } description: {
-            Text(error)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(error)
+                if let diagnostic = viewModel.diagnostic {
+                    Text(diagnostic.failureSummary)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.white.opacity(0.75))
+                        .multilineTextAlignment(.leading)
+                }
+            }
+            .frame(maxWidth: 1400, alignment: .leading)
         } actions: {
             Button("Retry") {
                 Task {

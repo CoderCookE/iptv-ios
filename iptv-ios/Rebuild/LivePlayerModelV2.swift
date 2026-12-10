@@ -263,6 +263,22 @@ final class LivePlayerModelV2: ObservableObject {
         isLoading = false
         isPlaying = false
         statusMessage = nil
+        // Terminal: the dead player and its session go
+        // away with the attempt. Keeping them left a
+        // blank VideoPlayer with AVKit's error icon on
+        // the TV, hiding this error and Retry entirely
+        // (Dec 10 2026); clearing currentKey also lets
+        // the same channel be opened again instead of
+        // matching a session that no longer exists.
+        // lastPlayData stays, so Retry still works.
+        player?.pause()
+        player = nil
+        currentTitle = nil
+        currentKey = ""
+        if let sessionId {
+            LocalProxyServer.shared.endSession(sessionId)
+            self.sessionId = nil
+        }
         finishDiagnostic(errorChain: chain, failingURL: failingURL)
         var detail = PlaybackFailureTextV2.describe(error, subject: .live, failedHost: failedHost)
         // Surface a 414 plainly (v1's rule): the player

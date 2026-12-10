@@ -156,6 +156,18 @@ struct LivePlayerSheetV2: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)
             .foregroundStyle(.white)
+        } else if AvPlayerSurfaceV2.decide(
+            errorMessage: model.errorMessage,
+            hasPlayer: model.player != nil) == .error {
+            // Terminal error wins over a dead player
+            // (AvPlayerSurfaceV2); the plain error, Retry
+            // and Details are in the status area below.
+            ContentUnavailableView {
+                Label("Couldn't play", systemImage: "exclamationmark.triangle")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .foregroundStyle(.white)
         } else if let player = model.player {
             VideoPlayer(player: player)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -265,6 +277,18 @@ struct FilmPlayerSheetV2: View {
                     Task { await model.replay() }
                 }
                 .buttonStyle(.borderedProminent)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.black)
+            .foregroundStyle(.white)
+        } else if AvPlayerSurfaceV2.decide(
+            errorMessage: model.errorMessage,
+            hasPlayer: model.player != nil) == .error {
+            // Terminal error wins over a dead player
+            // (AvPlayerSurfaceV2); the plain error, Retry
+            // and Details are in the status area below.
+            ContentUnavailableView {
+                Label("Couldn't play", systemImage: "exclamationmark.triangle")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color.black)

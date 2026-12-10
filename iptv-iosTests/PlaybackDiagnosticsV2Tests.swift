@@ -62,4 +62,39 @@ struct PlaybackDiagnosticsV2Tests {
         #expect(PlaybackFailureTextV2.describe(error, subject: .film, failedHost: nil)
             .contains("The file host took too long"))
     }
+
+    @Test func terminalErrorWinsOverADeadPlayer() {
+        // Eric's Apple TV blank screen (Dec 10 2026): a
+        // failed item stayed on screen because the view
+        // checked the player before the error.
+        #expect(AvPlayerSurfaceV2.decide(
+            errorMessage: "This channel couldn't play.", hasPlayer: true) == .error)
+        #expect(AvPlayerSurfaceV2.decide(
+            errorMessage: "This channel couldn't play.", hasPlayer: false) == .error)
+        #expect(AvPlayerSurfaceV2.decide(errorMessage: nil, hasPlayer: true) == .player)
+        #expect(AvPlayerSurfaceV2.decide(errorMessage: nil, hasPlayer: false) == .loading)
+    }
+
+    @Test func failureSummaryCarriesChainAndLastProxyLines() {
+        var record = PlayDiagnostic(
+            channelName: "ABC", sessionId: "S1", startedAt: Date())
+        record.errorChain = "NSURLErrorDomain -1008 → NSOSStatusErrorDomain -16848"
+        record.proxyLog = (0..<8).map { index in
+            ProxyLogEntry(
+                time: Date(), method: "GET", host: "edge.example",
+                path: "/seg\(index).ts", status: index == 7 ? 403 : 200,
+                bytes: 100, note: "")
+        }
+        let summary = record.failureSummary
+        #expect(summary.contains("Player error: NSURLErrorDomain -1008"))
+        #expect(summary.contains("last 6 of 8"))
+        #expect(summary.contains("/seg7.ts → 403"))
+        #expect(!summary.contains("/seg0.ts"))
+
+        // No proxy requests is itself the diagnosis, and
+        // the summary says so instead of going blank.
+        let untouched = PlayDiagnostic(
+            channelName: "ABC", sessionId: "", startedAt: Date())
+        #expect(untouched.failureSummary.contains("no requests recorded"))
+    }
 }
