@@ -91,13 +91,19 @@ struct EpgIngestInput: Sendable {
     var epgURL: String
     var authKind: PlaylistAuthKind
     var authUsername: String
+    /// The playlist's manual Referer / User-Agent
+    /// overrides: the guide host gets them too, for the
+    /// same reason the playlist and stream hosts do.
+    var headerOverrides: PlaylistHeaderOverrides
 
     init(slug: String, epgURL: String,
-         authKind: PlaylistAuthKind = .none, authUsername: String = "") {
+         authKind: PlaylistAuthKind = .none, authUsername: String = "",
+         headerOverrides: PlaylistHeaderOverrides = .none) {
         self.slug = slug
         self.epgURL = epgURL
         self.authKind = authKind
         self.authUsername = authUsername
+        self.headerOverrides = headerOverrides
     }
 
     init(playlist: PlaylistV2) {
@@ -105,7 +111,8 @@ struct EpgIngestInput: Sendable {
             slug: playlist.slug,
             epgURL: playlist.epgURL,
             authKind: playlist.authKind,
-            authUsername: playlist.authUsername)
+            authUsername: playlist.authUsername,
+            headerOverrides: playlist.headerOverrides)
     }
 }
 
@@ -164,7 +171,8 @@ enum EpgErrorV2: LocalizedError {
 /// production implementation is EpgGuideFetch.fetchData;
 /// the tests substitute a stub.
 typealias EpgDataFetcher = @Sendable (
-    _ urlString: String, _ authorization: String?
+    _ urlString: String, _ authorization: String?,
+    _ overrides: PlaylistHeaderOverrides
 ) async throws -> Data
 
 /// The production guide fetcher: v1's fetchData rules —
@@ -181,7 +189,10 @@ typealias EpgDataFetcher = @Sendable (
 enum EpgGuideFetch {
 
     @concurrent
-    nonisolated static func fetchData(urlString: String, authorization: String? = nil) async throws -> Data {
+    nonisolated static func fetchData(
+        urlString: String, authorization: String? = nil,
+        overrides: PlaylistHeaderOverrides = .none
+    ) async throws -> Data {
         guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
               let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
         else {
@@ -190,6 +201,9 @@ enum EpgGuideFetch {
         var request = URLRequest(url: url, timeoutInterval: 60)
         request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
+        // Manual overrides over the default User-Agent,
+        // empty fields untouched (PlaylistHeaderOverrides).
+        overrides.apply(to: &request)
         if let authorization, !authorization.isEmpty {
             request.setValue(authorization, forHTTPHeaderField: "Authorization")
         }
@@ -221,9 +235,10 @@ actor EpgIngestService {
     private var inFlight: [String: (task: Task<EpgIngestReport, Error>, token: UUID)] = [:]
 
     init(container: ModelContainer,
-         fetchData: @escaping EpgDataFetcher = { urlString, authorization in
+         fetchData: @escaping EpgDataFetcher = { urlString, authorization, overrides in
              try await EpgGuideFetch.fetchData(
-                 urlString: urlString, authorization: authorization)
+                 urlString: urlString, authorization: authorization,
+                 overrides: overrides)
          }) {
         self.container = container
         self.fetchData = fetchData
@@ -310,12 +325,13 @@ actor EpgIngestService {
             // address; a usable guide whose programmes all
             // fell outside the window must not retry).
             let now = Date()
-            var data = try await fetchData(input.epgURL, authorization)
+            var data = try await fetchData(input.epgURL, authorization, input.headerOverrides)
             var coveredIds = EpgParserV2.parseChannelIds(data: data)
             var entries = EpgParserV2.parse(data: data, now: now)
             if coveredIds.isEmpty && entries.isEmpty && input.epgURL.hasSuffix(".gz") {
                 data = try await fetchData(
-                    String(input.epgURL.dropLast(".gz".count)), authorization)
+                    String(input.epgURL.dropLast(".gz".count)), authorization,
+                    input.headerOverrides)
                 coveredIds = EpgParserV2.parseChannelIds(data: data)
                 entries = EpgParserV2.parse(data: data, now: now)
             }

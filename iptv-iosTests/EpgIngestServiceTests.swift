@@ -44,7 +44,7 @@ struct EpgIngestServiceTests {
         func fail(with error: Error) { self.error = error }
         func unfail() { error = nil }
 
-        func fetch(_ urlString: String, authorization: String?) async throws -> Data {
+        func fetch(_ urlString: String, authorization: String?, overrides: PlaylistHeaderOverrides) async throws -> Data {
             requestedURLs.append(urlString)
             if let error { throw error }
             return dataByURL[urlString] ?? Data()

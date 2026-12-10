@@ -52,7 +52,7 @@ struct EpgProbeTests {
             tvgKey: IngestProjection.tvgKey(tvgId: "ABC.us")))
         try seed.save()
 
-        let service = EpgIngestService(container: container) { _, _ in
+        let service = EpgIngestService(container: container) { _, _, _ in
             Data(Self.guideXML.utf8)
         }
         let report = try await service.ingest(

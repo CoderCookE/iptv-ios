@@ -33,9 +33,19 @@
 import Foundation
 
 /// Re-adds the original request's Authorization header on a
-/// same-host redirect. Stateless: it reads the header off
-/// `task.originalRequest`, so no secret is ever stored here, and
-/// the header value is never logged.
+/// same-host redirect, and its Referer / User-Agent on EVERY
+/// redirect (Dec 10, 2026 — the header-overrides / Pluto
+/// pass: FAST playlists are redirect chains, a listing host
+/// 302ing to a stitcher / DAI host, and URLSession's proposed
+/// redirect request is not guaranteed to carry the headers
+/// the original request was built with, so a header-gated
+/// stream could lose exactly the headers that gate it at the
+/// first hop). Referer / User-Agent are not credentials —
+/// they are the identity the user configured for that
+/// playlist — so they follow the chain cross-host;
+/// Authorization never does. Stateless: it reads the headers
+/// off `task.originalRequest`, so no secret is ever stored
+/// here, and header values are never logged.
 final class AuthRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     func urlSession(
         _ session: URLSession,
@@ -44,31 +54,58 @@ final class AuthRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked S
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        var redirected = request
+        completionHandler(Self.redirectedRequest(
+            original: task.originalRequest, proposed: request))
+    }
+
+    /// The redirect request actually sent, decided purely
+    /// so the tests pin it without a network: Xtream query
+    /// preservation (same-host only), the original Referer /
+    /// User-Agent re-applied on any hop, and Authorization
+    /// restored same-host / stripped cross-host.
+    nonisolated static func redirectedRequest(
+        original: URLRequest?, proposed: URLRequest
+    ) -> URLRequest {
+        var redirected = proposed
+        guard let original else { return redirected }
         // Xtream: a panel redirecting get.php (http → https, www, a
         // load balancer) often answers with a bare Location, and
         // URLSession follows it verbatim — the redirected request
         // has no query at all, so the panel gets a get.php with no
         // username/password and answers 403. Re-attach the original
         // query on a same-host redirect only (see XtreamURL).
-        if let originalURL = task.originalRequest?.url,
-           let redirectURL = request.url,
+        if let originalURL = original.url,
+           let redirectURL = proposed.url,
            let preserved = XtreamURL.redirectPreservingQuery(original: originalURL, redirect: redirectURL) {
             redirected.url = preserved
         }
-        if let original = task.originalRequest,
-           let originalHost = original.url?.host?.lowercased(),
-           request.url?.host?.lowercased() == originalHost,
+        // The headers the request was BUILT with — a manual
+        // per-playlist override, a playlist-supplied pair, the
+        // proxy's YouTube set, a fetch's default User-Agent —
+        // ride every hop, whatever URLSession proposed. Only
+        // headers the original actually carried are stamped;
+        // nothing is invented here.
+        for field in ["Referer", "User-Agent"] {
+            if let value = original.value(forHTTPHeaderField: field), !value.isEmpty {
+                redirected.setValue(value, forHTTPHeaderField: field)
+            }
+        }
+        if let originalHost = original.url?.host?.lowercased(),
+           proposed.url?.host?.lowercased() == originalHost,
            let auth = original.value(forHTTPHeaderField: "Authorization"),
            !auth.isEmpty {
             // Same host: the redirect is the same service under a
             // different scheme/path, so the credentials still
             // belong to it. URLSession dropped the header; put it
-            // back. (A different host keeps the stripped request —
-            // see the file header.)
+            // back.
             redirected.setValue(auth, forHTTPHeaderField: "Authorization")
+        } else {
+            // A different host never gets the credentials —
+            // stripped explicitly, not merely trusted to
+            // URLSession's own stripping (see the file header).
+            redirected.setValue(nil, forHTTPHeaderField: "Authorization")
         }
-        completionHandler(redirected)
+        return redirected
     }
 }
 

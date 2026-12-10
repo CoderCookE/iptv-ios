@@ -176,4 +176,57 @@ struct PlaylistHeaderOverridesTests {
         // The proxy origin carries the resolved pair.
         #expect(data.sources.first?.streamOrigin.userAgent == "Manual/2.0")
     }
+
+    // MARK: - Redirects (the FAST / Pluto chain)
+
+    @Test func redirectKeepsHeadersCrossHostButNeverAuth() throws {
+        let originalURL = try #require(URL(string: "https://listing.example/plu-abc.m3u8"))
+        var original = URLRequest(url: originalURL)
+        original.setValue("https://manual.example/", forHTTPHeaderField: "Referer")
+        original.setValue("Manual/2.0", forHTTPHeaderField: "User-Agent")
+        original.setValue("Basic placeholder", forHTTPHeaderField: "Authorization")
+        // What URLSession proposes for the stitcher hop:
+        // headers gone (or replaced with its own defaults).
+        let stitcherURL = try #require(URL(
+            string: "https://stitcher.example/session/abc/master.m3u8?device=web"))
+        var proposed = URLRequest(url: stitcherURL)
+        proposed.setValue("CFNetwork default", forHTTPHeaderField: "User-Agent")
+        proposed.setValue("Basic placeholder", forHTTPHeaderField: "Authorization")
+
+        let redirected = AuthRedirectDelegate.redirectedRequest(
+            original: original, proposed: proposed)
+        #expect(redirected.url == stitcherURL)
+        #expect(redirected.value(forHTTPHeaderField: "Referer") == "https://manual.example/")
+        #expect(redirected.value(forHTTPHeaderField: "User-Agent") == "Manual/2.0")
+        // Credentials never follow to a host the user did
+        // not configure, even if the proposal carried them.
+        #expect(redirected.value(forHTTPHeaderField: "Authorization") == nil)
+    }
+
+    @Test func sameHostRedirectRestoresAuthAndHeaders() throws {
+        let originalURL = try #require(URL(string: "http://panel.example/live/abc.m3u8"))
+        var original = URLRequest(url: originalURL)
+        original.setValue("Manual/2.0", forHTTPHeaderField: "User-Agent")
+        original.setValue("Basic placeholder", forHTTPHeaderField: "Authorization")
+        let httpsURL = try #require(URL(string: "https://panel.example/live/abc.m3u8"))
+        let proposed = URLRequest(url: httpsURL)
+
+        let redirected = AuthRedirectDelegate.redirectedRequest(
+            original: original, proposed: proposed)
+        #expect(redirected.value(forHTTPHeaderField: "User-Agent") == "Manual/2.0")
+        #expect(redirected.value(forHTTPHeaderField: "Authorization") == "Basic placeholder")
+        // Nothing invented: the original carried no Referer.
+        #expect(redirected.value(forHTTPHeaderField: "Referer") == nil)
+    }
+
+    @Test func epgInputCarriesPlaylistOverrides() {
+        let playlist = PlaylistV2(
+            slug: "gated", name: "Gated", url: "https://gated.example/list.m3u",
+            kind: .live, epgURL: "https://gated.example/guide.xml",
+            refererOverride: "https://manual.example/",
+            userAgentOverride: "Manual/2.0")
+        let input = EpgIngestInput(playlist: playlist)
+        #expect(input.headerOverrides.referer == "https://manual.example/")
+        #expect(input.headerOverrides.userAgent == "Manual/2.0")
+    }
 }

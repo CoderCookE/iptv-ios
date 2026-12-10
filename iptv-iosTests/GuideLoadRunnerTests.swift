@@ -323,7 +323,7 @@ struct GuideLoadRunnerGuidePhaseTests {
         let runner = GuideLoadRunner(
             container: container, center: center,
             fetchText: channelStub.fetch,
-            epgFetchData: { url, authorization in
+            epgFetchData: { url, authorization, _ in
                 try await epgStub.fetch(url, authorization: authorization)
             })
 
@@ -362,7 +362,7 @@ struct GuideLoadRunnerGuidePhaseTests {
         let runner = GuideLoadRunner(
             container: container, center: GuideLoadCenter(),
             fetchText: channelStub.fetch,
-            epgFetchData: { url, authorization in
+            epgFetchData: { url, authorization, _ in
                 try await epgStub.fetch(url, authorization: authorization)
             })
 
@@ -397,7 +397,7 @@ struct GuideLoadRunnerGuidePhaseTests {
         let runner = GuideLoadRunner(
             container: container, center: GuideLoadCenter(),
             fetchText: ChannelStub().fetch,
-            epgFetchData: { url, authorization in
+            epgFetchData: { url, authorization, _ in
                 try await epgStub.fetch(url, authorization: authorization)
             })
 
@@ -428,7 +428,7 @@ struct GuideLoadRunnerGuidePhaseTests {
         let runner = GuideLoadRunner(
             container: container, center: GuideLoadCenter(),
             fetchText: ChannelStub().fetch,
-            epgFetchData: { url, authorization in
+            epgFetchData: { url, authorization, _ in
                 try await epgStub.fetch(url, authorization: authorization)
             })
 

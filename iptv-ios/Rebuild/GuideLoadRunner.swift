@@ -421,15 +421,26 @@ enum GuidePlaylistFetch {
             kind: playlist.authKind,
             username: playlist.authUsername,
             secret: KeychainHelper.playlistSecret(forSlug: playlist.slug))
-        return try await fetchText(urlString: playlist.url, authorization: authorization)
+        return try await fetchText(
+            urlString: playlist.url, authorization: authorization,
+            overrides: playlist.headerOverrides)
     }
 
-    static func fetchText(urlString: String, authorization: String?) async throws -> String {
-        guard let request = XtreamURL.request(urlString: urlString, authorization: authorization, timeout: 30),
+    static func fetchText(
+        urlString: String, authorization: String?,
+        overrides: PlaylistHeaderOverrides = .none
+    ) async throws -> String {
+        guard var request = XtreamURL.request(urlString: urlString, authorization: authorization, timeout: 30),
               let url = request.url
         else {
             throw PlaylistValidationError.invalidURL
         }
+        // The manual overrides win over the request
+        // builder's default User-Agent (Xtream Safari /
+        // IPTV-iOS) exactly as they win at play time — a
+        // header-gated playlist host is the same problem as
+        // a header-gated stream. Empty fields touch nothing.
+        overrides.apply(to: &request)
         if XtreamURL.isPlayerAPI(url) {
             throw PlaylistValidationError.notXtreamAPI
         }
