@@ -30,15 +30,33 @@
 //     refused, and the honest error wording. A resolved
 //     URL is used once and never stored.
 //
-// The platform enum stays ImportedVideoPlatform: it
-// is defined in v1's ImportedVideo.swift today, and a
-// second definition in this module would not compile
-// alongside it. Its v2 home is THIS file at the M10
-// cutover — when v1's file is deleted, the enum moves
-// here verbatim (ImportedVideoV2 already speaks it).
+// The platform enum is ImportedVideoPlatform, defined
+// below: it lived in v1's ImportedVideo.swift through
+// M9, and moved here verbatim at the M10 cutover in
+// the same commit that tombstoned v1's file (M9
+// amendment item 6 — never delete first, never
+// duplicate), so the enum was never homeless and never
+// defined twice.
 
 import Foundation
 import SwiftData
+
+// MARK: - Platform
+
+/// Which platform an imported video came from.
+/// (Verbatim from v1's ImportedVideo.swift — the M10j
+/// move changed only where it lives.)
+enum ImportedVideoPlatform: String, Codable, CaseIterable {
+    case youtube
+    case vimeo
+
+    var label: String {
+        switch self {
+        case .youtube: return "YouTube"
+        case .vimeo: return "Vimeo"
+        }
+    }
+}
 
 // MARK: - Values
 
