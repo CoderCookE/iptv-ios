@@ -72,9 +72,9 @@ actor SourceAdminService {
     private let checkpoints: IngestCheckpointStoreV2
 
     init(container: ModelContainer,
-         checkpoints: IngestCheckpointStoreV2 = .live) {
+         checkpoints: IngestCheckpointStoreV2? = nil) {
         self.container = container
-        self.checkpoints = checkpoints
+        self.checkpoints = checkpoints ?? .default(for: container)
     }
 
     /// Drop everything one playlist stored: its channels

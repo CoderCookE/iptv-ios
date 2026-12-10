@@ -160,7 +160,7 @@ final class GuideLoadRunner: ObservableObject {
              try await GuidePlaylistFetch.fetchText(for: playlist)
          },
          epgFetchData: EpgDataFetcher? = nil,
-         checkpoints: IngestCheckpointStoreV2 = .live,
+         checkpoints: IngestCheckpointStoreV2? = nil,
          entriesPerChunk: Int = IngestConstants.entriesPerChunk) {
         self.container = container
         self.ingest = IngestService(
@@ -176,12 +176,12 @@ final class GuideLoadRunner: ObservableObject {
         }
         self.center = center
         self.fetchText = fetchText
-        self.checkpoints = checkpoints
+        self.checkpoints = checkpoints ?? .default(for: container)
         // The launch detection, as far as the UI is
         // concerned: markers are small, and a source that
         // was interrupted must say so on the first frame,
         // not after the resume gets around to it.
-        center.setInterrupted(checkpoints.allMarkers())
+        center.setInterrupted(self.checkpoints.allMarkers())
     }
 
     // MARK: - Entry points (the Guide's buttons)
@@ -681,8 +681,12 @@ final class GuideLoadRunner: ObservableObject {
         // re-runs the guide whole. Never over a playlist
         // checkpoint: a channel load that failed mid-file
         // keeps its resume, guide or no guide.
-        let wroteMarker = checkpoints.marker(slug: slug) == nil
-        if wroteMarker {
+        let existing = checkpoints.marker(slug: slug)
+        // Ours to clear when we wrote it OR when it is the
+        // interrupted guide this run is resuming; a playlist
+        // checkpoint is never touched here.
+        let wroteMarker = existing == nil || existing?.work == .guide
+        if existing == nil {
             checkpoints.save(IngestCheckpointV2(
                 slug: slug, work: .guide, phase: "guide",
                 identityHash: IngestCheckpointStoreV2.identityHash(

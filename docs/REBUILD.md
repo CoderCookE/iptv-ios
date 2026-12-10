@@ -1784,6 +1784,44 @@ above. What this does NOT do: generate or refresh provider
 session parameters, or get past an IP allowlist / region
 lock — a host refusing the network itself still refuses.
 
+### Interrupted loads continue *(recorded Dec 10, 2026 — Eric quit mid-load and loading never came back)*
+
+Load state was memory only and no iPhone load ever started by
+itself, so a quit load simply stopped: a first load sat partial
+behind an unpressed "Not loaded" offer, a refresh sat partial
+under its old stamp reading "Loaded". The contract now:
+every playlist load checkpoints on disk (`IngestCheckpointV2`) —
+a marker before the download (phase, entries done of total, byte
+offset, fetch time, a hash of the fetch identity, never the
+address), the payload when it fits a 768 MB cap (sandbox only,
+hashed filename, iOS file protection, deleted on completion /
+cancel / clear / remove, never synced, exported or logged; it
+carries panel stream addresses exactly as the catalog rows do),
+and the seen keys appended per committed chunk, because the
+diff's deletion pass and duplicate handling are only correct
+with the committed chunks' keys in hand. Order per chunk: rows
+commit, keys append, marker moves. At launch a load the user
+already asked for continues automatically — iPhone post-entry
+BEFORE dedupe (dedupe re-keys films; seen keys must meet the
+catalog the interrupted load left), TV in its launch sequence —
+from the kept payload at the committed chunk, or by honest
+re-download when the payload is stale (over a day), missing,
+corrupt or over the cap, with the load screen saying which for
+the whole load. A never-asked-for load still waits for its tap;
+entry is never blocked on a resume. Explicit Cancel, failure and
+empty-parse clear the checkpoint; only a death leaves it. Guide
+loads carry a marker and re-run whole (EPG stays all-or-nothing).
+The first launch of the checkpoint build examines the
+pre-checkpoint store once and continues what it can prove was
+interrupted (never stamped yet rows stored with no recorded
+failure; channel rows written well after the success stamp) —
+once only, so a later Cancel is never resurrected, and never
+guessed at where no evidence exists (a stamped film-only
+playlist; a refresh whose committed chunks were unchanged).
+Archive/API source loads are NOT checkpointed: they resolve in
+memory and apply at the end, so a quit loses that run whole and
+the previous catalog stands — named, not hidden.
+
 ## B.8 Decisions reversed from v1
 
 1. `sourcesJSON` / `originsJSON` as the only representation of

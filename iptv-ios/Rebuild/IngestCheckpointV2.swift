@@ -76,6 +76,7 @@
 
 import CryptoKit
 import Foundation
+import SwiftData
 
 /// One diff session's checkpointed counters, so a resumed
 /// load's report and empty-parse guard describe the whole
@@ -219,6 +220,24 @@ nonisolated struct IngestCheckpointStoreV2: Sendable {
     nonisolated static let payloadCapBytes = 768 * 1024 * 1024
 
     var directory: URL
+
+    /// The default for a container: the live directory for
+    /// the app's store, a throwaway one for an in-memory
+    /// store — a test (or preview) must never see, heal, or
+    /// clear the real device's checkpoints, and the orphan
+    /// sweep would otherwise read "playlist not in this
+    /// container" as "playlist gone".
+    nonisolated static func `default`(for container: ModelContainer)
+        -> IngestCheckpointStoreV2 {
+        if container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            return IngestCheckpointStoreV2(
+                directory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent(
+                        "IngestCheckpoints-" + UUID().uuidString,
+                        isDirectory: true))
+        }
+        return .live
+    }
 
     /// Application Support on iOS; Caches on tvOS, whose
     /// sandbox offers little else writable (a purge there
