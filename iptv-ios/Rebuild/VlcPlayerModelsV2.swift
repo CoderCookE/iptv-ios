@@ -790,4 +790,287 @@ extension VlcLivePlayerModelV2: VLCMediaDelegate {
         }
     }
 }
+
+
+// MARK: - The B1 bridge probe (moved from v1's
+// NativePlayerBridge.swift at M10 — that file was
+// the probe alone; the filename stayed historical)
+
+enum BridgeTrackKind: Equatable {
+    case video
+    case audio
+    case other
+}
+
+/// One track as the classifier sees it: its kind and its
+/// codec fourcc as a normalised string ("h264", "avc1",
+/// "vp09", "mp4a", "ac-3", … — lowercased, whitespace
+/// trimmed; libvlc fourccs can carry a trailing space, e.g.
+/// "dts ").
+struct BridgeTrackDescriptor: Equatable {
+    let kind: BridgeTrackKind
+    let fourcc: String
+
+    /// nonisolated: pure value construction/normalisation —
+    /// the classification layer is deliberately isolation-free
+    /// so the tests (and any background caller) can use it
+    /// without an actor hop, under the project's default
+    /// MainActor isolation.
+    nonisolated init(kind: BridgeTrackKind, fourcc: String) {
+        self.kind = kind
+        self.fourcc = fourcc.lowercased().trimmingCharacters(in: .whitespaces)
+    }
+
+    /// A fourcc packed in a UInt32 (the form
+    /// VLCMediaTracksInformationCodec arrives in) as its
+    /// four characters, big-endian — "avc1" is 0x61766331.
+    nonisolated static func fourccString(from raw: UInt32) -> String {
+        let bytes: [UInt8] = [
+            UInt8((raw >> 24) & 0xff), UInt8((raw >> 16) & 0xff),
+            UInt8((raw >> 8) & 0xff), UInt8(raw & 0xff),
+        ]
+        let string = String(bytes.map { Character(UnicodeScalar($0)) })
+        return string.lowercased().trimmingCharacters(in: .whitespaces)
+    }
+
+    /// A display name for a fourcc — the names a person
+    /// recognises, falling back to the fourcc itself.
+    nonisolated static func displayName(forFourcc fourcc: String) -> String {
+        switch fourcc {
+        case "h264", "avc1", "avc2", "avc3", "avc4": return "H.264"
+        case "hev1", "hvc1", "hevc", "h265": return "HEVC"
+        case "vp09", "vp9": return "VP9"
+        case "vp08": return "VP8"
+        case "av01": return "AV1"
+        case "mp4v": return "MPEG-4"
+        case "mp4a", "aac": return "AAC"
+        case "ac-3", "ac3": return "AC-3"
+        case "eac3", "ec-3": return "E-AC-3"
+        case "dts", "dtsc", "dtsh", "dtsl": return "DTS"
+        case "mp3", "mpga", "mp2": return "MP3"
+        case "opus": return "Opus"
+        case "vorb": return "Vorbis"
+        case "flac": return "FLAC"
+        default: return fourcc.uppercased()
+        }
+    }
+}
+
+enum BridgeVerdict: Equatable {
+    /// Video H.264/HEVC + audio AAC or absent: a remux is a
+    /// pure repackage.
+    case nativeCopy
+    /// Video passes; the first audio track needs converting
+    /// to AAC. The associated value is its display name.
+    case audioTranscode(audioCodec: String)
+    /// No bridge for this stream; the reason is plain
+    /// language for the UI.
+    case cannotBridge(reason: String)
+
+    /// nonisolated: a pure function of the case — see
+    /// BridgeTrackDescriptor.init for why the verdict layer
+    /// is isolation-free.
+    nonisolated var isAvailable: Bool {
+        switch self {
+        case .nativeCopy, .audioTranscode: return true
+        case .cannotBridge: return false
+        }
+    }
+
+    /// The line the VLC sheets show after "Native player
+    /// handoff:".
+    nonisolated var line: String {
+        switch self {
+        case .nativeCopy:
+            return "Available (direct copy)"
+        case .audioTranscode:
+            return "Available (audio converted)"
+        case .cannotBridge(let reason):
+            return "Not available — \(reason)"
+        }
+    }
+}
+
+enum BridgeProbeClassifier {
+    /// Video fourccs the native player decodes from a remux.
+    private nonisolated static let nativeVideoFourccs: Set<String> = [
+        "h264", "avc1", "avc2", "avc3", "avc4",
+        "hev1", "hvc1", "hevc", "h265",
+    ]
+    /// Audio fourccs the native player takes as-is.
+    private nonisolated static let nativeAudioFourccs: Set<String> = ["mp4a", "aac"]
+
+    /// Classify a stream from its tracks. Rules:
+    ///   - The FIRST video track decides the video verdict
+    ///     (there is one in practice; if there were several,
+    ///     the first is the one a player shows).
+    ///   - The FIRST audio track decides the audio verdict:
+    ///     it is the track VLC selects by default, so it is
+    ///     the track a handoff would carry. A later AAC track
+    ///     does not rescue an AC-3 first track.
+    ///   - No video track → no handoff (there is nothing for
+    ///     the native player's video pipeline to gain, and an
+    ///     audio-only stream is not what the bridge is for).
+    ///   - No audio track → the video verdict stands alone.
+    ///   - Text/other tracks are ignored.
+    nonisolated static func classify(_ tracks: [BridgeTrackDescriptor]) -> BridgeVerdict {
+        guard let video = tracks.first(where: { $0.kind == .video }) else {
+            return .cannotBridge(reason: "No video track in this stream")
+        }
+        guard nativeVideoFourccs.contains(video.fourcc) else {
+            return .cannotBridge(reason:
+                "Video is \(BridgeTrackDescriptor.displayName(forFourcc: video.fourcc)), which the native player can't decode")
+        }
+        guard let audio = tracks.first(where: { $0.kind == .audio }) else {
+            return .nativeCopy
+        }
+        if nativeAudioFourccs.contains(audio.fourcc) {
+            return .nativeCopy
+        }
+        return .audioTranscode(
+            audioCodec: BridgeTrackDescriptor.displayName(forFourcc: audio.fourcc))
+    }
+}
+
+/// Reads a stream's tracks WITHOUT playing it: parse the
+/// media through MobileVLCKit and read tracksInformation
+/// once parsing lands. Any failure — the parse failing,
+/// timing out, or yielding no readable tracks — is a
+/// .cannotBridge verdict with a plain reason, never a throw:
+/// the handoff line is advisory, and a failed probe must
+/// never disturb the VLC playback already under way.
+enum VlcMediaProbe {
+    static let timeoutSeconds: Double = 10
+
+    static func probe(url: URL) async -> BridgeVerdict {
+        let media = VLCMedia(url: url)
+        // The real MobileVLCKit 3.7 Swift surface (Eric's
+        // build, Dec 8 — two diagnostics on this one call):
+        // the method's Swift name is parse(options:timeout:)
+        // — there is no `withOptions` label — and
+        // VLCMediaParsingOptions' cases keep their full C
+        // names in the Swift interface (VLCMediaParseNetwork,
+        // VLCMediaFetchNetwork), so there is no leading-dot
+        // .fetchNetwork member for the compiler to infer.
+        // The mask is therefore built from the documented
+        // raw values: VLCMediaParseNetwork (0x01 — parse
+        // media even if it's a network file) |
+        // VLCMediaFetchNetwork (0x04 — fetch meta using
+        // network resources). Track info comes from the
+        // parse itself.
+        _ = media.parse(
+            options: VLCMediaParsingOptions(rawValue: 0x01 | 0x04),
+            timeout: Int32(timeoutSeconds * 1000))
+        let deadline = Date().addingTimeInterval(timeoutSeconds)
+        while Date() < deadline {
+            if Task.isCancelled {
+                media.parseStop()
+                return .cannotBridge(reason: "Format check was cancelled")
+            }
+            switch media.parsedStatus {
+            case .done:
+                let tracks = descriptors(from: media)
+                guard !tracks.isEmpty else {
+                    return .cannotBridge(reason: "Couldn't read this stream's format")
+                }
+                return BridgeProbeClassifier.classify(tracks)
+            case .failed, .timeout:
+                return .cannotBridge(reason: "Couldn't read this stream's format")
+            default:
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        media.parseStop()
+        return .cannotBridge(reason: "Couldn't read this stream's format in time")
+    }
+
+    /// tracksInformation dictionaries → descriptors. Only
+    /// video/audio tracks are carried over; the codec arrives
+    /// as an NSNumber holding the packed fourcc.
+    static func descriptors(from media: VLCMedia) -> [BridgeTrackDescriptor] {
+        let infos = (media.tracksInformation as? [[String: Any]]) ?? []
+        return infos.compactMap { info in
+            guard let type = info[VLCMediaTracksInformationType] as? String else { return nil }
+            let kind: BridgeTrackKind
+            if type == VLCMediaTracksInformationTypeVideo {
+                kind = .video
+            } else if type == VLCMediaTracksInformationTypeAudio {
+                kind = .audio
+            } else {
+                return nil
+            }
+            let raw = (info[VLCMediaTracksInformationCodec] as? NSNumber)?.uint32Value ?? 0
+            return BridgeTrackDescriptor(
+                kind: kind, fourcc: BridgeTrackDescriptor.fourccString(from: raw))
+        }
+    }
+}
+
+// MARK: - Startup policy + video surface (moved from
+// v1's VlcPlayback.swift at M10)
+
+/// The player states, mirrored as a plain enum so the
+/// startup-failure decision is testable without VLCKit types.
+enum VlcPlayerStateClass: String {
+    case opening, buffering, playing, paused, stopped, ended, error, unknown
+}
+
+/// When a VLC play counts as failed at startup. The Dec 8
+/// "2 Guns" diagnostics are the reason this exists: the play
+/// recorded "Trying source", the player never reached
+/// .playing, no .error ever arrived, and the sheet sat in
+/// its loading state forever — the old delegate treated
+/// .stopped / .ended as no-ops, ignored play()'s return
+/// value, and had no timeout, so a silent startup failure
+/// had no path to the fall-through logic at all. The rules:
+/// - MobileVLCKit's play() returns nothing, so a silently
+///   refused play can only be caught by the timeout below.
+/// - .stopped or .ended before the first .playing is a
+///   failed open (libvlc reports some failed opens as a
+///   stop, not an error).
+/// - If neither .playing nor a failure arrives within
+///   `timeoutSeconds` of play(), the origin is failed by
+///   the watchdog and the next one is tried.
+enum VlcStartupPolicy {
+    /// Long enough for a cold Xtream panel to answer through
+    /// the local proxy; short enough that a dead source
+    /// doesn't strand the sheet. A state change of any kind
+    /// doesn't reset it — only .playing cancels it — because
+    /// .opening / .buffering are exactly the states a stalled
+    /// open sits in.
+    static let timeoutSeconds: TimeInterval = 30
+
+    static func isStartupFailure(_ state: VlcPlayerStateClass, hasPlayed: Bool) -> Bool {
+        !hasPlayed && (state == .stopped || state == .ended)
+    }
+
+    static func stateClass(of state: VLCMediaPlayerState) -> VlcPlayerStateClass {
+        switch state {
+        case .opening: return .opening
+        case .buffering: return .buffering
+        case .playing: return .playing
+        case .paused: return .paused
+        case .stopped: return .stopped
+        case .ended: return .ended
+        case .error: return .error
+        @unknown default: return .unknown
+        }
+    }
+}
+
+/// The surface VLC renders into: a plain black UIView the
+/// view model registers as the player's drawable.
+struct VlcVideoSurface: UIViewRepresentable {
+    let onMake: (UIView) -> Void
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .black
+        onMake(view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
 #endif // os(iOS)

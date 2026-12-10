@@ -50,54 +50,7 @@ import TVVLCKit
 
 // MARK: - Startup failure policy (both VLC players)
 
-/// The player states, mirrored as a plain enum so the
-/// startup-failure decision is testable without VLCKit types.
-enum VlcPlayerStateClass: String {
-    case opening, buffering, playing, paused, stopped, ended, error, unknown
-}
 
-/// When a VLC play counts as failed at startup. The Dec 8
-/// "2 Guns" diagnostics are the reason this exists: the play
-/// recorded "Trying source", the player never reached
-/// .playing, no .error ever arrived, and the sheet sat in
-/// its loading state forever — the old delegate treated
-/// .stopped / .ended as no-ops, ignored play()'s return
-/// value, and had no timeout, so a silent startup failure
-/// had no path to the fall-through logic at all. The rules:
-/// - MobileVLCKit's play() returns nothing, so a silently
-///   refused play can only be caught by the timeout below.
-/// - .stopped or .ended before the first .playing is a
-///   failed open (libvlc reports some failed opens as a
-///   stop, not an error).
-/// - If neither .playing nor a failure arrives within
-///   `timeoutSeconds` of play(), the origin is failed by
-///   the watchdog and the next one is tried.
-enum VlcStartupPolicy {
-    /// Long enough for a cold Xtream panel to answer through
-    /// the local proxy; short enough that a dead source
-    /// doesn't strand the sheet. A state change of any kind
-    /// doesn't reset it — only .playing cancels it — because
-    /// .opening / .buffering are exactly the states a stalled
-    /// open sits in.
-    static let timeoutSeconds: TimeInterval = 30
-
-    static func isStartupFailure(_ state: VlcPlayerStateClass, hasPlayed: Bool) -> Bool {
-        !hasPlayed && (state == .stopped || state == .ended)
-    }
-
-    static func stateClass(of state: VLCMediaPlayerState) -> VlcPlayerStateClass {
-        switch state {
-        case .opening: return .opening
-        case .buffering: return .buffering
-        case .playing: return .playing
-        case .paused: return .paused
-        case .stopped: return .stopped
-        case .ended: return .ended
-        case .error: return .error
-        @unknown default: return .unknown
-        }
-    }
-}
 
 // MARK: - Film player view model
 
@@ -581,20 +534,6 @@ extension VlcVodPlayerViewModel: VLCMediaDelegate {
 
 // MARK: - Film player view
 
-/// The surface VLC renders into: a plain black UIView the
-/// view model registers as the player's drawable.
-struct VlcVideoSurface: UIViewRepresentable {
-    let onMake: (UIView) -> Void
-
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        view.backgroundColor = .black
-        onMake(view)
-        return view
-    }
-
-    func updateUIView(_ uiView: UIView, context: Context) {}
-}
 
 /// The VLC film player sheet — the same shape as
 /// VodPlayerView (title, surface, status, Details, Stop), so

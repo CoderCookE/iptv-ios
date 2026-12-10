@@ -216,14 +216,6 @@ struct PlayerView: View {
     }
 }
 
-/// The system AirPlay / output route picker, as a SwiftUI view.
-struct AirPlayButton: UIViewRepresentable {
-    func makeUIView(context: Context) -> AVRoutePickerView {
-        AVRoutePickerView()
-    }
-
-    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
-}
 
 #Preview {
     PlayerView(channel: GuideChannel(

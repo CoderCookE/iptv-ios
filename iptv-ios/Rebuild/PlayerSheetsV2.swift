@@ -610,4 +610,17 @@ struct MiniPlayerSlotV2<Model: MiniPlayerControlling>: View {
         }
     }
 }
+
+// MARK: - AirPlay route picker (moved from v1's
+// PlayerView.swift at M10)
+
+/// The system AirPlay / output route picker, as a SwiftUI view.
+struct AirPlayButton: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        AVRoutePickerView()
+    }
+
+    func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
 #endif // os(iOS)
