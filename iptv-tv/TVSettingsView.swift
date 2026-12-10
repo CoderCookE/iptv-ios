@@ -45,6 +45,8 @@ struct TVSettingsView: View {
     @EnvironmentObject private var runner: GuideLoadRunner
     @EnvironmentObject private var signals: TVLoadSignals
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
+    @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
+    @EnvironmentObject private var center: GuideLoadCenter
 
     /// The TV store, for the services (counts, the delete
     /// cascade, samples).
@@ -79,8 +81,36 @@ struct TVSettingsView: View {
                     }
                     Button("Add source") { showingAddSource = true }
                 }
+                if !archiveSources.isEmpty {
+                    Section("On Demand sources") {
+                        ForEach(archiveSources) { source in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(source.name)
+                                    .font(.title3)
+                                    .bold()
+                                if let error = source.lastFetchError {
+                                    Text(error)
+                                        .font(.callout)
+                                        .foregroundStyle(.red)
+                                        .lineLimit(2)
+                                } else if source.lastFetchedAt == nil {
+                                    Text("Not loaded yet — the On Demand tab offers the load")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    Text("Loaded")
+                                        .font(.callout)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.vertical, 8)
+                        }
+                    }
+                }
                 Section("Sample sources") {
-                    ForEach(SampleSourceV2.liveSamples, id: \.self) { sample in
+                    // All three samples since M11c: the Archive
+                    // row joined with the tab that can show it.
+                    ForEach(SampleSourceV2.allCases, id: \.self) { sample in
                         sampleRow(sample)
                     }
                     if let sampleMessage {
@@ -92,7 +122,7 @@ struct TVSettingsView: View {
                 Section("About") {
                     Text(RebuildInfo.versionLabel)
                         .foregroundStyle(.secondary)
-                    Text("This Apple TV keeps its own sources — the iPhone's do not sync to it. On Demand, playlist detail and sign-in are iPhone / iPad-only for now.")
+                    Text("This Apple TV keeps its own sources — the iPhone's do not sync to it. Playlist detail, source switches and sign-in are iPhone / iPad-only for now.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -143,7 +173,12 @@ struct TVSettingsView: View {
     /// never invents a zero), and the VPN mark.
     private func sourceDetail(_ playlist: PlaylistV2) -> String {
         var parts = [kindLabel(playlist.kind)]
-        if let count = channelCounts?.countsBySlug[playlist.slug] {
+        // A VOD-only source has no channels to count;
+        // "0 channels" beside a loaded film playlist is
+        // a false alarm (its title count is M11d's
+        // source detail).
+        if playlist.kind.isLive,
+           let count = channelCounts?.countsBySlug[playlist.slug] {
             parts.append("\(count) channels")
         }
         if playlist.vpnOnly { parts.append("VPN only") }
@@ -161,15 +196,65 @@ struct TVSettingsView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
-            if let slug = sample.playlistSlug,
-               playlists.contains(where: { $0.slug == slug }) {
+            if sampleIsPresent(sample) {
                 Text("Loaded")
                     .foregroundStyle(.secondary)
             } else {
-                Button("Load") { loadLiveSample(sample) }
+                Button("Load") {
+                    if sample == .archiveFilms {
+                        loadArchiveSample()
+                    } else {
+                        loadLiveSample(sample)
+                    }
+                }
             }
         }
         .padding(.vertical, 8)
+    }
+
+    private func sampleIsPresent(_ sample: SampleSourceV2) -> Bool {
+        if let slug = sample.playlistSlug {
+            return playlists.contains(where: { $0.slug == slug })
+        }
+        return archiveSources.contains(where: { $0.id == SampleSeedV2.archiveSourceId })
+    }
+
+    /// The Archive sample (M11c): insert through the
+    /// shared per-sample service, then load its titles
+    /// through ArchiveSourceService at once — an explicit
+    /// Load is the user asking for exactly this source,
+    /// so the On Demand tab's missing-load offer would
+    /// only ask again. A dedupe pass follows new titles,
+    /// and the outcome (or the failure) is said here.
+    private func loadArchiveSample() {
+        let container = container
+        Task {
+            let outcome = await SampleSeedService(container: container)
+                .loadSample(.archiveFilms)
+            sampleMessage = SampleSourceV2.archiveFilms.message(for: outcome)
+            guard outcome != .failed else { return }
+            ICloudSettingsSync.shared.pushSoon()
+            let sampleId = SampleSeedV2.archiveSourceId
+            guard let source = (try? modelContext.fetch(FetchDescriptor<OnDemandSourceV2>(
+                predicate: #Predicate { $0.id == sampleId })))?.first
+            else { return }
+            center.report(
+                slug: source.id,
+                progress: SourceLoadProgressV2(stage: .loadingChannels))
+            do {
+                let result = try await ArchiveSourceService(container: container)
+                    .refresh(spec: ArchiveSourceSpecV2(source))
+                center.finish(slug: source.id)
+                if result.resolvedCount > 0 {
+                    let dedupe = await DedupeService(container: container).run()
+                    FilmDedupeCompletionV2.shared.record(outcome: dedupe)
+                }
+                sampleMessage = "Internet Archive sample loaded — \(result.resolvedCount) new titles in On Demand."
+            } catch {
+                center.finish(slug: source.id)
+                sampleMessage = "The Archive sample was added, but its titles could not load: \(error.localizedDescription) The On Demand tab will offer the load again."
+            }
+        }
     }
 
     private func kindLabel(_ kind: PlaylistKind) -> String {
@@ -321,11 +406,12 @@ struct TVAddSourceView: View {
             ICloudSettingsSync.shared.pushSoon()
             // Load it through the runner (its job outlives
             // this form): a live source's channels appear in
-            // the Guide behind this sheet; a VOD-only source
-            // loads its films into the store (On Demand
-            // itself is iPhone / iPad-only for now — M11c).
+            // the Guide behind this sheet, a VOD source's
+            // films in On Demand (M11c) — an explicit add
+            // loads immediately, unlike a missing source
+            // found at launch.
             runner.startLoad(for: [playlist], guideIsEmpty: false)
-            successText = "Added “\(trimmedName)”. Its channels are loading — close this form to watch them land in the Guide."
+            successText = "Added “\(trimmedName)”. It is loading — close this form to watch it land."
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             dismiss()
         }

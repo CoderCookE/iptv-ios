@@ -33,6 +33,18 @@
 // now/next line reads the same window store shape, one
 // fetch per result version.
 //
+// M11c added the film half: the same query runs the
+// film catalog's bounded title search in BOTH modes
+// (Search does not inherit the On Demand tab's
+// Movies/TV switch — a person typing a title has
+// already decided what they want), and matches land
+// as a poster section under the channels, opening the
+// same film detail. Sections exist only when they
+// have rows (TVSearchSectionsLogic); either half alone
+// is a complete answer, and a TV with only film
+// sources searches films instead of saying it has no
+// sources.
+//
 // Not compiled here (no Xcode); Swift verified by
 // inspection only.
 
@@ -44,6 +56,7 @@ import SwiftData
 struct TVSearchView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
+    @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
     @Query private var profiles: [ViewingProfileV2]
     @Query private var favorites: [FavoriteV2]
     @EnvironmentObject private var runner: GuideLoadRunner
@@ -55,6 +68,11 @@ struct TVSearchView: View {
 
     @StateObject private var model: TVChannelListModel
     @StateObject private var windowStore = GuideWindowStoreV2()
+    /// This tab's own film model (its own catalog
+    /// service, as the channel model is its own) and the
+    /// detail's services.
+    @StateObject private var filmModel: TVOnDemandModel
+    @State private var filmServices: TVOnDemandServices
 
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
 
@@ -74,15 +92,53 @@ struct TVSearchView: View {
     /// the same query underneath, and those rows stay up
     /// while it does (a reload never blanks content).
     @State private var completedQuery: String?
+    @State private var filmRows: [FilmRow] = []
+    /// The film half's completed key, so a programme
+    /// epoch or a favourite rebuilds the channels
+    /// without rescanning the film catalog for a query
+    /// it already answered.
+    @State private var filmCompletedKey: String?
+    @State private var selectedFilm: FilmRow?
     @State private var now = Date()
 
     init(container: ModelContainer) {
         self.container = container
         _model = StateObject(wrappedValue: TVChannelListModel(container: container))
+        _filmModel = StateObject(wrappedValue: TVOnDemandModel(container: container))
+        _filmServices = State(initialValue: TVOnDemandServices(container: container))
     }
 
     private var livePlaylists: [PlaylistV2] {
         TVChannelSurface.livePlaylists(playlists: playlists, profiles: profiles)
+    }
+
+    private var vodPlaylists: [PlaylistV2] {
+        TVFilmSurface.vodPlaylists(playlists: playlists, profiles: profiles)
+    }
+
+    private var enabledArchive: [OnDemandSourceV2] {
+        TVFilmSurface.enabledArchiveSources(
+            sources: archiveSources, profiles: profiles)
+    }
+
+    private var filmSourceIds: Set<String> {
+        TVFilmSurface.sourceIds(
+            vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
+    }
+
+    private var hasFilmSources: Bool {
+        !vodPlaylists.isEmpty || !enabledArchive.isEmpty
+    }
+
+    /// What the film half is built from: the query, the
+    /// source set and stamps, the adult setting, the
+    /// load signals — never the programme epoch or the
+    /// favourites count, which cannot move a film title.
+    private var filmKey: String {
+        query + "|\(signals.refreshEpoch)|\(adultVisible)"
+            + "|" + filmSourceIds.sorted().joined(separator: ",")
+            + "|" + TVFilmSurface.stampSignature(
+                vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
     }
 
     private var favoriteKeys: Set<String> { Set(favorites.map(\.key)) }
@@ -121,13 +177,24 @@ struct TVSearchView: View {
         NavigationStack {
             content
                 .navigationTitle("Search")
-                .searchable(text: $searchText, prompt: "Search channels and programmes")
+                .searchable(text: $searchText, prompt: "Search channels, programmes and films")
+                .navigationDestination(item: $selectedFilm) { film in
+                    TVFilmDetailView(
+                        film: film,
+                        catalog: filmModel.catalog,
+                        services: filmServices,
+                        enabledSourceIds: filmSourceIds,
+                        namesBySlug: TVFilmSurface.namesBySlug(
+                            playlists: playlists,
+                            archiveSources: archiveSources))
+                }
         }
         .task(id: searchText) {
             await updateProgrammeMatches()
         }
-        .task(id: derivedKey) {
-            guard TVSearchLogic.isActive(searchText), !livePlaylists.isEmpty else {
+        .task(id: derivedKey + "|" + filmKey) {
+            guard TVSearchLogic.isActive(searchText),
+                  !livePlaylists.isEmpty || hasFilmSources else {
                 return
             }
             // Debounce the keyboard: the next character
@@ -139,18 +206,23 @@ struct TVSearchView: View {
             } catch {
                 return
             }
-            let key = derivedKey
-            await model.rebuild(
-                key: key,
-                filter: TVGuideFilterLogic.filter(
-                    slugs: livePlaylists.map(\.slug),
-                    adultVisible: adultVisible,
-                    searchQuery: query,
-                    programmeTvgKeys: programmeTvgKeys),
-                refreshEpoch: signals.refreshEpoch,
-                loadProgressTick: signals.loadProgressTick,
-                loadInFlight: runner.isLoading || runner.isLoadingMissing)
-            guard !Task.isCancelled else { return }
+            if !livePlaylists.isEmpty {
+                await model.rebuild(
+                    key: derivedKey,
+                    filter: TVGuideFilterLogic.filter(
+                        slugs: livePlaylists.map(\.slug),
+                        adultVisible: adultVisible,
+                        searchQuery: query,
+                        programmeTvgKeys: programmeTvgKeys),
+                    refreshEpoch: signals.refreshEpoch,
+                    loadProgressTick: signals.loadProgressTick,
+                    loadInFlight: runner.isLoading || runner.isLoadingMissing)
+                guard !Task.isCancelled else { return }
+            }
+            if hasFilmSources && filmCompletedKey != filmKey {
+                await searchFilms()
+                guard !Task.isCancelled else { return }
+            }
             completedQuery = query
         }
         .task(id: windowKey) {
@@ -174,17 +246,17 @@ struct TVSearchView: View {
 
     @ViewBuilder
     private var content: some View {
-        if livePlaylists.isEmpty {
+        if livePlaylists.isEmpty && !hasFilmSources {
             ContentUnavailableView {
                 Label("No sources yet", systemImage: "tv.slash")
             } description: {
-                Text("Add a source or load a sample in the Guide or Settings tab, then search its channels here.")
+                Text("Add a source or load a sample in the Guide, On Demand or Settings tab, then search it here.")
             }
         } else if !TVSearchLogic.isActive(searchText) {
             ContentUnavailableView {
-                Label("Search channels and programmes", systemImage: "magnifyingglass")
+                Label("Search channels, programmes and films", systemImage: "magnifyingglass")
             } description: {
-                Text("Type a channel name, or the name of a programme on in the next few hours.")
+                Text("Type a channel name, a film or show title, or the name of a programme on in the next few hours.")
             }
         } else if completedQuery != query {
             VStack(spacing: 20) {
@@ -194,30 +266,80 @@ struct TVSearchView: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if model.rows.isEmpty {
+        } else if TVSearchSectionsLogic.sections(
+            channelCount: livePlaylists.isEmpty ? 0 : model.rows.count,
+            filmCount: filmRows.count).isEmpty {
             ContentUnavailableView {
                 Label("No matches", systemImage: "magnifyingglass")
             } description: {
-                Text("No channel or upcoming programme matches “\(query)” in the sources that are switched on.")
+                Text("No channel, upcoming programme or film matches “\(query)” in the sources that are switched on.")
             }
         } else {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("\(model.matchingCount) \(model.matchingCount == 1 ? "channel" : "channels") for “\(query)”")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 10) {
-                        ForEach(model.rows) { row in
-                            resultRow(row)
-                                .onAppear { model.rowAppeared(row.key) }
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 36) {
+                    if !livePlaylists.isEmpty && !model.rows.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("\(model.matchingCount) \(model.matchingCount == 1 ? "channel" : "channels") for “\(query)”")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            LazyVStack(spacing: 10) {
+                                ForEach(model.rows) { row in
+                                    resultRow(row)
+                                        .onAppear { model.rowAppeared(row.key) }
+                                }
+                            }
+                            .focusSection()
                         }
                     }
-                    .padding(.vertical, 8)
+                    if !filmRows.isEmpty {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("\(filmRows.count) \(filmRows.count == 1 ? "title" : "titles") in On Demand")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                            LazyVGrid(
+                                columns: [GridItem(
+                                    .adaptive(minimum: TVFilmCard.width), spacing: 32)],
+                                spacing: 36
+                            ) {
+                                ForEach(filmRows) { film in
+                                    Button { selectedFilm = film } label: {
+                                        TVFilmCard(
+                                            title: film.title, year: film.year,
+                                            posterURL: film.posterURL)
+                                    }
+                                    .buttonStyle(TVPosterButtonStyle())
+                                }
+                            }
+                            .focusSection()
+                        }
+                    }
                 }
-                .focusSection()
+                .padding(.vertical, 16)
             }
             .padding(.horizontal, 48)
         }
+    }
+
+    /// The film half: both modes through the bounded
+    /// service search under the TV film filter, merged
+    /// in the shared title order. Each mode is capped at
+    /// half the search limit so a flood of movies cannot
+    /// crowd the one show out of its own search.
+    private func searchFilms() async {
+        let key = filmKey
+        var rows: [FilmRow] = []
+        for mode in ["movies", "tv"] {
+            let found = await filmModel.searchFilms(
+                filter: TVFilmFilterLogic.filter(
+                    sourceIds: filmSourceIds, mode: mode,
+                    adultVisible: adultVisible),
+                query: query,
+                limit: TVFilmPaging.searchLimit / 2)
+            guard !Task.isCancelled else { return }
+            rows.append(contentsOf: found)
+        }
+        filmRows = rows.sorted(by: OnDemandRailBuilderV2.titleOrder)
+        filmCompletedKey = key
     }
 
     private func resultRow(_ row: ChannelRow) -> some View {
