@@ -36,8 +36,19 @@ struct ProxyLogViewV2: View {
         List {
             if log.entries.isEmpty {
                 Section {
+                    #if os(tvOS)
+                    // Focusable, or this pushed screen holds
+                    // no focus and Menu exits the app.
+                    Button {
+                    } label: {
+                        Text("No requests yet this session. Play a channel or a film and every request the local proxy makes for it — playlist, segments, redirects, failures — lands here, newest first.")
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.leading)
+                    }
+                    #else
                     Text("No requests yet this session. Play a channel or a film and every request the local proxy makes for it — playlist, segments, redirects, failures — lands here, newest first.")
                         .foregroundStyle(.secondary)
+                    #endif
                 }
             } else {
                 Section {

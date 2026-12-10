@@ -36,8 +36,16 @@
 //
 // Focus: plain Lists of navigation rows, toggles and
 // buttons. Up/down walks a screen, Select drills in,
-// Menu comes back. No custom focus handling to trap
-// the remote in, and no screen long enough to need it.
+// Menu comes back — PROVIDED the pushed screen holds
+// focus. Eric's Dec 10 screenshot proved the exception:
+// Sample sources with every sample Loaded had zero
+// focusable rows, focus fell back to the tab bar, and
+// Menu at the tab bar exits to the tvOS Home Screen
+// instead of popping. The law since: every pushed TV
+// screen has a focusable element in EVERY state —
+// loaded rows are links, and a screen of plain words
+// (VPN, an empty log, no providers yet) carries them
+// in TVInfoRow. Only a true tab root may exit.
 //
 // Not compiled here (no Xcode); Swift verified by
 // inspection only.
@@ -200,6 +208,25 @@ struct TVSettingsFactRow: View {
                     .multilineTextAlignment(.leading)
             }
             .padding(.vertical, 4)
+        }
+    }
+}
+
+/// Plain words as a focus stop (see the file header's
+/// focus law): a pushed screen whose only content is
+/// text must still hold focus, or Menu exits the app
+/// from the tab bar instead of popping. Select does
+/// nothing; the words are the record.
+struct TVInfoRow: View {
+    let text: String
+
+    var body: some View {
+        Button {
+        } label: {
+            Text(text)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .padding(.vertical, 4)
         }
     }
 }

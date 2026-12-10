@@ -149,7 +149,7 @@ struct TVSettingsProfileView: View {
     private var manageProfiles: some View {
         List {
             Section {
-                Text("Profiles share this TV's playlists — a profile only remembers which sources are shown and which filters are on. These profiles are this TV's own; the iPhone's do not sync to it.")
+                Text("Profiles share this TV's playlists — a profile only remembers which sources are shown and which filters are on. Profiles sync with the iPhone through iCloud.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -412,15 +412,16 @@ struct TVWatchProvidersView: View {
         List {
             if KeychainHelper.tmdbAPIKey == nil {
                 Section {
-                    Text("Add a TMDB API key in Settings → Data → TMDB to load the provider list. Providers you turn off never appear in film details.")
-                        .foregroundStyle(.secondary)
+                    TVInfoRow(text: "Add a TMDB API key in Settings → Data → TMDB to load the provider list. Providers you turn off never appear in film details.")
                 }
             } else if !loaded {
-                Section { ProgressView("Loading providers…") }
+                Section {
+                    TVInfoRow(text: "Loading providers…")
+                    ProgressView()
+                }
             } else if groups.isEmpty {
                 Section {
-                    Text(loadError ?? "TMDB returned no providers.")
-                        .foregroundStyle(.secondary)
+                    TVInfoRow(text: loadError ?? "TMDB returned no providers.")
                 }
             } else {
                 Section {
@@ -472,8 +473,7 @@ struct TVWatchProvidersView: View {
             }
             .navigationTitle(group.category.rawValue)
         } else {
-            Text("These providers are no longer listed.")
-                .foregroundStyle(.secondary)
+            List { TVInfoRow(text: "These providers are no longer listed.") }
         }
     }
 
@@ -524,8 +524,7 @@ struct TVRecentlyWatchedView: View {
         List {
             if rows.isEmpty {
                 Section {
-                    Text("Nothing watched yet — channels you play will show up here, newest first.")
-                        .foregroundStyle(.secondary)
+                    TVInfoRow(text: "Nothing watched yet — channels you play will show up here, newest first.")
                 }
             } else {
                 Section {

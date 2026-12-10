@@ -105,9 +105,22 @@ struct TVFilmDetailView: View {
                 if didLoad && !playableSources.isEmpty {
                     playRow
                 } else if didLoad {
-                    Text("No source for this title can play in this app.")
-                        .font(.title3)
-                        .foregroundStyle(.secondary)
+                    // A focus stop: a detail with nothing to
+                    // press must still hold focus, or Menu
+                    // exits the app instead of popping.
+                    Button {
+                    } label: {
+                        Text("No source for this title can play in this app.")
+                            .font(.title3)
+                    }
+                } else {
+                    Button {
+                    } label: {
+                        HStack(spacing: 14) {
+                            ProgressView()
+                            Text("Loading sources…")
+                        }
+                    }
                 }
                 if showTmdbDetails, let details = tmdbDetails {
                     tmdbDetailsSection(details)

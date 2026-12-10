@@ -57,10 +57,8 @@ struct TVSettingsPlaybackView: View {
                     subtitle: "Not detectable on Apple TV") {
                     List {
                         Section {
-                            Text("tvOS has no API that reports whether a VPN is connected, and this Apple TV has no VPN of its own to detect. A source marked VPN-only therefore stays locked here — the row and the Guide say so instead of failing silently in the player.")
-                                .foregroundStyle(.secondary)
-                            Text("The VPN-only flag itself is still yours to set on a source's detail screen, where detection works and the full readout lives in Settings → Playback → VPN. The flag syncs with the source definition through iCloud.")
-                                .foregroundStyle(.secondary)
+                            TVInfoRow(text: "tvOS has no API that reports whether a VPN is connected, and this Apple TV has no VPN of its own to detect. A source marked VPN-only therefore stays locked here — the row and the Guide say so instead of failing silently in the player.")
+                            TVInfoRow(text: "The VPN-only flag itself is still yours to set on a source's detail screen, and it syncs with the source definition through iCloud — on the iPhone, where detection works, it does its job.")
                         }
                     }
                     .navigationTitle("VPN")
@@ -344,7 +342,7 @@ struct TVSettingsAboutView: View {
             Section {
                 Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
                     .foregroundStyle(.secondary)
-                Text("This Apple TV keeps its own sources, profiles and library — the iPhone's do not sync to it. The fast way to set it up is Settings → Data → Import config. Diagnostics live in Playback: the proxy log has every request the local proxy made this session.")
+                Text("Sources, profiles, settings, favourites and resume positions sync with the iPhone through iCloud; passwords and the downloaded library stay per device. Diagnostics live in Playback: the proxy log has every request the local proxy made this session.")
                     .foregroundStyle(.secondary)
             }
         }

@@ -339,30 +339,7 @@ struct TVSampleSourcesView: View {
         List {
             Section {
                 ForEach(SampleSourceV2.allCases, id: \.self) { sample in
-                    HStack(spacing: 24) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(sample.label)
-                                .font(.title3)
-                                .bold()
-                            Text(sample.detail)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        if sampleIsPresent(sample) {
-                            Text("Loaded")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Button("Load") {
-                                if sample == .archiveFilms {
-                                    loadArchiveSample()
-                                } else {
-                                    loadLiveSample(sample)
-                                }
-                            }
-                        }
-                    }
-                    .padding(.vertical, 8)
+                    sampleRow(sample)
                 }
                 if let sampleMessage {
                     Text(sampleMessage)
@@ -374,6 +351,67 @@ struct TVSampleSourcesView: View {
             }
         }
         .navigationTitle("Sample sources")
+    }
+
+    /// One sample: Load when absent, and once loaded a
+    /// LINK to its source detail — where it can be
+    /// switched off or removed, as the footer promises.
+    /// (It was static "Loaded" text, which also left the
+    /// screen with nothing focusable when every sample
+    /// was in, and Menu exited the app — Eric, Dec 10.)
+    @ViewBuilder
+    private func sampleRow(_ sample: SampleSourceV2) -> some View {
+        if let slug = sample.playlistSlug,
+           let playlist = playlists.first(where: { $0.slug == slug }) {
+            NavigationLink {
+                TVPlaylistDetailView(playlist: playlist, container: container,
+                                     channelCount: nil, titleCount: nil)
+            } label: {
+                sampleLabel(sample, trailing: "Loaded")
+            }
+        } else if sample.playlistSlug == nil,
+                  let source = archiveSources.first(
+                    where: { $0.id == SampleSeedV2.archiveSourceId }) {
+            NavigationLink {
+                TVOnDemandSourceDetailView(source: source, container: container,
+                                           titleCount: nil)
+            } label: {
+                sampleLabel(sample, trailing: "Loaded")
+            }
+        } else {
+            HStack(spacing: 24) {
+                sampleText(sample)
+                Spacer()
+                Button("Load") {
+                    if sample == .archiveFilms {
+                        loadArchiveSample()
+                    } else {
+                        loadLiveSample(sample)
+                    }
+                }
+            }
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func sampleLabel(_ sample: SampleSourceV2, trailing: String) -> some View {
+        HStack(spacing: 24) {
+            sampleText(sample)
+            Spacer()
+            Text(trailing).foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 8)
+    }
+
+    private func sampleText(_ sample: SampleSourceV2) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(sample.label)
+                .font(.title3)
+                .bold()
+            Text(sample.detail)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func sampleIsPresent(_ sample: SampleSourceV2) -> Bool {
@@ -449,8 +487,7 @@ struct TVNotImportedView: View {
         List {
             Section {
                 if missing.isEmpty {
-                    Text("Every known On Demand source is on this TV.")
-                        .foregroundStyle(.secondary)
+                    TVInfoRow(text: "Every known On Demand source is on this TV.")
                 }
                 ForEach(missing) { entry in
                     HStack(spacing: 24) {
