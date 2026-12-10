@@ -458,7 +458,7 @@ final class LocalProxyServer {
     /// failed — and when it also fails, the original 414 is what is
     /// reported, so a signed URL that truly needs its query is never
     /// misreported as something else.
-    private func fetchUpstream(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data) {
+    private func fetchUpstream(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data, URL) {
         let result = try await fetchOnce(url, origin: origin, range: range)
         guard result.0 == 414, let query = url.query, !query.isEmpty else {
             return result
@@ -476,7 +476,7 @@ final class LocalProxyServer {
     /// One upstream fetch, with the origin's headers, logged
     /// (host + path only). Split out of fetchUpstream so the 414
     /// retry above reuses it exactly.
-    private func fetchOnce(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data) {
+    private func fetchOnce(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data, URL) {
         var request = URLRequest(url: url, timeoutInterval: 30)
         if !origin.referer.isEmpty {
             request.setValue(origin.referer, forHTTPHeaderField: "Referer")
@@ -545,8 +545,16 @@ final class LocalProxyServer {
         let note = [browserHeadersNote, rangeNote, authNote, redirectNote].filter { !$0.isEmpty }.joined(separator: "; ")
         ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: data.count,
                                        note: note)
+        // The FINAL url rides back too: a redirected
+        // playlist's relative variant/segment lines
+        // resolve against where it actually came from,
+        // not the address that was asked for (i.mjh.nz →
+        // dai.google.com session paths, Dec 10 2026 —
+        // resolving against the original 404s every
+        // relative line).
         return (http.statusCode, http.value(forHTTPHeaderField: "Content-Type") ?? "",
-                http.value(forHTTPHeaderField: "Content-Range"), data)
+                http.value(forHTTPHeaderField: "Content-Range"), data,
+                response.url ?? url)
     }
 
     // MARK: - Playlist endpoint
@@ -573,14 +581,14 @@ final class LocalProxyServer {
         do {
             // Fetch whole, with no Range: a playlist must be
             // returned whole with 200, never as a truncated 206.
-            let (status, contentType, _, data) = try await fetchUpstream(url, origin: origin, range: nil)
+            let (status, contentType, _, data, finalURL) = try await fetchUpstream(url, origin: origin, range: nil)
             guard (200..<300).contains(status) else {
                 throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: status)
             }
             let text = String(decoding: data, as: UTF8.self)
                 .replacingOccurrences(of: "\u{FEFF}", with: "")
             if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
-                let rewritten = try await rewritePlaylist(text, baseURL: url, session: session,
+                let rewritten = try await rewritePlaylist(text, baseURL: finalURL, session: session,
                                                           origin: origin, depth: 0)
                 // Diagnostic log: what the player was actually handed —
                 // the CODECS the rewritten playlist declares and
@@ -636,7 +644,7 @@ final class LocalProxyServer {
     private func respondRelay(_ url: URL, origin: StreamOrigin,
                               range: String?, on connection: NWConnection) async {
         do {
-            let (status, contentType, contentRange, data) = try await fetchUpstream(url, origin: origin, range: range)
+            let (status, contentType, contentRange, data, _) = try await fetchUpstream(url, origin: origin, range: range)
             guard (200..<300).contains(status) else {
                 throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: status)
             }
@@ -729,7 +737,7 @@ final class LocalProxyServer {
 
         guard let audio else {
             // No separate audio: fetch and rewrite the variant alone.
-            let (status, _, _, data) = try await fetchUpstream(variantURL, origin: origin, range: nil)
+            let (status, _, _, data, variantFinalURL) = try await fetchUpstream(variantURL, origin: origin, range: nil)
             guard (200..<300).contains(status) else {
                 throw LocalProxyError.upstream(host: variantURL.host ?? "", status: status)
             }
@@ -737,7 +745,7 @@ final class LocalProxyServer {
             guard variantText.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") else {
                 throw LocalProxyError.notAPlaylist(host: variantURL.host ?? "", contentType: "")
             }
-            return try await rewritePlaylist(variantText, baseURL: variantURL, session: session,
+            return try await rewritePlaylist(variantText, baseURL: variantFinalURL, session: session,
                                              origin: origin, depth: depth + 1)
         }
 
@@ -760,12 +768,12 @@ final class LocalProxyServer {
         // CODECS value, and never to dropping the audio.
         var variantTag = best.tag.removingAttribute(named: "SUBTITLES")
         if !best.tag.contains("CODECS=") {
-            if let variantText = try? await fetchVariantText(variantURL, origin: origin),
+            if let (variantText, variantFinalURL) = try? await fetchVariantText(variantURL, origin: origin),
                let sniffed = await sniffFirstSegment(variantText: variantText,
-                                                     variantURL: variantURL, origin: origin) {
+                                                     variantURL: variantFinalURL, origin: origin) {
                 if sniffed.hasAudio, sniffed.codecs != nil {
                     // Muxed variant: serve it directly, rewritten.
-                    return try await rewritePlaylist(variantText, baseURL: variantURL, session: session,
+                    return try await rewritePlaylist(variantText, baseURL: variantFinalURL, session: session,
                                                      origin: origin, depth: depth + 1)
                 }
                 if let codecs = sniffed.codecs {
@@ -792,8 +800,8 @@ final class LocalProxyServer {
     /// Fetch one playlist whole and return its text. Used when the
     /// master needs a look at its variant (CODECS sniffing above) —
     /// the variant is fetched here, not just pointed at.
-    private func fetchVariantText(_ url: URL, origin: StreamOrigin) async throws -> String {
-        let (status, _, _, data) = try await fetchUpstream(url, origin: origin, range: nil)
+    private func fetchVariantText(_ url: URL, origin: StreamOrigin) async throws -> (String, URL) {
+        let (status, _, _, data, finalURL) = try await fetchUpstream(url, origin: origin, range: nil)
         guard (200..<300).contains(status) else {
             throw LocalProxyError.upstream(host: url.host ?? "", status: status)
         }
@@ -802,7 +810,7 @@ final class LocalProxyServer {
         guard text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") else {
             throw LocalProxyError.notAPlaylist(host: url.host ?? "", contentType: "")
         }
-        return text
+        return (text, finalURL)
     }
 
     /// What the first segment of a variant tells us: the real codecs
@@ -827,9 +835,12 @@ final class LocalProxyServer {
             return !trimmed.isEmpty && !trimmed.hasPrefix("#")
         }) else { return nil }
         guard let segmentURL = URL(string: segmentLine, relativeTo: variantURL)?.absoluteURL else { return nil }
-        let (status, _, _, data): (Int, String, String?, Data)
+        let status: Int
+        let data: Data
         do {
-            (status, _, _, data) = try await fetchUpstream(segmentURL, origin: origin, range: "bytes=0-65535")
+            let fetched = try await fetchUpstream(segmentURL, origin: origin, range: "bytes=0-65535")
+            status = fetched.0
+            data = fetched.3
         } catch {
             return nil
         }
