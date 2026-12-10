@@ -299,6 +299,26 @@ actor GuideCatalogService {
 
     private var cachedKey: GuideScanCacheKeyV2?
     private var cachedResult: GuideScanResultV2?
+    /// The held light rows (Dec 10, 2026 — Eric: "there's
+    /// a weird delay when you change categories, the side
+    /// panel close then the menu changes"). Every category
+    /// tap used to re-fetch the WHOLE channel table from
+    /// SwiftData — 26,624 rows faulted and copied in a
+    /// Debug build — before filtering it. The rows are
+    /// held, keyed by exactly the signals that mean the
+    /// store changed (slugs, refresh epoch, load tick):
+    /// a category, country, toggle or search change now
+    /// filters values already in this actor, and only a
+    /// load signal re-reads the store. Same invalidation
+    /// contract the result cache above already had.
+    private var heldRowsKey: HeldRowsKey?
+    private var heldRows: [LightChannel] = []
+
+    private struct HeldRowsKey: Equatable {
+        var slugs: [String]
+        var refreshEpoch: Int
+        var refreshCompleted: Int
+    }
 
     init(container: ModelContainer) {
         self.container = container
@@ -320,6 +340,10 @@ actor GuideCatalogService {
         let hasGuideData: Bool
         let isPlayable: Bool
         let tvgKey: String
+        /// What search matches, folded once when the row is
+        /// read: the cleaned name, its categories, and its
+        /// guide id (GuideSearchLogicV2).
+        let haystack: String
 
         init(_ channel: ChannelV2) {
             key = channel.key
@@ -331,6 +355,10 @@ actor GuideCatalogService {
             hasGuideData = channel.hasGuideData
             isPlayable = channel.isPlayable
             tvgKey = channel.tvgKey
+            haystack = GuideSearchLogicV2.haystack(
+                nameSearch: channel.nameSearch,
+                categoryKeys: channel.categoryKeys,
+                tvgKey: channel.tvgKey)
         }
     }
 
@@ -400,17 +428,33 @@ actor GuideCatalogService {
         // is plain Swift, clause for clause v1's filter.
         let favoriteKeys = Set(filter.favoriteKeys)
         let hasSearch = !filter.searchQuery.isEmpty
-        let searchNeedle = filter.searchQuery.lowercased()
+        let searchTokens = GuideSearchLogicV2.tokens(filter.searchQuery)
 
         var result = GuideScanResultV2()
         var matched: [(name: String, key: String)] = []
         var seenKeys = Set<String>()
         var allCategories = Set<String>()
 
-        let lightRows: [LightChannel] = autoreleasepool {
-            probe.record()
-            let rows = (try? context.fetch(descriptor)) ?? []
-            return rows.map(LightChannel.init)
+        let rowsKey = HeldRowsKey(
+            slugs: slugs, refreshEpoch: refreshEpoch,
+            refreshCompleted: refreshCompleted)
+        let lightRows: [LightChannel]
+        if heldRowsKey == rowsKey {
+            lightRows = heldRows
+        } else {
+            lightRows = autoreleasepool {
+                probe.record()
+                let rows = (try? context.fetch(descriptor)) ?? []
+                return rows.map(LightChannel.init)
+            }
+            // An empty fetch over enabled slugs is never
+            // held, for the result cache's reason below: a
+            // fetch that failed under a heavy ingest must
+            // not become the Guide's settled catalog.
+            if !lightRows.isEmpty || slugs.isEmpty {
+                heldRowsKey = rowsKey
+                heldRows = lightRows
+            }
         }
         for (index, row) in lightRows.enumerated()
         where seenKeys.insert(row.key).inserted {
@@ -449,17 +493,35 @@ actor GuideCatalogService {
                 // window - a matched channel between
                 // programmes still has guide data.
                 let passesAdult = filter.adultVisible || !isAdult
-                let passesFavourites = !filter.favoritesOnly
+                // A SEARCH PAUSES THE NARROWING FILTERS
+                // (Dec 10, 2026 — Eric: "what is the search
+                // even matching on it doesn't seem to match
+                // anything?"). It matched the cleaned name
+                // only, AND only inside whatever category
+                // was selected, the Settings country,
+                // favourites-only and Only-guide-data — he
+                // had just changed categories, so an obvious
+                // query searched one drawer of the catalog
+                // and said nothing about it. Now a query
+                // searches every enabled source whole; the
+                // visibility contracts still hold (hidden
+                // categories above, the adult rule,
+                // hide-unplayable, source toggles), and the
+                // surfaces say the filters are paused.
+                let passesFavourites = hasSearch || !filter.favoritesOnly
                     || favoriteKeys.contains(row.key)
                 let passesPlayable = !filter.hideUnplayable || row.isPlayable
-                let passesCountry = filter.country.map { row.country == $0 } ?? true
-                let passesCategory = filter.category.map {
+                let passesCountry = hasSearch
+                    || (filter.country.map { row.country == $0 } ?? true)
+                let passesCategory = hasSearch || (filter.category.map {
                     IngestProjection.containsKey(row.categoryKeys, $0)
-                } ?? true
+                } ?? true)
                 let passesSearch = !hasSearch
-                    || row.nameSearch.contains(searchNeedle)
+                    || GuideSearchLogicV2.matches(
+                        tokens: searchTokens, haystack: row.haystack)
                     || filter.programmeTvgKeys.contains(row.tvgKey)
-                let passesGuide = !filter.onlyGuideData || row.hasGuideData
+                let passesGuide = hasSearch || !filter.onlyGuideData
+                    || row.hasGuideData
                 let common = passesAdult && passesFavourites
                     && passesPlayable && passesSearch && passesGuide
                 if common && passesCategory {
@@ -615,5 +677,42 @@ actor GuideCatalogService {
         return GuideSearchResult(
             channelIds: Set(matches.map(\.channelId)),
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
+    }
+}
+
+/// What Guide search matches (Dec 10, 2026), pure so the
+/// tests pin Eric's examples: every word of the query, as
+/// a substring, case- and diacritic-insensitive, against
+/// the channel's cleaned name, its categories and its
+/// guide id together. "abc" finds "USA | ABC East" mid-
+/// name; "movies" finds the "USA | Movies" category even
+/// when no channel name says it; "nbc locals" needs both
+/// words, in any order, across name and category.
+/// Punctuation in the query ("usa | nbc") is a separator,
+/// not a requirement. Programme titles join through the
+/// filter's programmeTvgKeys, as before.
+nonisolated enum GuideSearchLogicV2 {
+    nonisolated static func fold(_ text: String) -> String {
+        text.folding(
+            options: [.caseInsensitive, .diacriticInsensitive],
+            locale: nil)
+    }
+
+    nonisolated static func haystack(
+        nameSearch: String, categoryKeys: String, tvgKey: String
+    ) -> String {
+        fold(nameSearch + " " + categoryKeys + " " + tvgKey)
+    }
+
+    nonisolated static func tokens(_ query: String) -> [String] {
+        fold(query)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+    }
+
+    nonisolated static func matches(
+        tokens: [String], haystack: String
+    ) -> Bool {
+        !tokens.isEmpty && tokens.allSatisfy { haystack.contains($0) }
     }
 }
