@@ -681,16 +681,7 @@ nonisolated enum ChannelParserV2 {
                 return
             }
             if line.hasPrefix("#EXTINF:") {
-                // Display name is everything after the last
-                // comma; an #EXTINF line with no comma has
-                // no display name.
-                let rawName: String
-                if let comma = line.lastIndex(of: ",") {
-                    rawName = String(line[line.index(after: comma)...])
-                        .trimmingCharacters(in: .whitespaces)
-                } else {
-                    rawName = ""
-                }
+                let rawName = displayName(ofExtinfLine: line)
                 let tvgId = attribute(line, named: "tvg-id") ?? ""
                 let logoURL = attribute(line, named: "tvg-logo") ?? ""
                 let group = attribute(line, named: "group-title") ?? pendingGroup
@@ -795,6 +786,37 @@ nonisolated enum ChannelParserV2 {
             if !tvgId.isEmpty { return "\(playlistSlug)|\(tvgId)" }
             return "\(playlistSlug)|\(name.lowercased())"
         }
+    }
+
+    /// An #EXTINF line's display name: everything after
+    /// the last comma; a line with no comma has none. One
+    /// spelling, for the parse and for the identity check
+    /// below.
+    static func displayName(ofExtinfLine line: String) -> String {
+        guard let comma = line.lastIndex(of: ",") else { return "" }
+        return String(line[line.index(after: comma)...])
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// The merge key the parse would give this #EXTINF
+    /// line's channel, or nil when the line names no
+    /// channel the parse would keep (an empty cleaned
+    /// name is dropped there, tvg-id or not). Identity
+    /// from one line, by the parse's own helpers — what
+    /// the favourites-first scan (FavoritesFirstV2)
+    /// verifies a byte-search candidate with, so a needle
+    /// can propose a line but only the parser's identity
+    /// rule can accept it. The address line is not part
+    /// of identity; whether the listing is a channel at
+    /// all (a `both` playlist's film) is still the parse's
+    /// call, over the extracted block.
+    static func mergeKey(forExtinfLine line: String, slug: String) -> String? {
+        let name = cleanName(displayName(ofExtinfLine: line))
+        guard !name.isEmpty else { return nil }
+        return ChannelMergeKey.key(
+            playlistSlug: slug,
+            tvgId: attribute(line, named: "tvg-id") ?? "",
+            name: name)
     }
 
     // MARK: - Attribute helpers
