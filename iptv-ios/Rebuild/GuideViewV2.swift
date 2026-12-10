@@ -676,7 +676,16 @@ struct GuideContentViewV2: View {
         NavigationStack {
             VStack(spacing: 0) {
                 loadStatusBar
-                if livePlaylists.isEmpty {
+                if livePlaylists.isEmpty, playlists.contains(where: { $0.kind.isLive }) {
+                    // Stored channels, every live source
+                    // switched off for this profile — never
+                    // "no channels stored" (Eric, Dec 10).
+                    ContentUnavailableView {
+                        Label("Live sources are switched off", systemImage: "tv.slash")
+                    } description: {
+                        Text("Your playlists and their channels are still stored — this profile has every live source switched off. Turn one on in Settings → Sources.")
+                    }
+                } else if livePlaylists.isEmpty {
                     ContentUnavailableView {
                         Label("No playlists yet", systemImage: "tv")
                     } description: {

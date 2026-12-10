@@ -192,4 +192,43 @@ struct ProfileStoreV2Tests {
 
         #expect(profile.settings.sourceEnabled == ["a": false, "b": false, "ia-feature": false])
     }
+    /// Eric, Dec 10: toggles reset on every relaunch.
+    /// The picker shows on every cold launch; choosing
+    /// the SAME profile must save the settings on screen
+    /// into it, never apply its stale row over them.
+    @Test func rechoosingYourselfSavesTogglesInsteadOfResetting() throws {
+        let savedActive = ProfileStoreV2.activeProfileId
+        let defaults = UserDefaults.standard
+        let savedOnlyGuide = defaults.object(forKey: AppSettingsKey.onlyGuideData)
+        defer {
+            ProfileStoreV2.activeProfileId = savedActive
+            if let savedOnlyGuide {
+                defaults.set(savedOnlyGuide, forKey: AppSettingsKey.onlyGuideData)
+            } else {
+                defaults.removeObject(forKey: AppSettingsKey.onlyGuideData)
+            }
+        }
+        let container = try makeContainer()
+        let context = ModelContext(container)
+        let profile = ViewingProfileV2(name: "Default")
+        var stale = ProfileSettings()
+        stale.onlyGuideData = true
+        stale.sourceEnabled = ["riverman": true]
+        profile.settings = stale
+        context.insert(profile)
+        try context.save()
+        ProfileStoreV2.activeProfileId = profile.id
+        // The user turned it off while running.
+        defaults.set(false, forKey: AppSettingsKey.onlyGuideData)
+
+        ProfileStoreV2.switchProfile(
+            to: profile, profiles: [profile], context: context)
+
+        #expect(defaults.bool(forKey: AppSettingsKey.onlyGuideData) == false)
+        let fresh = ModelContext(container)
+        let reread = try #require(
+            fresh.fetch(FetchDescriptor<ViewingProfileV2>()).first)
+        #expect(reread.settings.onlyGuideData == false)
+        #expect(reread.settings.sourceEnabled["riverman"] == true)
+    }
 }

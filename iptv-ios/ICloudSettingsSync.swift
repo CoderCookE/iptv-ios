@@ -232,6 +232,9 @@ final class ICloudSettingsSync: ObservableObject {
     /// Push everything local to iCloud now.
     func pushAll() {
         guard started else { return }
+        // The active profile row must carry the toggles
+        // on screen before anything pushes it.
+        if let context { ProfileStoreV2.saveCurrentSettings(context: context) }
         pushUserDefaults()
         pushSwiftData()
         if let context { SetupSyncEngineV2.synchronize(context: context) }
@@ -393,7 +396,13 @@ final class ICloudSettingsSync: ObservableObject {
                 else { continue }
                 let settingsJSON = entry["settings"] ?? ""
                 if let existing = local.first(where: { $0.id == id }) {
-                    if policy == .external, existing.settingsJSON != settingsJSON || existing.name != name {
+                    // An empty remote row never clobbers a
+                    // local profile that has settings: a
+                    // fresh device's Default must not reset
+                    // the toggles of the device that chose.
+                    if policy == .external,
+                       !(settingsJSON.isEmpty && !existing.settingsJSON.isEmpty),
+                       existing.settingsJSON != settingsJSON || existing.name != name {
                         existing.name = name
                         existing.settingsJSON = settingsJSON
                         changed = true

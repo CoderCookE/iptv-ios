@@ -70,7 +70,7 @@ extension ViewingProfileV2 {
 /// Decoding tolerates missing keys (a profile written by an older
 /// build), because the synthesised decoder reads defaulted
 /// properties with decodeIfPresent.
-struct ProfileSettings: Codable {
+struct ProfileSettings: Codable, Equatable {
     /// Source id (playlist slug, or Archive / API source id) ->
     /// switched on. Absent means "fall back to the source's own
     /// isEnabled" — a profile that never touched a source doesn't
@@ -160,8 +160,26 @@ enum ProfileStoreV2 {
     /// snapshot writes.
     @MainActor
     static func switchProfile(to newProfile: ViewingProfileV2, profiles: [ViewingProfileV2], context: ModelContext) {
-        if let current = activeProfile(profiles: profiles), current.id != newProfile.id {
+        if let current = activeProfile(profiles: profiles) {
+            // ALWAYS snapshot the profile being left — and
+            // when it is the SAME profile (the picker shows
+            // on every cold launch, so re-choosing yourself
+            // is the common path), that snapshot is the
+            // whole job. The old code skipped the save for
+            // a same-id switch and then applied the row's
+            // stale settings over UserDefaults: toggles
+            // changed since the profile was created were
+            // never written into it, and every relaunch
+            // reset them (Eric, Dec 10: "the toggle were
+            // reset, so it was hiding some of the
+            // channels" — his diagnosis, exactly right).
             current.settings = snapshotCurrentSettings(preserving: current)
+            if current.id == newProfile.id {
+                activeProfileId = newProfile.id
+                try? context.save()
+                NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+                return
+            }
         }
         activeProfileId = newProfile.id
         apply(newProfile.settings)
@@ -243,6 +261,24 @@ enum ProfileStoreV2 {
         defaults.set(settings.moviesOrTV, forKey: AppSettingsKey.moviesOrTV)
         defaults.set(settings.defaultGuideCountry, forKey: AppSettingsKey.defaultGuideCountry)
         defaults.set(settings.defaultGuideCategory, forKey: AppSettingsKey.defaultGuideCategory)
+    }
+
+    /// Write the settings on screen into the active
+    /// profile, preserving its source map. Toggles live
+    /// in UserDefaults while running; without this they
+    /// only entered the profile on a switch AWAY, so the
+    /// synced row (and the next cold launch's picker)
+    /// carried whatever was true when the profile was
+    /// created. The sync push calls this first.
+    @MainActor
+    static func saveCurrentSettings(context: ModelContext) {
+        guard let profiles = try? context.fetch(FetchDescriptor<ViewingProfileV2>()),
+              let active = activeProfile(profiles: profiles)
+        else { return }
+        let snapshot = snapshotCurrentSettings(preserving: active)
+        guard active.settings != snapshot else { return }
+        active.settings = snapshot
+        try? context.save()
     }
 
     // MARK: - Per-source on/off
