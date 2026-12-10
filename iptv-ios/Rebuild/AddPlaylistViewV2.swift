@@ -55,8 +55,7 @@ struct AddPlaylistViewV2: View {
                     .keyboardType(.URL)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
-                if let xtreamURL = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
-                   XtreamURL.isXtream(xtreamURL), XtreamURL.hasQueryCredentials(xtreamURL) {
+                if PlaylistSignInLogicV2.addressCarriesCredentials(urlString) {
                     Text("This Xtream URL already carries its username and password — a separate sign-in below is not needed and will be ignored.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -139,25 +138,25 @@ struct AddPlaylistViewV2: View {
         successMessage = nil
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
         let trimmedURL = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmedUsername = authUsername.trimmingCharacters(in: .whitespaces)
-        let secret = authSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        // An Xtream URL that already carries its username
-        // and password in the address needs no separate
-        // sign-in: treat it as no sign-in.
-        let xtreamHasCredentials = URL(string: trimmedURL).map {
-            XtreamURL.isXtream($0) && XtreamURL.hasQueryCredentials($0)
-        } ?? false
-        let effectiveAuthKind = xtreamHasCredentials ? PlaylistAuthKind.none : authKind
-        // Auth is all or nothing.
-        if effectiveAuthKind != .none, secret.isEmpty {
+        // The shared sign-in rules (PlaylistSignInLogicV2,
+        // M11e): a query-credentialed Xtream address needs
+        // no separate sign-in, auth is all-or-nothing, and
+        // the decision builds the header validation runs
+        // with — a bare Xtream server becomes its get.php
+        // URL from exactly this header.
+        let decision: PlaylistSignInLogicV2.Decision
+        switch PlaylistSignInLogicV2.addOutcome(
+            urlString: trimmedURL, kind: authKind,
+            username: authUsername, typedSecret: authSecret) {
+        case .refuse(let message):
             isValidating = false
-            errorMessage = effectiveAuthKind == .basic
-                ? "Add the password for this sign-in, or set Sign-in back to “No sign-in”."
-                : "Add the token for this sign-in, or set Sign-in back to “No sign-in”."
+            errorMessage = message
             return
+        case .save(let decided):
+            decision = decided
         }
-        let authorization = KeychainHelper.authorizationHeader(
-            kind: effectiveAuthKind, username: trimmedUsername, secret: secret.isEmpty ? nil : secret)
+        let authorization = PlaylistSignInLogicV2.authorizationHeader(
+            for: decision)
         Task {
             do {
                 let entries = try await M3UValidator.validate(urlString: trimmedURL, authorization: authorization)
@@ -166,8 +165,8 @@ struct AddPlaylistViewV2: View {
                     name: trimmedName,
                     url: trimmedURL,
                     kind: kind,
-                    authKind: effectiveAuthKind,
-                    authUsername: xtreamHasCredentials ? "" : trimmedUsername,
+                    authKind: decision.kind,
+                    authUsername: decision.username,
                     vpnOnly: vpnOnly
                 )
                 modelContext.insert(playlist)
@@ -176,9 +175,9 @@ struct AddPlaylistViewV2: View {
                 // of what syncs (M10: the engine reads v2
                 // rows now, as v1's did).
                 ICloudSettingsSync.shared.pushSoon()
-                if effectiveAuthKind != .none {
-                    KeychainHelper.setPlaylistSecret(secret, forSlug: playlist.slug)
-                }
+                // Only now, after validation succeeded:
+                // a wrong password is never stored.
+                PlaylistSignInLogicV2.apply(decision, to: playlist)
                 isValidating = false
                 successMessage = "Added “\(trimmedName)” — \(entries) entries."
                 // Close shortly after success so the user sees the confirmation.

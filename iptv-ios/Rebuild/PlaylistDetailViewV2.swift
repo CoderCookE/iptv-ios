@@ -79,10 +79,12 @@ struct PlaylistDetailViewV2: View {
         _editUserAgentOverride = State(initialValue: playlist.userAgentOverride)
     }
 
-    /// Whether a secret is saved for this playlist's slug
-    /// (asked of the Keychain directly — see the header).
-    private var hasAuthSecret: Bool {
-        KeychainHelper.hasPlaylistSecret(forSlug: playlist.slug)
+    /// The saved sign-in as the shared rules read it
+    /// (PlaylistSignInLogicV2, M11e): row kind +
+    /// username, and the Keychain asked directly
+    /// whether a secret is really there.
+    private var savedAuth: PlaylistSignInLogicV2.Saved {
+        PlaylistSignInLogicV2.savedState(of: playlist)
     }
 
     var body: some View {
@@ -170,7 +172,7 @@ struct PlaylistDetailViewV2: View {
                         Text("Sign-in saved: \(playlist.authKind.label)\(playlist.authUsername.isEmpty ? "" : " as \(playlist.authUsername)")")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
-                        if !hasAuthSecret {
+                        if !savedAuth.hasSecret {
                             Text("The secret for this sign-in is missing — save it again below.")
                                 .font(.subheadline)
                                 .foregroundStyle(.red)
@@ -185,14 +187,14 @@ struct PlaylistDetailViewV2: View {
                         TextField("Username", text: $editAuthUsername)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
-                        SecureField(hasAuthSecret && editAuthKind == playlist.authKind
-                                    ? "New password (leave blank to keep the saved one)"
-                                    : "Password", text: $editAuthSecret)
+                        SecureField(PlaylistSignInLogicV2.secretFieldLabel(
+                                        saved: savedAuth, kind: editAuthKind),
+                                    text: $editAuthSecret)
                             .textContentType(.password)
                     } else if editAuthKind == .bearer {
-                        SecureField(hasAuthSecret && editAuthKind == playlist.authKind
-                                    ? "New token (leave blank to keep the saved one)"
-                                    : "Bearer <redacted>", text: $editAuthSecret)
+                        SecureField(PlaylistSignInLogicV2.secretFieldLabel(
+                                        saved: savedAuth, kind: editAuthKind),
+                                    text: $editAuthSecret)
                             .textContentType(.password)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
@@ -341,48 +343,38 @@ struct PlaylistDetailViewV2: View {
         saveHeaders()
     }
 
-    /// True when the sign-in form differs from the saved state.
+    /// True when the sign-in form differs from the saved
+    /// state (the shared rules — PlaylistSignInLogicV2).
     private var authDirty: Bool {
-        editAuthKind != playlist.authKind
-            || editAuthUsername.trimmingCharacters(in: .whitespaces) != playlist.authUsername
-            || !editAuthSecret.isEmpty
+        PlaylistSignInLogicV2.isDirty(
+            saved: savedAuth, kind: editAuthKind,
+            username: editAuthUsername, typedSecret: editAuthSecret)
     }
 
-    /// Save the sign-in form (v1's rules): "No sign-in"
-    /// removes the saved secret; a new kind, or a kind
-    /// with no secret saved yet, needs a secret typed in;
-    /// leaving the field blank keeps the saved one.
+    /// Save the sign-in form through the shared rules
+    /// (M11e — the TV form runs the identical decision):
+    /// "No sign-in" removes the saved secret; a new kind,
+    /// or a kind with no secret on this device, needs a
+    /// secret typed in; leaving the field blank keeps a
+    /// same-kind saved one. A refusal changes nothing.
     private func saveAuth() {
-        let username = editAuthUsername.trimmingCharacters(in: .whitespaces)
-        let secret = editAuthSecret.trimmingCharacters(in: .whitespacesAndNewlines)
-        if editAuthKind == .none {
-            KeychainHelper.deletePlaylistSecret(forSlug: playlist.slug)
-            playlist.authKind = .none
-            playlist.authUsername = ""
+        switch PlaylistSignInLogicV2.editOutcome(
+            saved: savedAuth, kind: editAuthKind,
+            username: editAuthUsername, typedSecret: editAuthSecret) {
+        case .refuse(let message):
+            authIsError = true
+            authMessage = message
+        case .save(let decision):
+            PlaylistSignInLogicV2.apply(decision, to: playlist)
+            editAuthUsername = decision.username
+            editAuthSecret = ""
             try? modelContext.save()
             authIsError = false
-            authMessage = "Sign-in removed — refreshing playlist…"
+            authMessage = decision.kind == .none
+                ? "Sign-in removed — refreshing playlist…"
+                : "Sign-in saved — refreshing playlist…"
             refreshPlaylistAfterAuthChange()
-            return
         }
-        let keepingSecret = secret.isEmpty && hasAuthSecret && editAuthKind == playlist.authKind
-        guard keepingSecret || !secret.isEmpty else {
-            authIsError = true
-            authMessage = editAuthKind == .basic
-                ? "Add the password, or set Sign-in back to “No sign-in”."
-                : "Add the token, or set Sign-in back to “No sign-in”."
-            return
-        }
-        playlist.authKind = editAuthKind
-        playlist.authUsername = username
-        if !secret.isEmpty {
-            KeychainHelper.setPlaylistSecret(secret, forSlug: playlist.slug)
-        }
-        editAuthSecret = ""
-        try? modelContext.save()
-        authIsError = false
-        authMessage = "Sign-in saved — refreshing playlist…"
-        refreshPlaylistAfterAuthChange()
     }
 
     /// Re-fetch the playlist now that its sign-in changed,
