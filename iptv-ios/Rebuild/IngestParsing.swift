@@ -427,6 +427,69 @@ struct ParsedChannelV2: Sendable {
     var primary: ParsedOriginV2? { origins.first }
 }
 
+/// Pipe-suffix headers — the third place playlists put
+/// per-stream headers, after #EXTVLCOPT lines and #EXTINF
+/// attributes: `https://host/stream.m3u8|Referer=https://site/&User-Agent=Agent/1.0`
+/// (iptv-org and many restream lists write them this way).
+/// Found unparsed Dec 10, 2026 while chasing a sample
+/// channel's 403 (that channel carried no headers in any
+/// form — this is the general gap the audit turned up):
+/// the whole line was stored as the URL, so the proxy
+/// asked the host for a path ending in `|Referer=…` and
+/// sent no headers at all. Only a suffix naming a known
+/// header is treated as headers; any other `|` stays part
+/// of the URL. A value may itself contain `&` (a Referer
+/// with a query string) — pieces that do not start a known
+/// header continue the value before them.
+enum PlaylistPipeHeadersV2 {
+    static func split(
+        _ raw: String
+    ) -> (url: String, referer: String, userAgent: String) {
+        guard let pipe = raw.firstIndex(of: "|") else {
+            return (raw, "", "")
+        }
+        let suffix = String(raw[raw.index(after: pipe)...])
+        var referer = ""
+        var userAgent = ""
+        var sawKnown = false
+        // "referer" / "userAgent" — the header the last
+        // known key opened, so `&` pieces that name no
+        // header continue its value.
+        var current = ""
+        for piece in suffix.split(separator: "&", omittingEmptySubsequences: false) {
+            var opened = ""
+            var value = ""
+            if let eq = piece.firstIndex(of: "=") {
+                let key = String(piece[..<eq])
+                    .trimmingCharacters(in: .whitespaces).lowercased()
+                switch key {
+                case "referer", "referrer", "http-referrer", "http-referer":
+                    opened = "referer"
+                case "user-agent", "useragent", "http-user-agent":
+                    opened = "userAgent"
+                default:
+                    break
+                }
+                value = String(piece[piece.index(after: eq)...])
+            }
+            if !opened.isEmpty {
+                sawKnown = true
+                current = opened
+                if opened == "referer" { referer = value } else { userAgent = value }
+            } else if current == "referer" {
+                referer += "&" + String(piece)
+            } else if current == "userAgent" {
+                userAgent += "&" + String(piece)
+            }
+        }
+        guard sawKnown else { return (raw, "", "") }
+        return (
+            String(raw[..<pipe]),
+            referer.removingPercentEncoding ?? referer,
+            userAgent.removingPercentEncoding ?? userAgent)
+    }
+}
+
 // MARK: - Channel parsing (v1: M3UParser)
 
 /// Parses a user's M3U / #EXTM3U playlist into channels.
@@ -566,7 +629,12 @@ enum ChannelParserV2 {
                 }
                 pending = p
             } else if !line.isEmpty, !line.hasPrefix("#"), let p = pending {
-                let streamURL = line
+                // Pipe-suffix headers ride on the URL line
+                // itself; they are the most specific headers
+                // a playlist can state, so they win over the
+                // #EXTVLCOPT / #EXTINF ones when both appear.
+                let pipe = PlaylistPipeHeadersV2.split(line)
+                let streamURL = pipe.url
                 // A `both` playlist splits here: direct video
                 // files are films (see EntryClassifierV2),
                 // never channels — they are parsed by
@@ -592,7 +660,10 @@ enum ChannelParserV2 {
                     : (groupInfo.groupCountry ?? countryFromTvgId(p.tvgId))
                 let key = ChannelMergeKey.key(playlistSlug: input.slug, tvgId: p.tvgId, name: p.name)
                 if !p.name.isEmpty {
-                    let origin = ParsedOriginV2(url: streamURL, referer: p.referer, userAgent: p.userAgent)
+                    let origin = ParsedOriginV2(
+                        url: streamURL,
+                        referer: pipe.referer.isEmpty ? p.referer : pipe.referer,
+                        userAgent: pipe.userAgent.isEmpty ? p.userAgent : pipe.userAgent)
                     if let existingIndex = indexByKey[key] {
                         // Same channel again: another origin,
                         // not a new channel. Identical origins
@@ -940,7 +1011,12 @@ enum FilmParserV2 {
                 }
                 pending = p
             } else if !line.isEmpty, !line.hasPrefix("#"), let p = pending {
-                let fileURL = line
+                // Pipe-suffix headers, as in the channel
+                // parser: stripped before the format is read
+                // (a `|Referer=…` tail would hide the real
+                // extension), winning over #EXTVLCOPT ones.
+                let pipe = PlaylistPipeHeadersV2.split(line)
+                let fileURL = pipe.url
                 // No playable video file: never shown as
                 // playable. In a `both` playlist, .m3u8 is a
                 // live channel, not a film. Xtream exception
@@ -962,7 +1038,8 @@ enum FilmParserV2 {
                     let source = ParsedFilmSourceV2(
                         url: fileURL, format: format, sourceSlug: input.slug,
                         posterURL: p.posterURL, durationSec: p.durationSec,
-                        userAgent: p.userAgent, referer: p.referer)
+                        userAgent: pipe.userAgent.isEmpty ? p.userAgent : pipe.userAgent,
+                        referer: pipe.referer.isEmpty ? p.referer : pipe.referer)
                     let key = mergeKey(title: p.title, year: p.year)
                     if let existingIndex = indexByKey[key] {
                         // Same title again: another source, not

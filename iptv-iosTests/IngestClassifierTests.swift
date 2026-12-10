@@ -247,6 +247,54 @@ struct IngestClassifierTests {
         #expect(channels[0].origins[0].userAgent == "Agent/1.0")
     }
 
+    @Test func pipeSuffixHeadersAreParsedOffTheURL() {
+        // The third header form playlists use (iptv-org
+        // style), found unparsed Dec 10, 2026: the whole
+        // line used to be stored as the URL.
+        let text = """
+        #EXTM3U
+        #EXTINF:-1 tvg-id="P1" group-title="News",Piped
+        https://edge.example/piped.m3u8|Referer=https://tvnow.example/watch?a=1&b=2&User-Agent=Agent/2.0
+        #EXTINF:-1 tvg-id="P2" group-title="News",Encoded
+        https://edge.example/enc.m3u8|http-referrer=https%3A%2F%2Fsite.example%2F
+        #EXTINF:-1 tvg-id="P3" group-title="News",Not Headers
+        https://edge.example/plain.m3u8?token=a|b
+        """
+        let channels = ChannelParserV2.parse(text: text, input: liveInput)
+        #expect(channels[0].origins[0].url == "https://edge.example/piped.m3u8")
+        // The Referer's own query `&` stays in the value;
+        // only a known header key starts a new header.
+        #expect(channels[0].origins[0].referer == "https://tvnow.example/watch?a=1&b=2")
+        #expect(channels[0].origins[0].userAgent == "Agent/2.0")
+        #expect(channels[1].origins[0].url == "https://edge.example/enc.m3u8")
+        #expect(channels[1].origins[0].referer == "https://site.example/")
+        // A `|` naming no known header is part of the URL.
+        #expect(channels[2].origins[0].url == "https://edge.example/plain.m3u8?token=a|b")
+        #expect(channels[2].origins[0].referer.isEmpty)
+    }
+
+    @Test func pipeHeadersWinOverVlcOptAndReachFilmSources() {
+        let text = """
+        #EXTM3U
+        #EXTINF:-1 tvg-id="P4" group-title="News",Both
+        #EXTVLCOPT:http-referrer=https://opt.example/
+        https://edge.example/both.m3u8|Referer=https://pipe.example/
+        """
+        let channels = ChannelParserV2.parse(text: text, input: liveInput)
+        #expect(channels[0].origins[0].referer == "https://pipe.example/")
+        // Films too — and the tail must not hide the .mp4.
+        let vod = """
+        #EXTM3U
+        #EXTINF:7200 group-title="Sci-Fi",Dune (2021)
+        https://cdn.example/dune.mp4|Referer=https://site.example/&User-Agent=Agent/3.0
+        """
+        let films = FilmParserV2.parse(
+            text: vod, input: IngestPlaylistInput(slug: "vod-src", kind: .vod))
+        #expect(films[0].sources[0].url == "https://cdn.example/dune.mp4")
+        #expect(films[0].sources[0].referer == "https://site.example/")
+        #expect(films[0].sources[0].userAgent == "Agent/3.0")
+    }
+
     // MARK: - Film parser behaviour
 
     @Test func filmParserMergesSameTitleIntoOneFilmWithRankedSources() {
