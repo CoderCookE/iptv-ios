@@ -9,6 +9,13 @@
 // App shell — Checkpoint 1.
 // TabView with Guide / On Demand / Settings, matching the web app's
 // navigation. The last-used tab is remembered, as in the web app.
+//
+// M10 (entry cutover): the shell is v2-only — all three tabs
+// are the v2 surfaces against the v2 store (Guide and On
+// Demand from M5, Settings from M6), playback goes through
+// the M7 PlaybackCenterV2 passed explicitly to the tabs, and
+// the v1 player view models that used to live here are gone
+// with the v1 layer.
 
 import SwiftUI
 import SwiftData
@@ -36,29 +43,12 @@ enum AppTab: String, CaseIterable {
 }
 
 struct ContentView: View {
-    @Environment(\.modelContext) private var modelContext
     @AppStorage(AppSettingsKey.lastTab) private var selectedTabRaw: String = AppTab.guide.rawValue
 
     /// The v2 store and its preload holder, handed down
-    /// from the app through the gate (M5's entry wiring).
-    /// When present, all three tabs are the v2 surfaces
-    /// against the v2 store — Guide and On Demand from M5,
-    /// Settings from M6. Nil only in previews, which keep
-    /// the v1 tabs.
-    var rebuildContainer: ModelContainer? = nil
+    /// from the app through the gate.
+    var rebuildContainer: ModelContainer
     var rebuildPreload: AppPreloadV2? = nil
-
-    /// The one live-channel player and the one film player for
-    /// the whole app (mini-player checkpoint). They live here, not
-    /// inside the player sheets, so the Guide / On Demand lists
-    /// can show the mini-player for the same session the full
-    /// player sheet is showing: one AVPlayer, one proxy session
-    /// each — the sheet and the bar are two views of the same
-    /// view model, never two players. Dismissing a player sheet
-    /// minimizes to the mini-player instead of stopping; Stop in
-    /// either place ends the session.
-    @StateObject private var livePlayer = PlayerViewModel()
-    @StateObject private var vodPlayer = VodPlayerViewModel()
 
     /// The v2 playback centre (M7): built once on the
     /// v2 container in the task below, handed to the
@@ -77,39 +67,19 @@ struct ContentView: View {
             get: { AppTab(rawValue: selectedTabRaw) ?? .guide },
             set: { selectedTabRaw = $0.rawValue }
         )) {
-            Group {
-                if let rebuildContainer {
-                    GuideViewV2(preload: rebuildPreload, playback: playbackCenter)
-                        .modelContainer(rebuildContainer)
-                } else {
-                    GuideView()
-                }
-            }
+            GuideViewV2(preload: rebuildPreload, playback: playbackCenter)
+                .modelContainer(rebuildContainer)
                 .tabItem { Label(AppTab.guide.title, systemImage: AppTab.guide.systemImage) }
                 .tag(AppTab.guide)
-            Group {
-                if let rebuildContainer {
-                    OnDemandViewV2(preload: rebuildPreload, playback: playbackCenter)
-                        .modelContainer(rebuildContainer)
-                } else {
-                    OnDemandView()
-                }
-            }
+            OnDemandViewV2(container: rebuildContainer, preload: rebuildPreload, playback: playbackCenter)
+                .modelContainer(rebuildContainer)
                 .tabItem { Label(AppTab.vod.title, systemImage: AppTab.vod.systemImage) }
                 .tag(AppTab.vod)
-            Group {
-                if let rebuildContainer {
-                    SettingsViewV2(preload: rebuildPreload)
-                        .modelContainer(rebuildContainer)
-                } else {
-                    SettingsView()
-                }
-            }
+            SettingsViewV2(container: rebuildContainer, preload: rebuildPreload)
+                .modelContainer(rebuildContainer)
                 .tabItem { Label(AppTab.settings.title, systemImage: AppTab.settings.systemImage) }
                 .tag(AppTab.settings)
         }
-        .environmentObject(livePlayer)
-        .environmentObject(vodPlayer)
         .background {
             // The v2 player-sheet host (M7): a clear
             // backdrop view carrying the centre's sheet,
@@ -122,30 +92,25 @@ struct ContentView: View {
         .task {
             // Profiles share the playlists; the Default profile must
             // exist before the Guide or On Demand read which sources
-            // are switched on for it.
-            ProfileStore.ensureDefaultProfile(context: modelContext)
-            // The v2 Default likewise (M6) — the gate's
-            // prepare already ensured it before entry; this
-            // is the same guarantee on the ContentView path
-            // (previews and any future direct host).
-            if let rebuildContainer {
-                ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
-                // The v2 playback centre (M7), once.
-                if playbackCenter == nil {
-                    playbackCenter = PlaybackCenterV2(container: rebuildContainer)
-                }
+            // are switched on for it. The gate's prepare already
+            // ensured it before entry; this is the same guarantee
+            // on the ContentView path.
+            ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
+            // The v2 playback centre (M7), once.
+            if playbackCenter == nil {
+                playbackCenter = PlaybackCenterV2(container: rebuildContainer)
             }
             // iCloud settings sync (Key-Value Storage, Apple only,
             // no server). Start after the default profile exists
-            // so the first push has a profile to send.
+            // so the first push has a profile to send — on the
+            // v2 container, as of the M10 sync port.
             ICloudSettingsSync.shared.start(context: ModelContext(rebuildContainer))
         }
     }
 }
 
 #Preview {
-    ContentView()
-        .modelContainer(for: [UserPlaylist.self, OnDemandSource.self, Favorite.self, RecentlyWatched.self, VodResume.self, GuideChannel.self, VodFilm.self, TmdbCacheEntry.self, WatchProviderPref.self, EpgProgramme.self, ImportedVideo.self, ViewingProfile.self], inMemory: true)
+    ContentView(rebuildContainer: try! RebuildSchema.makeContainer(inMemory: true))
 }
 
 #endif // os(iOS)
