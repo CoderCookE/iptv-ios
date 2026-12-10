@@ -54,6 +54,10 @@ struct GuideFilterV2: Equatable, Sendable {
     /// Normalised tvg keys whose programme titles matched the
     /// search (from this service's programme search).
     var programmeTvgKeys: Set<String> = []
+    /// Hidden live categories by slug (Dec 10, 2026,
+    /// per profile - see PlaylistCategoriesV2).
+    /// Favourites are exempt.
+    var hiddenCategories: [String: Set<String>] = [:]
 }
 
 /// The result of one stage-1 scan: the filtered key list
@@ -121,6 +125,7 @@ struct GuideScanCacheKeyV2: Equatable, Sendable {
     var adultVisible: Bool
     var searchQuery: String
     var programmeTvgKeys: Set<String>
+    var hiddenCategories: [String: Set<String>]
     /// Bumped when a load the view ran completes — the store
     /// changed under the scan.
     var refreshEpoch: Int
@@ -135,12 +140,17 @@ struct GuideScanCacheKeyV2: Equatable, Sendable {
         country = filter.country
         category = filter.category
         favoritesOnly = filter.favoritesOnly
-        favoriteKeys = filter.favoritesOnly ? filter.favoriteKeys.sorted() : []
+        // Favourites also matter when categories are
+        // hidden - they are exempt, so starring a
+        // channel in a hidden category must rescan.
+        favoriteKeys = (filter.favoritesOnly || !filter.hiddenCategories.isEmpty)
+            ? filter.favoriteKeys.sorted() : []
         onlyGuideData = filter.onlyGuideData
         hideUnplayable = filter.hideUnplayable
         adultVisible = filter.adultVisible
         searchQuery = filter.searchQuery
         programmeTvgKeys = filter.programmeTvgKeys
+        hiddenCategories = filter.hiddenCategories
         self.refreshEpoch = refreshEpoch
         self.refreshCompleted = refreshCompleted
     }
@@ -282,6 +292,7 @@ actor GuideCatalogService {
     /// away.
     private struct LightChannel {
         let key: String
+        let playlistSlug: String
         let name: String
         let nameSearch: String
         let country: String
@@ -292,6 +303,7 @@ actor GuideCatalogService {
 
         init(_ channel: ChannelV2) {
             key = channel.key
+            playlistSlug = channel.playlistSlug
             name = channel.name
             nameSearch = channel.nameSearch
             country = channel.country
@@ -351,7 +363,7 @@ actor GuideCatalogService {
             predicate: #Predicate { slugs.contains($0.playlistSlug) }
         )
         descriptor.propertiesToFetch = [
-            \.key, \.name, \.nameSearch, \.country, \.categoryKeys,
+            \.key, \.playlistSlug, \.name, \.nameSearch, \.country, \.categoryKeys,
             \.hasGuideData, \.isPlayable, \.tvgKey,
         ]
 
@@ -381,6 +393,14 @@ actor GuideCatalogService {
                 result.total += 1
                 let cats = row.categoryKeys
                     .split(separator: ";").map { String($0) }
+                // Hidden categories (Dec 10): out of the
+                // list, the drawer counts and search alike,
+                // unless the channel is a favourite.
+                if let hidden = filter.hiddenCategories[row.playlistSlug],
+                   !hidden.isDisjoint(with: cats),
+                   !favoriteKeys.contains(row.key) {
+                    continue
+                }
                 let isAdult = cats.contains("Adult")
                 if isAdult { result.hasAdultChannels = true }
                 if !row.isPlayable { result.hasUnplayableChannels = true }

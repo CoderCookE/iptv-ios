@@ -179,6 +179,12 @@ struct TVGuideView: View {
 
     private var favoriteKeys: Set<String> { Set(favorites.map(\.key)) }
 
+    private var hiddenLiveCategories: [String: Set<String>] {
+        HiddenCategoriesV2.names(
+            ProfileStoreV2.activeProfile(profiles: profiles)?.settings.hiddenCategories ?? [:],
+            kind: .live)
+    }
+
     private var derivedKey: String {
         TVChannelSurface.derivedKey(
             signals: signals,
@@ -189,6 +195,7 @@ struct TVGuideView: View {
             onlyGuideData: onlyGuideData,
             favoritesCount: favorites.count,
             slugs: livePlaylists.map(\.slug))
+            + "|hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories)
     }
 
     private var loadInFlight: Bool {
@@ -292,7 +299,8 @@ struct TVGuideView: View {
                     favoriteKeys: Array(favoriteKeys),
                     adultVisible: adultVisible,
                     defaultCountry: defaultGuideCountry,
-                    onlyGuideData: onlyGuideData),
+                    onlyGuideData: onlyGuideData,
+                    hiddenCategories: hiddenLiveCategories),
                 refreshEpoch: signals.refreshEpoch,
                 loadProgressTick: signals.loadProgressTick,
                 loadInFlight: loadInFlight)

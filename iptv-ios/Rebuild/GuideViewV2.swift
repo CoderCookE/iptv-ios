@@ -352,7 +352,10 @@ struct GuideContentViewV2: View {
             hideUnplayable: hideUnplayable,
             adultVisible: adultVisible,
             searchQuery: searchText.trimmingCharacters(in: .whitespaces),
-            programmeTvgKeys: searchProgrammeTvgKeys
+            programmeTvgKeys: searchProgrammeTvgKeys,
+            hiddenCategories: HiddenCategoriesV2.names(
+                GuideProfileSelection.settings(of: activeProfile).hiddenCategories,
+                kind: .live)
         )
     }
 
@@ -398,6 +401,7 @@ struct GuideContentViewV2: View {
             + livePlaylists.map {
                 "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
             }.joined(separator: ",")
+            + "|hidden:" + HiddenCategoriesV2.signature(guideFilter.hiddenCategories)
     }
 
     /// A load is in flight somewhere the Guide can see:

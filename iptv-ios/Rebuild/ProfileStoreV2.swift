@@ -76,6 +76,12 @@ struct ProfileSettings: Codable, Equatable {
     /// isEnabled" — a profile that never touched a source doesn't
     /// override it.
     var sourceEnabled: [String: Bool] = [:]
+    /// Hidden playlist categories (Dec 10, 2026):
+    /// slug -> sorted "live|Name" / "vod|Name", hidden
+    /// only. See PlaylistCategoriesV2 for semantics.
+    /// Defaulted, so an older profile decodes with
+    /// nothing hidden.
+    var hiddenCategories: [String: [String]] = [:]
     var favoritesOnly: Bool = false
     var onlyGuideData: Bool = false
     var adultVisible: Bool = false
@@ -224,6 +230,7 @@ enum ProfileStoreV2 {
         }
         return ProfileSettings(
             sourceEnabled: profile?.settings.sourceEnabled ?? [:],
+            hiddenCategories: profile?.settings.hiddenCategories ?? [:],
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, fallback: false),
             onlyGuideData: bool(AppSettingsKey.onlyGuideData, fallback: false),
             adultVisible: bool(AppSettingsKey.adultVisible, fallback: false),

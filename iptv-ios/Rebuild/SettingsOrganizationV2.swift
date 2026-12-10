@@ -327,7 +327,9 @@ enum SettingsStatusLogicV2 {
                     : item
             }
         }
-        return components.string ?? raw
+        // Path sign-ins too (Dec 10): query masking alone
+        // left /live/<user>/<pass>/ readable.
+        return DiagnosticsRedaction.redact(components.string ?? raw)
     }
 
     /// Bytes as a storage line. ByteCountFormatter is

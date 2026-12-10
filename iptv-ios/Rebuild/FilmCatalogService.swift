@@ -61,6 +61,10 @@ struct FilmLoadFilterV2: Equatable, Sendable {
     var hideWebmOnly: Bool
     var hideUnplayable: Bool
     var adultVisible: Bool
+    /// Hidden VOD categories by slug (Dec 10, 2026,
+    /// per profile). A film shows while any enabled
+    /// source does not hide its group.
+    var hiddenCategories: [String: Set<String>] = [:]
 
     /// Stable identity of this filter state. A loaded
     /// catalog (or a warmed preload page) is valid only for
@@ -75,6 +79,7 @@ struct FilmLoadFilterV2: Equatable, Sendable {
             hideWebmOnly ? "W1" : "W0",
             hideUnplayable ? "U1" : "U0",
             adultVisible ? "A1" : "A0",
+            HiddenCategoriesV2.signature(hiddenCategories),
         ].joined(separator: "|")
     }
 }
@@ -117,15 +122,21 @@ private struct FilmLightRow {
 
 extension FilmLoadFilterV2 {
 
+    /// An enabled source exists that does not hide the
+    /// film's group. Slugless sources hide nothing.
+    fileprivate func categoryVisible(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
+        enabledSlugs.contains { !(hiddenCategories[$0]?.contains(row.group) ?? false) }
+    }
+
     /// Whether a film is in the loaded (visible) set: it
     /// belongs to an enabled source, matches the mode, is
     /// not Adult-hidden, and passes every playback toggle.
     /// Clause for clause v1's FilmLoadFilter.passes.
-    fileprivate func passes(_ row: FilmLightRow, hasEnabledSource: Bool) -> Bool {
-        guard hasEnabledSource else { return false }
+    fileprivate func passes(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
+        guard categoryVisible(row, enabledSlugs: enabledSlugs) else { return false }
         guard row.kind == mode else { return false }
         if !adultVisible, row.group == "Adult" { return false }
-        return !isToggleHidden(row, hasEnabledSource: hasEnabledSource)
+        return !isToggleHidden(row, enabledSlugs: enabledSlugs)
     }
 
     /// Whether a film passes the source / mode / Adult
@@ -134,8 +145,8 @@ extension FilmLoadFilterV2 {
     /// catalog's "N titles hidden by filters" note survives
     /// filtering up front (the hidden films are never held,
     /// so a later rebuild could not count them itself).
-    fileprivate func isToggleHidden(_ row: FilmLightRow, hasEnabledSource: Bool) -> Bool {
-        guard hasEnabledSource else { return false }
+    fileprivate func isToggleHidden(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
+        guard categoryVisible(row, enabledSlugs: enabledSlugs) else { return false }
         guard row.kind == mode else { return false }
         if !adultVisible, row.group == "Adult" { return false }
         if hideUnplayable, !row.isPlayable { return true }
@@ -398,13 +409,13 @@ actor FilmCatalogService {
                 slice.isExhausted = true
                 return slice
             }
-            let visible = enabledFilmKeys(
+            let visible = enabledSlugsByKey(
                 forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
                 in: context)
             var consumed = 0
             for row in rows {
                 consumed += 1
-                let hasSource = visible.contains(row.key)
+                let hasSource = visible[row.key] ?? []
                 // The genre walk (M11c's TV genre grid) is
                 // a narrowing of the same visible set, not
                 // a second filter definition: a row outside
@@ -412,11 +423,11 @@ actor FilmCatalogService {
                 // and the hidden count stays the whole
                 // catalog's toggle count, as page(...) has
                 // always reported it.
-                if filter.passes(row, hasEnabledSource: hasSource) {
+                if filter.passes(row, enabledSlugs: hasSource) {
                     if genre == nil || row.hasGenre(genre ?? "") {
                         slice.keys.append(row.key)
                     }
-                } else if filter.isToggleHidden(row, hasEnabledSource: hasSource) {
+                } else if filter.isToggleHidden(row, enabledSlugs: hasSource) {
                     slice.toggleHiddenCount += 1
                 }
                 if slice.keys.count >= limit { break }
@@ -485,12 +496,12 @@ actor FilmCatalogService {
     /// slugless rule is v1's: a source with an empty slug
     /// has no source to check against, so its film is
     /// visible under every source filter.
-    private func enabledFilmKeys(
+    private func enabledSlugsByKey(
         forPageKeys pageKeys: [String], enabled: Set<String>,
         in context: ModelContext
-    ) -> Set<String> {
-        guard !pageKeys.isEmpty else { return [] }
-        var visible: Set<String> = []
+    ) -> [String: Set<String>] {
+        guard !pageKeys.isEmpty else { return [:] }
+        var visible: [String: Set<String>] = [:]
         var index = 0
         while index < pageKeys.count {
             let chunk = Set(pageKeys[index..<min(index + FilmCatalogConstants.keyChunkSize, pageKeys.count)])
@@ -500,7 +511,7 @@ actor FilmCatalogService {
             let rows = (try? context.fetch(descriptor)) ?? []
             for row in rows
             where enabled.contains(row.sourceSlug) || row.sourceSlug.isEmpty {
-                visible.insert(row.filmKey)
+                visible[row.filmKey, default: []].insert(row.sourceSlug)
             }
             index += chunk.count
         }
@@ -533,16 +544,16 @@ actor FilmCatalogService {
         while !Task.isCancelled {
             let rows = rawPage(context: context, offset: offset, limit: scanPageSize, kind: filter.mode)
             if rows.isEmpty { break }
-            let visible = enabledFilmKeys(
+            let visible = enabledSlugsByKey(
                 forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
                 in: context)
             for row in rows {
-                let hasSource = visible.contains(row.key)
-                if filter.passes(row, hasEnabledSource: hasSource) {
+                let hasSource = visible[row.key] ?? []
+                if filter.passes(row, enabledSlugs: hasSource) {
                     accumulator.add(FilmRailScanRowV2(
                         key: row.key, title: row.title,
                         year: row.year, genreKeys: row.genreKeys))
-                } else if filter.isToggleHidden(row, hasEnabledSource: hasSource) {
+                } else if filter.isToggleHidden(row, enabledSlugs: hasSource) {
                     hidden += 1
                 }
             }
@@ -626,14 +637,14 @@ actor FilmCatalogService {
             if Task.isCancelled { break }
             let rows = rawPage(context: context, offset: offset, limit: scanPageSize)
             if rows.isEmpty { break }
-            let visible = enabledFilmKeys(
+            let visible = enabledSlugsByKey(
                 forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
                 in: context)
             for row in rows {
                 guard row.nameSearch.contains(needle) else { continue }
-                let hasSource = visible.contains(row.key)
-                guard filter.passes(row, hasEnabledSource: hasSource),
-                      !filter.isToggleHidden(row, hasEnabledSource: hasSource)
+                let hasSource = visible[row.key] ?? []
+                guard filter.passes(row, enabledSlugs: hasSource),
+                      !filter.isToggleHidden(row, enabledSlugs: hasSource)
                 else { continue }
                 result.keys.append(row.key)
                 if result.keys.count >= limit { break }

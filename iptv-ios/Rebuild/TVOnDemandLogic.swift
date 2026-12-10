@@ -87,7 +87,8 @@ enum TVFilmFilterLogic {
         adultVisible: Bool,
         hideUnplayable: Bool = true,
         hideWebmOnly: Bool = false,
-        localOnly: Bool = false
+        localOnly: Bool = false,
+        hiddenCategories: [String: Set<String>] = [:]
     ) -> FilmLoadFilterV2 {
         FilmLoadFilterV2(
             sourceIds: sourceIds,
@@ -95,7 +96,8 @@ enum TVFilmFilterLogic {
             localOnly: localOnly,
             hideWebmOnly: hideWebmOnly,
             hideUnplayable: hideUnplayable,
-            adultVisible: adultVisible)
+            adultVisible: adultVisible,
+            hiddenCategories: hiddenCategories)
     }
 }
 

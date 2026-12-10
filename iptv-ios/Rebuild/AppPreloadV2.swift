@@ -81,6 +81,7 @@ struct GuidePreloadSignatureV2: Equatable, Sendable {
             && filter.hideUnplayable == other.hideUnplayable
             && filter.adultVisible == other.adultVisible
             && Set(filter.favoriteKeys) == Set(other.favoriteKeys)
+            && filter.hiddenCategories == other.hiddenCategories
     }
 }
 
@@ -141,7 +142,9 @@ enum V2PreloadBuilder {
             hideUnplayable: bool(AppSettingsKey.hideUnplayable, default: true),
             adultVisible: bool(AppSettingsKey.adultVisible, default: false),
             searchQuery: "",
-            programmeTvgKeys: []
+            programmeTvgKeys: [],
+            hiddenCategories: HiddenCategoriesV2.names(
+                GuideProfileSelection.settings(of: profile).hiddenCategories, kind: .live)
         )
         return (filter, GuidePreloadSignatureV2(profileId: profile?.id, filter: filter))
     }
@@ -177,7 +180,9 @@ enum V2PreloadBuilder {
             localOnly: bool(AppSettingsKey.localOnly, default: false),
             hideWebmOnly: bool(AppSettingsKey.hideWebmOnly, default: false),
             hideUnplayable: bool(AppSettingsKey.hideUnplayable, default: true),
-            adultVisible: bool(AppSettingsKey.adultVisible, default: false)
+            adultVisible: bool(AppSettingsKey.adultVisible, default: false),
+            hiddenCategories: HiddenCategoriesV2.names(
+                profileSettings.hiddenCategories, kind: .vod)
         )
     }
 }

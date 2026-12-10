@@ -250,7 +250,8 @@ enum TVGuideFilterLogic {
         defaultCountry: String = "",
         onlyGuideData: Bool = false,
         searchQuery: String = "",
-        programmeTvgKeys: Set<String> = []
+        programmeTvgKeys: Set<String> = [],
+        hiddenCategories: [String: Set<String>] = [:]
     ) -> GuideFilterV2 {
         GuideFilterV2(
             slugs: slugs,
@@ -263,7 +264,8 @@ enum TVGuideFilterLogic {
             hideUnplayable: true,
             adultVisible: adultVisible,
             searchQuery: searchQuery.trimmingCharacters(in: .whitespaces),
-            programmeTvgKeys: programmeTvgKeys)
+            programmeTvgKeys: programmeTvgKeys,
+            hiddenCategories: hiddenCategories)
     }
 
     /// The category menu's entries from a scan's

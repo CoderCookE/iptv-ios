@@ -335,7 +335,9 @@ struct OnDemandContentViewV2: View {
         return FilmLoadFilterV2(
             sourceIds: sourceIds, mode: moviesOrTV, localOnly: localOnly,
             hideWebmOnly: hideWebmOnly, hideUnplayable: hideUnplayable,
-            adultVisible: adultVisible)
+            adultVisible: adultVisible,
+            hiddenCategories: HiddenCategoriesV2.names(
+                settings.hiddenCategories, kind: .vod))
     }
 
     /// What the catalog rebuild keys on: the filter, the

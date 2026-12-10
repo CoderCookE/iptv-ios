@@ -139,11 +139,23 @@ struct TVSearchView: View {
     /// source set and stamps, the adult setting, the
     /// load signals — never the programme epoch or the
     /// favourites count, which cannot move a film title.
+    private var hiddenLiveCategories: [String: Set<String>] {
+        HiddenCategoriesV2.names(
+            ProfileStoreV2.activeProfile(profiles: profiles)?.settings.hiddenCategories ?? [:],
+            kind: .live)
+    }
+    private var hiddenVodCategories: [String: Set<String>] {
+        HiddenCategoriesV2.names(
+            ProfileStoreV2.activeProfile(profiles: profiles)?.settings.hiddenCategories ?? [:],
+            kind: .vod)
+    }
+
     private var filmKey: String {
         query + "|\(signals.refreshEpoch)|\(adultVisible)|\(hideUnplayable)|\(hideWebmOnly)|\(localOnly)"
             + "|" + filmSourceIds.sorted().joined(separator: ",")
             + "|" + TVFilmSurface.stampSignature(
                 vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
+            + "|hidden:" + HiddenCategoriesV2.signature(hiddenVodCategories)
     }
 
     private var favoriteKeys: Set<String> { Set(favorites.map(\.key)) }
@@ -160,6 +172,7 @@ struct TVSearchView: View {
             onlyGuideData: onlyGuideData,
             favoritesCount: favorites.count,
             slugs: livePlaylists.map(\.slug))
+            + "|hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories)
     }
 
     private var vpnLockedSlugs: Set<String> {
@@ -218,11 +231,13 @@ struct TVSearchView: View {
                     key: derivedKey,
                     filter: TVGuideFilterLogic.filter(
                         slugs: livePlaylists.map(\.slug),
+                        favoriteKeys: Array(favoriteKeys),
                         adultVisible: adultVisible,
                         defaultCountry: defaultGuideCountry,
                         onlyGuideData: onlyGuideData,
                         searchQuery: query,
-                        programmeTvgKeys: programmeTvgKeys),
+                        programmeTvgKeys: programmeTvgKeys,
+                        hiddenCategories: hiddenLiveCategories),
                     refreshEpoch: signals.refreshEpoch,
                     loadProgressTick: signals.loadProgressTick,
                     loadInFlight: runner.isLoading || runner.isLoadingMissing)
@@ -344,7 +359,8 @@ struct TVSearchView: View {
                     adultVisible: adultVisible,
                     hideUnplayable: hideUnplayable,
                     hideWebmOnly: hideWebmOnly,
-                    localOnly: localOnly),
+                    localOnly: localOnly,
+                    hiddenCategories: hiddenVodCategories),
                 query: query,
                 limit: TVFilmPaging.searchLimit / 2)
             guard !Task.isCancelled else { return }

@@ -195,13 +195,25 @@ struct TVOnDemandView: View {
             vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
     }
 
+    private var hiddenLiveCategories: [String: Set<String>] {
+        HiddenCategoriesV2.names(
+            ProfileStoreV2.activeProfile(profiles: profiles)?.settings.hiddenCategories ?? [:],
+            kind: .live)
+    }
+    private var hiddenVodCategories: [String: Set<String>] {
+        HiddenCategoriesV2.names(
+            ProfileStoreV2.activeProfile(profiles: profiles)?.settings.hiddenCategories ?? [:],
+            kind: .vod)
+    }
+
     private var filter: FilmLoadFilterV2 {
         TVFilmFilterLogic.filter(
             sourceIds: sourceIds, mode: moviesOrTV,
             adultVisible: adultVisible,
             hideUnplayable: hideUnplayable,
             hideWebmOnly: hideWebmOnly,
-            localOnly: localOnly)
+            localOnly: localOnly,
+            hiddenCategories: hiddenVodCategories)
     }
 
     /// What the rails are built from: the filter, every
