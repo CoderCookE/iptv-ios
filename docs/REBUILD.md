@@ -1458,6 +1458,29 @@ test stops the line).
   VM (jmp2/FAST block datacenter egress). The catalogue comes
   out before any App Store submission.
 
+  *Scale amendment, same day:* Eric's panel is not 103,000
+  entries, it is **1,215,433** (#EXTINF markers — live plus
+  VOD, truly entries), and "Checking what's already stored"
+  froze: prepare() materialised every stored channel, origin,
+  the whole film catalog and the playlist's sources as models,
+  one context retained every insert for the whole panel,
+  Cancel only abandoned the wait while the ingest job ran on,
+  and per-playlist visibility meant an empty On Demand for the
+  duration. M2's chunking was right; its stored side was not.
+  Now: keys-only prepare (propertiesToFetch), chunk-scoped
+  bulk IN fetches for the chunk's rows, a fresh context per
+  chunk, empty-store reads skipped, owner cancellation
+  propagated to the job, visibility boundaries every 100,000
+  entries. Incremental commit with resumable idempotent re-run
+  is the recorded trade at this scale; finish() still deletes
+  stale keys only after every chunk, and EPG stays its own
+  phase. Remaining known weight, named not hidden: the
+  playlist text itself is one buffered String (hundreds of MB
+  at 1.2M entries), each chunk is parsed by both parsers, and
+  catalog scans/counts over a million films have not yet met
+  this store — Instruments on Eric's device decides which is
+  next.
+
   For M11e: the sign-in home is `TVPlaylistDetailView`'s
   sign-in section (saved kind/username, Keychain-secret
   presence, bare-server state, "sign-in needed on this device"

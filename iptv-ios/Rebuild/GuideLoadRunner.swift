@@ -105,6 +105,18 @@ final class GuideLoadRunner: ObservableObject {
     /// that first wires the two together.)
     var onPlaylistLoaded: ((String) -> Void)?
 
+    /// Entries at the last mid-load visibility boundary,
+    /// per slug (M11d scale fix). Chunks commit as they
+    /// land, but the grids only rebuilt per playlist —
+    /// at 1.2 million entries that is an empty On Demand
+    /// for the whole load. Every 100,000 entries the
+    /// same tick a finished playlist bumps is bumped
+    /// again: defined boundaries, a dozen rebuilds for
+    /// the biggest panel anyone has shown us, never a
+    /// scan per chunk.
+    private var visibilityMarkBySlug: [String: Int] = [:]
+    static let visibilityBoundaryEntries = 100_000
+
     private var job: Task<Void, Never>?
     private var jobGeneration = 0
 
@@ -272,7 +284,10 @@ final class GuideLoadRunner: ObservableObject {
             slug: slug,
             progress: SourceLoadProgressV2(stage: .loadingChannels,
                                            phase: .downloading))
-        defer { center.finish(slug: slug) }
+        defer {
+            center.finish(slug: slug)
+            visibilityMarkBySlug[slug] = nil
+        }
         do {
             let text = try await fetchText(playlist)
             try Task.checkCancellation()
@@ -282,7 +297,7 @@ final class GuideLoadRunner: ObservableObject {
             // EPG progress idiom, hop included.
             let report = try await ingest.refresh(
                 input: IngestPlaylistInput(playlist: playlist), text: text,
-                progress: { [center] update in
+                progress: { [weak self, center] update in
                     Task { @MainActor in
                         center.report(
                             slug: slug,
@@ -291,6 +306,13 @@ final class GuideLoadRunner: ObservableObject {
                                 phase: update.phase,
                                 channelsStored: update.entriesDone,
                                 channelsTotal: update.entriesTotal))
+                        guard let self, update.phase == .reading else { return }
+                        let mark = self.visibilityMarkBySlug[slug] ?? 0
+                        if update.entriesDone - mark
+                            >= Self.visibilityBoundaryEntries {
+                            self.visibilityMarkBySlug[slug] = update.entriesDone
+                            self.onPlaylistLoaded?(slug)
+                        }
                     }
                 })
             try Task.checkCancellation()

@@ -139,9 +139,15 @@ struct IngestReport: Equatable, Sendable {
 /// refresh.
 actor ChannelIngestSession {
     let slug: String
-    private let context: ModelContext
+    private let container: ModelContainer
+    /// Replaced per chunk (M11d scale fix): a context
+    /// retains every model it touches, so one context
+    /// for a 1.2-million-entry panel is the memory
+    /// event itself. Chunk contexts die with the chunk.
+    private var context: ModelContext
     private var byKey: [String: ChannelV2] = [:]
-    private var stored: [ChannelV2] = []
+    /// Keys only — never the stored models (see prepare).
+    private var storedKeys = Set<String>()
     /// Stored origins per channel key, in rank order —
     /// loaded in bulk by prepare() and kept in step as the
     /// session writes, so change detection never fetches.
@@ -159,6 +165,7 @@ actor ChannelIngestSession {
 
     init(slug: String, container: ModelContainer) {
         self.slug = slug
+        self.container = container
         self.context = ModelContext(container)
     }
 
@@ -171,31 +178,43 @@ actor ChannelIngestSession {
                          wasIncremental: wasIncremental, ranOnMainThread: sawMainThread)
     }
 
-    /// Load the stored rows once, on this actor's own
-    /// context. Call once, before the first applyChunk.
+    /// The stored side as KEYS ONLY (M11d, Eric's
+    /// 1,215,433-entry Riverman panel — ten times the
+    /// scale M2 was designed around, and "Checking what's
+    /// already stored" sat there while prepare()
+    /// materialised every stored ChannelV2, every origin,
+    /// and, in the film session, the WHOLE film catalog
+    /// as models). Rows are fetched per chunk, for the
+    /// chunk's keys only; an empty store skips the diff
+    /// reads entirely.
     func prepare() {
         noteExecutor()
         let slug = slug
-        stored = (try? context.fetch(FetchDescriptor<ChannelV2>(
-            predicate: #Predicate { $0.playlistSlug == slug }
-        ))) ?? []
-        wasIncremental = !stored.isEmpty
-        byKey.reserveCapacity(stored.count)
-        for channel in stored {
-            byKey[channel.key] = channel
-        }
-        // The origins for those channels, in bulk: chunked
-        // IN fetches over the indexed channelKey, never one
-        // fetch per channel.
-        let keys = stored.map(\.key)
-        originsByKey.reserveCapacity(keys.count)
-        for start in stride(from: 0, to: keys.count, by: 1_000) {
-            let chunk = Array(keys[start..<min(start + 1_000, keys.count)])
-            let rows = (try? context.fetch(FetchDescriptor<ChannelOriginV2>(
+        var descriptor = FetchDescriptor<ChannelV2>(
+            predicate: #Predicate { $0.playlistSlug == slug })
+        descriptor.propertiesToFetch = [\.key]
+        storedKeys = Set(((try? context.fetch(descriptor)) ?? []).map(\.key))
+        wasIncremental = !storedKeys.isEmpty
+    }
+
+    /// This chunk's existing rows and origins, in bulk
+    /// IN fetches over indexed keys — the only stored
+    /// models the session ever holds, and only for the
+    /// chunk. First load into an empty store: no reads.
+    private func loadChunkRows(keys: [String]) {
+        byKey = [:]
+        originsByKey = [:]
+        let wanted = keys.filter { storedKeys.contains($0) || seen.contains($0) }
+        for start in stride(from: 0, to: wanted.count, by: 1_000) {
+            let chunk = Array(wanted[start..<min(start + 1_000, wanted.count)])
+            for row in (try? context.fetch(FetchDescriptor<ChannelV2>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? [] {
+                byKey[row.key] = row
+            }
+            let origins = (try? context.fetch(FetchDescriptor<ChannelOriginV2>(
                 predicate: #Predicate { chunk.contains($0.channelKey) },
-                sortBy: [SortDescriptor(\.rank)]
-            ))) ?? []
-            for row in rows {
+                sortBy: [SortDescriptor(\.rank)]))) ?? []
+            for row in origins {
                 originsByKey[row.channelKey, default: []].append(row)
             }
         }
@@ -206,6 +225,8 @@ actor ChannelIngestSession {
     /// across chunks.
     func applyChunk(_ parsed: [ParsedChannelV2]) async throws {
         noteExecutor()
+        context = ModelContext(container)
+        loadChunkRows(keys: parsed.map(\.key))
         for start in stride(from: 0, to: parsed.count, by: IngestConstants.batchSize) {
             try Task.checkCancellation()
             let end = min(start + IngestConstants.batchSize, parsed.count)
@@ -240,20 +261,24 @@ actor ChannelIngestSession {
     /// incomplete and live rows would look stale.
     func finish() async throws -> IngestDiffCounts {
         noteExecutor()
-        let stale = stored.filter { !seen.contains($0.key) }
+        let stale = Array(storedKeys.subtracting(seen))
         for start in stride(from: 0, to: stale.count, by: IngestConstants.batchSize) {
             try Task.checkCancellation()
-            let end = min(start + IngestConstants.batchSize, stale.count)
-            for channel in stale[start..<end] {
-                for origin in originsByKey[channel.key] ?? [] {
+            context = ModelContext(container)
+            let keys = Array(stale[start..<min(start + IngestConstants.batchSize, stale.count)])
+            for keyStart in stride(from: 0, to: keys.count, by: 1_000) {
+                let chunk = Array(keys[keyStart..<min(keyStart + 1_000, keys.count)])
+                for origin in (try? context.fetch(FetchDescriptor<ChannelOriginV2>(
+                    predicate: #Predicate { chunk.contains($0.channelKey) }))) ?? [] {
                     context.delete(origin)
                 }
-                originsByKey[channel.key] = nil
-                context.delete(channel)
-                byKey[channel.key] = nil
+                for channel in (try? context.fetch(FetchDescriptor<ChannelV2>(
+                    predicate: #Predicate { chunk.contains($0.key) }))) ?? [] {
+                    context.delete(channel)
+                    removed += 1
+                }
             }
             try context.save()
-            removed += end - start
             await Task.yield()
         }
         return counts
@@ -407,16 +432,18 @@ actor ChannelIngestSession {
 /// sources, as a first sighting does, would drop the first
 /// chunk's sources for that film.
 ///
-/// The stored reads are bulk (B.8.6): prepare() loads every
-/// stored film once and this playlist's source records in
-/// one indexed fetch; a touched film's full source list is
-/// one indexed fetch by filmKey, cached for the session.
-/// No per-entry whole-table fetches anywhere.
+/// The stored reads are bulk and chunk-scoped (B.8.6,
+/// M11d scale fix): prepare() reads keys only, and each
+/// chunk fetches its own films and sources by indexed
+/// IN queries. No whole-catalog models, no per-entry
+/// fetches, and a fresh context per chunk so inserts
+/// are not retained for the whole panel.
 actor FilmIngestSession {
     let slug: String
-    private let context: ModelContext
+    private let container: ModelContainer
+    /// Replaced per chunk — see ChannelIngestSession.
+    private var context: ModelContext
     private var byKey: [String: FilmV2] = [:]
-    private var stored: [FilmV2] = []
     /// Film keys that carried this playlist's sources
     /// before the refresh — prepare()'s bulk slug fetch;
     /// finish()'s stale candidates come from here.
@@ -434,6 +461,7 @@ actor FilmIngestSession {
 
     init(slug: String, container: ModelContainer) {
         self.slug = slug
+        self.container = container
         self.context = ModelContext(container)
     }
 
@@ -446,21 +474,48 @@ actor FilmIngestSession {
                          wasIncremental: wasIncremental, ranOnMainThread: sawMainThread)
     }
 
-    /// Load the stored catalog once, on this actor's own
-    /// context. Call once, before the first applyChunk.
+    /// Keys only (M11d scale fix — this used to fetch
+    /// EVERY FilmV2 in the store as models, plus this
+    /// playlist's source records whole, which on a
+    /// partially-loaded 1.2-million-entry panel is the
+    /// freeze Eric photographed). What prepare actually
+    /// needs is which film keys carried this playlist's
+    /// sources; films and sources are fetched per chunk,
+    /// for the chunk's keys.
     func prepare() {
         noteExecutor()
-        stored = (try? context.fetch(FetchDescriptor<FilmV2>())) ?? []
-        byKey.reserveCapacity(stored.count)
-        for film in stored {
-            byKey[film.key] = film
-        }
         let slug = slug
-        let slugSources = (try? context.fetch(FetchDescriptor<FilmSourceV2>(
-            predicate: #Predicate { $0.sourceSlug == slug }
-        ))) ?? []
-        slugFilmKeys = Set(slugSources.map(\.filmKey))
+        var descriptor = FetchDescriptor<FilmSourceV2>(
+            predicate: #Predicate { $0.sourceSlug == slug })
+        descriptor.propertiesToFetch = [\.filmKey]
+        slugFilmKeys = Set(((try? context.fetch(descriptor)) ?? []).map(\.filmKey))
         wasIncremental = !slugFilmKeys.isEmpty
+    }
+
+    /// This chunk's existing films and their full source
+    /// lists, bulk IN fetches over indexed keys. A film
+    /// can exist from another source, so every chunk key
+    /// is asked — but only the chunk's.
+    private func loadChunkRows(keys: [String]) {
+        byKey = [:]
+        sourcesByKey = [:]
+        for start in stride(from: 0, to: keys.count, by: 1_000) {
+            let chunk = Array(keys[start..<min(start + 1_000, keys.count)])
+            for row in (try? context.fetch(FetchDescriptor<FilmV2>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? [] {
+                byKey[row.key] = row
+                sourcesByKey[row.key] = []
+            }
+            let existing = chunk.filter { byKey[$0] != nil }
+            guard !existing.isEmpty else { continue }
+            for row in (try? context.fetch(FetchDescriptor<FilmSourceV2>(
+                predicate: #Predicate { existing.contains($0.filmKey) }))) ?? [] {
+                sourcesByKey[row.filmKey, default: []].append(row)
+            }
+        }
+        for key in sourcesByKey.keys {
+            sourcesByKey[key]?.sort { ($0.rank, $0.url) < ($1.rank, $1.url) }
+        }
     }
 
     /// A film's stored sources, in (rank, url) order — the
@@ -481,6 +536,8 @@ actor FilmIngestSession {
     /// chunks.
     func applyChunk(_ parsed: [ParsedFilmV2]) async throws {
         noteExecutor()
+        context = ModelContext(container)
+        loadChunkRows(keys: parsed.map(\.key))
         for start in stride(from: 0, to: parsed.count, by: IngestConstants.batchSize) {
             try Task.checkCancellation()
             let end = min(start + IngestConstants.batchSize, parsed.count)
@@ -522,6 +579,9 @@ actor FilmIngestSession {
         let staleKeys = slugFilmKeys.subtracting(seen).sorted()
         for start in stride(from: 0, to: staleKeys.count, by: IngestConstants.batchSize) {
             try Task.checkCancellation()
+            context = ModelContext(container)
+            loadChunkRows(keys: Array(staleKeys[
+                start..<min(start + IngestConstants.batchSize, staleKeys.count)]))
             let end = min(start + IngestConstants.batchSize, staleKeys.count)
             for key in staleKeys[start..<end] {
                 guard let film = byKey[key] else { continue }
@@ -796,7 +856,18 @@ actor IngestService {
                 progress: progress)
         }
         inFlight[input.slug] = (task: job, token: token)
-        return try await job.value
+        // The OWNER's cancellation cancels the job (M11d:
+        // awaiting job.value alone meant Cancel only
+        // abandoned the wait while a 1.2-million-entry
+        // ingest kept the store and the CPU). A joiner
+        // above still only abandons its wait. Chunks
+        // already committed stay; the next run diffs
+        // against their keys and resumes.
+        return try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: {
+            job.cancel()
+        }
     }
 
     private func clearInFlight(slug: String, token: UUID) {
@@ -819,7 +890,7 @@ actor IngestService {
         progress?(IngestProgressV2(phase: .preparing,
                                    entriesTotal: entriesTotal))
 
-        // The sessions load the stored rows once, up front,
+        // The sessions read stored KEYS once, up front,
         // on their own background contexts, and apply one
         // parsed chunk at a time. Nothing is written before
         // the first chunk is parsed, so a playlist that

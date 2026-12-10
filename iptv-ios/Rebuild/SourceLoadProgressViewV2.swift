@@ -10,15 +10,16 @@
 // is what Eric's 103,000-entry Xtream showed before
 // ingest fed the centre its chunk counts.
 //
-// Channels appear per playlist, when its load finishes
-// (the loadProgressTick the grids already rebuild on),
-// not per chunk: the chunks are committed as they land,
-// but re-scanning a growing 100,000-row catalog eleven
-// times to show a partial grid would spend the load's
-// CPU on display, and on TV the focus would be chasing
-// rows that move under it. Sources already loaded stay
-// browsable throughout — this screen is only for when
-// there is nothing stored to show.
+// Channels and films appear at defined boundaries —
+// every 100,000 entries and at playlist finish (the
+// loadProgressTick the grids rebuild on). The first
+// version of this comment said per playlist only, at
+// 103,000 entries; Eric's panel is 1,215,433, where
+// per-playlist means an empty On Demand for the whole
+// load. Per chunk is still wrong (a catalog scan every
+// 10,000 entries spends the load's CPU on display);
+// a dozen boundaries for the biggest panel is the
+// trade. Sources already loaded stay browsable.
 
 import SwiftUI
 
@@ -46,7 +47,7 @@ struct SourceLoadProgressViewV2: View {
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
             if aggregate.loadingSnapshot?.stage == .loadingChannels {
-                Text("Channels appear when this playlist finishes. Other sources stay browsable.")
+                Text("Channels and films appear as they land, in batches. Other sources stay browsable.")
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
                     .multilineTextAlignment(.center)
