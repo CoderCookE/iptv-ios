@@ -214,7 +214,14 @@ struct PreloadWorkV2 {
             },
             filmPage: { filter, container in
                 let service = FilmCatalogService(container: container)
-                let slice = await service.page(filter: filter, offset: 0)
+                // The bounded first slice, not a full
+                // catalog page (FilmCatalogConstants
+                // .firstSliceSize): the preload must land
+                // inside the entry cap, and the tab pages
+                // the rest in behind a painted grid.
+                let slice = await service.page(
+                    filter: filter, offset: 0,
+                    limit: FilmCatalogConstants.firstSliceSize)
                 let rows = await service.byKeys(slice.keys)
                 return FilmPreloadResultV2(
                     rows: rows.rows,
@@ -592,6 +599,17 @@ final class AppPreloadV2: ObservableObject {
     /// rows republishes On Demand's rails at a
     /// RailFreeze boundary.
     func runPostEntrySequence() async {
+        // First paint outranks the background walks
+        // (Dec 10 cold launch): entry may have released
+        // at the cap with the preload still reading, and
+        // starting dedupe's whole-catalog walk on top of
+        // it — plus the tab's own first slice — is how a
+        // stored catalog stayed empty for as long as it
+        // did. The sequence waits for the preload to land
+        // (or be cancelled) before it touches the store.
+        // Nothing on screen awaits this: the views are
+        // already in, painting from stored rows.
+        await awaitCompletion()
         let dedupe = dedupeService
         let enrichment = enrichmentService
         let warmMode = UserDefaults.standard.string(

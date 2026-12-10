@@ -299,6 +299,19 @@ enum FilmCatalogConstants {
     /// from the whole loaded catalog, so pages are sized to
     /// fill it in a handful of fetches).
     nonisolated static let pageSize = 10000
+    /// Rows in the FIRST slice — the preload's warmed
+    /// slice and a cold tab's first page (Dec 10, Eric:
+    /// "Empty on cold launch, appears later"). The first
+    /// slice used to be a full pageSize slice: a 20,000-row
+    /// raw scan, source-membership fetches over all 20,000
+    /// keys, then 10,000 rows materialised — behind a
+    /// six-second entry cap, against a 1.17M-row store.
+    /// When it missed the cap the tab re-ran the same huge
+    /// read beside the still-running preload and the
+    /// post-entry dedupe walk. First paint needs a screen
+    /// and a scroll, not ten thousand posters; the rest
+    /// pages in at pageSize behind it.
+    nonisolated static let firstSliceSize = 1200
     /// Raw rows per internal scan page.
     nonisolated static let scanPageSize = 20000
     /// Counts pages: unsorted, so they can be large —
@@ -364,9 +377,22 @@ actor FilmCatalogService {
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
         let context = ModelContext(container)
         var scanned = offset
+        // The raw page is SIZED TO THE SLICE, growing only
+        // when the filter keeps rejecting rows (Dec 10
+        // cold launch): a 1,200-row first slice used to
+        // fetch 20,000 light rows and run membership over
+        // every one of their keys before returning
+        // anything. Dense catalogs now read about what
+        // they return; a sparse genre or a heavily hidden
+        // stretch doubles the raw page per pass up to
+        // scanPageSize, so it still converges in a handful
+        // of fetches instead of hundreds of small ones.
+        // An explicit scanPageSize below the start (the
+        // tests' seam) is honoured exactly, as before.
+        var rawLimit = min(scanPageSize, max(limit * 2, 500))
         while slice.keys.count < limit {
             if Task.isCancelled { break }
-            let rows = rawPage(context: context, offset: scanned, limit: scanPageSize, kind: filter.mode)
+            let rows = rawPage(context: context, offset: scanned, limit: rawLimit, kind: filter.mode)
             guard !rows.isEmpty else {
                 slice.nextOffset = scanned
                 slice.isExhausted = true
@@ -403,11 +429,12 @@ actor FilmCatalogService {
                 slice.nextOffset = scanned
                 return slice
             }
-            if rows.count < scanPageSize {
+            if rows.count < rawLimit {
                 slice.nextOffset = scanned
                 slice.isExhausted = true
                 return slice
             }
+            rawLimit = min(scanPageSize, rawLimit * 2)
             await Task.yield()
         }
         slice.nextOffset = scanned
