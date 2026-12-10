@@ -75,6 +75,11 @@ struct TVSearchView: View {
     @State private var filmServices: TVOnDemandServices
 
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable = true
+    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly = false
+    @AppStorage(AppSettingsKey.localOnly) private var localOnly = false
 
     @State private var searchText = ""
     /// Normalised channel ids whose programme titles match
@@ -135,7 +140,7 @@ struct TVSearchView: View {
     /// load signals — never the programme epoch or the
     /// favourites count, which cannot move a film title.
     private var filmKey: String {
-        query + "|\(signals.refreshEpoch)|\(adultVisible)"
+        query + "|\(signals.refreshEpoch)|\(adultVisible)|\(hideUnplayable)|\(hideWebmOnly)|\(localOnly)"
             + "|" + filmSourceIds.sorted().joined(separator: ",")
             + "|" + TVFilmSurface.stampSignature(
                 vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
@@ -151,6 +156,8 @@ struct TVSearchView: View {
             searchProgrammesEpoch: programmeEpoch,
             searchText: query,
             adultVisible: adultVisible,
+            defaultCountry: defaultGuideCountry,
+            onlyGuideData: onlyGuideData,
             favoritesCount: favorites.count,
             slugs: livePlaylists.map(\.slug))
     }
@@ -212,6 +219,8 @@ struct TVSearchView: View {
                     filter: TVGuideFilterLogic.filter(
                         slugs: livePlaylists.map(\.slug),
                         adultVisible: adultVisible,
+                        defaultCountry: defaultGuideCountry,
+                        onlyGuideData: onlyGuideData,
                         searchQuery: query,
                         programmeTvgKeys: programmeTvgKeys),
                     refreshEpoch: signals.refreshEpoch,
@@ -332,7 +341,10 @@ struct TVSearchView: View {
             let found = await filmModel.searchFilms(
                 filter: TVFilmFilterLogic.filter(
                     sourceIds: filmSourceIds, mode: mode,
-                    adultVisible: adultVisible),
+                    adultVisible: adultVisible,
+                    hideUnplayable: hideUnplayable,
+                    hideWebmOnly: hideWebmOnly,
+                    localOnly: localOnly),
                 query: query,
                 limit: TVFilmPaging.searchLimit / 2)
             guard !Task.isCancelled else { return }

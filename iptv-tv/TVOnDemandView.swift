@@ -150,6 +150,15 @@ struct TVOnDemandView: View {
 
     @AppStorage(AppSettingsKey.moviesOrTV) private var moviesOrTV: String = "movies"
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable = true
+    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly = false
+    @AppStorage(AppSettingsKey.localOnly) private var localOnly = false
+    @AppStorage(AppSettingsKey.showContinueWatching) private var showContinueWatching = true
+    @AppStorage(AppSettingsKey.showNewlyAdded) private var showNewlyAdded = true
+    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails = true
+    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails = true
+    @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw = ""
+    @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw = ""
 
     @State private var selectedGenre: String?
     @State private var selectedFilm: FilmRow?
@@ -189,7 +198,10 @@ struct TVOnDemandView: View {
     private var filter: FilmLoadFilterV2 {
         TVFilmFilterLogic.filter(
             sourceIds: sourceIds, mode: moviesOrTV,
-            adultVisible: adultVisible)
+            adultVisible: adultVisible,
+            hideUnplayable: hideUnplayable,
+            hideWebmOnly: hideWebmOnly,
+            localOnly: localOnly)
     }
 
     /// What the rails are built from: the filter, every
@@ -407,16 +419,23 @@ struct TVOnDemandView: View {
 
     @ViewBuilder
     private var railsSections: some View {
-        if !continueWatching.isEmpty {
+        // The Profile rail switches (M11d), applied to
+        // the held rails: hiding a rail never rescans,
+        // and the grid below keeps every title reachable.
+        if showContinueWatching && !continueWatching.isEmpty {
             continueWatchingSection
         }
-        if !model.newlyAdded.isEmpty {
+        if showNewlyAdded && !model.newlyAdded.isEmpty {
             railSection(title: "Newly added", rows: model.newlyAdded, total: nil)
         }
-        ForEach(model.genreRails) { rail in
+        ForEach(TVRailVisibilityLogic.shown(
+            model.genreRails, masterOn: showGenreRails,
+            hiddenRaw: hiddenGenreRailsRaw)) { rail in
             railSection(title: rail.title, rows: rail.rows, total: rail.totalCount)
         }
-        ForEach(model.decadeRails) { rail in
+        ForEach(TVRailVisibilityLogic.shown(
+            model.decadeRails, masterOn: showDecadeRails,
+            hiddenRaw: hiddenDecadeRailsRaw)) { rail in
             railSection(title: rail.title, rows: rail.rows, total: rail.totalCount)
         }
     }
@@ -522,7 +541,7 @@ struct TVOnDemandView: View {
                 .focusSection()
             }
             if model.toggleHiddenCount > 0 && selectedGenre == nil {
-                Text("\(model.toggleHiddenCount) titles have no playable source and are not shown")
+                Text("\(model.toggleHiddenCount) titles are hidden by the On Demand filters in Settings → Profile")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

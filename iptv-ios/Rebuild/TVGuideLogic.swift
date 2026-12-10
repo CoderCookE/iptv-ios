@@ -224,16 +224,22 @@ enum TVGuideSelectionLogic {
 // MARK: - Filters the TV has controls for
 
 /// The TV Guide's catalog filter, in one place so Guide
-/// and Search cannot drift. Deliberately narrower than
-/// the iPhone's: a filter with no TV control is a filter
-/// the user cannot undo from the couch, so country (a
-/// Settings default on iPhone; the TV Settings surface
-/// is M11d) and Only-guide-data are NOT applied here,
-/// whatever UserDefaults carries. Unplayable channels
-/// stay hidden unconditionally, as the M10 TV Guide hid
-/// empty stream addresses — a row Select cannot play is
-/// a dead focus stop. Adult visibility keeps the stored
-/// setting the M10 Guide already read.
+/// and Search cannot drift. M11b applied only what the
+/// TV had controls for — a filter with no TV control is
+/// a filter the user cannot undo from the couch — so
+/// country and Only-guide-data waited. M11d built those
+/// controls (Settings → Profile → Guide), so both apply
+/// now, with the iPhone's exact semantics: the stored
+/// country default mapped by GuideSettingsCountryV2
+/// ("" all, "xx" unknown, else the code), only-guide-
+/// data as the service's clause. Search takes the same
+/// filter, as the iPhone's in-Guide search does — a
+/// channel the Guide hides does not reappear because it
+/// was typed. Unplayable channels stay hidden
+/// unconditionally, the one deliberate difference from
+/// iPhone: the Hide-unplayable switch is a TITLES switch
+/// on TV, because a channel row Select cannot play is a
+/// dead focus stop, and the Guide screen says so.
 enum TVGuideFilterLogic {
     nonisolated static func filter(
         slugs: [String],
@@ -241,16 +247,19 @@ enum TVGuideFilterLogic {
         favoritesOnly: Bool = false,
         favoriteKeys: [String] = [],
         adultVisible: Bool = false,
+        defaultCountry: String = "",
+        onlyGuideData: Bool = false,
         searchQuery: String = "",
         programmeTvgKeys: Set<String> = []
     ) -> GuideFilterV2 {
         GuideFilterV2(
             slugs: slugs,
-            country: nil,
+            country: GuideSettingsCountryV2.filterValue(
+                forDefaultCountry: defaultCountry),
             category: category,
             favoritesOnly: favoritesOnly,
             favoriteKeys: favoriteKeys,
-            onlyGuideData: false,
+            onlyGuideData: onlyGuideData,
             hideUnplayable: true,
             adultVisible: adultVisible,
             searchQuery: searchQuery.trimmingCharacters(in: .whitespaces),

@@ -98,12 +98,16 @@ enum TVChannelSurface {
         searchText: String = "",
         favoritesOnly: Bool = false,
         adultVisible: Bool,
+        defaultCountry: String = "",
+        onlyGuideData: Bool = false,
         favoritesCount: Int,
         slugs: [String]
     ) -> String {
         let signature = GuideFilterSignatureV2.build(
-            country: nil, category: category, searchText: searchText,
-            favoritesOnly: favoritesOnly, onlyGuideData: false,
+            country: GuideSettingsCountryV2.filterValue(
+                forDefaultCountry: defaultCountry),
+            category: category, searchText: searchText,
+            favoritesOnly: favoritesOnly, onlyGuideData: onlyGuideData,
             adultVisible: adultVisible, hideUnplayable: true)
         return "\(signals.refreshEpoch)|\(signals.loadProgressTick)"
             + "|\(searchProgrammesEpoch)|\(signature)"
@@ -148,6 +152,8 @@ struct TVGuideView: View {
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
 
     @State private var selectedCategory: String?
     @State private var hourOffset = TVGuideGridMath.defaultHourOffset
@@ -179,6 +185,8 @@ struct TVGuideView: View {
             category: selectedCategory,
             favoritesOnly: favoritesOnly,
             adultVisible: adultVisible,
+            defaultCountry: defaultGuideCountry,
+            onlyGuideData: onlyGuideData,
             favoritesCount: favorites.count,
             slugs: livePlaylists.map(\.slug))
     }
@@ -282,7 +290,9 @@ struct TVGuideView: View {
                     category: selectedCategory,
                     favoritesOnly: favoritesOnly,
                     favoriteKeys: Array(favoriteKeys),
-                    adultVisible: adultVisible),
+                    adultVisible: adultVisible,
+                    defaultCountry: defaultGuideCountry,
+                    onlyGuideData: onlyGuideData),
                 refreshEpoch: signals.refreshEpoch,
                 loadProgressTick: signals.loadProgressTick,
                 loadInFlight: loadInFlight)
@@ -528,10 +538,11 @@ struct TVGuideView: View {
         }
         let filters = GuideActiveFilterText.descriptions(
             searchText: "",
-            country: nil,
+            country: GuideSettingsCountryV2.filterValue(
+                forDefaultCountry: defaultGuideCountry),
             category: selectedCategory,
             favoritesOnly: favoritesOnly,
-            onlyGuideData: false,
+            onlyGuideData: onlyGuideData,
             adultVisible: adultVisible,
             hasAdultChannels: model.hasAdultChannels,
             hideUnplayable: true,
@@ -540,7 +551,7 @@ struct TVGuideView: View {
             return "\(model.total) channels are loaded, but none can be shown."
         }
         return "No channel matches \(filters.joined(separator: ", ")). "
-            + "The controls above change that."
+            + "The controls above and Settings → Profile → Guide change that."
     }
 
     // MARK: - Actions

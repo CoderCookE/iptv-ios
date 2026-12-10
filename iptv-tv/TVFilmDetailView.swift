@@ -67,6 +67,8 @@ struct TVFilmDetailView: View {
     @State private var watchProviders: [WatchProviderEntryV2] = []
     @State private var tmdbLoaded = false
     @State private var tmdbError: String?
+    @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails = true
+    @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch = true
 
     init(
         film: FilmRow,
@@ -107,13 +109,15 @@ struct TVFilmDetailView: View {
                         .font(.title3)
                         .foregroundStyle(.secondary)
                 }
-                if let details = tmdbDetails {
+                if showTmdbDetails, let details = tmdbDetails {
                     tmdbDetailsSection(details)
                 }
                 if !sources.isEmpty {
                     sourcesSection
                 }
-                whereToWatchSection
+                if showWhereToWatch {
+                    whereToWatchSection
+                }
                 if !related.isEmpty {
                     relatedSection
                 }
@@ -347,7 +351,7 @@ struct TVFilmDetailView: View {
                 .font(.title2)
                 .bold()
             if !hasTmdbKey {
-                Text("No TMDB API key on this Apple TV yet, so streaming and rental listings are off. Key entry arrives with the TV Settings surface; the library above needs none of it.")
+                Text("No TMDB API key on this Apple TV yet, so streaming and rental listings are off. Add one in Settings → Data → TMDB; the library above needs none of it.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else if let tmdbError {

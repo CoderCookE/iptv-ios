@@ -69,32 +69,53 @@ enum TVFilmPaging {
 /// The TV On Demand catalog filter, in one place so
 /// the tab and Search cannot drift. M11b's rule: a
 /// filter with no TV control is a filter the user
-/// cannot undo from the couch. The tab HAS a
-/// Movies/TV control and a genre menu, so mode and
-/// genre apply; Local only, Hide WEBM-only and the
-/// rail toggles are iPhone Settings surfaces the TV
-/// does not have until M11d, so they are NOT applied,
-/// whatever UserDefaults carries. Unplayable titles
-/// stay hidden unconditionally (the TV Guide's rule
-/// for channels: a poster Select cannot play is a
-/// dead focus stop — and Hide-unplayable is the
-/// iPhone's default too). WEBM stays visible: VLC
-/// plays it on TV exactly as on iPhone. Adult
-/// visibility keeps the stored setting the TV Guide
-/// already reads.
+/// the ones it has controls for. M11c had Movies/TV
+/// and a genre menu, so only those applied; M11d built
+/// the Settings controls (Profile → On Demand), so
+/// Hide-unplayable, Hide WEBM-only and Local only apply
+/// now, field for field the iPhone's FilmLoadFilterV2.
+/// Unplayable titles are no longer hidden
+/// unconditionally: a poster opens a detail that says
+/// no source can play, which is a real screen, unlike a
+/// dead channel row — so the switch is the user's, with
+/// the iPhone's default (on). WEBM stays visible unless
+/// hidden: VLC plays it on TV exactly as on iPhone.
 enum TVFilmFilterLogic {
     nonisolated static func filter(
         sourceIds: Set<String>,
         mode: String,
-        adultVisible: Bool
+        adultVisible: Bool,
+        hideUnplayable: Bool = true,
+        hideWebmOnly: Bool = false,
+        localOnly: Bool = false
     ) -> FilmLoadFilterV2 {
         FilmLoadFilterV2(
             sourceIds: sourceIds,
             mode: mode == "tv" ? "tv" : "movies",
-            localOnly: false,
-            hideWebmOnly: false,
-            hideUnplayable: true,
+            localOnly: localOnly,
+            hideWebmOnly: hideWebmOnly,
+            hideUnplayable: hideUnplayable,
             adultVisible: adultVisible)
+    }
+}
+
+/// Which rails the TV tab draws, from the Profile
+/// switches (M11d). Applied to the model's HELD rails
+/// at render: hiding a rail is a display decision, so
+/// flipping a switch never rescans the catalog — the
+/// scan's rails are already in hand, and the grid (which
+/// no rail switch touches) keeps every title reachable.
+/// The iPhone's rules: a master off hides the family,
+/// a hidden id hides just that rail, and the ids are
+/// the rail ids themselves (genre name, "1990s").
+enum TVRailVisibilityLogic {
+    nonisolated static func shown(
+        _ rails: [TVFilmRail], masterOn: Bool, hiddenRaw: String
+    ) -> [TVFilmRail] {
+        guard masterOn else { return [] }
+        let hidden = HiddenRailSet.decode(hiddenRaw)
+        guard !hidden.isEmpty else { return rails }
+        return rails.filter { !hidden.contains($0.id) }
     }
 }
 
