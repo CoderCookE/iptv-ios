@@ -873,7 +873,7 @@ struct OnDemandContentViewV2: View {
                 return TmdbCuratedRailV2(list: list, titles: titles)
             }
             if !warm.trending.isEmpty {
-                let genreIds = Set(warm.trending.flatMap(\.genreIds))
+                let genreIds = TmdbTitleV2.genreIds(in: warm.trending)
                 let names = await services.tmdb.genreNames(
                     forIds: genreIds,
                     mediaKind: moviesOrTV == "tv" ? "tv" : "movie")

@@ -72,6 +72,20 @@ struct TmdbTitleV2: Codable, Equatable, Hashable, Identifiable, Sendable {
         return "https://image.tmdb.org/t/p/w500\(posterPath)"
     }
 
+    /// The wide backdrop, mirroring `posterURL` (the
+    /// model always carried `backdrop_path`; only the
+    /// URL builder was missing — Eric's red build,
+    /// Dec 10, 2026, in the featured hero). w1280, not
+    /// the poster's w500: a backdrop is rendered
+    /// hero-wide, and w500 stretched across a phone —
+    /// let alone a TV in M11c — is visibly soft. ""
+    /// when TMDB sent no backdrop, so CachedPosterImage
+    /// shows its placeholder, same as a missing poster.
+    var backdropURL: String {
+        guard let backdropPath, !backdropPath.isEmpty else { return "" }
+        return "https://image.tmdb.org/t/p/w1280\(backdropPath)"
+    }
+
     /// The media kind a rail should use for this title:
     /// TMDB's own media_type when the endpoint carries
     /// one, else the kind the caller asked for.
@@ -91,6 +105,20 @@ struct TmdbTitleV2: Codable, Equatable, Hashable, Identifiable, Sendable {
     /// are direct fixtures, and an unstamped title is a
     /// movie (the rails tests' rule).
     var resolvedMediaKind: String { mediaKind(fallback: "movie") }
+
+    /// Every genre id across a set of titles, flat.
+    /// `genreIds` is optional (TMDB omits it on some
+    /// endpoints), and that optionality is a trap:
+    /// `titles.flatMap(\.genreIds)` resolves to the
+    /// OPTIONAL flatMap — a compactMap yielding
+    /// `[[Int]]`, so `Set(...)` is a `Set<[Int]>`, not
+    /// the `Set<Int>` genreNames takes (Eric's red
+    /// build, Dec 10, 2026). Defaulting the missing
+    /// list to [] first makes flatMap flatten for real:
+    /// a title with no genres contributes nothing.
+    static func genreIds(in titles: [TmdbTitleV2]) -> Set<Int> {
+        Set(titles.flatMap { $0.genreIds ?? [] })
+    }
 
     /// This title with `kind` stamped into media_type
     /// when TMDB sent none (or something that is neither
@@ -162,6 +190,20 @@ struct TmdbDetailsV2: Codable, Equatable, Sendable {
     var posterURL: String {
         guard let posterPath, !posterPath.isEmpty else { return "" }
         return "https://image.tmdb.org/t/p/w500\(posterPath)"
+    }
+
+    /// The wide backdrop, mirroring `posterURL` (the
+    /// model always carried `backdrop_path`; only the
+    /// URL builder was missing — Eric's red build,
+    /// Dec 10, 2026, in the featured hero). w1280, not
+    /// the poster's w500: a backdrop is rendered
+    /// hero-wide, and w500 stretched across a phone —
+    /// let alone a TV in M11c — is visibly soft. ""
+    /// when TMDB sent no backdrop, so CachedPosterImage
+    /// shows its placeholder, same as a missing poster.
+    var backdropURL: String {
+        guard let backdropPath, !backdropPath.isEmpty else { return "" }
+        return "https://image.tmdb.org/t/p/w1280\(backdropPath)"
     }
 
     var director: String? {

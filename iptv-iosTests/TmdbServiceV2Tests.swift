@@ -396,4 +396,37 @@ struct TmdbServiceV2Tests {
         #expect(empty.details == nil)
         #expect(empty.providers.isEmpty)
     }
+
+    /// The Dec 10, 2026 red builds, second pair: the
+    /// featured hero read `title.backdropURL`, which no
+    /// model built (both carried `backdrop_path`), and
+    /// the suggestions warm built a `Set<[Int]>` because
+    /// `flatMap(\.genreIds)` over an OPTIONAL list is a
+    /// compactMap, not a flatten. Pinned here: backdrop
+    /// mirrors poster (w1280 hero-wide, "" when missing
+    /// or empty, on titles AND details), and the genre
+    /// set is flat with genre-less titles contributing
+    /// nothing.
+    @Test func backdropURLAndFlatGenreIds() {
+        let title = TmdbTitleV2(
+            id: 1, title: "Dune",
+            posterPath: "/p.jpg", backdropPath: "/b.jpg",
+            genreIds: [878, 12])
+        #expect(title.posterURL == "https://image.tmdb.org/t/p/w500/p.jpg")
+        #expect(title.backdropURL == "https://image.tmdb.org/t/p/w1280/b.jpg")
+        #expect(TmdbTitleV2(id: 2).backdropURL == "")
+        #expect(TmdbTitleV2(id: 3, backdropPath: "").backdropURL == "")
+        #expect(TmdbDetailsV2(id: 1, backdropPath: "/b.jpg").backdropURL
+            == "https://image.tmdb.org/t/p/w1280/b.jpg")
+        #expect(TmdbDetailsV2(id: 2).backdropURL == "")
+
+        let ids = TmdbTitleV2.genreIds(in: [
+            title,
+            TmdbTitleV2(id: 2, genreIds: [12, 28]),
+            TmdbTitleV2(id: 3),                 // TMDB omitted genre_ids
+            TmdbTitleV2(id: 4, genreIds: []),
+        ])
+        #expect(ids == [878, 12, 28])
+        #expect(TmdbTitleV2.genreIds(in: []).isEmpty)
+    }
 }
