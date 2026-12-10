@@ -90,6 +90,16 @@ final class PlaybackCenterV2: ObservableObject {
         filmPlayer = FilmPlayerModelV2(service: service)
         vlcFilmPlayer = VlcFilmPlayerModelV2(service: service)
         vlcLivePlayer = VlcLivePlayerModelV2(service: service)
+        // The QuickTime-logo road (Dec 10): AVPlayer
+        // ready but audio-only past the grace period
+        // hands the same channel to VLC, sheet and all.
+        livePlayer.onAudioOnly = { [weak self] data in
+            guard let self else { return }
+            self.livePlayer.stop()
+            self.activeSheet = .liveVLC(data)
+            let vpnDetected = VpnMonitor.shared.isVpnDetected
+            Task { await self.vlcLivePlayer.play(data: data, vpnDetected: vpnDetected) }
+        }
     }
 
     // MARK: - Channels

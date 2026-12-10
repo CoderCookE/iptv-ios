@@ -48,6 +48,31 @@ import AVFoundation
 import Combine
 import Foundation
 
+/// Is AVPlayer presenting this item as audio-only?
+/// (Dec 10, 2026: the QuickTime logo over a channel
+/// whose log said playing.) Ready, a grace period
+/// elapsed, no playable video track and a zero
+/// presentation size: whatever the cause - a disguised
+/// segment type the proxy now corrects, HEVC in TS
+/// with no CODECS declaration, a codec AVPlayer will
+/// not pick up - the durable answer is the other
+/// engine, not a logo. Pure, so the tests pin the
+/// grace and the evidence; a radio channel takes the
+/// same road and VLC plays it fine.
+nonisolated enum AudioOnlyDetectionV2 {
+    nonisolated static let graceSeconds: Double = 3
+    static func isAudioOnly(
+        hasPlayableVideoTrack: Bool,
+        presentationWidth: Double,
+        presentationHeight: Double,
+        secondsSinceReady: Double
+    ) -> Bool {
+        secondsSinceReady >= graceSeconds
+            && !hasPlayableVideoTrack
+            && (presentationWidth <= 0 || presentationHeight <= 0)
+    }
+}
+
 @MainActor
 final class LivePlayerModelV2: ObservableObject {
     @Published private(set) var player: AVPlayer?
@@ -85,6 +110,14 @@ final class LivePlayerModelV2: ObservableObject {
 
     /// The store seam for the Recently Watched write.
     private let service: PlaybackService
+
+    /// Set by the centre (iOS): AVPlayer presented the
+    /// channel audio-only past the grace period, hand
+    /// the same play data to VLC. Nil where no centre
+    /// owns both engines (TV routes in its root view) -
+    /// there the diagnostic names it and playback is
+    /// left alone rather than erroring a playing stream.
+    var onAudioOnly: ((ChannelPlayDataV2) -> Void)?
 
     init(service: PlaybackService) {
         self.service = service
@@ -245,6 +278,7 @@ final class LivePlayerModelV2: ObservableObject {
                             self.statusMessage = nil
                         }
                         self.recordRecentlyWatched()
+                        self.scheduleAudioOnlyCheck(item: item, attempt: attempt)
                     case .failed:
                         self.handleFailure(item.error, attempt: attempt, item: item)
                     case .unknown:
@@ -262,6 +296,37 @@ final class LivePlayerModelV2: ObservableObject {
             Task { @MainActor in
                 self.handleFailure(note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error ?? item.error,
                                    attempt: attempt, item: item)
+            }
+        }
+    }
+
+    /// Three seconds after ready, ask the item what it
+    /// actually is. Audio-only by the pure rule: record
+    /// why in the diagnostic (the next pasted log
+    /// answers codec-vs-disguise by what VLC does with
+    /// it) and hand the channel to the other engine.
+    private func scheduleAudioOnlyCheck(item: AVPlayerItem, attempt: Int) {
+        Task { @MainActor in
+            try? await Task.sleep(
+                nanoseconds: UInt64(AudioOnlyDetectionV2.graceSeconds * 1_000_000_000))
+            guard attempt == self.attemptId, self.player?.currentItem === item,
+                  item.status == .readyToPlay else { return }
+            let hasVideo = item.tracks.contains {
+                $0.assetTrack?.mediaType == .video && $0.isEnabled
+            }
+            let size = item.presentationSize
+            guard AudioOnlyDetectionV2.isAudioOnly(
+                hasPlayableVideoTrack: hasVideo,
+                presentationWidth: size.width,
+                presentationHeight: size.height,
+                secondsSinceReady: AudioOnlyDetectionV2.graceSeconds)
+            else { return }
+            self.recordStep(
+                "AVPlayer presented audio only",
+                "no playable video track, presentation size \(Int(size.width))x\(Int(size.height)) after \(Int(AudioOnlyDetectionV2.graceSeconds))s - handing the channel to VLC")
+            self.finishDiagnostic(errorChain: "", failingURL: "")
+            if let onAudioOnly = self.onAudioOnly, let data = self.lastPlayData {
+                onAudioOnly(data)
             }
         }
     }

@@ -90,6 +90,46 @@ import Foundation
 import Network
 
 /// A play attempt: the origins to try, in order.
+/// What Content-Type a relayed segment is served as
+/// (Dec 10, 2026, Eric's Riverman channel: playlist
+/// 200, segments as .txt 200, "Player ready - playing",
+/// and the QuickTime logo on screen - AVPlayer
+/// presenting an item it believes has no video). The
+/// relay passed the upstream type through verbatim, so
+/// a panel disguising TS segments as .txt/text-plain
+/// had its disguise relayed to the player. The web
+/// proxy's segmentContentType is the known-good table
+/// (key/m4s/mp4/aac/ts by extension, MP2T fallthrough)
+/// with one hole this closes: it trusted any non-octet
+/// upstream type, text/plain included. On the segment
+/// route text is never the media - subtitles keep
+/// their own type, everything else text-shaped is a
+/// disguised TS segment.
+nonisolated enum ProxySegmentContentType {
+    static func served(pathExtension: String, upstream: String) -> String {
+        switch pathExtension.lowercased() {
+        case "key": return "application/octet-stream"
+        case "m4s": return "video/iso.segment"
+        case "mp4", "cmfa", "m4v", "mov": return "video/mp4"
+        case "aac": return "audio/aac"
+        case "mp3": return "audio/mpeg"
+        case "vtt": return "text/vtt"
+        case "ts", "txt", "m2ts", "mts": return "video/MP2T"
+        case "mkv": return "video/x-matroska"
+        case "webm": return "video/webm"
+        case "m3u8": return "application/vnd.apple.mpegurl"
+        default:
+            let type = upstream.trimmingCharacters(in: .whitespaces)
+            let lowered = type.lowercased()
+            if type.isEmpty || lowered.hasPrefix("text/")
+                || lowered == "application/octet-stream" {
+                return "video/MP2T"
+            }
+            return type
+        }
+    }
+}
+
 struct ProxySession {
     let id: String
     let origins: [StreamOrigin]
@@ -802,7 +842,12 @@ final class LocalProxyServer {
                     extra[field] = value
                 }
             }
-            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+            // Never the upstream disguise (see
+            // ProxySegmentContentType): a .txt TS segment
+            // is served as TS.
+            let contentType = ProxySegmentContentType.served(
+                pathExtension: url.pathExtension,
+                upstream: http.value(forHTTPHeaderField: "Content-Type") ?? "")
             // A declared length is only the body's length
             // when URLSession is not transparently
             // decompressing it; an encoded body goes out
@@ -816,7 +861,7 @@ final class LocalProxyServer {
                 ? http.expectedContentLength : -1
             let head = ProxyHTTPResponse.head(
                 status: http.statusCode,
-                contentType: contentType.isEmpty ? "application/octet-stream" : contentType,
+                contentType: contentType,
                 contentLength: declared >= 0 ? declared : nil,
                 extraHeaders: extra)
             guard await sendBytes(Data(head.utf8), on: connection) else {
