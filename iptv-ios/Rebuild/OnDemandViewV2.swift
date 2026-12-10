@@ -272,6 +272,11 @@ struct OnDemandContentViewV2: View {
     /// landing) keeps the rows browsable while it
     /// re-reads, as before.
     @State private var heldFilterSignature: String?
+    /// Playlists with titles stored that this filter
+    /// excludes (see OnDemandHiddenSourceV2), checked
+    /// by indexed count whenever the playlist set, a
+    /// kind, an enablement or the profile moves.
+    @State private var hiddenStoredSources: [OnDemandHiddenSourceV2] = []
     @State private var selectedFilm: FilmRow?
     /// The TMDB sheet's request (M9d): the tapped TMDB
     /// title plus the library row it matched, resolved
@@ -396,6 +401,9 @@ struct OnDemandContentViewV2: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    ForEach(hiddenStoredSources) { hidden in
+                        hiddenSourceBar(hidden)
+                    }
                     if !missingPlaylists.isEmpty && !missingLoadDismissed
                         && !runner.isLoadingMissing {
                         missingLoadBar
@@ -470,6 +478,7 @@ struct OnDemandContentViewV2: View {
             }
         }
         .task(id: catalogKey) { await rebuildCatalog() }
+        .task(id: hiddenSourceCheckKey) { await checkHiddenStoredSources() }
         .task(id: fullKey) { await runSearch() }
         .onChange(of: services.refreshEpoch) { _, epoch in
             // A finished load flow that included film
@@ -885,6 +894,79 @@ struct OnDemandContentViewV2: View {
             .font(.subheadline)
             .foregroundStyle(.secondary)
             .padding(.horizontal)
+    }
+
+    // MARK: Stored but excluded (Dec 10 Xtream)
+
+    /// What the hidden-source check keys on: every
+    /// playlist's slug, kind and enablement for the
+    /// active profile, plus the load epochs (a load
+    /// landing can store titles under a playlist the
+    /// filter excludes). User-scale strings only.
+    private var hiddenSourceCheckKey: String {
+        let profile = activeProfile
+        return playlists.map {
+            "\($0.slug)|\($0.kindRaw)|\(GuideProfileSelection.isPlaylistEnabled($0, profile: profile))"
+        }.joined(separator: ",")
+            + "|\(services.refreshEpoch)|\(activeProfileIdRaw)"
+    }
+
+    /// Ask the store what the excluded playlists hold:
+    /// one indexed fetchCount per excluded slug, in the
+    /// catalog actor, never a walk. A playlist in the
+    /// filter is never asked about.
+    private func checkHiddenStoredSources() async {
+        let profile = activeProfile
+        let excluded = playlists.filter {
+            !($0.kind.isVod && GuideProfileSelection.isPlaylistEnabled($0, profile: profile))
+        }
+        guard !excluded.isEmpty else {
+            hiddenStoredSources = []
+            return
+        }
+        let counts = await services.catalog.storedSourceCounts(
+            slugs: excluded.map(\.slug))
+        guard !Task.isCancelled else { return }
+        hiddenStoredSources = excluded.compactMap { playlist in
+            OnDemandHiddenSourceV2.decide(
+                slug: playlist.slug, name: playlist.name,
+                isVodKind: playlist.kind.isVod,
+                isEnabled: GuideProfileSelection.isPlaylistEnabled(
+                    playlist, profile: profile),
+                storedCount: counts[playlist.slug] ?? 0)
+        }
+    }
+
+    private func hiddenSourceBar(_ hidden: OnDemandHiddenSourceV2) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(hidden.message)
+                .font(.subheadline.weight(.semibold))
+            Button("Show them") { showHiddenSource(hidden) }
+                .buttonStyle(.borderedProminent)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal)
+    }
+
+    /// The fix, in place: a live-only playlist holding
+    /// films becomes Live + On Demand (its channels
+    /// stay exactly as they are), and a switched-off
+    /// one switches on for this profile. Both move the
+    /// catalog key, so the list rebuilds with the
+    /// stored titles in it — no reload, nothing
+    /// re-fetched.
+    private func showHiddenSource(_ hidden: OnDemandHiddenSourceV2) {
+        guard let playlist = playlists.first(where: { $0.slug == hidden.slug })
+        else { return }
+        if !playlist.kind.isVod { playlist.kind = .both }
+        if let profile = activeProfile {
+            ProfileStoreV2.setPlaylistEnabled(
+                true, for: playlist, profile: profile, context: modelContext)
+        } else {
+            playlist.isEnabled = true
+        }
+        try? modelContext.save()
+        hiddenStoredSources.removeAll { $0.slug == hidden.slug }
     }
 
     // MARK: Rebuild + search (never in body, A.3)

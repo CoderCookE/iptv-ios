@@ -645,6 +645,31 @@ actor FilmCatalogService {
         return result
     }
 
+    /// Stored film-source rows per slug, as indexed
+    /// fetchCounts — one per slug asked about, never a
+    /// catalog walk (Dec 10, Eric: "it looks like the
+    /// list excludes all of the xtream data"). This is
+    /// the question On Demand asks about playlists its
+    /// filter does NOT include: a playlist with a
+    /// million titles stored and no seat in the filter
+    /// must be named on screen, not excluded silently.
+    /// Counts source rows, not distinct titles (a title
+    /// with two files from one panel counts twice) —
+    /// the banner says "titles stored" at the scale
+    /// where the difference is not the point, and the
+    /// exact distinct count stays Settings' counts().
+    func storedSourceCounts(slugs: [String]) async -> [String: Int] {
+        probe.record()
+        let context = ModelContext(container)
+        var out: [String: Int] = [:]
+        for slug in slugs {
+            let wanted = slug
+            out[slug] = (try? context.fetchCount(FetchDescriptor<FilmSourceV2>(
+                predicate: #Predicate { $0.sourceSlug == wanted }))) ?? 0
+        }
+        return out
+    }
+
     // MARK: - Counts (Settings' numbers)
 
     /// Per-source title counts + decades present, in two

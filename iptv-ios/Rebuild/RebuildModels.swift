@@ -357,9 +357,17 @@ final class ChannelOriginV2 {
 @Model
 final class FilmV2 {
     // Title: the A–Z paging sort (lesson L3 — the unindexed
-    // sort was the Dec 8 sorter B-tree hang). Kind+title: the
-    // mode-filtered paging path, the app's primary one.
-    #Index<FilmV2>([\.title], [\.kind, \.title])
+    // sort was the Dec 8 sorter B-tree hang). Kind+title+key:
+    // the mode-filtered paging path, the app's primary one,
+    // carrying the WHOLE sort the grid asks for (Dec 10 mode
+    // swap: rawPage sorts by title then key for stable
+    // offsets, and a kind+title index alone does not provide
+    // that order — the store is free to sort the mode again
+    // on every page, a table scan wearing a predicate's
+    // costume at 1.17M rows). Inferred lightweight migration
+    // builds it in place on first launch; that launch pays
+    // the index build once.
+    #Index<FilmV2>([\.title], [\.kind, \.title, \.key])
     @Attribute(.unique) var key: String
     var title: String
     var year: Int

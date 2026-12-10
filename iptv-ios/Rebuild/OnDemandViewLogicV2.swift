@@ -396,6 +396,70 @@ nonisolated enum OnDemandCatalogStateV2: Equatable, Sendable {
     }
 }
 
+// MARK: - Stored but excluded
+
+/// A playlist holding stored film titles that On
+/// Demand's filter does not include, and why (Dec 10,
+/// Eric: "it looks like the list excludes all of the
+/// xtream data"). The filter audit: a `both` playlist
+/// feeds On Demand, its slug sits in the enabled set
+/// beside Archive ids, kind is stamped from the panel
+/// path, mkv/ts/extensionless Xtream all route
+/// playable, and no poster, genre, enrichment or
+/// dedupe gate exists on the grid, rails, search or
+/// counts. Exactly two states can exclude a whole
+/// playlist while Archive shows — the playlist is
+/// switched off for the profile, or its kind says
+/// live-only (a kind another device's sync can
+/// rewrite: SetupSync apply takes kindRaw from the
+/// merged document, and an unknown kindRaw reads as
+/// .live). Both used to exclude SILENTLY. Now the tab
+/// asks the store what the excluded playlists hold
+/// and names any with titles stored, with the fix
+/// beside it.
+nonisolated struct OnDemandHiddenSourceV2: Equatable, Sendable, Identifiable {
+    nonisolated enum Reason: Equatable, Sendable {
+        case switchedOff
+        case liveOnly
+        case switchedOffAndLiveOnly
+    }
+    var slug: String
+    var name: String
+    var storedCount: Int
+    var reason: Reason
+    var id: String { slug }
+
+    /// The decision for one playlist: nil when it is in
+    /// the filter, or when it holds nothing stored (a
+    /// live playlist with no films is not a problem to
+    /// banner). Pure, so the tests pin every shape.
+    static func decide(
+        slug: String, name: String,
+        isVodKind: Bool, isEnabled: Bool, storedCount: Int
+    ) -> OnDemandHiddenSourceV2? {
+        guard storedCount > 0, !(isVodKind && isEnabled) else { return nil }
+        let reason: Reason = switch (isVodKind, isEnabled) {
+        case (false, false): .switchedOffAndLiveOnly
+        case (false, true): .liveOnly
+        default: .switchedOff
+        }
+        return OnDemandHiddenSourceV2(
+            slug: slug, name: name,
+            storedCount: storedCount, reason: reason)
+    }
+
+    /// The banner's one line: the count, the name, and
+    /// the reason in plain words.
+    var message: String {
+        let why = switch reason {
+        case .switchedOff: "is switched off for this profile"
+        case .liveOnly: "is set to Live TV only"
+        case .switchedOffAndLiveOnly: "is switched off and set to Live TV only"
+        }
+        return "\(name) has \(storedCount.formatted()) titles stored, but \(why) — so none of them are in this list."
+    }
+}
+
 // MARK: - First paint, cached per catalog key
 
 /// One catalog key's first paint: the bounded first
