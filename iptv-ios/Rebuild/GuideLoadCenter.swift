@@ -108,6 +108,11 @@ struct SourceLoadFactsV2: Equatable, Sendable {
 enum SourceLoadPhaseV2: Equatable, Sendable {
     case downloading
     case preparing
+    /// The stars found in the payload's bytes and
+    /// committed before the first general chunk
+    /// (FavoritesFirstV2). Only a source with favourites
+    /// ever shows it.
+    case favoritesFirst
     case reading
     case finishing
 }
@@ -150,6 +155,10 @@ struct SourceLoadProgressV2: Equatable, Sendable {
     /// re-download", or why a fresh download was the
     /// honest move. A restart is never silent.
     var resumeText: String? = nil
+    /// Favourite channels the favourites-first pass
+    /// committed, once it has (0 before, and for a source
+    /// with no stars).
+    var favoritesStored: Int = 0
 }
 
 /// The one snapshot a view reads for a source: stage, the
@@ -172,6 +181,9 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
     /// The interruption sentence (stage .interrupted),
     /// counts and all, from the checkpoint marker.
     var interruptedText: String? = nil
+    /// Favourite channels already in, from the
+    /// favourites-first pass (see the progress value).
+    var favoritesStored: Int = 0
 
     var isLoading: Bool {
         stage == .loadingChannels || stage == .loadingGuide
@@ -205,7 +217,8 @@ enum SourceLoadStateV2 {
                 programmesStored: progress.programmesStored,
                 storedChannelsAtStart: progress.storedChannelsAtStart,
                 storedFilmsAtStart: progress.storedFilmsAtStart,
-                resumeText: progress.resumeText)
+                resumeText: progress.resumeText,
+                favoritesStored: progress.favoritesStored)
         }
         if let interrupted {
             return SourceLoadSnapshotV2(
@@ -481,6 +494,10 @@ enum SourceLoadPresentationV2 {
                 return snap.channelsTotal > 0
                     ? "Checking what's already stored… \(snap.channelsTotal.formatted()) entries to read"
                     : "Checking what's already stored…"
+            case .favoritesFirst:
+                return snap.favoritesStored > 0
+                    ? "Your \(snap.favoritesStored.formatted()) favorite\(snap.favoritesStored == 1 ? "" : "s") \(snap.favoritesStored == 1 ? "is" : "are") in — loading the rest…"
+                    : "Loading your favorites first…"
             case .reading:
                 // Entries, not channels: a both-kind
                 // Xtream file is channels and films in

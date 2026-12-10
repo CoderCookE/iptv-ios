@@ -144,6 +144,18 @@ nonisolated struct IngestCheckpointV2: Codable, Equatable, Sendable {
     /// checkpoints are what the interrupted load left,
     /// and Resume re-downloads and diffs against them.
     var unmarked: Bool = false
+    /// The favourites-first pass (FavoritesFirstV2) has
+    /// committed for this payload: its keys are in the
+    /// seen file, its rows are in the store, and a resume
+    /// must not scan the file for the stars again. Nil
+    /// when the pass has not run — including every marker
+    /// a pre-favourites build wrote, whose resume
+    /// therefore runs the pass over the kept payload
+    /// before its next chunk, which is safe for the same
+    /// reason the pass itself is: the general chunks
+    /// still apply every entry. Optional, so an older
+    /// marker's JSON (which has no such key) still decodes.
+    var favoritesFirstDone: Bool? = nil
 
     /// The plain sentence the load surfaces show for this
     /// interruption. Counts when there are counts; the
@@ -515,4 +527,18 @@ nonisolated struct IngestCheckpointPlanV2: Sendable {
     /// committed, marker moved, no cleanup of any kind.
     /// Nil in production; a real kill needs no hook.
     var interruptionAfterEntries: Int? = nil
+    /// Test seam, the favourites-first pass's two deaths:
+    /// killed with its rows committed but its checkpoint
+    /// not yet written (the resume must re-run the pass
+    /// over rows already there), and killed right after
+    /// the checkpoint (the resume must not re-run it).
+    /// Nil in production.
+    var favoritesInterruption: FavoritesInterruptionV2? = nil
+}
+
+/// Where the favourites-first test seam dies (see the
+/// plan above).
+nonisolated enum FavoritesInterruptionV2: Sendable {
+    case beforeCheckpoint
+    case afterCheckpoint
 }

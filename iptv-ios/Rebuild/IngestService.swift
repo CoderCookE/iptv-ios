@@ -250,7 +250,9 @@ actor ChannelIngestSession {
     /// Apply one parsed chunk: insert new keys, update
     /// changed rows in place, merge duplicate origins
     /// across chunks.
-    func applyChunk(_ parsed: [ParsedChannelV2]) async throws {
+    func applyChunk(
+        _ parsed: [ParsedChannelV2], countsTowardTotal: Bool = true
+    ) async throws {
         noteExecutor()
         context = ModelContext(container)
         loadChunkRows(keys: parsed.map(\.key))
@@ -276,7 +278,11 @@ actor ChannelIngestSession {
                     added += 1
                 }
             }
-            processed += end - start
+            // The favourites-first pass does not count here:
+            // the general chunks apply every entry again
+            // (FavoritesFirstV2's safety rule), and the
+            // total must describe the file once.
+            if countsTowardTotal { processed += end - start }
             try context.save()
             await Task.yield()
         }
@@ -840,6 +846,13 @@ struct IngestProgressV2: Equatable, Sendable {
     var entriesTotal: Int = 0
     var storedChannelsAtStart: Int? = nil
     var storedFilmsAtStart: Int? = nil
+    /// Favourite channels the favourites-first pass
+    /// committed (FavoritesFirstV2) — reported the moment
+    /// that commit lands, which is the runner's cue to
+    /// rebuild the grids at once instead of at the first
+    /// 100,000-entry boundary, and carried on every later
+    /// report so the label never un-says it.
+    var favoritesStored: Int = 0
 }
 
 nonisolated enum IngestProgressLogicV2 {
@@ -1041,6 +1054,22 @@ actor IngestService {
         }
     }
 
+    /// This playlist's stars, as values (FavoritesFirstV2's
+    /// scope: the one global, user-scale star table, filtered
+    /// to the slug). Read on this actor at load time — the
+    /// stars as they stand when the payload lands, not as a
+    /// view remembered them.
+    private func favoriteRefs(slug: String) -> [FavoriteChannelRefV2] {
+        probe.record()
+        let context = ModelContext(container)
+        let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
+        return FavoritesScopeV2.favorites(
+            rows.map {
+                FavoriteChannelRefV2(key: $0.key, name: $0.name, tvgId: $0.tvgId)
+            },
+            forSlug: slug)
+    }
+
     private func runRefresh(
         input: IngestPlaylistInput,
         text: String,
@@ -1073,6 +1102,9 @@ actor IngestService {
             current.marker.seenBytes = 0
             current.marker.fetchedAt = Date()
             current.marker.payloadBytes = text.utf8.count
+            // A fresh payload owes a fresh favourites pass,
+            // whatever an earlier life's marker claimed.
+            current.marker.favoritesFirstDone = nil
             current.marker.hasPayload = current.store.writePayload(
                 slug: input.slug, text: text)
             current.marker.phase = "preparing"
@@ -1115,6 +1147,114 @@ actor IngestService {
             storedFilms = plan.marker.films.storedAtStart ?? storedFilms
         }
 
+        var entriesDone = resumed ? (plan?.marker.entriesDone ?? 0) : 0
+        var favoritesStored = 0
+        // FAVOURITES FIRST (FavoritesFirstV2, Eric Dec 10:
+        // "favorites first everywhere"): the stars are found
+        // in the payload's bytes and committed before the
+        // first general chunk, so a refresh's new addresses
+        // for the channels the user actually watches are
+        // playable while the other 1.2 million entries chew
+        // — and a load into a cleared store shows them in
+        // seconds instead of whenever the panel happened to
+        // list them. The general chunks below still apply
+        // every entry, favourites included (the safety rule
+        // in FavoritesFirstV2): this pass buys order, never
+        // at the catalog's expense.
+        //
+        // With the checkpoint, in the checkpoint's own order
+        // — rows commit, seen keys append, marker moves —
+        // and neither the byte offset nor the entry count
+        // moves, because no chunk has been consumed. A kill
+        // before the marker resumes with the pass unrun and
+        // re-runs it over rows already there (a diff, so a
+        // no-op); a kill after it resumes with the keys in
+        // the seen file, which is also what keeps finish()
+        // from ever deleting a favourite this pass wrote.
+        // A marker from a pre-favourites build has no such
+        // flag, so its resume runs the pass over the kept
+        // payload before its next chunk: a star its
+        // committed chunks already wrote only merges the
+        // origins of its later listings early. No stars, no
+        // phase, no scan — the star table is user-scale and
+        // the check is the whole cost.
+        if let channelSession, plan?.marker.favoritesFirstDone != true {
+            let favorites = favoriteRefs(slug: input.slug)
+            if !favorites.isEmpty {
+                progress?(IngestProgressV2(
+                    phase: .favoritesFirst,
+                    entriesDone: min(entriesDone, entriesTotal),
+                    entriesTotal: entriesTotal,
+                    storedChannelsAtStart: storedChannels,
+                    storedFilmsAtStart: storedFilms))
+                let scan = try FavoritesFirstScanV2.scan(
+                    text: text, slug: input.slug,
+                    favorites: favorites, probe: probe)
+                var parsed: [ParsedChannelV2] = []
+                if !scan.text.isEmpty {
+                    let wanted = Set(favorites.map(\.key))
+                    // The ordinary parser over the extracted
+                    // listings, liveOnly and all: a `both`
+                    // playlist's film listing under a star's
+                    // line is still a film, and lands in its
+                    // chunk. The key filter is the belt to the
+                    // scan's braces.
+                    parsed = try ChannelParserV2.parseThrowing(
+                        text: scan.text, input: input, liveOnly: isBoth,
+                        probe: probe
+                    ).filter { wanted.contains($0.key) }
+                }
+                if !parsed.isEmpty {
+                    try await channelSession.applyChunk(
+                        parsed, countsTowardTotal: false)
+                    favoritesStored = parsed.count
+                }
+                if checkpoint?.favoritesInterruption == .beforeCheckpoint {
+                    throw CancellationError()
+                }
+                if var current = plan, !Task.isCancelled {
+                    var keysLanded = true
+                    if current.marker.hasPayload, !parsed.isEmpty {
+                        if let seenBytes = current.store.appendSeen(
+                            slug: input.slug,
+                            channelKeys: parsed.map(\.key), filmKeys: []) {
+                            current.marker.seenBytes = seenBytes
+                        } else {
+                            keysLanded = false
+                        }
+                    }
+                    if keysLanded {
+                        current.marker.favoritesFirstDone = true
+                        current.marker.phase = "favoritesFirst"
+                        current.marker.channels = await channelSession
+                            .checkpointState(storedAtStart: storedChannels)
+                        current.store.save(current.marker)
+                        plan = current
+                    } else {
+                        // As a chunk whose keys did not land:
+                        // stop checkpointing rather than record
+                        // a pass whose keys are not on disk.
+                        plan = nil
+                    }
+                }
+                if checkpoint?.favoritesInterruption == .afterCheckpoint {
+                    throw CancellationError()
+                }
+                if favoritesStored > 0 {
+                    // The commit the grids rebuild on, at once
+                    // (see the runner): favourites usable now,
+                    // not at the first visibility boundary.
+                    progress?(IngestProgressV2(
+                        phase: .favoritesFirst,
+                        entriesDone: min(entriesDone, entriesTotal),
+                        entriesTotal: entriesTotal,
+                        storedChannelsAtStart: storedChannels,
+                        storedFilmsAtStart: storedFilms,
+                        favoritesStored: favoritesStored))
+                }
+            }
+        }
+
         // The parse runs here, in the refresh's own task —
         // off the main thread, and its cancellation checks
         // see the refresh's own cancellation (a detached
@@ -1132,7 +1272,6 @@ actor IngestService {
         var chunker = PlaylistChunkerV2(
             text: text, maxEntries: entriesPerChunk,
             startOffset: resumed ? (plan?.marker.byteOffset ?? 0) : 0)
-        var entriesDone = resumed ? (plan?.marker.entriesDone ?? 0) : 0
         // Held only so an all-empty parse can name its
         // own shape (see IngestParseDiagnosticsV2): one
         // chunk, a few thousand entries, dropped with
@@ -1142,7 +1281,8 @@ actor IngestService {
                                    entriesDone: min(entriesDone, entriesTotal),
                                    entriesTotal: entriesTotal,
                                    storedChannelsAtStart: storedChannels,
-                                   storedFilmsAtStart: storedFilms))
+                                   storedFilmsAtStart: storedFilms,
+                                   favoritesStored: favoritesStored))
         while let chunkText = chunker.next() {
             try Task.checkCancellation()
             // Say what this chunk holds BEFORE parsing it:
@@ -1156,7 +1296,8 @@ actor IngestService {
                 entriesInFlight: chunkEntries,
                 entriesTotal: entriesTotal,
                 storedChannelsAtStart: storedChannels,
-                storedFilmsAtStart: storedFilms))
+                storedFilmsAtStart: storedFilms,
+                favoritesStored: favoritesStored))
             var chunkChannelKeys: [String] = []
             var chunkFilmKeys: [String] = []
             if let channelSession {
@@ -1229,7 +1370,8 @@ actor IngestService {
                 entriesDone: min(entriesDone, entriesTotal),
                 entriesTotal: entriesTotal,
                 storedChannelsAtStart: storedChannels,
-                storedFilmsAtStart: storedFilms))
+                storedFilmsAtStart: storedFilms,
+                favoritesStored: favoritesStored))
         }
         // A playlist that yielded NOTHING must never reach
         // finish(): finish deletes every stored key the
@@ -1266,7 +1408,8 @@ actor IngestService {
                                    entriesDone: entriesTotal,
                                    entriesTotal: entriesTotal,
                                    storedChannelsAtStart: storedChannels,
-                                   storedFilmsAtStart: storedFilms))
+                                   storedFilmsAtStart: storedFilms,
+                                   favoritesStored: favoritesStored))
 
         var report = IngestReport(ranOnMainThread: probe.lastRunOnMainThread ?? true)
         if let channelSession {

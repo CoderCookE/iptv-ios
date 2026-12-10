@@ -453,8 +453,21 @@ final class GuideLoadRunner: ObservableObject {
                                 channelsTotal: update.entriesTotal,
                                 storedChannelsAtStart: update.storedChannelsAtStart,
                                 storedFilmsAtStart: update.storedFilmsAtStart,
-                                resumeText: resumeNote))
-                        guard let self, update.phase == .reading else { return }
+                                resumeText: resumeNote,
+                                favoritesStored: update.favoritesStored))
+                        guard let self else { return }
+                        if update.phase == .favoritesFirst,
+                           update.favoritesStored > 0 {
+                            // The stars just committed
+                            // (FavoritesFirstV2): rebuild the
+                            // grids NOW, not at the first
+                            // 100,000-entry boundary — a
+                            // favourite stored but not shown
+                            // is the feature not happening.
+                            self.onPlaylistLoaded?(slug)
+                            return
+                        }
+                        guard update.phase == .reading else { return }
                         let mark = self.visibilityMarkBySlug[slug] ?? 0
                         if update.entriesDone - mark
                             >= Self.visibilityBoundaryEntries {
