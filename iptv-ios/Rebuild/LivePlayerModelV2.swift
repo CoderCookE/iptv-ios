@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 // LivePlayerModelV2.swift
 //
 // The v2 live AVPlayer model — Milestone 7 of the
@@ -358,4 +358,4 @@ final class LivePlayerModelV2: ObservableObject {
         }
     }
 }
-#endif // os(iOS)
+#endif // os(iOS) || os(tvOS)

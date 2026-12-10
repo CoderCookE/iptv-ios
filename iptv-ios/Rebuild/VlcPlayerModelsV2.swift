@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 // VlcPlayerModelsV2.swift
 //
 // The v2 VLC player models — Milestone 7 of the
@@ -38,13 +38,19 @@
 // the exact final save, and Resume seeks by media
 // position fraction, as libvlc takes it.
 //
-// The TV app keeps v1's VlcLivePlayerViewModel (it is
-// compiled for tvOS against TVVLCKit); these models
-// are the iOS app's v2 layer only.
+// Through M9 the TV app kept v1's VlcLivePlayerViewModel;
+// at M10 (the TV move) the gate widened to tvOS and the
+// TV app plays through these models too, compiled against
+// TVVLCKit there — the API surface the models use
+// (VLCMediaPlayer / VLCMedia) is the same in both kits.
 
 import Combine
 import Foundation
+#if os(tvOS)
+import TVVLCKit
+#else
 import MobileVLCKit
+#endif
 import SwiftUI
 import UIKit
 
@@ -600,6 +606,20 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         }
     }
 
+    /// Play / pause for the remote's Play/Pause button —
+    /// v1's VlcLivePlayerViewModel had this and the TV
+    /// player view (its only caller) kept the habit at
+    /// M10; the iOS sheets never offered it for VLC.
+    /// Mirrors v1's implementation exactly.
+    func togglePlayPause() {
+        guard let mediaPlayer else { return }
+        if mediaPlayer.isPlaying {
+            mediaPlayer.pause()
+        } else {
+            mediaPlayer.play()
+        }
+    }
+
     private func tryOrigin(at index: Int) async {
         originIndex = index
         triedOrigins = index + 1
@@ -1074,4 +1094,4 @@ struct VlcVideoSurface: UIViewRepresentable {
     func updateUIView(_ uiView: UIView, context: Context) {}
 }
 
-#endif // os(iOS)
+#endif // os(iOS) || os(tvOS)
