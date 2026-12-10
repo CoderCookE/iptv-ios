@@ -35,18 +35,21 @@
 // or a Keychain; the import itself is user-scale row
 // work on the caller's (main) context, per B.3.3.
 //
-// iOS-only, like the Settings surface it serves: the
-// export side borrows its document types (Exported-
-// ConfigFile and friends, and ConfigExporter.Result)
-// from v1's ConfigExport.swift, which is itself wrapped
-// whole-file in #if os(iOS) — it also carries the UIKit
-// share sheet. Ungated, this file broke the tvOS
-// target's compile ("Cannot find type 'ConfigExporter'")
-// even though the reference resolves on iOS. The TV app
-// has no config transfer (v1 parity); M10 gives it its
-// own layer.
+// Shared since M11d. This file was whole-file
+// #if os(iOS) because the export document types lived
+// in v1's ConfigExport.swift beside the UIKit share
+// sheet; M10 moved those types INTO this file (below)
+// and the share sheet into SettingsViewV2, which left
+// nothing UIKit here — Foundation, SwiftData, the
+// shared WebConfig types (M3UValidator.swift) and
+// KeychainHelper, all of which the TV target already
+// compiles. Checked before un-gating, as M11c checked
+// the film model. M11d adds the URL import at the
+// bottom: the TV has no Files app and no paste, so
+// fetching the same playlists.json from an address
+// Eric hosts is its first-class path in (the iPhone
+// gets the same row; the file picker stays iPhone).
 
-#if os(iOS)
 import Foundation
 import SwiftData
 
@@ -439,4 +442,140 @@ enum ConfigExporter {
     }
 }
 
-#endif // os(iOS)
+// MARK: - Import from a URL (M11d)
+
+/// Fetch a config document from an address the user
+/// typed, then hand it to the SAME decode + import the
+/// file picker uses — one format, one validation, one
+/// set of secret rules (an `auth` block's secret moves
+/// to the Keychain and never lands on a row; an export
+/// never carries one). This is the TV's config path:
+/// tvOS has no Files app, no paste, and no share sheet,
+/// so "put playlists.json somewhere this TV can reach
+/// and type the short address" is the mechanism that
+/// is genuinely real without a backend. What it is
+/// NOT, and why (docs/REBUILD.md, M11d record): iCloud
+/// cannot hand it over — the two targets have different
+/// bundle ids and per-app Key-Value Storage ids, so
+/// they cannot see each other's store at all, and
+/// merging the ids would also merge the settings sync
+/// the separation exists to prevent — and the local
+/// proxy is loopback-only by design, so a LAN listener
+/// would be a new, authenticated surface, not a reuse.
+///
+/// The address is never logged and never stored: a
+/// config URL can carry a token in its query, and the
+/// proxy log's host+path discipline (PlayDiagnostics)
+/// is not weakened for a Settings convenience. The
+/// fetch is ephemeral (no cache, no cookies), capped,
+/// and time-bounded; plain http is allowed because a
+/// LAN address is the realistic case, and the screen
+/// says plainly what that means for a file that may
+/// carry credentials.
+enum ConfigURLImportV2 {
+
+    /// A config is a list of sources, not a catalog:
+    /// two megabytes is thousands of playlists. Anything
+    /// bigger is the wrong address (a playlist file, a
+    /// web page's bundle), and the fetch stops rather
+    /// than buffering it.
+    nonisolated static let maxBytes = 2_000_000
+
+    enum Failure: Error, Equatable, LocalizedError {
+        case invalidAddress
+        case unsupportedScheme(String)
+        case httpStatus(Int)
+        case tooLarge
+        case notAConfig
+        case emptyConfig
+
+        var errorDescription: String? {
+            switch self {
+            case .invalidAddress:
+                return "That does not look like an address. Type the full address of the config file, like https://example.com/playlists.json or http://192.168.1.20:8000/playlists.json"
+            case .unsupportedScheme(let scheme):
+                return "“\(scheme)” addresses cannot be fetched here — the config has to be at an http or https address."
+            case .httpStatus(let status):
+                return "The address answered HTTP \(status), not the config file. Check the address and that the file is still being served."
+            case .tooLarge:
+                return "That address returned more than 2 MB — a config file is a short list of sources, so this is probably a playlist or a web page, not playlists.json."
+            case .notAConfig:
+                return "That address did not return a config file this app understands (the version 2 playlists.json shape). Nothing was imported."
+            case .emptyConfig:
+                return "That config file lists no playlists and no On Demand sources, so there was nothing to import."
+            }
+        }
+    }
+
+    /// The typed text as a fetchable URL, decided purely.
+    /// A missing scheme is filled in the way the address
+    /// reads: a LAN address (an IP, localhost, a .local
+    /// name) is http — nobody has a certificate for
+    /// 192.168.1.20 — anything else is https. Typing on a
+    /// TV remote is painful enough without demanding the
+    /// scheme too. An explicit scheme is honoured, and
+    /// only http / https fetch.
+    nonisolated static func validatedURL(_ text: String) throws -> URL {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains(" ") else {
+            throw Failure.invalidAddress
+        }
+        let candidate: String
+        if trimmed.contains("://") {
+            candidate = trimmed
+        } else {
+            let host = trimmed.split(separator: "/").first.map(String.init) ?? trimmed
+            let bareHost = host.split(separator: ":").first.map(String.init) ?? host
+            let isLocal = bareHost == "localhost"
+                || bareHost.hasSuffix(".local")
+                || bareHost.allSatisfy { $0.isNumber || $0 == "." }
+            candidate = (isLocal ? "http://" : "https://") + trimmed
+        }
+        guard let url = URL(string: candidate),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host, !host.isEmpty
+        else { throw Failure.invalidAddress }
+        guard scheme == "http" || scheme == "https" else {
+            throw Failure.unsupportedScheme(scheme)
+        }
+        return url
+    }
+
+    /// Decode fetched bytes as the one config format.
+    /// A document with nothing in it is an error the
+    /// screen can say, not a successful import of zero
+    /// sources.
+    nonisolated static func decode(_ data: Data) throws -> WebConfigFile {
+        guard data.count <= maxBytes else { throw Failure.tooLarge }
+        guard let config = try? JSONDecoder().decode(WebConfigFile.self, from: data)
+        else { throw Failure.notAConfig }
+        guard !config.playlists.isEmpty || !(config.onDemandSources ?? []).isEmpty
+        else { throw Failure.emptyConfig }
+        return config
+    }
+
+    /// Fetch the document, off the main actor, stopping
+    /// at the cap instead of buffering whatever the
+    /// address serves. Returns bytes only; decode and
+    /// the store import stay with the caller, on the
+    /// caller's context (B.3.3).
+    @concurrent
+    nonisolated static func fetchData(from url: URL) async throws -> Data {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let session = URLSession(configuration: .ephemeral)
+        let (bytes, response) = try await session.bytes(for: request)
+        if let http = response as? HTTPURLResponse,
+           !(200..<300).contains(http.statusCode) {
+            throw Failure.httpStatus(http.statusCode)
+        }
+        var data = Data()
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > maxBytes { throw Failure.tooLarge }
+        }
+        return data
+    }
+}
