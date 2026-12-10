@@ -31,32 +31,6 @@
 import Foundation
 import SwiftData
 
-/// The visibility settings one profile remembers. Every field has
-/// the app's own default, so a profile created from a snapshot
-/// always restores exactly what was on screen when it was saved.
-/// Decoding tolerates missing keys (a profile written by an older
-/// build), because the synthesised decoder reads defaulted
-/// properties with decodeIfPresent.
-struct ProfileSettings: Codable {
-    /// Source id (playlist slug, or Archive / API source id) ->
-    /// switched on. Absent means "fall back to the source's own
-    /// isEnabled" — a profile that never touched a source doesn't
-    /// override it.
-    var sourceEnabled: [String: Bool] = [:]
-    var favoritesOnly: Bool = false
-    var onlyGuideData: Bool = false
-    var adultVisible: Bool = false
-    var hideUnplayable: Bool = true
-    var hideWebmOnly: Bool = false
-    var localOnly: Bool = false
-    var showTmdbDetails: Bool = true
-    var showWhereToWatch: Bool = true
-    var showTrending: Bool = true
-    var showSuggestions: Bool = true
-    var moviesOrTV: String = "movies"
-    var defaultGuideCountry: String = ""
-    var defaultGuideCategory: String = ""
-}
 
 /// One viewing profile. The first profile created is "Default".
 @Model
@@ -99,14 +73,6 @@ final class ViewingProfile {
     }
 }
 
-extension Notification.Name {
-    /// Posted when a profile's stored settings change (switch,
-    /// add, rename, delete, or a per-source on/off flip) so
-    /// ICloudSettingsSync can push the new profile state.
-    /// The UserDefaults toggle observer covers toggle flips; this
-    /// covers the profile rows themselves, which live in SwiftData.
-    static let iptvProfilesChanged = Notification.Name("iptv.profilesChanged")
-}
 
 enum ProfileStore {
 

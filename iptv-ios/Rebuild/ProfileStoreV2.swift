@@ -15,9 +15,14 @@
 //   - the active profile's id lives in UserDefaults under
 //     the SAME key v1 used (AppSettingsKey.activeProfileId,
 //     B.6: settings need no copy — UserDefaults is
-//     store-independent), and the snapshot / apply mechanics
-//     themselves are v1's model-agnostic ProfileStore
+//     store-independent). Through M9 the snapshot / apply
+//     mechanics were v1's model-agnostic ProfileStore
 //     functions, called from here rather than duplicated;
+//     at M10 those definitions (ProfileSettings itself,
+//     the active-id storage, snapshot, apply, and the
+//     .iptvProfilesChanged name) MOVE into this file as
+//     Profiles.swift is deleted with the v1 layer —
+//     byte-identical, only the home changed;
 //   - the per-source map is the only thing read through a
 //     store: the READ side already exists as
 //     GuideProfileSelection (M4's seam); this file is the
@@ -59,6 +64,42 @@ extension ViewingProfileV2 {
     }
 }
 
+/// The visibility settings one profile remembers. Every field has
+/// the app's own default, so a profile created from a snapshot
+/// always restores exactly what was on screen when it was saved.
+/// Decoding tolerates missing keys (a profile written by an older
+/// build), because the synthesised decoder reads defaulted
+/// properties with decodeIfPresent.
+struct ProfileSettings: Codable {
+    /// Source id (playlist slug, or Archive / API source id) ->
+    /// switched on. Absent means "fall back to the source's own
+    /// isEnabled" — a profile that never touched a source doesn't
+    /// override it.
+    var sourceEnabled: [String: Bool] = [:]
+    var favoritesOnly: Bool = false
+    var onlyGuideData: Bool = false
+    var adultVisible: Bool = false
+    var hideUnplayable: Bool = true
+    var hideWebmOnly: Bool = false
+    var localOnly: Bool = false
+    var showTmdbDetails: Bool = true
+    var showWhereToWatch: Bool = true
+    var showTrending: Bool = true
+    var showSuggestions: Bool = true
+    var moviesOrTV: String = "movies"
+    var defaultGuideCountry: String = ""
+    var defaultGuideCategory: String = ""
+}
+
+extension Notification.Name {
+    /// Posted when a profile's stored settings change (switch,
+    /// add, rename, delete, or a per-source on/off flip) so
+    /// ICloudSettingsSync can push the new profile state.
+    /// The UserDefaults toggle observer covers toggle flips; this
+    /// covers the profile rows themselves, which live in SwiftData.
+    static let iptvProfilesChanged = Notification.Name("iptv.profilesChanged")
+}
+
 enum ProfileStoreV2 {
 
     // MARK: - Active profile
@@ -68,8 +109,14 @@ enum ProfileStoreV2 {
     /// the two stores never hold competing ids because the
     /// id names a row in whichever store is live).
     static var activeProfileId: String? {
-        get { ProfileStore.activeProfileId }
-        set { ProfileStore.activeProfileId = newValue }
+        get { UserDefaults.standard.string(forKey: AppSettingsKey.activeProfileId) }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: AppSettingsKey.activeProfileId)
+            } else {
+                UserDefaults.standard.removeObject(forKey: AppSettingsKey.activeProfileId)
+            }
+        }
     }
 
     /// The active profile from a fetched list: the stored
@@ -117,7 +164,7 @@ enum ProfileStoreV2 {
             current.settings = snapshotCurrentSettings(preserving: current)
         }
         activeProfileId = newProfile.id
-        ProfileStore.apply(newProfile.settings)
+        apply(newProfile.settings)
         try? context.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }
@@ -136,7 +183,7 @@ enum ProfileStoreV2 {
         let remaining = profiles.filter { $0.id != profile.id }
         if wasActive, let next = remaining.sorted(by: { $0.createdAt < $1.createdAt }).first {
             activeProfileId = next.id
-            ProfileStore.apply(next.settings)
+            apply(next.settings)
         }
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
         return true
@@ -146,15 +193,56 @@ enum ProfileStoreV2 {
 
     /// The settings on screen right now, as a snapshot. The
     /// toggle reads are v1's model-agnostic snapshot
-    /// (ProfileStore.snapshotCurrentSettings); the
+    /// (ProfileStore.snapshotCurrentSettings in v1, moved
+    /// here at M10); the
     /// per-source map comes from the profile being saved:
     /// a snapshot must never wipe the map, because the map
     /// is the only record of which sources that profile
     /// has switched on.
     static func snapshotCurrentSettings(preserving profile: ViewingProfileV2? = nil) -> ProfileSettings {
-        var snapshot = ProfileStore.snapshotCurrentSettings(preserving: nil)
-        snapshot.sourceEnabled = profile?.settings.sourceEnabled ?? [:]
-        return snapshot
+        let defaults = UserDefaults.standard
+        func bool(_ key: String, fallback fallbackValue: Bool) -> Bool {
+            defaults.object(forKey: key) as? Bool ?? fallbackValue
+        }
+        return ProfileSettings(
+            sourceEnabled: profile?.settings.sourceEnabled ?? [:],
+            favoritesOnly: bool(AppSettingsKey.favoritesOnly, fallback: false),
+            onlyGuideData: bool(AppSettingsKey.onlyGuideData, fallback: false),
+            adultVisible: bool(AppSettingsKey.adultVisible, fallback: false),
+            hideUnplayable: bool(AppSettingsKey.hideUnplayable, fallback: true),
+            hideWebmOnly: bool(AppSettingsKey.hideWebmOnly, fallback: false),
+            localOnly: bool(AppSettingsKey.localOnly, fallback: false),
+            showTmdbDetails: bool(AppSettingsKey.showTmdbDetails, fallback: true),
+            showWhereToWatch: bool(AppSettingsKey.showWhereToWatch, fallback: true),
+            showTrending: bool(AppSettingsKey.showTrending, fallback: true),
+            showSuggestions: bool(AppSettingsKey.showSuggestions, fallback: true),
+            moviesOrTV: defaults.string(forKey: AppSettingsKey.moviesOrTV) ?? "movies",
+            defaultGuideCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? "",
+            defaultGuideCategory: defaults.string(forKey: AppSettingsKey.defaultGuideCategory) ?? ""
+        )
+    }
+
+    /// Write one profile's settings over the settings on
+    /// screen. The per-source map is NOT written here —
+    /// it lives on the profile and is read through
+    /// isSourceEnabled, so switching profiles never
+    /// rewrites any playlist row. (v1 ProfileStore.apply,
+    /// moved at M10, byte-identical.)
+    static func apply(_ settings: ProfileSettings) {
+        let defaults = UserDefaults.standard
+        defaults.set(settings.favoritesOnly, forKey: AppSettingsKey.favoritesOnly)
+        defaults.set(settings.onlyGuideData, forKey: AppSettingsKey.onlyGuideData)
+        defaults.set(settings.adultVisible, forKey: AppSettingsKey.adultVisible)
+        defaults.set(settings.hideUnplayable, forKey: AppSettingsKey.hideUnplayable)
+        defaults.set(settings.hideWebmOnly, forKey: AppSettingsKey.hideWebmOnly)
+        defaults.set(settings.localOnly, forKey: AppSettingsKey.localOnly)
+        defaults.set(settings.showTmdbDetails, forKey: AppSettingsKey.showTmdbDetails)
+        defaults.set(settings.showWhereToWatch, forKey: AppSettingsKey.showWhereToWatch)
+        defaults.set(settings.showTrending, forKey: AppSettingsKey.showTrending)
+        defaults.set(settings.showSuggestions, forKey: AppSettingsKey.showSuggestions)
+        defaults.set(settings.moviesOrTV, forKey: AppSettingsKey.moviesOrTV)
+        defaults.set(settings.defaultGuideCountry, forKey: AppSettingsKey.defaultGuideCountry)
+        defaults.set(settings.defaultGuideCategory, forKey: AppSettingsKey.defaultGuideCategory)
     }
 
     // MARK: - Per-source on/off
