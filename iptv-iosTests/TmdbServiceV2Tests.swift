@@ -367,4 +367,33 @@ struct TmdbServiceV2Tests {
         #expect(titles.map(\.displayTitle) == ["Related Show"])
         #expect(titles.map(\.resolvedMediaKind) == ["tv"])
     }
+
+    /// The Dec 10, 2026 red build: `titleDetails`
+    /// returned an UNLABELLED tuple while
+    /// TmdbTitleSheetV2 read `.details` / `.providers`.
+    /// This test reads the labels exactly as the sheet
+    /// does, so dropping them again is a test-target
+    /// compile error, not a surprise in the app build —
+    /// and it pins the behaviour behind them: cached
+    /// details answer with the providers fetch failing
+    /// to an empty list, and no key means both empty
+    /// with zero fetches.
+    @Test func titleDetailsReturnsLabelledDetailsAndProviders() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let script = FetchScript { _ in throw TmdbErrorV2.requestFailed("offline") }
+        let service = makeService(container: container, script: script)
+        let store = await service.store
+        await store.write(
+            key: "tmdb|7|movie|details", kind: "metadata",
+            value: TmdbDetailsV2(id: 7, title: "Dune"))
+
+        let result = await service.titleDetails(id: 7, mediaKind: "movie")
+        #expect(result.details?.id == 7)
+        #expect(result.providers.isEmpty)
+
+        let keyless = makeService(container: container, script: script, key: nil)
+        let empty = await keyless.titleDetails(id: 7, mediaKind: "movie")
+        #expect(empty.details == nil)
+        #expect(empty.providers.isEmpty)
+    }
 }

@@ -694,7 +694,13 @@ actor TmdbServiceV2 {
     /// Details + Where to watch for a TMDB title picked
     /// from a rail, where there is no library film to
     /// match against. Cache-first, keyed by TMDB id.
-    func titleDetails(id: Int, mediaKind: String) async -> (TmdbDetailsV2?, [WatchProviderEntryV2]) {
+    /// The pair is LABELLED (`.details` / `.providers`,
+    /// the sheet's read and the tests' pin): an unlabelled
+    /// tuple here was a red build in TmdbTitleSheetV2
+    /// (Dec 10, 2026), and the other multi-value service
+    /// returns in this tree label theirs the same way.
+    func titleDetails(id: Int, mediaKind: String) async
+        -> (details: TmdbDetailsV2?, providers: [WatchProviderEntryV2]) {
         guard hasKey else { return (nil, []) }
         let kind = mediaKind == "tv" ? "tv" : "movie"
         let detailsKey = "tmdb|\(id)|\(kind)|details"
