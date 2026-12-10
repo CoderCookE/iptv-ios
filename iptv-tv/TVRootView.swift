@@ -12,7 +12,7 @@
 //   - The tab bar. Tabs appear only when they work
 //     (the slice plan's rule — no placeholder tab that
 //     looks broken for two slices): Guide + Settings in
-//     M11a, Search arrives with M11b, On Demand with
+//     M11a, Search arrived with M11b, On Demand with
 //     M11c. `TVTab` below is the one place a slice slots
 //     its tab in. The app always opens on the Guide:
 //     the iPhone remembers its last tab, but a TV app
@@ -69,11 +69,13 @@ import SwiftData
 /// the TabView order is the UI).
 enum TVTab: String, Hashable {
     case guide
+    case search
     case settings
 
     var title: String {
         switch self {
         case .guide: return "Guide"
+        case .search: return "Search"
         case .settings: return "Settings"
         }
     }
@@ -81,6 +83,7 @@ enum TVTab: String, Hashable {
     var systemImage: String {
         switch self {
         case .guide: return "list.bullet.rectangle"
+        case .search: return "magnifyingglass"
         case .settings: return "gear"
         }
     }
@@ -182,6 +185,9 @@ struct TVRootView: View {
             TVGuideView(container: container)
                 .tabItem { Label(TVTab.guide.title, systemImage: TVTab.guide.systemImage) }
                 .tag(TVTab.guide)
+            TVSearchView(container: container)
+                .tabItem { Label(TVTab.search.title, systemImage: TVTab.search.systemImage) }
+                .tag(TVTab.search)
             TVSettingsView(container: container)
                 .tabItem { Label(TVTab.settings.title, systemImage: TVTab.settings.systemImage) }
                 .tag(TVTab.settings)
