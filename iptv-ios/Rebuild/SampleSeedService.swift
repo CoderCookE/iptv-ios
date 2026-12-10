@@ -61,7 +61,7 @@
 import Foundation
 import SwiftData
 
-/// The two sample definitions, as pure values, so the
+/// The sample definitions, as pure values, so the
 /// tests pin exactly what a fresh install gets.
 enum SampleSeedV2 {
     static let livePlaylistSlug = "sample-freetv"
@@ -69,9 +69,92 @@ enum SampleSeedV2 {
     static let livePlaylistURL =
         "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"
 
+    /// Pluto TV US (Eric's pick, Dec 10, 2026): the same
+    /// source his web app carries (config/playlists.json,
+    /// "plutous") — the BuddyChewChew app-m3u-generator's
+    /// US playlist, regenerated Dec 7, 2026 and verified
+    /// Dec 10: HTTP 200, 458 entries, 22 ordinary groups
+    /// (no adult), every channel a jmp2.uk redirector
+    /// address, so no session parameters are baked into
+    /// the playlist to expire — the stitcher session is
+    /// minted by the redirect at play time. The guide is
+    /// the playlist's own url-tvg (i.mjh.nz PlutoTV US
+    /// XMLTV, gzip — EpgParsing gunzips it; verified live
+    /// the same day). No header overrides are preset: the
+    /// playlist supplies none, and Eric's web proxy played
+    /// these exact addresses Dec 6, 2026 sending no manual
+    /// Referer / User-Agent (every master, variant, key,
+    /// and segment 200). Channel fetches could NOT be
+    /// re-verified from the build VM on Dec 10 — jmp2.uk
+    /// times out to that datacenter network and 403s the
+    /// web crawler — so the first on-device play is the
+    /// channel check, exactly as the proxy's Pluto fixes
+    /// (414 query-strip retry, CODECS sniff, muxed-variant
+    /// direct serve, redirect base URL) were proven there.
+    /// Opt-in only: never launch-seeded, never part of the
+    /// all-or-nothing loadSamples() button.
+    static let plutoPlaylistSlug = "sample-pluto"
+    static let plutoPlaylistName = "Sample — Pluto TV US"
+    static let plutoPlaylistURL =
+        "https://raw.githubusercontent.com/BuddyChewChew/app-m3u-generator/main/playlists/plutotv_us.m3u"
+    static let plutoEpgURL =
+        "https://github.com/matthuisman/i.mjh.nz/raw/master/PlutoTV/us.xml.gz"
+    static let plutoEpgLabel = "Pluto TV US guide"
+
     static let archiveSourceId = "sample-ia-feature-films"
     static let archiveSourceName = "Sample — Internet Archive Feature Films"
     static let archiveCollection = "feature_films"
+}
+
+/// One loadable sample — the sample LIST Eric asked for
+/// (Dec 10, 2026), replacing "all samples or nothing" as
+/// the only shape: Settings (iPhone) and Sources (TV) show
+/// one row per sample with its own Load button and its own
+/// honest outcome, on any install, so a new sample is
+/// reachable without emptying the store first. The empty
+/// states keep their one-tap buttons, and the launch seed
+/// is unchanged (Free-TV + Archive only).
+enum SampleSourceV2: String, CaseIterable, Equatable, Hashable, Sendable {
+    case freeTV
+    case pluto
+    case archiveFilms
+
+    var label: String {
+        switch self {
+        case .freeTV: return "Free-TV (free-to-air)"
+        case .pluto: return "Pluto TV US"
+        case .archiveFilms: return "Internet Archive feature films"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .freeTV: return "Live TV · free-to-air channels grouped by country"
+        case .pluto: return "Live TV · US FAST channels with a guide; ads are part of the streams"
+        case .archiveFilms: return "On Demand · public-domain feature films"
+        }
+    }
+
+    /// The live samples (the TV's list — On Demand is M11).
+    static let liveSamples: [SampleSourceV2] = [.freeTV, .pluto]
+
+    /// The playlist slug for a live sample, nil for the
+    /// Archive source.
+    var playlistSlug: String? {
+        switch self {
+        case .freeTV: return SampleSeedV2.livePlaylistSlug
+        case .pluto: return SampleSeedV2.plutoPlaylistSlug
+        case .archiveFilms: return nil
+        }
+    }
+
+    func message(for outcome: SampleSeedOutcomeV2) -> String {
+        switch outcome {
+        case .inserted: return "\(label) added."
+        case .alreadyPresent: return "\(label) is already loaded."
+        case .failed: return "\(label) couldn't be added. Try again."
+        }
+    }
 }
 
 /// What happened to ONE sample in a load pass.
@@ -137,77 +220,110 @@ actor SampleSeedService {
             FetchDescriptor<OnDemandSourceV2>())) ?? 0
         guard playlistCount == 0, sourceCount == 0 else { return result }
 
-        let load = insertMissingSamples()
-        result.seeded = load.livePlaylist == .inserted
-            && load.archiveSource == .inserted
+        let load = insertMissing([.freeTV, .archiveFilms])
+        result.seeded = load[.freeTV] == .inserted
+            && load[.archiveFilms] == .inserted
         return result
     }
 
-    /// The button's pass: insert whichever sample is
-    /// missing, independently, and report each one's
-    /// outcome. Safe to tap repeatedly and on any
-    /// install, however it was set up.
+    /// The empty-state button's pass: insert whichever of
+    /// the original two samples is missing, independently,
+    /// and report each one's outcome. Pluto is deliberately
+    /// NOT in this pass — it is an opt-in row in the sample
+    /// list, not something a one-tap "samples" button adds
+    /// unasked. Safe to tap repeatedly and on any install,
+    /// however it was set up.
     func loadSamples() async -> SampleLoadResultV2 {
         probe.record()
-        return insertMissingSamples()
+        let outcomes = insertMissing([.freeTV, .archiveFilms])
+        return SampleLoadResultV2(
+            livePlaylist: outcomes[.freeTV] ?? .failed,
+            archiveSource: outcomes[.archiveFilms] ?? .failed,
+            ranOnMainThread: probe.lastRunOnMainThread ?? false)
     }
 
-    /// The shared insertion core: look each sample up
-    /// by its unique key, insert only the missing ones,
-    /// save once. A failed save rolls back and reports
+    /// One sample-list row's pass: insert that sample if
+    /// it is missing, touch nothing else, and say which
+    /// happened.
+    func loadSample(_ sample: SampleSourceV2) async -> SampleSeedOutcomeV2 {
+        probe.record()
+        return insertMissing([sample])[sample] ?? .failed
+    }
+
+    /// The shared insertion core: look each requested
+    /// sample up by its unique key, insert only the missing
+    /// ones, save once. A failed save rolls back and reports
     /// the attempted samples as failed — never a crash
     /// over a demo convenience, and never silent.
-    private func insertMissingSamples() -> SampleLoadResultV2 {
+    private func insertMissing(
+        _ samples: [SampleSourceV2]
+    ) -> [SampleSourceV2: SampleSeedOutcomeV2] {
         let context = ModelContext(container)
-        var liveOutcome: SampleSeedOutcomeV2 = .alreadyPresent
-        var archiveOutcome: SampleSeedOutcomeV2 = .alreadyPresent
+        var outcomes: [SampleSourceV2: SampleSeedOutcomeV2] = [:]
 
-        let liveSlug = SampleSeedV2.livePlaylistSlug
-        let liveCount = (try? context.fetchCount(
-            FetchDescriptor<PlaylistV2>(
-                predicate: #Predicate { $0.slug == liveSlug }))) ?? 0
-        if liveCount == 0 {
-            context.insert(PlaylistV2(
-                slug: SampleSeedV2.livePlaylistSlug,
-                name: SampleSeedV2.livePlaylistName,
-                url: SampleSeedV2.livePlaylistURL,
-                kind: .live,
-                isEnabled: true))
-            liveOutcome = .inserted
+        for sample in samples {
+            switch sample {
+            case .freeTV, .pluto:
+                let slug = sample.playlistSlug ?? ""
+                let count = (try? context.fetchCount(
+                    FetchDescriptor<PlaylistV2>(
+                        predicate: #Predicate { $0.slug == slug }))) ?? 0
+                if count == 0 {
+                    context.insert(sample == .pluto
+                        ? PlaylistV2(
+                            slug: SampleSeedV2.plutoPlaylistSlug,
+                            name: SampleSeedV2.plutoPlaylistName,
+                            url: SampleSeedV2.plutoPlaylistURL,
+                            kind: .live,
+                            isEnabled: true,
+                            country: "us",
+                            epgURL: SampleSeedV2.plutoEpgURL,
+                            epgLabel: SampleSeedV2.plutoEpgLabel)
+                        : PlaylistV2(
+                            slug: SampleSeedV2.livePlaylistSlug,
+                            name: SampleSeedV2.livePlaylistName,
+                            url: SampleSeedV2.livePlaylistURL,
+                            kind: .live,
+                            isEnabled: true))
+                    outcomes[sample] = .inserted
+                } else {
+                    outcomes[sample] = .alreadyPresent
+                }
+            case .archiveFilms:
+                let archiveId = SampleSeedV2.archiveSourceId
+                let count = (try? context.fetchCount(
+                    FetchDescriptor<OnDemandSourceV2>(
+                        predicate: #Predicate { $0.id == archiveId }))) ?? 0
+                if count == 0 {
+                    context.insert(OnDemandSourceV2(
+                        id: SampleSeedV2.archiveSourceId,
+                        type: .archive_collection,
+                        name: SampleSeedV2.archiveSourceName,
+                        isEnabled: true,
+                        mediaType: "movies",
+                        licenseFilter: "none",
+                        licenseFilterQuery: nil,
+                        notes: "",
+                        collection: SampleSeedV2.archiveCollection,
+                        kind: "feature",
+                        apiBaseUrl: nil))
+                    outcomes[sample] = .inserted
+                } else {
+                    outcomes[sample] = .alreadyPresent
+                }
+            }
         }
 
-        let archiveId = SampleSeedV2.archiveSourceId
-        let archiveCount = (try? context.fetchCount(
-            FetchDescriptor<OnDemandSourceV2>(
-                predicate: #Predicate { $0.id == archiveId }))) ?? 0
-        if archiveCount == 0 {
-            context.insert(OnDemandSourceV2(
-                id: SampleSeedV2.archiveSourceId,
-                type: .archive_collection,
-                name: SampleSeedV2.archiveSourceName,
-                isEnabled: true,
-                mediaType: "movies",
-                licenseFilter: "none",
-                licenseFilterQuery: nil,
-                notes: "",
-                collection: SampleSeedV2.archiveCollection,
-                kind: "feature",
-                apiBaseUrl: nil))
-            archiveOutcome = .inserted
-        }
-
-        if liveOutcome == .inserted || archiveOutcome == .inserted {
+        if outcomes.values.contains(.inserted) {
             do {
                 try context.save()
             } catch {
                 context.rollback()
-                if liveOutcome == .inserted { liveOutcome = .failed }
-                if archiveOutcome == .inserted { archiveOutcome = .failed }
+                for (sample, outcome) in outcomes where outcome == .inserted {
+                    outcomes[sample] = .failed
+                }
             }
         }
-        return SampleLoadResultV2(
-            livePlaylist: liveOutcome,
-            archiveSource: archiveOutcome,
-            ranOnMainThread: probe.lastRunOnMainThread ?? false)
+        return outcomes
     }
 }

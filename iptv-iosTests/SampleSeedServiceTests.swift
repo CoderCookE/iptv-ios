@@ -257,4 +257,82 @@ struct SampleSeedServiceTests {
         #expect(playlistCount == 1)
         #expect(sourceCount == 1)
     }
+
+    // MARK: - The sample list (Pluto, Dec 10, 2026)
+
+    @Test func loadSamplePlutoInsertsOrdinaryLiveRowWithGuide() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let service = SampleSeedService(container: container)
+
+        let outcome = await service.loadSample(.pluto)
+        #expect(outcome == .inserted)
+
+        let context = ModelContext(container)
+        let playlists = try context.fetch(FetchDescriptor<PlaylistV2>())
+        #expect(playlists.count == 1)
+        let pluto = try #require(playlists.first)
+        #expect(pluto.slug == "sample-pluto")
+        #expect(pluto.name.contains("Sample"))
+        #expect(pluto.url == SampleSeedV2.plutoPlaylistURL)
+        #expect(pluto.kind == .live)
+        #expect(pluto.isEnabled)
+        #expect(pluto.country == "us")
+        #expect(pluto.epgURL == SampleSeedV2.plutoEpgURL)
+        #expect(pluto.epgLabel == SampleSeedV2.plutoEpgLabel)
+        #expect(pluto.authKind == .none)
+        // No preset header overrides: the playlist supplies
+        // none and these addresses played with no manual
+        // pair on Eric's web proxy (Dec 6, 2026).
+        #expect(pluto.headerOverrides.isEmpty)
+        // Nothing else was touched.
+        let sourceCount = try context.fetchCount(FetchDescriptor<OnDemandSourceV2>())
+        #expect(sourceCount == 0)
+    }
+
+    @Test func loadSampleIsPerSampleIdempotent() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let service = SampleSeedService(container: container)
+
+        let first = await service.loadSample(.pluto)
+        #expect(first == .inserted)
+        let second = await service.loadSample(.pluto)
+        #expect(second == .alreadyPresent)
+        // The other samples are still independently missing.
+        let freeTV = await service.loadSample(.freeTV)
+        #expect(freeTV == .inserted)
+        let archive = await service.loadSample(.archiveFilms)
+        #expect(archive == .inserted)
+        let archiveAgain = await service.loadSample(.archiveFilms)
+        #expect(archiveAgain == .alreadyPresent)
+
+        let context = ModelContext(container)
+        let playlists = try context.fetch(
+            FetchDescriptor<PlaylistV2>(sortBy: [SortDescriptor(\.slug)]))
+        #expect(playlists.map(\.slug) == [
+            SampleSeedV2.livePlaylistSlug, SampleSeedV2.plutoPlaylistSlug])
+    }
+
+    @Test func plutoIsNeverLaunchSeededOrInTheAllSamplesButton() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let service = SampleSeedService(container: container)
+
+        let seeded = await service.seedIfEmpty()
+        #expect(seeded.seeded)
+        let loaded = await service.loadSamples()
+        #expect(loaded.livePlaylist == .alreadyPresent)
+
+        let context = ModelContext(container)
+        let playlists = try context.fetch(FetchDescriptor<PlaylistV2>())
+        #expect(playlists.map(\.slug) == [SampleSeedV2.livePlaylistSlug])
+    }
+
+    @Test func sampleListShape() {
+        #expect(SampleSourceV2.allCases == [.freeTV, .pluto, .archiveFilms])
+        #expect(SampleSourceV2.liveSamples == [.freeTV, .pluto])
+        #expect(SampleSourceV2.pluto.playlistSlug == "sample-pluto")
+        #expect(SampleSourceV2.archiveFilms.playlistSlug == nil)
+        #expect(SampleSourceV2.pluto.message(for: .inserted) == "Pluto TV US added.")
+        #expect(SampleSourceV2.pluto.message(for: .alreadyPresent)
+                == "Pluto TV US is already loaded.")
+    }
 }
