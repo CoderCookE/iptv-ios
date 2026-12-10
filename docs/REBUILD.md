@@ -1822,6 +1822,48 @@ Archive/API source loads are NOT checkpointed: they resolve in
 memory and apply at the end, so a quit loses that run whole and
 the previous catalog stands — named, not hidden.
 
+### Favourites first, and the sidebar that froze *(recorded Dec 10, 2026 — three reports in one evening)*
+
+A playlist and a guide are each one file in panel order, so nothing
+downloads earlier; prioritisation starts when the payload lands
+(`FavoritesFirstV2`). Favourites are channels and global (films cannot
+be starred; profiles differ in visibility, the star table is one), so a
+playlist's favourites are every star keyed to its slug. The stars are
+found by needle in the payload's bytes with Foundation's optimised
+search — the exact `tvg-id` attribute text the parser requires, or a
+name-only star's cleaned name plus its longest word — never a second
+parse pass; no stars, no scan. Candidates are verified by the parser's
+own merge key, extracted whole in file order, and committed through the
+ordinary session before the first chunk. THE SAFETY RULE: the general
+chunks still apply every entry, favourites included, so a listing the
+scan missed lands exactly as it always did and the catalog is the plain
+load's catalog — equivalence is a test, not a hope. With the checkpoint
+the pass runs in the checkpoint's order (rows, seen keys, marker; an
+optional `favoritesFirstDone`, so older markers decode and their resume
+runs the pass over the kept payload), offset unmoved. The guide commits
+the stars' programmes first and only then deletes the rest's old rows;
+every flow loads favourites-bearing sources first. Named remainders: a
+starred source's guide still waits for the other sources' playlist
+phase, and the preload's scan already holds the whole channel table.
+
+The same evening's sidebar: mid-load visibility was one bare
+100,000-entry mark from zero, so a resume's starting count consumed the
+boundary before a new chunk landed and categories froze for twenty more
+chunks (`LoadVisibilityGateV2` now: baseline, first commit ticks, the
+Guide on a 20,000-entry/10-second cadence with a floor above its rebuild
+debounce, On Demand keeping 100,000 so its film paging never restarts
+for a sidebar). And the scan paged 20,000 UNSORTED rows at a time, which
+silently misses channels when an ingest shifts the store's scan order
+between pages; the channel table is one light fetch now, Settings' live
+count too. The sidebar counts every live category before filters and
+says how many the filters leave empty, because Settings lists every
+category unfiltered, On Demand included, and a shorter list must explain
+itself. Guide chrome, same screenshot: search below the bar and the bars
+declared visible (iPad's tab bar shares its row with the navigation
+bar), categories as a column at regular width instead of a drawer over
+the names, and the empty-row label riding the visible time offset
+instead of clipping behind the channel column.
+
 ## B.8 Decisions reversed from v1
 
 1. `sourcesJSON` / `originsJSON` as the only representation of

@@ -196,7 +196,11 @@ struct EpgIngestServiceTests {
         #expect(row?.epgLastFetchError == nil)
 
         // Progress: coverage first, then the stored count.
-        #expect(progress.values.first == EpgIngestProgress(coveredChannels: 2, programmesStored: 0))
+        // Coverage carries its one-shot Guide-rebuild cue
+        // (Dec 10 favourites-first: Guide Only and the
+        // counts move when the marks land).
+        #expect(progress.values.first == EpgIngestProgress(
+            coveredChannels: 2, programmesStored: 0, coverageJustMarked: true))
         #expect(progress.values.last == EpgIngestProgress(coveredChannels: 2, programmesStored: 2))
     }
 
