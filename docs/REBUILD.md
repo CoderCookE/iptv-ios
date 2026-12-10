@@ -1492,6 +1492,123 @@ test stops the line).
   config-imported definitions are the test fixtures already on
   the TV.
 
+  *M11e landed, M11f generated but not yet in a build
+  (Dec 10, 2026; nothing compiled on the build machine —
+  no Xcode):*
+
+  **The Riverman trace, and what it corrected.** Eric's
+  14:33 EST Instruments export was the pre-scale-fix
+  build (symbols prove it: the old prepare's origins
+  predicate at IngestService line 195; the keys-only fix
+  has it at 194, and the stored-count commit landed
+  mid-trace). Parsed with backtrace references resolved
+  (81% of samples — the earlier analyzer dropped them,
+  so its inclusive weights were a fifth of the truth),
+  the 199 s window says: **main thread, 90.2 s severe
+  hang at 100% of main, inside
+  `ChannelParserV2.parseThrowing`**, after 6.2 s in
+  `PlaylistChunkerV2.next()` — the first 10,000-entry
+  chunk, never committed, which is the "0 of 1,215,434
+  entries" screenshot in the current build too. Under
+  `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor` every
+  unannotated parsing type was MainActor-isolated, so
+  the IngestService actor hopped to main for every chunk;
+  the executor probes recorded at the actor's entry and
+  in the sessions, never inside a parse, so they passed
+  while the law they guard was broken. Not a deadlock,
+  lock or unresumed continuation: main at 100% CPU,
+  `attribute()` 31.7 s, `isFilm` 28.6 s (URL parsing
+  three times per entry), bridged NSString lines
+  (characterAtIndex the top leaves), Debug-generic
+  Character chunking. Film prepare was 58.3 s in the
+  background (the materialisation the scale fix
+  replaced; entry counting 0.5 s, channel prepare
+  1.2 s). And `DedupeService.perform` burned 140 s of
+  background CPU for the whole recording without leaving
+  its scan: sorted by key in 5,000-row offset pages, the
+  store re-sorted the catalog under a localised compare
+  per page. Fixes: every parsing type, the EPG parser
+  and delegates, `FilmDedupeV2` and `ExecutorProbe`
+  `nonisolated`, the probe riding into each parse; the
+  chunker scans bytes with Data's search (CRLF, CR-only,
+  #EXTGRP and a marker inside a name pinned); native
+  Swift lines; classification and format without URL
+  parsing, format once; 5,000-entry chunks; progress
+  reports the in-flight chunk before parsing it
+  ("reading the next 5,000"), the committed count still
+  exact; the dedupe scan unsorted in 50,000-row pages
+  (nothing needed the order). Cancel could not work
+  while main was blocked; off main it can. The general
+  lesson stands beyond ingest: **an unannotated type in
+  these targets is MainActor work, whoever calls it** —
+  logic an actor runs must say `nonisolated`, and a probe
+  must record inside the work, not at its door. Catalog
+  scans that sort in the store and page by offset
+  (Guide, FilmCatalog) are the next suspects at this
+  scale, named not yet touched: the trace showed them at
+  2.8 s and ~2 s a pass against dedupe's 140, so they
+  wait for their own trace.
+
+  **M11e sign-in.** The rules live once, in
+  `PlaylistSignInLogicV2` (shared, tested): none / Basic
+  / Bearer, blank keeps a saved secret only for the same
+  kind with a secret really in the Keychain (a synced
+  Basic + username definition, or any kind change, needs
+  it typed), "No sign-in" deletes the secret and clears
+  the row, a query-credentialed Xtream address needs no
+  separate sign-in, Add refuses a kind with no secret
+  before the network and builds the header validation
+  runs with. The iPhone detail and sheet were refactored
+  onto it (two tightenings: Bearer drops a stale Basic
+  username; whitespace-only is blank for the dirty check
+  too). TV gained both forms: the detail's sign-in home
+  with entry (save refreshes through the runner and
+  reports the stamp; a synced sanitized get.php/xmltv.php
+  is completed from the Keychain at fetch time), and Add
+  source with sign-in BEFORE validation, since a bare
+  Xtream server cannot become get.php and an
+  authenticated playlist answers 401 until credentials
+  exist. Secret only in the Keychain, row kind +
+  username, no message carries a typed value. Unproven
+  until the TV build: secure field, remote keyboard,
+  picker focus.
+
+  **M11f assets, and why the milestone does not bump
+  yet.** There was no icon at all: an empty iOS AppIcon
+  set, an empty AccentColor, no TV app-icon name. One
+  mark, shapes only (`tools/generate-app-assets.py`):
+  glass TV screen, system-blue play button, faint guide
+  rows on deep navy; tvOS layered home icon 400×240 /
+  800×480 and store icon 1280×768 (opaque back, screen,
+  play button), Top Shelf 1920×720 / 3840×1440 and wide
+  2320×720 / 4640×1440 in the TV target's own catalog
+  (it also includes the iptv-ios group), iOS 1024
+  master. **The PNGs are not in the repo**: the GitHub
+  connector is UTF-8 text only and refused them, and
+  Contents.json referencing missing images would be a
+  red build, so the generator (which also names the
+  brand assets in the TV build settings) is what landed.
+  One local run — `python3 -m pip install pillow`, then
+  `python3 tools/generate-app-assets.py` — or the
+  delivered zip, then commit the PNGs from that checkout.
+  `RebuildInfo` stays M10 until the assets are in a build
+  Eric has seen on the TV home screen; bumping on
+  generated-but-unbuilt artwork would be the label lying
+  about the build, which is the one thing it exists not
+  to do.
+
+  **M11's recorded cuts, for a later slice to pick up
+  deliberately:** TMDB rails on TV and imported
+  YouTube/Vimeo on TV (M11c, unchanged); the LAN config
+  listener (a new authenticated surface, M11d); iCloud
+  Keychain for secrets (shared access group + migration,
+  needs two real devices — M11e's per-device entry is the
+  honest path until then); and a dynamic Top Shelf
+  extension (continue watching), which is a new target,
+  an app group and provisioning, with no shared-container
+  data path today — static Top Shelf now, extension when
+  it can be built and proved on the device.
+
 ### Demo seed data *(recorded Dec 9, 2026, Eric's decision)*
 
 For easier testing, a v2 store with no playlists and no On
