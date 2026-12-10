@@ -170,7 +170,11 @@ struct FilmSliceValuesV2: Equatable, Sendable {
 /// out of the materialisation fetch (B.2's currency). The
 /// primary source is denormalised on the row, so cards
 /// never join; the full source list is sources(forFilmKey:).
-struct FilmRow: Equatable, Sendable, Identifiable {
+/// Hashable since M11c: the TV detail pushes through
+/// navigationDestination(item:), which requires it —
+/// every field is a scalar or a Date, so the synthesis
+/// is the value itself.
+struct FilmRow: Equatable, Hashable, Sendable, Identifiable {
     var key: String
     var title: String
     var year: Int
