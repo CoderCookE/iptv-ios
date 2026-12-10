@@ -250,6 +250,46 @@ actor SampleSeedService {
         return insertMissing([sample])[sample] ?? .failed
     }
 
+    /// One catalogue row's pass (M11d): insert that
+    /// source if it is missing — by slug, by address, or
+    /// by known id, so a config-imported copy is never
+    /// duplicated — and touch nothing else.
+    func loadCatalogue(_ entry: SampleCatalogueEntryV2) async -> SampleSeedOutcomeV2 {
+        probe.record()
+        let context = ModelContext(container)
+        if let knownId = entry.knownSourceId {
+            let ids = Set(((try? context.fetch(FetchDescriptor<OnDemandSourceV2>())) ?? [])
+                .map(\.id))
+            if entry.isPresent(playlistSlugs: [], playlistURLs: [], sourceIds: ids) {
+                return .alreadyPresent
+            }
+            guard let known = KnownOnDemandSources.entry(for: knownId) else {
+                return .failed
+            }
+            context.insert(SettingsViewLogicV2.makeSourceV2(from: known))
+        } else {
+            let rows = (try? context.fetch(FetchDescriptor<PlaylistV2>())) ?? []
+            if entry.isPresent(playlistSlugs: Set(rows.map(\.slug)),
+                               playlistURLs: Set(rows.map(\.url)),
+                               sourceIds: []) {
+                return .alreadyPresent
+            }
+            context.insert(PlaylistV2(
+                slug: entry.slug, name: entry.name, url: entry.url,
+                kind: PlaylistKind(rawValue: entry.kindRaw) ?? .live,
+                isEnabled: true, country: entry.country,
+                category: entry.category, epgURL: entry.epgURL,
+                epgLabel: entry.epgLabel))
+        }
+        do {
+            try context.save()
+            return .inserted
+        } catch {
+            context.rollback()
+            return .failed
+        }
+    }
+
     /// The shared insertion core: look each requested
     /// sample up by its unique key, insert only the missing
     /// ones, save once. A failed save rolls back and reports

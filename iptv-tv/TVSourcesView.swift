@@ -321,25 +321,59 @@ struct TVSourcesView: View {
 
 // MARK: - Sample sources
 
-/// The sample list, its own screen since M11d: one row
-/// per sample, each loading only itself through the
-/// shared per-sample service and then the same loaders
-/// an added source uses (M11a–c behaviour, moved).
+/// Every source from the web app (SampleCatalogueV2),
+/// grouped so fifty rows are browsable with a remote:
+/// FAST, aggregators, On Demand, Adult (18+) — one
+/// sub-screen each, each row loading only itself
+/// through the shared service and then the same loaders
+/// an added source uses.
 struct TVSampleSourcesView: View {
+    @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
+    @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
+    let container: ModelContainer
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(SampleGroupV2.allCases, id: \.self) { group in
+                    TVSettingsSubRow(
+                        title: group.title,
+                        subtitle: "\(SampleCatalogueV2.entries(in: group).count) sources · \(loadedCount(group)) loaded — \(group.subtitle)") {
+                        TVSampleGroupView(group: group, container: container)
+                    }
+                }
+            } footer: {
+                Text("Free sources for trying the app, loaded one at a time — counts are from when each was checked, and a list being up does not promise every channel plays. They are ordinary sources once loaded: switch them off or remove them on their detail screens.")
+            }
+        }
+        .navigationTitle("Sample sources")
+    }
+
+    private func loadedCount(_ group: SampleGroupV2) -> Int {
+        SampleCatalogueV2.entries(in: group).filter {
+            $0.isPresent(playlistSlugs: Set(playlists.map(\.slug)),
+                         playlistURLs: Set(playlists.map(\.url)),
+                         sourceIds: Set(archiveSources.map(\.id)))
+        }.count
+    }
+}
+
+struct TVSampleGroupView: View {
     @Environment(\.modelContext) private var modelContext
     @EnvironmentObject private var runner: GuideLoadRunner
     @EnvironmentObject private var center: GuideLoadCenter
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
 
+    let group: SampleGroupV2
     let container: ModelContainer
     @State private var sampleMessage: String?
 
     var body: some View {
         List {
             Section {
-                ForEach(SampleSourceV2.allCases, id: \.self) { sample in
-                    sampleRow(sample)
+                ForEach(SampleCatalogueV2.entries(in: group)) { entry in
+                    sampleRow(entry)
                 }
                 if let sampleMessage {
                     Text(sampleMessage)
@@ -347,120 +381,104 @@ struct TVSampleSourcesView: View {
                         .foregroundStyle(.secondary)
                 }
             } footer: {
-                Text("Free sample sources for trying the app, loaded one at a time. They are ordinary sources once loaded — switch them off or delete them like any other, on their detail screens.")
+                Text(group == .adult
+                     ? "Adult sources, opt-in only. The Guide's adult filter (Settings → Profile → Guide) still governs whether their channels show."
+                     : "Loaded one at a time. A loaded row opens the source itself — switch it off, refresh it, or remove it there.")
             }
         }
-        .navigationTitle("Sample sources")
+        .navigationTitle(group.title)
     }
 
-    /// One sample: Load when absent, and once loaded a
-    /// LINK to its source detail — where it can be
-    /// switched off or removed, as the footer promises.
-    /// (It was static "Loaded" text, which also left the
-    /// screen with nothing focusable when every sample
-    /// was in, and Menu exited the app — Eric, Dec 10.)
+    /// Load when absent; once loaded, a LINK to the
+    /// source detail (static "Loaded" text was also the
+    /// Menu-exits-the-app trap — Eric, Dec 10).
     @ViewBuilder
-    private func sampleRow(_ sample: SampleSourceV2) -> some View {
-        if let slug = sample.playlistSlug,
-           let playlist = playlists.first(where: { $0.slug == slug }) {
+    private func sampleRow(_ entry: SampleCatalogueEntryV2) -> some View {
+        if let playlist = playlists.first(where: {
+            entry.isPlaylist && ($0.slug == entry.slug || $0.url == entry.url)
+        }) {
             NavigationLink {
                 TVPlaylistDetailView(playlist: playlist, container: container,
                                      channelCount: nil, titleCount: nil)
             } label: {
-                sampleLabel(sample, trailing: "Loaded")
+                sampleLabel(entry, trailing: "Loaded")
             }
-        } else if sample.playlistSlug == nil,
-                  let source = archiveSources.first(
-                    where: { $0.id == SampleSeedV2.archiveSourceId }) {
+        } else if let source = archiveSources.first(where: {
+            $0.id == entry.knownSourceId
+                || (entry.knownSourceId == "ia-feature"
+                    && $0.id == SampleSeedV2.archiveSourceId)
+        }) {
             NavigationLink {
                 TVOnDemandSourceDetailView(source: source, container: container,
                                            titleCount: nil)
             } label: {
-                sampleLabel(sample, trailing: "Loaded")
+                sampleLabel(entry, trailing: "Loaded")
             }
         } else {
             HStack(spacing: 24) {
-                sampleText(sample)
+                sampleText(entry)
                 Spacer()
-                Button("Load") {
-                    if sample == .archiveFilms {
-                        loadArchiveSample()
-                    } else {
-                        loadLiveSample(sample)
-                    }
-                }
+                Button("Load") { load(entry) }
             }
             .padding(.vertical, 8)
         }
     }
 
-    private func sampleLabel(_ sample: SampleSourceV2, trailing: String) -> some View {
+    private func sampleLabel(_ entry: SampleCatalogueEntryV2, trailing: String) -> some View {
         HStack(spacing: 24) {
-            sampleText(sample)
+            sampleText(entry)
             Spacer()
             Text(trailing).foregroundStyle(.secondary)
         }
         .padding(.vertical, 8)
     }
 
-    private func sampleText(_ sample: SampleSourceV2) -> some View {
+    private func sampleText(_ entry: SampleCatalogueEntryV2) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(sample.label)
+            Text(entry.label)
                 .font(.title3)
                 .bold()
-            Text(sample.detail)
+            Text(entry.detail)
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
     }
 
-    private func sampleIsPresent(_ sample: SampleSourceV2) -> Bool {
-        if let slug = sample.playlistSlug {
-            return playlists.contains(where: { $0.slug == slug })
-        }
-        return archiveSources.contains(where: { $0.id == SampleSeedV2.archiveSourceId })
-    }
-
-    private func loadLiveSample(_ sample: SampleSourceV2) {
-        let container = container
-        Task {
-            let outcome = await SampleSeedService(container: container).loadSample(sample)
-            sampleMessage = sample.message(for: outcome)
-            guard outcome != .failed, let slug = sample.playlistSlug,
-                  let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
-                      predicate: #Predicate { $0.slug == slug })))?.first
-            else { return }
-            ICloudSettingsSync.shared.pushSoon()
-            runner.startLoad(for: [playlist], guideIsEmpty: false)
-        }
-    }
-
-    private func loadArchiveSample() {
+    private func load(_ entry: SampleCatalogueEntryV2) {
         let container = container
         Task {
             let outcome = await SampleSeedService(container: container)
-                .loadSample(.archiveFilms)
-            sampleMessage = SampleSourceV2.archiveFilms.message(for: outcome)
-            guard outcome != .failed else { return }
+                .loadCatalogue(entry)
+            guard outcome != .failed else {
+                sampleMessage = "\(entry.label) couldn't be added. Try again."
+                return
+            }
+            sampleMessage = "\(entry.label) added — loading it now."
             ICloudSettingsSync.shared.pushSoon()
-            let sampleId = SampleSeedV2.archiveSourceId
-            guard let source = (try? modelContext.fetch(FetchDescriptor<OnDemandSourceV2>(
-                predicate: #Predicate { $0.id == sampleId })))?.first
-            else { return }
-            center.report(slug: source.id,
-                          progress: SourceLoadProgressV2(stage: .loadingChannels))
-            do {
-                let result = try await ArchiveSourceService(container: container)
-                    .refresh(spec: ArchiveSourceSpecV2(source))
-                center.finish(slug: source.id)
-                if result.resolvedCount > 0 {
-                    let dedupe = await DedupeService(container: container).run()
-                    FilmDedupeCompletionV2.shared.record(outcome: dedupe)
+            if entry.isPlaylist {
+                let slug = entry.slug
+                guard let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
+                    predicate: #Predicate { $0.slug == slug })))?.first
+                else { return }
+                runner.startLoad(for: [playlist], guideIsEmpty: false)
+            } else if let knownId = entry.knownSourceId,
+                      let source = (try? modelContext.fetch(FetchDescriptor<OnDemandSourceV2>(
+                        predicate: #Predicate { $0.id == knownId })))?.first {
+                center.report(slug: source.id,
+                              progress: SourceLoadProgressV2(stage: .loadingChannels))
+                do {
+                    let result = try await ArchiveSourceService(container: container)
+                        .refresh(spec: ArchiveSourceSpecV2(source))
+                    center.finish(slug: source.id)
+                    if result.resolvedCount > 0 {
+                        let dedupe = await DedupeService(container: container).run()
+                        FilmDedupeCompletionV2.shared.record(outcome: dedupe)
+                    }
+                    sampleMessage = "\(entry.label) loaded — \(result.resolvedCount) new titles in On Demand."
+                } catch {
+                    center.finish(slug: source.id)
+                    sampleMessage = "\(entry.label) was added, but its titles could not load: \(error.localizedDescription) Load missing titles in Sources will try again."
                 }
-                sampleMessage = "Internet Archive sample loaded — \(result.resolvedCount) new titles in On Demand."
-            } catch {
-                center.finish(slug: source.id)
-                sampleMessage = "The Archive sample was added, but its titles could not load: \(error.localizedDescription) Load missing titles in Sources will try again."
             }
         }
     }

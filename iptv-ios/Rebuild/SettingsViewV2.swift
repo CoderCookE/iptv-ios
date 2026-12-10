@@ -1010,49 +1010,75 @@ struct SettingsContentViewV2: View {
     /// offering a button that would do nothing. Inserted
     /// rows are ordinary sources above; their channels /
     /// titles load through the existing offers.
+    /// The whole catalogue (M11d): every web-app source,
+    /// grouped, each row its own opt-in load; a loaded
+    /// row opens the source detail, where Remove is.
+    @ViewBuilder
     private var sampleSourcesSection: some View {
-        Section {
-            ForEach(SampleSourceV2.allCases, id: \.self) { sample in
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(sample.label)
-                        Text(sample.detail)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if samplePresent(sample) {
-                        // Loaded opens the source itself —
-                        // switch off or remove there (M11d;
-                        // it was static text, the same dead
-                        // end as the TV's).
-                        Button("Loaded") {
-                            if let slug = sample.playlistSlug {
-                                detailPlaylistSlug = slug
-                            } else {
-                                detailSourceId = SampleSeedV2.archiveSourceId
+        ForEach(SampleGroupV2.allCases, id: \.self) { group in
+            Section {
+                ForEach(SampleCatalogueV2.entries(in: group)) { entry in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.label)
+                            Text(entry.detail)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if entry.isPresent(
+                            playlistSlugs: Set(playlists.map(\.slug)),
+                            playlistURLs: Set(playlists.map(\.url)),
+                            sourceIds: Set(archiveSources.map(\.id))) {
+                            Button("Loaded") {
+                                if entry.isPlaylist {
+                                    detailPlaylistSlug = playlists.first {
+                                        $0.slug == entry.slug || $0.url == entry.url
+                                    }?.slug
+                                } else {
+                                    detailSourceId = archiveSources.first {
+                                        $0.id == entry.knownSourceId
+                                            || (entry.knownSourceId == "ia-feature"
+                                                && $0.id == SampleSeedV2.archiveSourceId)
+                                    }?.id
+                                }
                             }
+                            .buttonStyle(.borderless)
+                        } else {
+                            Button("Load") {
+                                Task { await loadCatalogue(entry) }
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(isSeedingSamples)
                         }
-                        .buttonStyle(.borderless)
-                    } else {
-                        Button("Load") {
-                            Task { await loadSample(sample) }
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(isSeedingSamples)
                     }
                 }
+            } header: {
+                Text(group.title)
+            } footer: {
+                if group == .adult {
+                    Text("Adult sources, opt-in only. The Guide's adult filter still governs whether their channels show. Counts are from when each list was checked; a list being up does not promise every channel plays.")
+                }
             }
-            if let sampleSeedMessage {
+        }
+        if let sampleSeedMessage {
+            Section {
                 Text(sampleSeedMessage)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-        } header: {
-            Text("Sample sources")
-        } footer: {
-            Text("Free sample playlists for trying the app, loaded one at a time. They are ordinary sources once loaded — switch them off or delete them like any other.")
         }
+    }
+
+    private func loadCatalogue(_ entry: SampleCatalogueEntryV2) async {
+        isSeedingSamples = true
+        let outcome = await SampleSeedService(
+            container: modelContext.container).loadCatalogue(entry)
+        sampleSeedMessage = outcome == .failed
+            ? "\(entry.label) couldn't be added. Try again."
+            : "\(entry.label) added. Its channels or titles load from Sources."
+        ICloudSettingsSync.shared.pushSoon()
+        isSeedingSamples = false
     }
 
     private func samplePresent(_ sample: SampleSourceV2) -> Bool {
