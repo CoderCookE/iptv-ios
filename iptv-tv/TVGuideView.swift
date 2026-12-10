@@ -42,6 +42,14 @@
 // same rows so a later sample is reachable once sources
 // already exist.
 //
+// M11a: this view is the Guide TAB under TVRootView —
+// the launch sequence, player presentation, Sources and
+// Add source moved out (TVRootView / TVSettingsView);
+// the empty state still opens the Add source form
+// directly, because a first launch should not require
+// finding another tab. The whole-catalog @Query below
+// is M11b's to delete, next slice.
+//
 // Not compiled here (no Xcode); Swift verified by inspection only.
 
 #if os(tvOS)
@@ -55,18 +63,8 @@ import SwiftData
 private enum TVGuideFocus: Hashable {
     case channel(String)
     case play
-    case addSource
-    case sources
     case favorites
     case refresh
-}
-
-/// A channel chosen for playback, with its play data already
-/// resolved: the full-screen cover's item, so the player views
-/// receive values and never touch the store.
-private struct TVPlaySelection: Identifiable {
-    let data: ChannelPlayDataV2
-    var id: String { data.channelKey }
 }
 
 struct TVGuideView: View {
@@ -83,6 +81,11 @@ struct TVGuideView: View {
     /// loading and error lines.
     @EnvironmentObject private var runner: GuideLoadRunner
 
+    /// The root's player presentation (M11a): Select hands
+    /// it a channel key and TVRootView presents the
+    /// full-screen player over whichever tab is showing.
+    @EnvironmentObject private var presenter: TVPlaybackPresenter
+
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
 
@@ -90,7 +93,6 @@ struct TVGuideView: View {
     /// (setup copy, playback, source admin) are built on
     /// it, never on the view's context.
     let container: ModelContainer
-    private let playbackService: PlaybackService
 
     @FocusState private var focus: TVGuideFocus?
     /// Key of the channel the detail pane is showing. It follows
@@ -100,17 +102,11 @@ struct TVGuideView: View {
     /// to press Play. It only changes when a channel row itself
     /// gains focus.
     @State private var detailChannelKey: String?
-    @State private var playSelection: TVPlaySelection?
     @State private var showingAddSource = false
-    @State private var showingSources = false
-    /// Appearance gate for the launch load (see
-    /// AppearanceLoadGate.swift in the shared sources).
-    @State private var loadGate = AppearanceLoadGate()
     @State private var now = Date()
 
     init(container: ModelContainer) {
         self.container = container
-        self.playbackService = PlaybackService(container: container)
     }
 
     private static let timeFormatter: DateFormatter = {
@@ -147,34 +143,11 @@ struct TVGuideView: View {
             }
         }
         .task {
-            // The one-time setup copy first (B.6, M10): the
-            // TV's own v1-era playlists / profiles / provider
-            // prefs carry into its v2 store before anything
-            // reads them — the service reads this sandbox's
-            // legacy store file, and its done marker makes
-            // every later launch a no-op.
-            _ = await SetupCopyService(container: container).copyIfNeeded()
-            // Profiles share the playlists; the Default profile must
-            // exist before the Guide reads which sources are
-            // switched on for it — same as ContentView on iPhone.
-            ProfileStoreV2.ensureDefaultProfile(context: modelContext)
-            // iCloud settings sync (Key-Value Storage, Apple only,
-            // no server). Start after the default profile exists
-            // so the first push has a profile to send — on the
-            // v2 container, as of the M10 sync port.
-            ICloudSettingsSync.shared.start(context: ModelContext(container))
-            // Once per view lifetime, not on every appearance:
-            // returning from the player re-runs this .task, and
-            // the missing load used to re-check (and resume) every
-            // unfinished source each time. The explicit Refresh
-            // button never consults the gate. The runner itself
-            // decides what is missing (never-fetched playlists,
-            // never-loaded guides); the targets are simply the
-            // enabled live sources.
-            if loadGate.shouldLoad(forKey: "loadMissing") {
-                runner.startLoad(for: livePlaylists, guideIsEmpty: programmes.isEmpty)
-                if !Task.isCancelled { loadGate.markLoaded("loadMissing") }
-            }
+            // The launch sequence (setup copy, profile,
+            // sync, gated missing load) lives in
+            // TVRootView since M11a, once for the app —
+            // a tab's appearance must never re-run it.
+            // This tab only claims initial focus.
             ensureFocus()
         }
         .task {
@@ -192,19 +165,6 @@ struct TVGuideView: View {
             }
         }
         .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
-        .sheet(isPresented: $showingSources) { TVSourcesView(container: container) }
-        .fullScreenCover(item: $playSelection) { selection in
-            // The engine picks the player — the same
-            // LivePlaybackRouting rule the iPhone applies: a
-            // channel whose first origin is a .ts stream plays
-            // in the VLC player (TVVLCKit), everything else in
-            // the AVPlayer player.
-            if LivePlaybackRouting.engine(forOrigins: selection.data.origins) == .vlc {
-                TVVlcPlayerView(data: selection.data)
-            } else {
-                TVPlayerView(data: selection.data)
-            }
-        }
     }
 
     // MARK: - Layout
@@ -238,10 +198,6 @@ struct TVGuideView: View {
                       systemImage: favoritesOnly ? "star.fill" : "star")
             }
             .focused($focus, equals: .favorites)
-            Button("Sources") { showingSources = true }
-                .focused($focus, equals: .sources)
-            Button("Add source") { showingAddSource = true }
-                .focused($focus, equals: .addSource)
             Button("Refresh") { refreshAll() }
                 .disabled(runner.isLoading || runner.isLoadingMissing)
                 .focused($focus, equals: .refresh)
@@ -251,7 +207,7 @@ struct TVGuideView: View {
     }
 
     private var footer: some View {
-        Text("On Demand, Settings, and playlist sign-in are iPhone / iPad-only for now.")
+        Text("Sources and samples are in the Settings tab. On Demand and playlist sign-in are iPhone / iPad-only for now.")
             .font(.footnote)
             .foregroundStyle(.secondary)
             .padding(.horizontal, 48)
@@ -490,15 +446,12 @@ struct TVGuideView: View {
 
     // MARK: - Playback
 
-    /// Resolve the channel's play data (one indexed origins
-    /// fetch in the PlaybackService, auth resolved at play
-    /// time) and present the player the routing rule picks.
+    /// Hand the key to the root's presenter: it resolves
+    /// the play data (one indexed origins fetch in the
+    /// PlaybackService, auth resolved at play time) and
+    /// presents the player the routing rule picks.
     private func selectForPlay(_ channel: ChannelV2) {
-        let key = channel.key
-        Task {
-            let data = await playbackService.channelPlayData(channelKey: key)
-            playSelection = TVPlaySelection(data: data)
-        }
+        presenter.play(channelKey: channel.key)
     }
 
     // MARK: - Loading
@@ -662,250 +615,4 @@ private struct TVEmptySourcesView: View {
     }
 }
 
-// MARK: - Add source
-
-/// The TV's own minimal Add source form — Checkpoint 8's, moved
-/// onto the v2 layer at M10: name + URL + type, validated the
-/// same way the iPhone validates (M3UValidator, shared), saved
-/// as a PlaylistV2 in the TV's own store, and loaded through
-/// the Guide's runner. No sign-in here: a playlist that needs a
-/// username / password has to be added on the iPhone app for
-/// now (each device keeps its own store), and the form says so.
-/// The sorted TV source UI is M11's.
-private struct TVAddSourceView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var runner: GuideLoadRunner
-
-    @State private var name = ""
-    @State private var urlText = ""
-    @State private var kind: PlaylistKind = .live
-    @State private var vpnOnly = false
-    @State private var errorText: String?
-    @State private var successText: String?
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section("Source") {
-                    TextField("Name — e.g. My playlist", text: $name)
-                    TextField("Playlist URL — https://…/playlist.m3u", text: $urlText)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    Picker("Type", selection: $kind) {
-                        Text("Live TV").tag(PlaylistKind.live)
-                        Text("Movies / series").tag(PlaylistKind.vod)
-                        Text("Both").tag(PlaylistKind.both)
-                    }
-                    Toggle("VPN only — only load and play while a VPN is connected", isOn: $vpnOnly)
-                }
-                Section {
-                    Text("Playlists that need a username and password can't be added here yet — sign-in is iPhone / iPad-only for now, and each device keeps its own sources.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-                if let errorText {
-                    Section { Text(errorText).foregroundStyle(.red) }
-                }
-                if let successText {
-                    Section { Text(successText).foregroundStyle(.green) }
-                }
-                Section {
-                    Button("Add source") { addSource() }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
-                                  || urlText.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            .navigationTitle("Add source")
-        }
-    }
-
-    private func addSource() {
-        errorText = nil
-        successText = nil
-        let trimmedName = name.trimmingCharacters(in: .whitespaces)
-        let trimmedURL = urlText.trimmingCharacters(in: .whitespaces)
-        // The same validation the iPhone applies: a parseable
-        // http(s) URL that really does point at an M3U playlist.
-        // The file is fetched and checked here, so a typo'd URL
-        // is reported in the form instead of landing as a dead
-        // source (the runner would only stamp the row).
-        Task {
-            do {
-                _ = try await M3UValidator.validate(urlString: trimmedURL)
-            } catch let error as PlaylistValidationError {
-                errorText = error.errorDescription ?? "That playlist could not be loaded."
-                return
-            } catch {
-                errorText = error.localizedDescription
-                return
-            }
-            // A fresh UUID slug, same as the iPhone's Add
-            // Playlist: the URL is the identity the user knows,
-            // the slug only has to be unique in this store.
-            let playlist = PlaylistV2(
-                slug: "user-\(UUID().uuidString)",
-                name: trimmedName,
-                url: trimmedURL,
-                kind: kind,
-                vpnOnly: vpnOnly
-            )
-            modelContext.insert(playlist)
-            do {
-                try modelContext.save()
-            } catch {
-                errorText = "The source could not be saved: \(error.localizedDescription)"
-                return
-            }
-            ICloudSettingsSync.shared.pushSoon()
-            // Load it through the runner (its job outlives
-            // this form): a live source's channels appear in
-            // the Guide behind this sheet; a VOD-only source
-            // loads its films into the store (On Demand
-            // itself is iPhone / iPad-only for now — M11).
-            runner.startLoad(for: [playlist], guideIsEmpty: false)
-            successText = "Added “\(trimmedName)”. Its channels are loading — close this form to watch them land in the Guide."
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            dismiss()
-        }
-    }
-}
-
-// MARK: - Sources
-
-/// The TV's sources list — Checkpoint 8's, moved onto the v2
-/// layer at M10: every playlist in the TV's own store with its
-/// kind, channel count (from the store's own rows), load state,
-/// and a Remove action. Removal is the M6 cascade
-/// (SourceAdminService.purgePlaylist — channels and film
-/// sources go with the row) plus the Keychain secret, the same
-/// shape as the iPhone's source delete. The sorted TV source
-/// UI is M11's.
-private struct TVSourcesView: View {
-    @Environment(\.modelContext) private var modelContext
-    @Environment(\.dismiss) private var dismiss
-    @EnvironmentObject private var runner: GuideLoadRunner
-    @State private var sampleMessage: String?
-    @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
-    @Query private var channels: [ChannelV2]
-
-    /// The TV store, for the delete cascade's service.
-    let container: ModelContainer
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if playlists.isEmpty {
-                    Text("No sources added yet.")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(playlists) { playlist in
-                    HStack(spacing: 24) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(playlist.name)
-                                .font(.title3)
-                                .bold()
-                            Text("\(kindLabel(playlist.kind)) · \(channelCount(for: playlist)) channels\(playlist.vpnOnly ? " · VPN only" : "")")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            if let error = playlist.lastFetchError {
-                                Text(error)
-                                    .font(.callout)
-                                    .foregroundStyle(.red)
-                                    .lineLimit(2)
-                            } else if playlist.lastFetchedAt == nil {
-                                Text("Not loaded yet")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Spacer()
-                        Button("Remove", role: .destructive) { remove(playlist) }
-                    }
-                    .padding(.vertical, 8)
-                }
-                Section("Sample sources") {
-                    ForEach(SampleSourceV2.liveSamples, id: \.self) { sample in
-                        HStack(spacing: 24) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(sample.label)
-                                    .font(.title3)
-                                    .bold()
-                                Text(sample.detail)
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if let slug = sample.playlistSlug,
-                               playlists.contains(where: { $0.slug == slug }) {
-                                Text("Loaded")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Button("Load") { loadLiveSample(sample) }
-                            }
-                        }
-                        .padding(.vertical, 8)
-                    }
-                    if let sampleMessage {
-                        Text(sampleMessage)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .navigationTitle("Sources")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                }
-            }
-        }
-    }
-
-    private func kindLabel(_ kind: PlaylistKind) -> String {
-        switch kind {
-        case .live: return "Live TV"
-        case .vod: return "Movies / series"
-        case .both: return "Both"
-        }
-    }
-
-    private func channelCount(for playlist: PlaylistV2) -> Int {
-        channels.count { $0.playlistSlug == playlist.slug }
-    }
-
-    /// One sample row: insert through the shared service,
-    /// then load through the runner like an added source
-    /// (the empty state's path, reachable once sources
-    /// already exist — how Pluto lands on a TV that
-    /// already has Free-TV).
-    private func loadLiveSample(_ sample: SampleSourceV2) {
-        let container = container
-        Task {
-            let outcome = await SampleSeedService(container: container).loadSample(sample)
-            sampleMessage = sample.message(for: outcome)
-            guard outcome != .failed, let slug = sample.playlistSlug,
-                  let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
-                      predicate: #Predicate { $0.slug == slug })))?.first
-            else { return }
-            ICloudSettingsSync.shared.pushSoon()
-            runner.startLoad(for: [playlist], guideIsEmpty: channels.isEmpty)
-        }
-    }
-
-    /// Remove a source for good: the cascade deletes its
-    /// channels (and any film sources it contributed), the
-    /// Keychain secret goes with it, then the row itself —
-    /// the iPhone delete's shape, through the same service.
-    private func remove(_ playlist: PlaylistV2) {
-        let slug = playlist.slug
-        Task {
-            _ = await SourceAdminService(container: container).purgePlaylist(slug: slug)
-            KeychainHelper.deletePlaylistSecret(forSlug: slug)
-            modelContext.delete(playlist)
-            try? modelContext.save()
-            ICloudSettingsSync.shared.pushSoon()
-        }
-    }
-}
 #endif // os(tvOS)

@@ -18,6 +18,13 @@
 // uses this target's own store id (see iptv-tv.entitlements),
 // so TV settings do not overwrite the iPhone's either.
 //
+// M11a: the scene is TVRootView (the tab shell, launch
+// sequence and player presentation), and the load centre
+// and load signals are injected beside the runner — the
+// centre was owned here since M10 but never handed to a
+// view, which is why the old Guide could only say
+// "loading" in general terms.
+//
 // Not compiled here (no Xcode); Swift verified by inspection only.
 
 #if os(tvOS)
@@ -57,6 +64,13 @@ struct IPTVTVApp: App {
     @StateObject private var loadCenter: GuideLoadCenter
     @StateObject private var loadRunner: GuideLoadRunner
 
+    /// The runner's callbacks as published counters
+    /// (M11a, see TVRootView): value-based tabs rebuild
+    /// when a load finishes or a playlist lands. Owned
+    /// here because it wires the runner's callbacks, and
+    /// there is exactly one runner.
+    @StateObject private var loadSignals: TVLoadSignals
+
     init() {
         // Hoisted local: StateObject(wrappedValue:) takes
         // an escaping autoclosure, so naming
@@ -68,16 +82,19 @@ struct IPTVTVApp: App {
         _vlcLivePlayer = StateObject(wrappedValue: VlcLivePlayerModelV2(service: service))
         let center = GuideLoadCenter()
         _loadCenter = StateObject(wrappedValue: center)
-        _loadRunner = StateObject(wrappedValue: GuideLoadRunner(
-            container: container, center: center))
+        let runner = GuideLoadRunner(container: container, center: center)
+        _loadRunner = StateObject(wrappedValue: runner)
+        _loadSignals = StateObject(wrappedValue: TVLoadSignals(runner: runner))
     }
 
     var body: some Scene {
         WindowGroup {
-            TVGuideView(container: sharedModelContainer)
+            TVRootView(container: sharedModelContainer)
                 .environmentObject(livePlayer)
                 .environmentObject(vlcLivePlayer)
+                .environmentObject(loadCenter)
                 .environmentObject(loadRunner)
+                .environmentObject(loadSignals)
                 .task {
                     // Start the local proxy at launch so the player
                     // never waits on it for a first play — same as

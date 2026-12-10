@@ -1,0 +1,261 @@
+// TVRootView.swift
+//
+// The Apple TV navigation shell — M11a of the rebuild
+// (docs/REBUILD.md B.7, the M11 slice plan).
+//
+// Before M11 the TV app was one screen: TVApp presented
+// the Guide directly, and the Guide carried the launch
+// sequence, the player presentation, and the source
+// sheets in its own body. This root is where those
+// app-level pieces live now, exactly once:
+//
+//   - The tab bar. Tabs appear only when they work
+//     (the slice plan's rule — no placeholder tab that
+//     looks broken for two slices): Guide + Settings in
+//     M11a, Search arrives with M11b, On Demand with
+//     M11c. `TVTab` below is the one place a slice slots
+//     its tab in. The app always opens on the Guide:
+//     the iPhone remembers its last tab, but a TV app
+//     that reopens inside Settings because that is where
+//     the remote was left is a worse surprise at ten
+//     feet than one extra click.
+//   - The launch sequence, moved out of the Guide
+//     unchanged in order: the one-time setup copy, the
+//     Default profile ensure, iCloud settings sync, then
+//     the gated missing load. In the Guide it re-ran its
+//     .task on every appearance and leaned on the gate;
+//     at the root a tab switch cannot re-run it at all,
+//     and the gate stays as the belt to that braces
+//     (the root's own .task re-runs if the scene is
+//     rebuilt).
+//   - Full-screen player presentation, through
+//     TVPlaybackPresenter: any tab hands it a channel
+//     key, the root resolves the play data and presents
+//     the player the routing rule picks, over the tab
+//     bar. Menu/back dismisses the cover exactly as it
+//     dismissed the Guide's — playback itself is done
+//     work, not M11 work.
+//
+// The load signals (TVLoadSignals) live here too: the
+// TV runner's callbacks were never wired before M11,
+// because the Guide's whole-catalog @Query republished
+// everything and hid the need. Value-based surfaces
+// (M11b onward) rebuild when a load finishes or a
+// playlist lands, and these two counters are that news
+// — the same pair, with the same meanings, as the
+// iPhone's GuideServicesV2 epochs. GuideServicesV2
+// itself is iOS-gated (it carries the preload holder),
+// so the TV keeps the two counters without it.
+//
+// Focus, first-class: the system tab bar owns tab focus
+// (up from a tab's content reaches it, Menu returns to
+// it — tvOS behaviour, not reimplemented), each tab
+// claims its own initial focus, and nothing here is
+// focusable except the tabs themselves, so the shell
+// can never trap the remote.
+//
+// Not compiled here (no Xcode); Swift verified by
+// inspection only.
+
+#if os(tvOS)
+import SwiftUI
+import SwiftData
+
+/// The TV tabs, in tab-bar order. A slice adds its case
+/// here and its tab in TVRootView's TabView, in the same
+/// commit as the surface itself (M11b: Search; M11c: On
+/// Demand, between Guide and Search or wherever its
+/// surface reads best — the enum order is documentation,
+/// the TabView order is the UI).
+enum TVTab: String, Hashable {
+    case guide
+    case settings
+
+    var title: String {
+        switch self {
+        case .guide: return "Guide"
+        case .settings: return "Settings"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .guide: return "list.bullet.rectangle"
+        case .settings: return "gear"
+        }
+    }
+}
+
+/// The two signals the load runner raises into the view
+/// layer — the TV spelling of GuideServicesV2's epochs
+/// (see the file header). Owned by TVApp beside the
+/// runner it observes, injected as an environment
+/// object; a surface keys its rebuild on these plus its
+/// own inputs and never polls the store.
+@MainActor
+final class TVLoadSignals: ObservableObject {
+    /// Bumped when a load flow finishes (see
+    /// GuideLoadRunner.onLoadsFinished): rows may have
+    /// been updated in place without any count changing,
+    /// so value surfaces rebuild.
+    @Published private(set) var refreshEpoch = 0
+    /// Bumped as each playlist inside a load flow lands
+    /// (see GuideLoadRunner.onPlaylistLoaded). Monotonic
+    /// for the session, so at rest it is a stable scan
+    /// input; mid-load it is the tick that lets channels
+    /// pop in per playlist rather than per flow.
+    @Published private(set) var loadProgressTick = 0
+
+    init(runner: GuideLoadRunner) {
+        runner.onLoadsFinished = { [weak self] in
+            self?.refreshEpoch += 1
+        }
+        runner.onPlaylistLoaded = { [weak self] _ in
+            self?.loadProgressTick += 1
+        }
+    }
+}
+
+/// A channel chosen for playback, with its play data
+/// already resolved: the full-screen cover's item, so
+/// the player views receive values and never touch the
+/// store. (The Guide's private selection until M11a.)
+struct TVPlaySelection: Identifiable {
+    let data: ChannelPlayDataV2
+    var id: String { data.channelKey }
+}
+
+/// The one seam every tab plays a live channel through:
+/// hand it a key, it resolves the play data (one indexed
+/// origins fetch in PlaybackService, auth resolved at
+/// play time, header overrides honoured there) and
+/// publishes the selection the root's cover presents.
+/// A second play while one is resolving wins — the
+/// generation counter drops the superseded resolution,
+/// so a slow fetch can never present the channel the
+/// user already moved past.
+@MainActor
+final class TVPlaybackPresenter: ObservableObject {
+    @Published var selection: TVPlaySelection?
+
+    private let service: PlaybackService
+    private var generation = 0
+
+    init(container: ModelContainer) {
+        self.service = PlaybackService(container: container)
+    }
+
+    func play(channelKey: String) {
+        generation += 1
+        let mine = generation
+        Task {
+            let data = await service.channelPlayData(channelKey: channelKey)
+            guard mine == generation else { return }
+            selection = TVPlaySelection(data: data)
+        }
+    }
+}
+
+struct TVRootView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
+    @Query private var profiles: [ViewingProfileV2]
+    @EnvironmentObject private var runner: GuideLoadRunner
+
+    /// The TV store, handed down by TVApp: services are
+    /// built on it, never on a view's context.
+    let container: ModelContainer
+
+    @StateObject private var presenter: TVPlaybackPresenter
+    @State private var selection: TVTab = .guide
+    /// Appearance gate for the launch load (see
+    /// AppearanceLoadGate.swift in the shared sources).
+    @State private var loadGate = AppearanceLoadGate()
+
+    init(container: ModelContainer) {
+        self.container = container
+        _presenter = StateObject(wrappedValue: TVPlaybackPresenter(container: container))
+    }
+
+    var body: some View {
+        TabView(selection: $selection) {
+            TVGuideView(container: container)
+                .tabItem { Label(TVTab.guide.title, systemImage: TVTab.guide.systemImage) }
+                .tag(TVTab.guide)
+            TVSettingsView(container: container)
+                .tabItem { Label(TVTab.settings.title, systemImage: TVTab.settings.systemImage) }
+                .tag(TVTab.settings)
+        }
+        .environmentObject(presenter)
+        .task {
+            await launchOnce()
+        }
+        .fullScreenCover(item: $presenter.selection) { play in
+            // The engine picks the player — the same
+            // LivePlaybackRouting rule the iPhone applies:
+            // a channel whose first origin is a .ts stream
+            // plays in the VLC player (TVVLCKit), everything
+            // else in the AVPlayer player. Unchanged from
+            // the Guide's cover; only the presenter moved.
+            if LivePlaybackRouting.engine(forOrigins: play.data.origins) == .vlc {
+                TVVlcPlayerView(data: play.data)
+            } else {
+                TVPlayerView(data: play.data)
+            }
+        }
+    }
+
+    /// Playlists feeding the Guide for the active
+    /// profile — the launch load's targets. User-scale
+    /// rows only; the catalog is never read here.
+    private var livePlaylists: [PlaylistV2] {
+        let profile = ProfileStoreV2.activeProfile(profiles: profiles)
+        return playlists.filter {
+            ProfileStoreV2.isPlaylistEnabled($0, profile: profile) && $0.kind.isLive
+        }
+    }
+
+    /// The launch sequence, once for the app (see the
+    /// file header). Order is the M10 Guide's, kept: each
+    /// step reads what the step before it guaranteed.
+    private func launchOnce() async {
+        // The one-time setup copy first (B.6, M10): the
+        // TV's own v1-era playlists / profiles / provider
+        // prefs carry into its v2 store before anything
+        // reads them — the service reads this sandbox's
+        // legacy store file, and its done marker makes
+        // every later launch a no-op.
+        _ = await SetupCopyService(container: container).copyIfNeeded()
+        // Profiles share the playlists; the Default
+        // profile must exist before any tab reads which
+        // sources are switched on for it — same as
+        // ContentView on iPhone.
+        ProfileStoreV2.ensureDefaultProfile(context: modelContext)
+        // iCloud settings sync (Key-Value Storage, Apple
+        // only, no server). Start after the default
+        // profile exists so the first push has a profile
+        // to send — on the v2 container, as of the M10
+        // sync port.
+        ICloudSettingsSync.shared.start(context: ModelContext(container))
+        // Once per root lifetime: the runner itself
+        // decides what is missing (never-fetched
+        // playlists, never-loaded guides); the targets
+        // are simply the enabled live sources. The
+        // explicit Refresh button never consults the
+        // gate. `guideIsEmpty` is "nothing has ever been
+        // fetched" — the M10 Guide passed its programmes
+        // @Query's emptiness, and the root must not query
+        // the catalog to answer a loading-spinner
+        // question; the playlist stamps say it at
+        // user scale (a source that fetched once has
+        // stored channels to show behind the load).
+        if loadGate.shouldLoad(forKey: "loadMissing") {
+            let targets = livePlaylists
+            runner.startLoad(
+                for: targets,
+                guideIsEmpty: targets.allSatisfy { $0.lastFetchedAt == nil })
+            if !Task.isCancelled { loadGate.markLoaded("loadMissing") }
+        }
+    }
+}
+#endif // os(tvOS)
