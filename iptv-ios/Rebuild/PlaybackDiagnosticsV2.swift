@@ -108,7 +108,7 @@ enum PlaybackFailureTextV2 {
             // failure and not a session failure.
             let hostText = failedHost.map { " for \($0)" } ?? ""
             let payload = subject == .live ? "a playable playlist or segment" : "a playable file or segment"
-            return "The local proxy answered with a server error (HTTP 502)\(hostText) — the \(subject.hostNoun) didn't give it \(payload). Check the proxy log in Settings → Tools for what the host answered.\(suffix)"
+            return "The local proxy answered with a server error (HTTP 502)\(hostText) — the \(subject.hostNoun) didn't give it \(payload). Check the proxy log in Settings → Playback → Proxy log for what the host answered.\(suffix)"
         }
         if chain.contains(where: { $0.domain == NSURLErrorDomain && $0.code == NSURLErrorResourceUnavailable }) {
             // -1008 means the player couldn't load the

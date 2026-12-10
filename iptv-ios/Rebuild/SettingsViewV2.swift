@@ -37,6 +37,29 @@
 // the key check's rewire to TmdbServiceV2, the TMDB
 // CACHE section, and the YOUTUBE & VIMEO import section
 // (M9e).
+//
+// M11d — THE REDESIGN (Eric, Dec 10, 2026: "The settings
+// just 1 long disorganized list of options"). This view
+// no longer opens to every section in one scroll. The
+// root is the five sections of SettingsOrganizationV2 —
+// Sources / Profile / Playback / Data / About, the same
+// organization and names as the TV — each with its
+// at-a-glance status, each its own screen, and
+// sub-screens wherever a section would get long again
+// (hidden rails per family, watch providers per
+// category, samples, imported videos, one source's
+// detail). The sections below are the SAME sections,
+// behaviour for behaviour — the inventory in
+// SettingsOrganizationV2 is the checklist that nothing
+// was dropped in the move; what changed is where each
+// one sits and that everyday rows come first with
+// destructive actions at the bottom of their own
+// screen. New here, because the organization exposed
+// the gaps: a Local only control (the stored setting
+// had a filter clause and no switch anywhere), config
+// import from a URL beside the file picker, the proxy
+// log the error copy always promised, and a storage
+// line.
 
 #if os(iOS)
 import Combine
@@ -178,6 +201,15 @@ struct SettingsContentViewV2: View {
 
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
+    @AppStorage(AppSettingsKey.localOnly) private var localOnly: Bool = false
+    /// Config-from-a-URL state (M11d) and the held
+    /// root-status values: store size and proxy-log
+    /// count, read at load boundaries, never in body.
+    @State private var configURLText = ""
+    @State private var isImportingConfigURL = false
+    @State private var configURLMessage: String?
+    @State private var storageBytes: Int64?
+    @State private var proxyEntryCount = 0
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
@@ -439,30 +471,16 @@ struct SettingsContentViewV2: View {
     var body: some View {
         NavigationStack {
             List {
-                onDemandSourcesSections
-                missingTitlesSection
-                livePlaylistsSection
-                sampleSourcesSection
-                profileSection
-                syncSection
-                vpnSection
-                tmdbKeySection
-                onDemandTogglesSection
-                genreRailsSection
-                decadeRailsSection
-                curatedRailsSection
-                filmDetailsSection
-                watchProvidersSections
-                tmdbCacheSection
-                importedVideosSection
-                guideSection
-                recentlyWatchedSection
-
-                Section("About") {
-                    Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                }
+                areaRow(.sources, subtitle: sourcesStatus) { sourcesScreen }
+                areaRow(.profile, subtitle: SettingsStatusLogicV2.profileSubtitle(
+                    activeName: activeProfile?.name,
+                    profileCount: profiles.count)) { profileScreen }
+                areaRow(.playback, subtitle: SettingsStatusLogicV2.playbackSubtitle(
+                    proxyEntries: proxyEntryCount)) { playbackScreen }
+                areaRow(.data, subtitle: SettingsStatusLogicV2.dataSubtitle(
+                    iCloudAvailable: icloudSync.isICloudAvailable,
+                    tmdbKeySaved: tmdbSavedLastFour != nil)) { dataScreen }
+                areaRow(.about, subtitle: RebuildInfo.versionLabel) { aboutScreen }
             }
             .navigationTitle("Settings")
             .task(id: countsSignature) {
@@ -484,6 +502,15 @@ struct SettingsContentViewV2: View {
             }
             .task {
                 tmdbCacheStats = await services.tmdb.cacheStats()
+            }
+            .task {
+                // Root-status values, once per appearance
+                // of this task: one file-size read and the
+                // log's held count. Neither is body work.
+                if let url = modelContext.container.configurations.first?.url {
+                    storageBytes = SettingsStorageV2.storeBytes(at: url)
+                }
+                proxyEntryCount = ProxyLog.shared.snapshot().count
             }
             .sheet(item: $playingImportedVideo) { video in
                 ImportedVideoPlayerViewV2(
@@ -521,13 +548,330 @@ struct SettingsContentViewV2: View {
         }
     }
 
+
+    // MARK: - The five screens (M11d)
+
+    /// The Sources root status, over the user-scale rows
+    /// already held: a `both` playlist is ONE source,
+    /// and only switched-on sources can need attention.
+    private var sourcesStatus: String {
+        let onPlaylists = playlists.filter(playlistEnabled)
+        let onArchive = archiveSources.filter(sourceEnabled)
+        return SettingsStatusLogicV2.sourcesSubtitle(
+            total: playlists.count + archiveSources.count,
+            on: onPlaylists.count + onArchive.count,
+            failed: onPlaylists.filter { $0.lastFetchError != nil }.count
+                + onArchive.filter { $0.lastFetchError != nil }.count,
+            notLoaded: onPlaylists.filter { $0.lastFetchedAt == nil }.count
+                + onArchive.filter { $0.lastFetchedAt == nil }.count)
+    }
+
+    private func areaRow<Destination: View>(
+        _ area: SettingsAreaV2, subtitle: String,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: area.systemImage)
+                    .font(.title3)
+                    .frame(width: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(area.title)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    /// A sub-screen row: name, what is in it, chevron.
+    private func subRow<Destination: View>(
+        _ title: String, subtitle: String? = nil,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        NavigationLink {
+            destination()
+        } label: {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    /// Sources: the list of sources itself (a long list
+    /// of SOURCES is fine — it is not a list of options),
+    /// status on every row, detail one tap in, and the
+    /// things that add sources at the top and bottom
+    /// where they belong.
+    private var sourcesScreen: some View {
+        List {
+            missingTitlesSection
+            livePlaylistsSection
+            onDemandSourcesSections
+            Section("More sources") {
+                subRow("Sample sources",
+                       subtitle: "Free playlists and the Internet Archive, one at a time") {
+                    List { sampleSourcesSection }
+                        .navigationTitle("Sample sources")
+                }
+                if !missingKnownSources.isEmpty {
+                    subRow("Not imported yet",
+                           subtitle: "\(missingKnownSources.count) On Demand sources from the web app") {
+                        List { notImportedSection }
+                            .navigationTitle("Not imported yet")
+                    }
+                }
+                subRow("YouTube & Vimeo",
+                       subtitle: importedVideos.isEmpty
+                           ? "No videos imported yet"
+                           : "\(importedVideos.count) imported video\(importedVideos.count == 1 ? "" : "s")") {
+                    List { importedVideosSection }
+                        .navigationTitle("YouTube & Vimeo")
+                }
+                subRow("Import config",
+                       subtitle: "Playlists and sources from a playlists.json file or address") {
+                    importConfigScreen
+                }
+            }
+        }
+        .navigationTitle("Sources")
+    }
+
+    /// Profile: who's watching first, then what that
+    /// profile shows — one sub-screen per family, so no
+    /// screen is dozens of unrelated switches.
+    private var profileScreen: some View {
+        List {
+            profileSection
+            Section("What shows") {
+                subRow("Guide", subtitle: guideStatus) {
+                    List { guideSection }
+                        .navigationTitle("Guide")
+                }
+                subRow("On Demand", subtitle: "Title filters and the main rails") {
+                    List { onDemandTogglesSection }
+                        .navigationTitle("On Demand")
+                }
+                subRow("Genre rails", subtitle: showGenreRails ? "On" : "Off") {
+                    List { genreRailsSection }
+                        .navigationTitle("Genre rails")
+                }
+                subRow("Decade rails", subtitle: showDecadeRails ? "On" : "Off") {
+                    List { decadeRailsSection }
+                        .navigationTitle("Decade rails")
+                }
+                subRow("TMDB lists", subtitle: "Popular, Top rated, and the rest") {
+                    List { curatedRailsSection }
+                        .navigationTitle("TMDB lists")
+                }
+                subRow("Film details", subtitle: "TMDB details and Where to watch") {
+                    List { filmDetailsSection }
+                        .navigationTitle("Film details")
+                }
+                subRow("Watch providers", subtitle: providersStatus) {
+                    watchProvidersScreen
+                }
+            }
+            Section("History") {
+                subRow("Recently Watched",
+                       subtitle: recentlyWatched.isEmpty
+                           ? "Nothing watched yet"
+                           : "\(recentlyWatched.count) channel\(recentlyWatched.count == 1 ? "" : "s")") {
+                    List { recentlyWatchedSection }
+                        .navigationTitle("Recently Watched")
+                }
+            }
+        }
+        .navigationTitle("Profile")
+    }
+
+    private var guideStatus: String {
+        var parts: [String] = []
+        if favoritesOnly { parts.append("Favorites only") }
+        if onlyGuideData { parts.append("Only guide data") }
+        if !defaultGuideCountry.isEmpty {
+            parts.append(defaultGuideCountry == "xx"
+                ? "Unknown country" : defaultGuideCountry.uppercased())
+        }
+        return parts.isEmpty ? "Everything shows" : parts.joined(separator: " · ")
+    }
+
+    private var providersStatus: String {
+        if tmdbSavedLastFour == nil { return "Needs a TMDB key" }
+        let off = providerPrefs.values.filter { !$0.isEnabled }.count
+        return off == 0 ? "All providers show" : "\(off) hidden"
+    }
+
+    /// Playback: there are no engine preferences — the
+    /// player is chosen per stream — so the screen says
+    /// that, then the two diagnostics that exist.
+    private var playbackScreen: some View {
+        List {
+            Section("Player") {
+                Text("The player is chosen automatically for each stream: the native player where it can play the format, VLC where it cannot, through the local proxy on this device either way. There is nothing to set — a stream that fails says what the host answered, and the proxy log below has the requests.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Section("Diagnostics") {
+                subRow("VPN", subtitle: vpnStatusText) {
+                    List { vpnSection }
+                        .navigationTitle("VPN")
+                }
+                subRow("Proxy log",
+                       subtitle: proxyEntryCount == 0
+                           ? "No requests yet this session"
+                           : "The last \(proxyEntryCount) requests the local proxy made") {
+                    ProxyLogViewV2()
+                }
+            }
+        }
+        .navigationTitle("Playback")
+    }
+
+    /// Data: config in and out, sync, TMDB, storage.
+    /// Destructive tools stay at the bottom of their own
+    /// sub-screen (the TMDB cache clear); no reset exists
+    /// in the app and none is invented.
+    private var dataScreen: some View {
+        List {
+            Section("Config") {
+                subRow("Import config",
+                       subtitle: "From a playlists.json file, or an address") {
+                    importConfigScreen
+                }
+                Button("Export config…") { exportConfig() }
+                if let exportMessage {
+                    Text(exportMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                subRow("iCloud sync",
+                       subtitle: icloudSync.isICloudAvailable
+                           ? "Available" : "Not available") {
+                    List { syncSection }
+                        .navigationTitle("iCloud sync")
+                }
+                subRow("TMDB",
+                       subtitle: tmdbSavedLastFour == nil
+                           ? "No API key saved" : "API key saved") {
+                    List {
+                        tmdbKeySection
+                        tmdbCacheSection
+                    }
+                    .navigationTitle("TMDB")
+                }
+            }
+            Section("Storage") {
+                LabeledContent("Library on this device",
+                               value: SettingsStatusLogicV2.storageText(bytes: storageBytes))
+                Text("Channels, films, guide data, favourites and resume positions, in this device's own store. Playlists are re-fetched from their hosts; nothing here is uploaded anywhere.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Data")
+    }
+
+    /// Import config, both ways in: the file picker the
+    /// iPhone always had, and the address fetch the TV
+    /// needed (ConfigURLImportV2 — same format, same
+    /// secret rules, useful here too when the file is on
+    /// a computer on the same network).
+    private var importConfigScreen: some View {
+        List {
+            Section {
+                Button("Import config file (playlists.json)…") { showingImporter = true }
+                if let importMessage {
+                    Text(importMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } footer: {
+                Text("Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the On Demand sources. Nothing is bundled in the app itself.")
+            }
+            Section {
+                TextField("https://…/playlists.json", text: $configURLText)
+                    .keyboardType(.URL)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                Button(isImportingConfigURL ? "Importing…" : "Import from this address") {
+                    Task { await importConfigFromURL() }
+                }
+                .disabled(configURLText.trimmingCharacters(in: .whitespaces).isEmpty
+                          || isImportingConfigURL)
+                if let configURLMessage {
+                    Text(configURLMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("From an address")
+            } footer: {
+                Text("Serve playlists.json somewhere this device can reach — a computer on the same network is enough — and type its address. This is how the Apple TV imports, since it has no Files app. A config can carry sign-ins: they move to the Keychain on import and are never stored with a playlist, but the file itself is plain text, and a plain http address can be read by anyone on the network — serve it briefly, or use https, and delete the file afterwards.")
+            }
+        }
+        .navigationTitle("Import config")
+    }
+
+    private var aboutScreen: some View {
+        List {
+            Section {
+                LabeledContent("Version", value: RebuildInfo.versionLabel)
+            }
+            Section {
+                Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Text("Each device keeps its own sources and library. Settings and profiles sync through iCloud where it is available; passwords, the TMDB key, and playlist contents never do. To set up another device, export the config in Data and import it there.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("About")
+    }
+
+    /// Fetch a config from the typed address and import
+    /// it through the one import path. The address is
+    /// not stored or logged (ConfigURLImportV2).
+    private func importConfigFromURL() async {
+        guard !isImportingConfigURL else { return }
+        isImportingConfigURL = true
+        defer { isImportingConfigURL = false }
+        do {
+            let url = try ConfigURLImportV2.validatedURL(configURLText)
+            let data = try await ConfigURLImportV2.fetchData(from: url)
+            let config = try ConfigURLImportV2.decode(data)
+            let summary = ConfigImportV2.importConfig(
+                config,
+                existingPlaylists: playlists,
+                existingSources: archiveSources,
+                context: modelContext)
+            configURLMessage = summary.message
+                + " New sources are in Settings → Sources; load them there or open the Guide."
+            ICloudSettingsSync.shared.pushSoon()
+        } catch {
+            configURLMessage = error.localizedDescription
+        }
+    }
+
     // MARK: - Sections
 
     @ViewBuilder
     private var onDemandSourcesSections: some View {
         if vodPlaylists.isEmpty && archiveSources.isEmpty {
             Section {
-                Text("No On Demand sources yet. Import the config file below, or add one by URL.")
+                Text("No On Demand sources yet. Add one by URL, load a sample, or import a config in Data.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 Button("Add VOD playlist") {
@@ -535,11 +879,10 @@ struct SettingsContentViewV2: View {
                     showingAddPlaylist = true
                 }
                 loadSamplesRows
-                importExportRows
             } header: {
                 Text("On Demand sources")
             } footer: {
-                Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself. A config file can carry an \"auth\" block per playlist (username + password, or a bearer <redacted>): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing.")
+                Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. To bring sources in from a config file, use Import config below or in Data.")
             }
         } else {
             Section {
@@ -553,11 +896,10 @@ struct SettingsContentViewV2: View {
                     }
                     .font(.subheadline)
                 }
-                importExportRows
             } header: {
                 Text("On Demand sources")
             } footer: {
-                Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. Copy config/playlists.json from the IPTV web app repo (CoderCookE/iptv) to this phone, then import it here — it holds the web app's playlists plus the 13 On Demand sources. Nothing is bundled in the app itself. A config file can carry an \"auth\" block per playlist (username + password, or a bearer <redacted>): on import those credentials are moved to the Keychain and never stored in the app's data. The file itself is plain text, so delete it from the phone after importing.")
+                Text("One toggle per source. Turning a source off removes its titles from the grid, rails, search, Continue Watching, and counts; turning it back on restores them without re-downloading. A playlist marked Live + On Demand appears in both lists and has one switch — turning it off here hides it from the Guide and On Demand too. To bring sources in from a config file, use Import config below or in Data.")
             }
             if !vodPlaylists.isEmpty {
                 Section {
@@ -704,60 +1046,54 @@ struct SettingsContentViewV2: View {
         isSeedingSamples = false
     }
 
+    /// The load-what-is-missing action, at the TOP of
+    /// Sources when it applies (M11d): it is the everyday
+    /// reason to open the screen after an import. The
+    /// never-imported catalogue is its own sub-screen
+    /// below — ten Add rows are not an everyday scroll.
     @ViewBuilder
-    private var importExportRows: some View {
-        Button("Import config file (playlists.json)…") { showingImporter = true }
-        if let importMessage {
-            Text(importMessage)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        Button("Export config…") { exportConfig() }
-        if let exportMessage {
-            Text(exportMessage)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
+    private var missingTitlesSection: some View {
+        if !unloadedEnabledSources.isEmpty || !unloadedEnabledVodPlaylists.isEmpty {
+            Section {
+                Button("Load missing titles") {
+                    Task { await loadMissingTitles() }
+                }
+                .disabled(isLoadingMissingTitles)
+                if isLoadingMissingTitles {
+                    ProgressView("Loading missing titles…")
+                }
+                if let loadMissingMessage {
+                    Text(loadMissingMessage)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Missing titles")
+            } footer: {
+                Text("Fetches the titles of every switched-on On Demand source that has none yet. A source that still shows 0 titles after loading says why in its row.")
+            }
         }
     }
 
-    @ViewBuilder
-    private var missingTitlesSection: some View {
-        if !missingKnownSources.isEmpty || !unloadedEnabledSources.isEmpty || !unloadedEnabledVodPlaylists.isEmpty {
-            Section {
-                ForEach(missingKnownSources) { entry in
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(entry.name)
-                            Text("\(entry.kindLabel) · Not imported yet")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        Spacer()
-                        Button("Add") {
-                            modelContext.insert(SettingsViewLogicV2.makeSourceV2(from: entry))
-                            try? modelContext.save()
-                        }
-                    }
-                }
-                if !unloadedEnabledSources.isEmpty || !unloadedEnabledVodPlaylists.isEmpty {
-                    Button("Load missing titles") {
-                        Task { await loadMissingTitles() }
-                    }
-                    .disabled(isLoadingMissingTitles)
-                    if isLoadingMissingTitles {
-                        ProgressView("Loading missing titles…")
-                    }
-                    if let loadMissingMessage {
-                        Text(loadMissingMessage)
-                            .font(.subheadline)
+    private var notImportedSection: some View {
+        Section {
+            ForEach(missingKnownSources) { entry in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(entry.name)
+                        Text("\(entry.kindLabel) · Not imported yet")
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
+                    Spacer()
+                    Button("Add") {
+                        modelContext.insert(SettingsViewLogicV2.makeSourceV2(from: entry))
+                        try? modelContext.save()
+                    }
                 }
-            } header: {
-                Text(missingKnownSources.isEmpty ? "Missing titles" : "Not imported yet")
-            } footer: {
-                Text("These are the web app's On Demand sources that this phone has never imported. Adding one switches it on; tap Load missing titles to fetch its titles. A source that still shows 0 titles after loading says why in its subtitle.")
             }
+        } footer: {
+            Text("These are the web app's On Demand sources that this phone has never imported. Adding one switches it on; Load missing titles in Sources fetches its titles.")
         }
     }
 
@@ -1056,6 +1392,7 @@ struct SettingsContentViewV2: View {
         Section("On Demand") {
             Toggle("Hide titles with no playable source", isOn: $hideUnplayable)
             Toggle("Hide WEBM-only titles", isOn: $hideWebmOnly)
+            Toggle("Local only — only titles that play in this app", isOn: $localOnly)
             Toggle("Show Featured today", isOn: $showFeatured)
             Toggle("Show Continue Watching", isOn: $showContinueWatching)
             Toggle("Show YouTube & Vimeo rail", isOn: $showImportedVideos)
@@ -1140,41 +1477,69 @@ struct SettingsContentViewV2: View {
     /// writes back through the store, then clears the
     /// cached per-title provider rows so a switched-off
     /// provider's stale entries do not keep showing.)
+    /// M11d: one sub-screen per category. The directory
+    /// runs to dozens of providers; as sections of one
+    /// list they were the longest scroll in Settings.
+    /// The category row says how many are hidden, the
+    /// category screen holds the switches and its own
+    /// All on/off — same toggles, same writes.
+    private var watchProvidersScreen: some View {
+        List {
+            if tmdbSavedLastFour == nil {
+                Section {
+                    Text("Add a TMDB API key in Settings → Data → TMDB to load the provider list. Providers you turn off never appear in film details.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else if !providersLoaded {
+                Section { ProgressView("Loading providers…") }
+            } else if providerGroups.isEmpty {
+                Section {
+                    Text(providersError ?? "TMDB returned no providers.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    ForEach(providerGroups) { group in
+                        let hidden = group.rows.filter { !$0.isEnabled }.count
+                        subRow(group.category.rawValue,
+                               subtitle: hidden == 0
+                                   ? "\(group.rows.count) providers, all showing"
+                                   : "\(group.rows.count) providers · \(hidden) hidden") {
+                            providerGroupScreen(categoryId: group.id)
+                        }
+                    }
+                } footer: {
+                    Text("Providers you turn off never appear in film details' Where to watch.")
+                }
+            }
+        }
+        .navigationTitle("Watch providers")
+    }
+
+    /// One category's switches, read from the held
+    /// groups by id so a toggle's own update re-renders
+    /// this screen instead of a captured copy.
     @ViewBuilder
-    private var watchProvidersSections: some View {
-        if tmdbSavedLastFour == nil {
-            Section("Watch providers") {
-                Text("Add a TMDB API key in the TMDB API key section at the top of Settings to load the provider list. Providers you turn off never appear in film details.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        } else if !providersLoaded {
-            Section("Watch providers") {
-                ProgressView("Loading providers…")
-            }
-        } else if providerGroups.isEmpty {
-            Section("Watch providers") {
-                Text(providersError ?? "TMDB returned no providers.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-        } else {
-            ForEach(providerGroups) { group in
+    private func providerGroupScreen(categoryId: String) -> some View {
+        if let group = providerGroups.first(where: { $0.id == categoryId }) {
+            List {
+                Section {
+                    Button(group.allOn ? "All off" : "All on") {
+                        setProviderGroup(group, on: !group.allOn)
+                    }
+                }
                 Section {
                     ForEach(group.rows) { row in
                         Toggle(row.name, isOn: providerEnabledBinding(for: row))
                     }
-                } header: {
-                    HStack {
-                        Text(group.category.rawValue)
-                        Spacer()
-                        Button(group.allOn ? "All off" : "All on") {
-                            setProviderGroup(group, on: !group.allOn)
-                        }
-                        .font(.subheadline)
-                    }
                 }
             }
+            .navigationTitle(group.category.rawValue)
+        } else {
+            Text("These providers are no longer listed.")
+                .foregroundStyle(.secondary)
         }
     }
 
