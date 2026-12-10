@@ -19,10 +19,11 @@
 //     (B.8.2);
 //   - the slug is "user-<UUID>", as in v1.
 //
-// One v1 line is deliberately absent: the
-// ICloudSettingsSync push after saving. The sync engine
-// is v1-coupled (its payloads read v1 rows) until the
-// M10 cutover — see the M6 doc amendment.
+// The ICloudSettingsSync push after saving is here as
+// of M10: the engine's payload was ported to the v2
+// rows, so the new playlist's VPN-only flag syncs as
+// it did in v1 (through M9 the line was deliberately
+// absent — see the M6 doc amendment).
 
 #if os(iOS)
 import SwiftUI
@@ -171,6 +172,10 @@ struct AddPlaylistViewV2: View {
                 )
                 modelContext.insert(playlist)
                 try modelContext.save()
+                // The new playlist's VPN-only flag is part
+                // of what syncs (M10: the engine reads v2
+                // rows now, as v1's did).
+                ICloudSettingsSync.shared.pushSoon()
                 if effectiveAuthKind != .none {
                     KeychainHelper.setPlaylistSecret(secret, forSlug: playlist.slug)
                 }

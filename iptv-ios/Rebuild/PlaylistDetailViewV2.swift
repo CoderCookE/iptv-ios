@@ -151,7 +151,7 @@ struct PlaylistDetailViewV2: View {
                 Section("VPN") {
                     Toggle("Only when VPN is connected", isOn: Binding(
                         get: { playlist.vpnOnly },
-                        set: { playlist.vpnOnly = $0; try? modelContext.save() }
+                        set: { playlist.vpnOnly = $0; try? modelContext.save(); ICloudSettingsSync.shared.pushSoon() }
                     ))
                     Text(vpnMonitor.vpnState == .managedVpn
                          ? "A managed VPN is detected (\(vpnMonitor.detectedInterfaces.isEmpty ? vpnMonitor.managedConfigNames.joined(separator: ", ") : vpnMonitor.detectedInterfaces.joined(separator: ", "))), so this source can play while the toggle is on."

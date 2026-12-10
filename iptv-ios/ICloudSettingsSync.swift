@@ -21,7 +21,7 @@
 // How it works: NSUbiquitousKeyValueStore, the same store Apple
 // documents for small settings. Local changes are pushed after a
 // short debounce (toggles via a UserDefaults observer, profile
-// changes via a notification from ProfileStore); changes from
+// changes via a notification from the profile store); changes from
 // another device arrive as didChangeExternally and are pulled in.
 // No CloudKit containers, no SwiftData CloudKit sync — that is the
 // follow-up if this outgrows key-value storage.
@@ -37,6 +37,18 @@
 //   external change while running, never on launch.
 // - A change made offline can be overwritten by the cloud value
 //   on the next launch or external change.
+//
+// M10 (docs/REBUILD.md B.7, the M6 amendment's assignment): the
+// SwiftData payload — profiles and VPN-only flags — now reads
+// and writes the v2 rows (ViewingProfileV2 / PlaylistV2)
+// instead of the v1 rows. Type substitution only: every key,
+// encoding, merge rule, and quirk above is unchanged (pull
+// still never applies the adopted profile's snapshot and
+// never posts .iptvProfilesChanged; deletions still never
+// propagate), and the wire format is identical, so v1-era
+// cloud data reads the same. The engine's one context must
+// be the v2 container's — both start sites (ContentView,
+// TVGuideView) pass ModelContext(rebuildContainer).
 //
 // The store only works with the iCloud capability turned on (see
 // iptv-ios.entitlements, wired in the project via
@@ -222,7 +234,7 @@ final class ICloudSettingsSync: ObservableObject {
             dict[key] = defaults.string(forKey: key) ?? defaultValue
         }
         NSUbiquitousKeyValueStore.default.set(dict, forKey: Self.togglesKey)
-        if let activeId = ProfileStore.activeProfileId {
+        if let activeId = ProfileStoreV2.activeProfileId {
             NSUbiquitousKeyValueStore.default.set(activeId, forKey: Self.activeProfileKey)
         }
     }
@@ -263,7 +275,7 @@ final class ICloudSettingsSync: ObservableObject {
     private func pushSwiftData() {
         guard let context else { return }
         let store = NSUbiquitousKeyValueStore.default
-        if let profiles = try? context.fetch(FetchDescriptor<ViewingProfile>()) {
+        if let profiles = try? context.fetch(FetchDescriptor<ViewingProfileV2>()) {
             var dict: [String: [String: String]] = [:]
             for profile in profiles {
                 dict[profile.id] = [
@@ -276,7 +288,7 @@ final class ICloudSettingsSync: ObservableObject {
             }
             store.set(dict, forKey: Self.profilesKey)
         }
-        if let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>()) {
+        if let playlists = try? context.fetch(FetchDescriptor<PlaylistV2>()) {
             var vpnOnly: [String: Bool] = [:]
             for playlist in playlists where playlist.vpnOnly {
                 vpnOnly[playlist.slug] = true
@@ -293,7 +305,7 @@ final class ICloudSettingsSync: ObservableObject {
         // win for profiles this device already has; on launch the
         // local profile is kept.
         if let dict = store.dictionary(forKey: Self.profilesKey) {
-            let local = (try? context.fetch(FetchDescriptor<ViewingProfile>())) ?? []
+            let local = (try? context.fetch(FetchDescriptor<ViewingProfileV2>())) ?? []
             var changed = false
             for (id, entry) in dict {
                 guard let entry = entry as? [String: String],
@@ -307,7 +319,7 @@ final class ICloudSettingsSync: ObservableObject {
                         changed = true
                     }
                 } else {
-                    let profile = ViewingProfile(id: id, name: name)
+                    let profile = ViewingProfileV2(id: id, name: name)
                     profile.settingsJSON = settingsJSON
                     if let createdAt = entry["createdAt"], let interval = Double(createdAt) {
                         profile.createdAt = Date(timeIntervalSince1970: interval)
@@ -320,13 +332,13 @@ final class ICloudSettingsSync: ObservableObject {
             // a profile this device has — on launch only when this
             // device has never picked one.
             if let activeId = store.string(forKey: Self.activeProfileKey),
-               (try? context.fetch(FetchDescriptor<ViewingProfile>()))?.contains(where: { $0.id == activeId }) == true {
+               (try? context.fetch(FetchDescriptor<ViewingProfileV2>()))?.contains(where: { $0.id == activeId }) == true {
                 switch policy {
                 case .external:
-                    ProfileStore.activeProfileId = activeId
+                    ProfileStoreV2.activeProfileId = activeId
                 case .launch:
-                    if ProfileStore.activeProfileId == nil {
-                        ProfileStore.activeProfileId = activeId
+                    if ProfileStoreV2.activeProfileId == nil {
+                        ProfileStoreV2.activeProfileId = activeId
                     }
                 }
             }
@@ -337,7 +349,7 @@ final class ICloudSettingsSync: ObservableObject {
         // keeps its local flag.
         if policy == .external,
            let vpnOnly = store.dictionary(forKey: Self.vpnOnlyKey),
-           let playlists = try? context.fetch(FetchDescriptor<UserPlaylist>()) {
+           let playlists = try? context.fetch(FetchDescriptor<PlaylistV2>()) {
             var changed = false
             for playlist in playlists {
                 let remote = vpnOnly[playlist.slug] as? Bool ?? false

@@ -138,7 +138,7 @@ struct ContentView: View {
             // iCloud settings sync (Key-Value Storage, Apple only,
             // no server). Start after the default profile exists
             // so the first push has a profile to send.
-            ICloudSettingsSync.shared.start(context: modelContext)
+            ICloudSettingsSync.shared.start(context: ModelContext(rebuildContainer))
         }
     }
 }

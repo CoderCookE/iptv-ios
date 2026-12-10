@@ -25,10 +25,11 @@
 //
 // Sections v1 showed that belong to later milestones are
 // NOT here (the M6 doc amendment records the assignment):
-// the proxy log (M7), and the Sync section — the iCloud
-// sync engine's profile payload still reads v1 rows, so
-// it stays v1-coupled until the M10 cutover; the engine
-// itself still starts at launch exactly as before. The
+// the proxy log (M7). The Sync section IS here as of
+// M10: the iCloud sync engine's payload was ported to
+// the v2 rows (the M6 amendment's assignment), so the
+// section below reads the same engine state v1's did.
+// The
 // TMDB API KEY section IS here: the key is Keychain-only
 // and store-independent, and M9's surfaces need it set.
 // M9's steps added the WATCH PROVIDERS sections
@@ -151,6 +152,7 @@ struct SettingsContentViewV2: View {
     @State private var showingExporter = false
     @State private var exportMessage: String?
     @StateObject private var vpnMonitor = VpnMonitor.shared
+    @StateObject private var icloudSync = ICloudSettingsSync.shared
     private static let vpnLastCheckedFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.timeStyle = .medium
@@ -441,6 +443,7 @@ struct SettingsContentViewV2: View {
                 missingTitlesSection
                 livePlaylistsSection
                 profileSection
+                syncSection
                 vpnSection
                 tmdbKeySection
                 onDemandTogglesSection
@@ -780,6 +783,45 @@ struct SettingsContentViewV2: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("The profile's saved settings go with it. Your playlists, films, and favourites are shared and stay.")
+        }
+    }
+
+
+    /// The Sync section — v1's, verbatim (SettingsView):
+    /// the engine's state, what syncs and what never
+    /// does, and Sync now. Added at M10 when the
+    /// engine's payload moved to the v2 rows.
+    private var syncSection: some View {
+        Section("Sync") {
+            HStack {
+                Text("iCloud sync")
+                Spacer()
+                Text(icloudSync.isICloudAvailable ? "Available" : "Not available")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            Text("Syncs: the Guide and On Demand toggles and defaults, the active profile and every profile's settings, and each playlist's VPN-only flag.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("Never syncs: passwords and tokens (they stay in the Keychain on the device that entered them), the TMDB key, playlist contents, favourites, and resume positions.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("This is Apple's iCloud Key-Value Storage — no server of ours, and no server of anyone's. It needs the iCloud capability on in Xcode and an iCloud account signed in; without either, settings stay on this device.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Button("Sync now") { Task { await icloudSync.syncNow() } }
+                .font(.subheadline)
+                .disabled(!icloudSync.isICloudAvailable)
+            if let last = icloudSync.lastSyncAt {
+                Text("Last synced \(last.formatted(date: .abbreviated, time: .shortened)).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if let note = icloudSync.lastSyncNote {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
