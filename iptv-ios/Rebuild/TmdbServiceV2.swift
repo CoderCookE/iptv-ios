@@ -762,8 +762,9 @@ actor TmdbServiceV2 {
             return cached.genres
         }
         do {
-            let response: TmdbGenreListResponseV2 = try await fetchJSON(
-                path: "/genre/\(kind)/list", query: [:])
+            let data = try await get(path: "/genre/\(kind)/list", query: [:])
+            let response = try JSONDecoder().decode(
+                TmdbGenreListResponseV2.self, from: data)
             await store.write(key: cacheKey, kind: "genres", value: response)
             return response.genres
         } catch {
@@ -790,8 +791,9 @@ actor TmdbServiceV2 {
     /// enrichment pass already cached, exactly like the
     /// warm step.
     func cachedRatings(for films: [TmdbFilmInputV2]) async -> [String: Double] {
+        let keys = Set(films.map { Self.cacheKey(title: $0.title, year: $0.year) })
         let byCacheKey = await store.cachedDetails(
-            forKeys: films.map { Self.cacheKey(title: $0.title, year: $0.year) })
+            forKeys: keys, ttlDays: Self.metadataTTL)
         var out: [String: Double] = [:]
         for film in films {
             guard let details = byCacheKey[Self.cacheKey(title: film.title, year: film.year)],
