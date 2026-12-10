@@ -33,7 +33,12 @@ import SwiftData
 /// under a new name — both compile in this module until
 /// cutover. A service without a probe is unfinished
 /// (B.3.2).
-final class ExecutorProbe: @unchecked Sendable {
+/// `nonisolated` (M11e): under the targets' default
+/// MainActor isolation an unannotated probe's record()
+/// would itself be main-actor work — the instrument
+/// must be able to record the thread it is called on,
+/// never travel to one.
+nonisolated final class ExecutorProbe: @unchecked Sendable {
     private let lock = NSLock()
     private(set) var lastRunOnMainThread: Bool?
     func record() {

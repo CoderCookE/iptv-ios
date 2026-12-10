@@ -7,6 +7,27 @@
 // IngestService.swift) owns the store side and calls these
 // parsers from its own off-main task.
 //
+// M11e, from Eric's Dec 10 Riverman trace — that last
+// sentence was FALSE in the running build, and the trace
+// is why this file changed shape. The targets build with
+// SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor, so every
+// unannotated type here was MainActor-isolated: the
+// IngestService actor hopped to the MAIN thread for the
+// chunker and both parsers (6.2 s chunking, then a 90.2 s
+// severe hang inside ChannelParserV2.parseThrowing, 100%
+// of main, first chunk never committed — the "0 of
+// 1,215,434" screenshot). The executor probes missed it
+// because they recorded at the actor's entry and in the
+// sessions, never inside a parse; the parsers take the
+// probe now. Every pure type here is `nonisolated`, the
+// chunker scans bytes with Foundation's search instead of
+// Debug-generic Character iteration, lines are native
+// Swift strings (enumerateLines handed the parsers
+// bridged NSString lines, and characterAtIndex / index
+// validation were the trace's top leaves), and entry
+// classification no longer parses a URL three times per
+// entry (isFilm was 28.6 s of the 90).
+//
 // The behaviour is v1's, ported — M3UParser, VodParser,
 // PlaylistEntryClassifier, FilmProjection.kind,
 // VodFilmGenres, VodFilmCoding and ChannelMerge were correct
@@ -81,21 +102,21 @@ struct IngestPlaylistInput: Sendable {
 /// where the film parser still treats .m3u8 as a film
 /// source. A live entry never appears as a film and a film
 /// never appears as a channel.
-enum EntryClassifierV2 {
+nonisolated enum EntryClassifierV2 {
     static func isFilm(urlString: String) -> Bool {
         if isXtreamMovie(urlString: urlString) { return true }
-        return FilmFormatV2.isVideoFile(urlString) && FilmFormatV2.format(of: urlString) != "m3u8"
+        let format = FilmFormatV2.format(of: urlString)
+        return FilmFormatV2.isVideoFormat(format) && format != "m3u8"
     }
 
     /// True for an Xtream-panel VOD URL: its path contains a
-    /// `movie` component (…/movie/<user>/<pass>/<id>[.ext],
+    /// `movie` component (…/movie/<user>/<pass>/<id>[.ext], 
     /// the shape Xtream's get.php emits for films). Live
     /// Xtream URLs have no /movie/ component (…/<user>/<pass>/
     /// <id> or …/live/…), so this never reclassifies a live
     /// stream.
     static func isXtreamMovie(urlString: String) -> Bool {
-        guard let path = URL(string: urlString)?.path else { return false }
-        return path.split(separator: "/").contains { $0.lowercased() == "movie" }
+        hasPathComponent(urlString, "movie")
     }
 
     /// True for an Xtream-panel SERIES URL: its path contains
@@ -105,28 +126,69 @@ enum EntryClassifierV2 {
     /// a panel states outright that the entry is an episode,
     /// whatever its title or group says.
     static func isXtreamSeries(urlString: String) -> Bool {
-        guard let path = URL(string: urlString)?.path else { return false }
-        return path.split(separator: "/").contains { $0.lowercased() == "series" }
+        hasPathComponent(urlString, "series")
+    }
+
+    /// Whether the address's PATH has this component,
+    /// case-insensitively — plain string work, not URL
+    /// parsing (M11e trace: URL(string:) + .path, three
+    /// times per entry through isFilm / format / isVideoFile,
+    /// was a third of a 90-second parse in a Debug build).
+    /// Scheme and host are stripped first (a host literally
+    /// named "movie" is not a path component), then query
+    /// and fragment, exactly the parts URL.path excluded.
+    static func hasPathComponent(_ urlString: String, _ name: String) -> Bool {
+        var rest = Substring(urlString)
+        if let scheme = rest.range(of: "://") {
+            rest = rest[scheme.upperBound...]
+            guard let slash = rest.firstIndex(of: "/") else { return false }
+            rest = rest[slash...]
+        }
+        if let cut = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            rest = rest[..<cut]
+        }
+        return rest.lowercased().split(separator: "/")
+            .contains { $0 == Substring(name) }
     }
 }
 
 // MARK: - Formats, ranks, routing (v1: VodFilmCoding, VodFilmSource.rank, PlaybackRouting)
 
 /// File-format facts for film source URLs.
-enum FilmFormatV2 {
+nonisolated enum FilmFormatV2 {
     /// Format of a file URL, from its extension (query
     /// string stripped): the lowercased extension, or
     /// "other" when there is none.
     static func format(of urlString: String) -> String {
-        let path = urlString.split(separator: "?").first.map(String.init) ?? urlString
-        let ext = URL(string: path)?.pathExtension.lowercased() ?? ""
-        return ext.isEmpty ? "other" : ext
+        // The last dot after the last slash, query and
+        // fragment stripped — URL.pathExtension's answer
+        // without parsing a URL per entry (see
+        // EntryClassifierV2.hasPathComponent). An
+        // extension carrying anything but letters and
+        // digits is no extension (URL parsing refused
+        // those addresses outright).
+        var path = Substring(urlString)
+        if let cut = path.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            path = path[..<cut]
+        }
+        let name = path.split(separator: "/").last ?? path
+        guard let dot = name.lastIndex(of: ".") else { return "other" }
+        let ext = name[name.index(after: dot)...]
+        guard !ext.isEmpty,
+              ext.allSatisfy({ $0.isLetter || $0.isNumber })
+        else { return "other" }
+        return ext.lowercased()
+    }
+
+    /// Whether a format is a playable video file's.
+    static func isVideoFormat(_ format: String) -> Bool {
+        ["mp4", "m4v", "mov", "webm", "ogv", "mkv", "m3u8", "mpg", "mpeg", "avi"]
+            .contains(format)
     }
 
     /// Whether a URL looks like a playable video file at all.
     static func isVideoFile(_ urlString: String) -> Bool {
-        ["mp4", "m4v", "mov", "webm", "ogv", "mkv", "m3u8", "mpg", "mpeg", "avi"]
-            .contains(format(of: urlString))
+        isVideoFormat(format(of: urlString))
     }
 
     /// Rank for picking a film's primary source (v1's
@@ -157,7 +219,7 @@ enum FilmFormatV2 {
 /// AVPlayer resolves by content type), and anything else —
 /// OGV, an unknown format, an extensionless non-Xtream URL —
 /// to no player at all.
-enum IngestRouting {
+nonisolated enum IngestRouting {
     static let avPlayerFormats: Set<String> = ["mp4", "m3u8", "mov", "m4v"]
     static let vlcFormats: Set<String> = ["mkv", "ts", "avi", "mpg", "mpeg", "webm"]
 
@@ -183,7 +245,7 @@ enum IngestRouting {
 /// "Movies" or "Feature Films" maps to nothing, so no genre
 /// is ever invented for a title. A film with no known genre
 /// appears in All titles, just in no genre rail.
-enum FilmGenresV2 {
+nonisolated enum FilmGenresV2 {
     static let canonical: [String] = [
         "Action", "Adventure", "Animation", "Comedy", "Crime",
         "Documentary", "Drama", "Family", "Horror", "Romance",
@@ -268,7 +330,7 @@ enum FilmGenresV2 {
 ///    shelved as a film — visible and playable, just in the
 ///    wrong tab — rather than films leaking into TV on a
 ///    guessed marker.
-enum FilmKindV2 {
+nonisolated enum FilmKindV2 {
     static func kind(title: String, group: String, sourceURLs: [String]) -> String {
         if sourceURLs.contains(where: { EntryClassifierV2.isXtreamSeries(urlString: $0) }) {
             return "tv"
@@ -299,7 +361,7 @@ enum FilmKindV2 {
 /// The stored scalar fields the catalog filters, counts and
 /// searches read (B.1) — computed here, once, at write time,
 /// so no read path ever recomputes them (B.8.7).
-enum IngestProjection {
+nonisolated enum IngestProjection {
 
     /// ["News", "Sports"] -> ";News;Sports;". Empty -> "".
     /// The leading/trailing delimiters are the exact-match
@@ -360,7 +422,7 @@ enum IngestProjection {
 
 /// One parsed film source, ready to store as a
 /// FilmSourceV2 record.
-struct ParsedFilmSourceV2: Sendable, Equatable {
+nonisolated struct ParsedFilmSourceV2: Sendable, Equatable {
     var url: String
     var format: String
     var sourceSlug: String
@@ -381,7 +443,7 @@ struct ParsedFilmSourceV2: Sendable, Equatable {
 /// seen for this title, best first — the first is the
 /// primary, the rest are the fall-through sources the
 /// player tries in order.
-struct ParsedFilmV2: Sendable {
+nonisolated struct ParsedFilmV2: Sendable {
     var key: String
     var title: String
     var year: Int
@@ -400,7 +462,7 @@ struct ParsedFilmV2: Sendable {
 /// headers its host demands (from the playlist's
 /// #EXTVLCOPT lines / #EXTINF attributes). No authorization
 /// — see the file header.
-struct ParsedOriginV2: Sendable, Equatable {
+nonisolated struct ParsedOriginV2: Sendable, Equatable {
     var url: String
     var referer: String
     var userAgent: String
@@ -411,7 +473,7 @@ struct ParsedOriginV2: Sendable, Equatable {
 /// stream URL seen for this channel, in playlist order —
 /// the first is the primary, the rest are the fall-through
 /// origins the player tries in order.
-struct ParsedChannelV2: Sendable {
+nonisolated struct ParsedChannelV2: Sendable {
     var key: String
     var name: String
     var rawName: String
@@ -441,7 +503,7 @@ struct ParsedChannelV2: Sendable {
 /// of the URL. A value may itself contain `&` (a Referer
 /// with a query string) — pieces that do not start a known
 /// header continue the value before them.
-enum PlaylistPipeHeadersV2 {
+nonisolated enum PlaylistPipeHeadersV2 {
     static func split(
         _ raw: String
     ) -> (url: String, referer: String, userAgent: String) {
@@ -522,7 +584,7 @@ enum PlaylistPipeHeadersV2 {
 /// seen again under the same merge key (playlist + tvg-id,
 /// else name) adds its URL as another origin instead of
 /// being dropped.
-enum ChannelParserV2 {
+nonisolated enum ChannelParserV2 {
 
     /// Parse playlist text into channels. Returns an empty
     /// array (never throws) when the text has no usable
@@ -543,7 +605,8 @@ enum ChannelParserV2 {
     /// playlist loads progressively rather than stopping
     /// with an error. Throws CancellationError when the
     /// calling task is cancelled mid-parse.
-    static func parseThrowing(text: String, input: IngestPlaylistInput, liveOnly: Bool = false) throws -> [ParsedChannelV2] {
+    static func parseThrowing(text: String, input: IngestPlaylistInput, liveOnly: Bool = false, probe: ExecutorProbe? = nil) throws -> [ParsedChannelV2] {
+        probe?.record()
         var out: [ParsedChannelV2] = []
         var indexByKey: [String: Int] = [:]
         // Per-group results, memoized for this parse:
@@ -584,14 +647,13 @@ enum ChannelParserV2 {
         // .newlines): a 30,000-entry playlist is ~60,000
         // lines, and the components array held every line at
         // once before parsing even started.
-        text.enumerateLines { rawLine, stop in
+        IngestTextV2.enumerateLines(text) { line, stop in
             linesSeen += 1
             if linesSeen % 256 == 0, Task.isCancelled {
                 cancelled = true
                 stop = true
                 return
             }
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXTINF:") {
                 // Display name is everything after the last
                 // comma; an #EXTINF line with no comma has
@@ -807,11 +869,8 @@ enum ChannelParserV2 {
                 i = rawName.index(after: i)
             }
         }
-        return out
-            .components(separatedBy: .whitespaces)
-            .filter { !$0.isEmpty }
+        return out.split(whereSeparator: { $0.isWhitespace })
             .joined(separator: " ")
-            .trimmingCharacters(in: .whitespaces)
     }
 
     // MARK: - Category / country resolution
@@ -902,7 +961,7 @@ enum ChannelParserV2 {
 /// Entries with no playable video file are excluded at
 /// ingest, as in the web app's Shrek fix: a title that has
 /// no video file must never be shown as playable.
-enum FilmParserV2 {
+nonisolated enum FilmParserV2 {
 
     /// Parse playlist text into films. Returns an empty
     /// array (never throws) when the text has no usable
@@ -923,7 +982,8 @@ enum FilmParserV2 {
     /// loads progressively rather than stopping with an
     /// error. Throws CancellationError when the calling task
     /// is cancelled mid-parse.
-    static func parseThrowing(text: String, input: IngestPlaylistInput, excludeHls: Bool = false) throws -> [ParsedFilmV2] {
+    static func parseThrowing(text: String, input: IngestPlaylistInput, excludeHls: Bool = false, probe: ExecutorProbe? = nil) throws -> [ParsedFilmV2] {
+        probe?.record()
         var out: [ParsedFilmV2] = []
         var indexByKey: [String: Int] = [:]
         // Genres per group label, memoized for this parse:
@@ -953,14 +1013,13 @@ enum FilmParserV2 {
         // enumerateLines, not components(separatedBy:
         // .newlines): a large VOD playlist holds every line
         // at once before parsing even started.
-        text.enumerateLines { rawLine, stop in
+        IngestTextV2.enumerateLines(text) { line, stop in
             linesSeen += 1
             if linesSeen % 256 == 0, Task.isCancelled {
                 cancelled = true
                 stop = true
                 return
             }
-            let line = rawLine.trimmingCharacters(in: .whitespaces)
             if line.hasPrefix("#EXTINF:") {
                 let rest = String(line.dropFirst("#EXTINF:".count))
                 // Duration is the leading number; -1 means unknown.
@@ -1031,7 +1090,7 @@ enum FilmParserV2 {
                 // type, not a channel.
                 let entryFormat = FilmFormatV2.format(of: fileURL)
                 let isAcceptedFilm = EntryClassifierV2.isXtreamMovie(urlString: fileURL)
-                    || (FilmFormatV2.isVideoFile(fileURL) && !(excludeHls && entryFormat == "m3u8"))
+                    || (FilmFormatV2.isVideoFormat(entryFormat) && !(excludeHls && entryFormat == "m3u8"))
                     || (!excludeHls && entryFormat == "other")
                 if !p.title.isEmpty, isAcceptedFilm {
                     let format = entryFormat
@@ -1232,6 +1291,44 @@ enum FilmParserV2 {
     }
 }
 
+// MARK: - Native lines (M11e trace)
+
+/// Line iteration that stays in native Swift strings.
+/// StringProtocol.enumerateLines is NSString's: every
+/// line it hands back is a bridged foreign string, and
+/// Swift Character work over one goes through
+/// characterAtIndex and index validation per access —
+/// the top leaves of Eric's Dec 10 trace (8.3 s
+/// _CFStringCheckAndGetCharacterAtIndex, 5.4 s
+/// characterAtIndex, in one 90-second chunk parse).
+/// Splitting the native string and trimming spaces,
+/// tabs and the CR of a CRLF file by hand keeps every
+/// line native. A chunk is at most a few thousand
+/// entries, so its line substrings at once are nothing;
+/// the whole playlist is never split (the chunker cuts
+/// it first, in bytes). A CR-only file splits on CR,
+/// as enumerateLines would have.
+nonisolated enum IngestTextV2 {
+    static func enumerateLines(
+        _ text: String, _ body: (String, inout Bool) -> Void
+    ) {
+        let separator: Character = text.contains("\n") ? "\n" : "\r"
+        var stop = false
+        for raw in text.split(separator: separator,
+                              omittingEmptySubsequences: false) {
+            var line = raw
+            while let first = line.first, first == " " || first == "\t" || first == "\r" {
+                line = line.dropFirst()
+            }
+            while let last = line.last, last == " " || last == "\t" || last == "\r" {
+                line = line.dropLast()
+            }
+            body(String(line), &stop)
+            if stop { return }
+        }
+    }
+}
+
 // MARK: - Chunking (v1: PlaylistLoader.PlaylistChunker)
 
 /// Splits playlist text into chunks of at most
@@ -1240,43 +1337,82 @@ enum FilmParserV2 {
 /// travels with the entry that follows it), so the refresh
 /// can parse + ingest one chunk at a time and never holds
 /// the whole parsed playlist in memory (see IngestService).
-struct PlaylistChunkerV2: IteratorProtocol {
-    let text: String
+nonisolated struct PlaylistChunkerV2: IteratorProtocol {
+    /// The playlist as bytes. M11e trace: the String
+    /// version walked lines with
+    /// `text[lineStart...].firstIndex(of: "\n")` —
+    /// Debug-generic Character iteration through protocol
+    /// witnesses, 6.2 s for the first chunk of Eric's
+    /// panel, on the main thread. Entry markers are found
+    /// with Data's own search (optimised C, Debug build or
+    /// not), the same reason entryCount scans bytes.
+    let data: Data
     let maxEntries: Int
-    private var cursor: String.Index
+    private var cursor = 0
     private var finished = false
+    private static let marker = Data("#EXTINF:".utf8)
 
     init(text: String, maxEntries: Int) {
-        self.text = text
+        self.data = Data(text.utf8)
         self.maxEntries = maxEntries
-        self.cursor = text.startIndex
     }
 
     mutating func next() -> String? {
-        guard !finished, cursor < text.endIndex else { return nil }
+        guard !finished, cursor < data.count else { return nil }
         let chunkStart = cursor
         var entries = 0
-        var lineStart = cursor
-        var pendingGroupStart: String.Index?
-        while lineStart < text.endIndex {
-            let lineEnd = text[lineStart...].firstIndex(of: "\n") ?? text.endIndex
-            let line = text[lineStart..<lineEnd]
-            let body = line.drop(while: { $0 == " " || $0 == "\t" })
-            if body.hasPrefix("#EXTGRP:") {
-                if pendingGroupStart == nil { pendingGroupStart = lineStart }
-            } else if body.hasPrefix("#EXTINF:") {
-                if entries >= maxEntries {
-                    var chunkEnd = pendingGroupStart ?? lineStart
-                    if chunkEnd <= chunkStart { chunkEnd = lineStart }
-                    cursor = chunkEnd
-                    return String(text[chunkStart..<chunkEnd])
-                }
-                entries += 1
-                pendingGroupStart = nil
+        var searchFrom = cursor
+        while searchFrom < data.count,
+              let found = data.range(of: Self.marker,
+                                     in: searchFrom..<data.count) {
+            searchFrom = found.upperBound
+            // Only a marker at a line start (spaces and
+            // tabs allowed before it, as the line-walking
+            // version allowed) starts an entry; one inside
+            // a name or an address does not.
+            var lineStart = found.lowerBound
+            while lineStart > 0,
+                  data[lineStart - 1] == 0x20 || data[lineStart - 1] == 0x09 {
+                lineStart -= 1
             }
-            lineStart = lineEnd == text.endIndex ? text.endIndex : text.index(after: lineEnd)
+            guard lineStart == 0
+                    || data[lineStart - 1] == 0x0A
+                    || data[lineStart - 1] == 0x0D
+            else { continue }
+            if entries >= maxEntries {
+                var chunkEnd = pendingGroupStart(before: lineStart) ?? lineStart
+                if chunkEnd <= chunkStart { chunkEnd = lineStart }
+                cursor = chunkEnd
+                return String(decoding: data[chunkStart..<chunkEnd],
+                              as: UTF8.self)
+            }
+            entries += 1
         }
         finished = true
-        return String(text[chunkStart..<text.endIndex])
+        return String(decoding: data[chunkStart..<data.count], as: UTF8.self)
+    }
+
+    /// The start of an #EXTGRP line immediately before
+    /// `lineStart`, so a pending group travels with the
+    /// entry that follows it, or nil. One line walked
+    /// backwards in bytes — never a scan of the file.
+    private func pendingGroupStart(before lineStart: Int) -> Int? {
+        var end = lineStart
+        while end > 0, data[end - 1] == 0x0A || data[end - 1] == 0x0D {
+            end -= 1
+        }
+        var start = end
+        while start > 0, data[start - 1] != 0x0A, data[start - 1] != 0x0D {
+            start -= 1
+        }
+        var body = start
+        while body < end, data[body] == 0x20 || data[body] == 0x09 {
+            body += 1
+        }
+        let group = Data("#EXTGRP:".utf8)
+        guard end - body >= group.count,
+              data[body..<(body + group.count)] == group
+        else { return nil }
+        return start
     }
 }

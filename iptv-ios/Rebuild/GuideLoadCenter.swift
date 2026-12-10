@@ -93,7 +93,7 @@ struct SourceLoadFactsV2: Equatable, Sendable {
 /// loader's real boundaries: the download (one buffered
 /// fetch — no honest count exists yet), checking the
 /// stored rows the diff compares against, reading the
-/// playlist in 10,000-entry chunks (counts exact: the
+/// playlist in 5,000-entry chunks (counts exact: the
 /// entries the chunker has consumed, of the entries
 /// the file holds), and the finishing pass that deletes
 /// what the playlist no longer carries.
@@ -115,6 +115,9 @@ struct SourceLoadProgressV2: Equatable, Sendable {
     var phase: SourceLoadPhaseV2? = nil
     /// Entries stored so far in the channels stage.
     var channelsStored: Int = 0
+    /// Entries in the chunk being read right now, not yet
+    /// committed (IngestProgressV2.entriesInFlight).
+    var entriesInFlight: Int = 0
     /// Entries the playlist holds in total, once counted
     /// (0 while unknown — downloading / counting).
     var channelsTotal: Int = 0
@@ -144,6 +147,7 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
     var phase: SourceLoadPhaseV2? = nil
     var hasGuide: Bool = false
     var channelsStored: Int = 0
+    var entriesInFlight: Int = 0
     var channelsTotal: Int = 0
     var guideCovered: Int = 0
     var programmesStored: Int = 0
@@ -176,6 +180,7 @@ enum SourceLoadStateV2 {
                 phase: progress.phase,
                 hasGuide: facts.hasGuide,
                 channelsStored: progress.channelsStored,
+                entriesInFlight: progress.entriesInFlight,
                 channelsTotal: progress.channelsTotal,
                 guideCovered: progress.guideCovered,
                 programmesStored: progress.programmesStored,
@@ -419,7 +424,10 @@ enum SourceLoadPresentationV2 {
                 // Xtream file is channels and films in
                 // one list, and the count is the file's
                 // entries consumed — exact either way.
-                return "Loading \(noun)… \(snap.channelsStored.formatted()) of \(snap.channelsTotal.formatted()) entries"
+                let base = "Loading \(noun)… \(snap.channelsStored.formatted()) of \(snap.channelsTotal.formatted()) entries"
+                return snap.entriesInFlight > 0
+                    ? base + " · reading the next \(snap.entriesInFlight.formatted())"
+                    : base
             case .finishing:
                 return "Finishing up…"
             case nil:

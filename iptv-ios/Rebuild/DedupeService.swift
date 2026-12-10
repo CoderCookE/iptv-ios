@@ -42,7 +42,7 @@ import SwiftData
 
 // MARK: - The pure rule (v1: FilmDedupe)
 
-enum FilmDedupeV2 {
+nonisolated enum FilmDedupeV2 {
 
     /// Title as the dedupe sees it: lowercased, every
     /// whitespace run collapsed to one space, trimmed.
@@ -195,7 +195,7 @@ final class FilmDedupeCompletionV2: ObservableObject {
 
 enum DedupeConstants {
     /// Light rows per scan page (v1's scan shape).
-    nonisolated static let scanPageSize = 5000
+    nonisolated static let scanPageSize = 50_000
     /// Keys per IN fetch (the bulk reads).
     nonisolated static let keyChunkSize = 5000
     /// Entries merged between saves (v1's batch: one save
@@ -256,13 +256,25 @@ actor DedupeService {
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
         let context = ModelContext(container)
 
-        // Light scan: identity fields only.
+        // Light scan: identity fields only, and NO SORT.
+        // Eric's Dec 10 trace: this pass burned 140 s of
+        // CPU on one background thread for the whole
+        // recording and never left the scan — sorted by
+        // key, 5,000 rows at a time with an offset, the
+        // store re-sorted the whole film catalog under a
+        // localised string compare (20 s of
+        // CFStringCompareWithOptionsAndLocale as a leaf)
+        // for every page, competing with the ingest it was
+        // supposed to follow. Nothing here needs an order:
+        // identities go into groups, the survivor rule is
+        // deterministic on its own (smallest key breaks
+        // ties), and entries come back sorted by final
+        // key. Unsorted pages of 50,000 light rows.
         var identities: [FilmDedupeV2.FilmIdentity] = []
         var offset = 0
         while true {
             if Task.isCancelled { return outcome }
-            var descriptor = FetchDescriptor<FilmV2>(
-                sortBy: [SortDescriptor(\.key)])
+            var descriptor = FetchDescriptor<FilmV2>()
             descriptor.propertiesToFetch = [\.key, \.title, \.year, \.kind]
             descriptor.fetchLimit = DedupeConstants.scanPageSize
             descriptor.fetchOffset = offset

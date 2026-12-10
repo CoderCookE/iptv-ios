@@ -59,7 +59,7 @@ enum IngestConstants {
     /// Entries parsed + ingested per streaming chunk of a
     /// refresh. One chunk's parsed entries are the most the
     /// refresh ever holds at once.
-    nonisolated static let entriesPerChunk = 10_000
+    nonisolated static let entriesPerChunk = 5_000
     /// Rows applied per SwiftData save while diffing. One
     /// save of the whole playlist was v1's memory spike;
     /// 5,000 keeps each transaction bounded.
@@ -777,12 +777,20 @@ actor FilmIngestSession {
 struct IngestProgressV2: Equatable, Sendable {
     var phase: SourceLoadPhaseV2
     var entriesDone: Int = 0
+    /// Entries in the chunk being read right now, not yet
+    /// committed — reported before the chunk parses, so
+    /// a load whose first chunk legitimately takes time
+    /// says what it is doing instead of sitting at an
+    /// unexplained 0 (Eric, Dec 10: "now we are sitting
+    /// at 0 / 1,200,000 loaded"). entriesDone only ever
+    /// counts committed chunks.
+    var entriesInFlight: Int = 0
     var entriesTotal: Int = 0
     var storedChannelsAtStart: Int? = nil
     var storedFilmsAtStart: Int? = nil
 }
 
-enum IngestProgressLogicV2 {
+nonisolated enum IngestProgressLogicV2 {
     /// Entries in playlist text: `#EXTINF:` lines, the
     /// same marker the chunker counts, found in one
     /// byte scan (a 103,000-entry file is tens of
@@ -914,10 +922,19 @@ actor IngestService {
         if let filmSession { storedFilms = await filmSession.prepare() }
 
         // The parse runs here, in the refresh's own task —
-        // off the main thread by the actor's executor, and
-        // its cancellation checks see the refresh's own
-        // cancellation (a detached parse task would not;
-        // that was one of v1's stacked-parse bugs).
+        // off the main thread, and its cancellation checks
+        // see the refresh's own cancellation (a detached
+        // parse task would not; that was one of v1's
+        // stacked-parse bugs). "Off the main thread by the
+        // actor's executor" is what this comment used to
+        // claim, and Eric's Dec 10 trace proved it false:
+        // under default MainActor isolation the unannotated
+        // chunker and parsers were MainActor-isolated, so
+        // this actor hopped to main for every chunk (a
+        // 90.2 s severe hang in the first one). The parsing
+        // types are nonisolated now, and the probe rides
+        // into each parse so the probe tests would catch a
+        // regression where it happens, not at the door.
         var chunker = PlaylistChunkerV2(text: text, maxEntries: IngestConstants.entriesPerChunk)
         var entriesDone = 0
         progress?(IngestProgressV2(phase: .reading,
@@ -926,21 +943,34 @@ actor IngestService {
                                    storedFilmsAtStart: storedFilms))
         while let chunkText = chunker.next() {
             try Task.checkCancellation()
+            // Say what this chunk holds BEFORE parsing it:
+            // the committed count must not sit unexplained
+            // while a chunk is being read.
+            let chunkEntries = IngestProgressLogicV2.entryCount(in: chunkText)
+            progress?(IngestProgressV2(
+                phase: .reading,
+                entriesDone: min(entriesDone, entriesTotal),
+                entriesInFlight: chunkEntries,
+                entriesTotal: entriesTotal,
+                storedChannelsAtStart: storedChannels,
+                storedFilmsAtStart: storedFilms))
             if let channelSession {
                 let parsed = try ChannelParserV2.parseThrowing(
-                    text: chunkText, input: input, liveOnly: isBoth)
+                    text: chunkText, input: input, liveOnly: isBoth,
+                    probe: probe)
                 try await channelSession.applyChunk(parsed)
             }
             if let filmSession {
                 let parsed = try FilmParserV2.parseThrowing(
-                    text: chunkText, input: input, excludeHls: isBoth)
+                    text: chunkText, input: input, excludeHls: isBoth,
+                    probe: probe)
                 try await filmSession.applyChunk(parsed)
             }
             // The chunk is committed (each session saves
             // per batch): the count moves by exactly the
             // entries that chunk held, and the centre's
             // publish gate leashes the display.
-            entriesDone += IngestProgressLogicV2.entryCount(in: chunkText)
+            entriesDone += chunkEntries
             progress?(IngestProgressV2(
                 phase: .reading,
                 entriesDone: min(entriesDone, entriesTotal),

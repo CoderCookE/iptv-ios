@@ -305,6 +305,7 @@ final class GuideLoadRunner: ObservableObject {
                                 stage: .loadingChannels,
                                 phase: update.phase,
                                 channelsStored: update.entriesDone,
+                                entriesInFlight: update.entriesInFlight,
                                 channelsTotal: update.entriesTotal,
                                 storedChannelsAtStart: update.storedChannelsAtStart,
                                 storedFilmsAtStart: update.storedFilmsAtStart))
