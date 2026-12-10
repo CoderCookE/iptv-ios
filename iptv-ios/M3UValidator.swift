@@ -176,6 +176,11 @@ struct WebConfigPlaylist: Decodable {
     var category: String?
     var epgUrl: String?
     var epgLabel: String?
+    /// Manual Referer / User-Agent overrides (Dec 10,
+    /// 2026). Optional, so a config written before they
+    /// existed decodes with nils and imports with none.
+    var refererOverride: String?
+    var userAgentOverride: String?
     var auth: WebConfigAuth?
 }
 

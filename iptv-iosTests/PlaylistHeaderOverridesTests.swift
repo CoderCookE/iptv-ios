@@ -229,4 +229,60 @@ struct PlaylistHeaderOverridesTests {
         #expect(input.headerOverrides.referer == "https://manual.example/")
         #expect(input.headerOverrides.userAgent == "Manual/2.0")
     }
+
+    // MARK: - Config transfer
+
+    @MainActor
+    @Test func configRoundTripsOverrides() throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let gated = PlaylistV2(
+            slug: "gated", name: "Gated", url: "https://gated.example/list.m3u",
+            kind: .live, refererOverride: "https://manual.example/",
+            userAgentOverride: "Manual/2.0")
+        let plain = PlaylistV2(
+            slug: "plain", name: "Plain", url: "https://plain.example/list.m3u",
+            kind: .live)
+        context.insert(gated)
+        context.insert(plain)
+        try context.save()
+
+        let result = ConfigExportV2.build(
+            playlists: [gated, plain], sources: [], profile: nil)
+        // The plain playlist carries no override keys at all.
+        let json = String(decoding: result.data, as: UTF8.self)
+        #expect(json.contains("refererOverride"))
+        #expect(json.contains("https://manual.example/"))
+
+        let decoded = try JSONDecoder().decode(WebConfigFile.self, from: result.data)
+        let fresh = try RebuildSchema.makeContainer(inMemory: true)
+        let freshContext = ModelContext(fresh)
+        _ = ConfigImportV2.importConfig(
+            decoded, existingPlaylists: [], existingSources: [], context: freshContext)
+        let rows = try freshContext.fetch(FetchDescriptor<PlaylistV2>())
+        let imported = rows.first { $0.slug == "gated" }
+        #expect(imported?.refererOverride == "https://manual.example/")
+        #expect(imported?.userAgentOverride == "Manual/2.0")
+        let importedPlain = rows.first { $0.slug == "plain" }
+        #expect(importedPlain?.headerOverrides.isEmpty == true)
+    }
+
+    @MainActor
+    @Test func legacyConfigWithoutOverrideKeysImportsWithNone() throws {
+        let json = """
+        {"version": 2,
+         "playlists": [{"id": "old", "name": "Old",
+                        "url": "https://old.example/list.m3u", "kind": "live"}],
+         "onDemandSources": []}
+        """
+        let decoded = try JSONDecoder().decode(
+            WebConfigFile.self, from: Data(json.utf8))
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        _ = ConfigImportV2.importConfig(
+            decoded, existingPlaylists: [], existingSources: [], context: context)
+        let rows = try context.fetch(FetchDescriptor<PlaylistV2>())
+        #expect(rows.count == 1)
+        #expect(rows.first?.headerOverrides.isEmpty == true)
+    }
 }

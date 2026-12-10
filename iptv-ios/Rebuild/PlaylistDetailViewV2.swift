@@ -49,6 +49,9 @@ struct PlaylistDetailViewV2: View {
     @State private var editAuthSecret: String = ""
     @State private var authMessage: String?
     @State private var authIsError: Bool = false
+    @State private var editRefererOverride: String
+    @State private var editUserAgentOverride: String
+    @State private var headersMessage: String?
 
     init(playlist: PlaylistV2, profile: ViewingProfileV2? = nil,
          runner: GuideLoadRunner, admin: SourceAdminService,
@@ -60,6 +63,8 @@ struct PlaylistDetailViewV2: View {
         self.onDeleted = onDeleted
         _editAuthKind = State(initialValue: playlist.authKind)
         _editAuthUsername = State(initialValue: playlist.authUsername)
+        _editRefererOverride = State(initialValue: playlist.refererOverride)
+        _editUserAgentOverride = State(initialValue: playlist.userAgentOverride)
     }
 
     /// Whether a secret is saved for this playlist's slug
@@ -148,6 +153,28 @@ struct PlaylistDetailViewV2: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                Section("Request headers") {
+                    TextField("Referer — e.g. https://example.com/", text: $editRefererOverride)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .keyboardType(.URL)
+                    TextField("User-Agent — e.g. Mozilla/5.0 …", text: $editUserAgentOverride)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                    Button("Save headers") { saveHeaders() }
+                        .disabled(!headersDirty)
+                    if !playlist.headerOverrides.isEmpty {
+                        Button("Clear headers", role: .destructive) { clearHeaders() }
+                    }
+                    if let headersMessage {
+                        Text(headersMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("For hosts that only serve certain players. A value here wins over any Referer or User-Agent the playlist file itself supplies, for this playlist's channels, films, playlist refresh, and guide — each field on its own. Leave a field blank to keep the playlist's own headers. Playback picks a change up immediately; no refresh needed.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Section("VPN") {
                     Toggle("Only when VPN is connected", isOn: Binding(
                         get: { playlist.vpnOnly },
@@ -175,6 +202,42 @@ struct PlaylistDetailViewV2: View {
                 }
             }
         }
+    }
+
+    /// True when the header fields differ from the saved
+    /// overrides (compared trimmed — whitespace-only is
+    /// empty, PlaylistHeaderOverrides' rule).
+    private var headersDirty: Bool {
+        PlaylistHeaderOverrides(
+            referer: editRefererOverride, userAgent: editUserAgentOverride)
+            != playlist.headerOverrides
+    }
+
+    /// Save the manual header overrides on the row itself
+    /// (the VPN toggle's path — user-scale row work on the
+    /// view's context, B.3.3; SourceAdminService owns only
+    /// the catalog cascade). No refresh: overrides resolve
+    /// at play / fetch time, so playback is correct on the
+    /// next play and a refresh would only re-prove the
+    /// playlist host at catalog scale.
+    private func saveHeaders() {
+        let overrides = PlaylistHeaderOverrides(
+            referer: editRefererOverride, userAgent: editUserAgentOverride)
+        playlist.refererOverride = overrides.referer
+        playlist.userAgentOverride = overrides.userAgent
+        editRefererOverride = overrides.referer
+        editUserAgentOverride = overrides.userAgent
+        try? modelContext.save()
+        ICloudSettingsSync.shared.pushSoon()
+        headersMessage = overrides.isEmpty
+            ? "Headers cleared — this playlist's own headers apply again."
+            : "Headers saved — they apply the next time a channel or film from this playlist plays."
+    }
+
+    private func clearHeaders() {
+        editRefererOverride = ""
+        editUserAgentOverride = ""
+        saveHeaders()
     }
 
     /// True when the sign-in form differs from the saved state.

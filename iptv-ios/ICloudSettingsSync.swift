@@ -11,7 +11,12 @@
 //   Suggestions, Movies-or-TV, the default country / category).
 // - Which profile is active, and every profile's settings
 //   (including its per-source on/off map).
-// - Each playlist's VPN-only flag.
+// - Each playlist's VPN-only flag and manual Referer /
+//   User-Agent overrides (by slug, for playlists the other
+//   device already has — the playlists themselves never
+//   travel; this is how an override typed on the iPhone
+//   reaches the TV, which has no playlist-detail editing
+//   surface until M11).
 // What NEVER syncs:
 // - Credentials: playlist passwords / tokens and the TMDB key stay
 //   in the Keychain on the device that entered them.
@@ -93,6 +98,14 @@ final class ICloudSettingsSync: ObservableObject {
     private static let profilesKey = "profiles"
     /// [playlist slug: Bool] — the VPN-only flag only, never auth.
     private static let vpnOnlyKey = "playlistVpnOnly"
+    /// [playlist slug: ["referer": String, "userAgent":
+    /// String]] — manual header overrides only, never auth.
+    /// Every playlist a device knows is in the map, empty
+    /// strings included, and pushes preserve slugs only
+    /// another device knows: slugs differ across devices
+    /// for hand-added playlists, so a missing slug must
+    /// mean "not mine", never "cleared".
+    private static let headerOverridesKey = "playlistHeaderOverrides"
 
     /// Bool toggle keys, with the app's own default for each.
     private static let boolToggles: [(key: String, default: Bool)] = [
@@ -294,6 +307,21 @@ final class ICloudSettingsSync: ObservableObject {
                 vpnOnly[playlist.slug] = true
             }
             store.set(vpnOnly, forKey: Self.vpnOnlyKey)
+            var overrides: [String: [String: String]] = [:]
+            if let existing = store.dictionary(forKey: Self.headerOverridesKey) {
+                for (slug, entry) in existing {
+                    if let entry = entry as? [String: String] {
+                        overrides[slug] = entry
+                    }
+                }
+            }
+            for playlist in playlists {
+                overrides[playlist.slug] = [
+                    "referer": playlist.headerOverrides.referer,
+                    "userAgent": playlist.headerOverrides.userAgent,
+                ]
+            }
+            store.set(overrides, forKey: Self.headerOverridesKey)
         }
     }
 
@@ -355,6 +383,30 @@ final class ICloudSettingsSync: ObservableObject {
                 let remote = vpnOnly[playlist.slug] as? Bool ?? false
                 if playlist.vpnOnly != remote {
                     playlist.vpnOnly = remote
+                    changed = true
+                }
+            }
+            if changed { try? context.save() }
+        }
+        // Manual header overrides: adopted only on an
+        // external change, and only for slugs the map
+        // actually mentions — a cleared override travels as
+        // empty strings, while a missing slug is a playlist
+        // only this device knows (or an older build's
+        // silence) and keeps its local values.
+        if policy == .external,
+           let overrides = store.dictionary(forKey: Self.headerOverridesKey),
+           let playlists = try? context.fetch(FetchDescriptor<PlaylistV2>()) {
+            var changed = false
+            for playlist in playlists {
+                guard let entry = overrides[playlist.slug] as? [String: String]
+                else { continue }
+                let remote = PlaylistHeaderOverrides(
+                    referer: entry["referer"] ?? "",
+                    userAgent: entry["userAgent"] ?? "")
+                if playlist.headerOverrides != remote {
+                    playlist.refererOverride = remote.referer
+                    playlist.userAgentOverride = remote.userAgent
                     changed = true
                 }
             }

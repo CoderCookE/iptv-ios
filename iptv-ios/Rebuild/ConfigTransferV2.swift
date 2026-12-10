@@ -135,7 +135,11 @@ enum ConfigImportV2 {
                 country: entry.country ?? "",
                 category: entry.category ?? "",
                 epgURL: entry.epgUrl ?? "",
-                epgLabel: entry.epgLabel ?? ""
+                epgLabel: entry.epgLabel ?? "",
+                // Trimmed by the row's init; a legacy config
+                // without the keys imports with none.
+                refererOverride: entry.refererOverride ?? "",
+                userAgentOverride: entry.userAgentOverride ?? ""
             )
             context.insert(playlist)
             summary.playlistsAdded += 1
@@ -211,6 +215,10 @@ enum ConfigExportV2 {
                 category: playlist.category.isEmpty ? nil : playlist.category,
                 epgUrl: playlist.epgURL.isEmpty ? nil : playlist.epgURL,
                 epgLabel: playlist.epgLabel.isEmpty ? nil : playlist.epgLabel,
+                refererOverride: playlist.headerOverrides.referer.isEmpty
+                    ? nil : playlist.headerOverrides.referer,
+                userAgentOverride: playlist.headerOverrides.userAgent.isEmpty
+                    ? nil : playlist.headerOverrides.userAgent,
                 auth: playlist.authKind == .none
                     ? nil
                     : ExportedConfigAuthFlag(kind: playlist.authKind.rawValue)
@@ -340,11 +348,16 @@ struct ExportedConfigPlaylist: Encodable {
     var category: String?
     var epgUrl: String?
     var epgLabel: String?
+    /// Manual header overrides, omitted when none — plain
+    /// header strings, never credentials, so unlike the
+    /// sign-in they travel in the file whole.
+    var refererOverride: String?
+    var userAgentOverride: String?
     var auth: ExportedConfigAuthFlag?
 
     enum CodingKeys: String, CodingKey {
         case id, name, url, kind, enabled, country, category
-        case epgUrl, epgLabel, auth
+        case epgUrl, epgLabel, refererOverride, userAgentOverride, auth
     }
 
     func encode(to encoder: Encoder) throws {
@@ -358,6 +371,8 @@ struct ExportedConfigPlaylist: Encodable {
         try container.encodeIfPresent(category, forKey: .category)
         try container.encodeIfPresent(epgUrl, forKey: .epgUrl)
         try container.encodeIfPresent(epgLabel, forKey: .epgLabel)
+        try container.encodeIfPresent(refererOverride, forKey: .refererOverride)
+        try container.encodeIfPresent(userAgentOverride, forKey: .userAgentOverride)
         try container.encodeIfPresent(auth, forKey: .auth)
     }
 }
