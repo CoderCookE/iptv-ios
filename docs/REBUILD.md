@@ -1205,6 +1205,77 @@ test stops the line).
   as the iPhone seed), because typing a playlist URL on
   TV (no paste in the TV simulator) left the demo stuck
   on "No sources yet." The rest of M11 is unchanged.
+  *Slice plan (recorded Dec 10, 2026, at M11's start):*
+  M11 lands in six slices, each a working TV app, in
+  dependency order — shell before surfaces, the Guide's
+  catalog fix before any new catalog surface:
+  (a) **M11a — navigation shell.** A tvOS `TabView` root
+  (`TVRootView`) owning the launch sequence exactly once
+  (setup copy → Default profile → iCloud settings sync →
+  gated missing load, moved out of the Guide so no tab
+  switch can re-run it), the load signals the runner's
+  callbacks raise (the TV runner had none — `@Query` was
+  hiding that), and full-screen player presentation, so
+  every tab plays through one seam. Tabs appear only when
+  they work: M11a ships Guide + Settings, where Settings
+  absorbs the existing Sources / Add source / sample
+  rows unchanged in behaviour (its per-source channel
+  count moves off a whole-catalog `@Query` onto a
+  counted fetch in `SourceAdminService`). No placeholder
+  On Demand tab that looks broken for two slices — the
+  tab arrives with its surface in M11c, and Search with
+  M11b. The tab enum is the one place M11c slots in.
+  (b) **M11b — Guide on v2 services + time-grid +
+  search.** The M10 TV Guide's `@Query` over ALL
+  `ChannelV2` and `ProgrammeV2` was a catalog-scale
+  violation of B.3/B.4 carried over from the v1 minimal
+  surface; M11b deletes it. The TV Guide and Search read
+  the same plumbing as the iPhone Guide — `GuideCatalog
+  Service` scan (counts as byproducts) + paged
+  `ChannelRow` values + `GuideWindowStoreV2`'s one
+  window fetch, keyed by the stored tvg key — through
+  one shared list model, never a fork of the filter or
+  paging logic. The grid is 10-foot shaped, not the
+  iPhone grid stretched: one focusable row per channel
+  (Select plays; programme blocks are not focus stops),
+  three visible hours over the shared 12-hour window,
+  hour navigation in the header, a now/next detail strip
+  following focus, favourites on the row's context menu.
+  Search is its own tab (the tvOS idiom) over the same
+  scan, channel names and programme titles, debounced.
+  Pure grid/window/selection math lives in the shared
+  sources (`TVGuideLogic.swift`) so the iOS test target
+  pins it; only the SwiftUI is tvOS-gated.
+  (c) **M11c — On Demand + film playback on TV.** The
+  film catalog services are already shared; the work is
+  the TV surface (rails/grid/detail at 10 feet, resume)
+  and un-gating or TV-shaping the film player models,
+  which are iOS-only today — that gate, not the catalog,
+  is the slice's risk.
+  (d) **M11d — Settings / source management.** The full
+  source surface M11a only absorbed: playlist detail,
+  enable/disable, per-playlist Referer/User-Agent
+  override editing (the Dec 10 overrides have no TV
+  editor until here), Guide defaults (country included —
+  M11b deliberately does not apply a country filter the
+  TV has no control for), and config import.
+  (e) **M11e — sign-in.** Playlist username/password on
+  TV (Keychain, the shared auth resolution), closing the
+  "sign-in is iPhone-only" copy in Add source.
+  (f) **M11f — App Icon + Top Shelf + close.** Assets,
+  the milestone bump in `RebuildInfo` (it stays M10
+  until M11 as a whole lands), and this section's
+  close-out record.
+  Standing constraints across all six: playback, error
+  screens, ATS, YouTube resolution, pipe headers, header
+  overrides and the sample list are done work, not M11
+  work; no channel health checks; the remux bridge
+  (B2/B3) stays deferred exactly as recorded; every
+  catalog surface is paged/windowed values from a
+  background service (B.3/B.4 have no TV exemption); the
+  focus engine is first-class — predictable tab focus,
+  no focus traps, Menu/back and full-screen player
+  presentation unchanged.
 
 ### Demo seed data *(recorded Dec 9, 2026, Eric's decision)*
 
