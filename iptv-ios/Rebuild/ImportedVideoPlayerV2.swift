@@ -266,8 +266,21 @@ private struct EmbedWebViewV2: UIViewRepresentable {
 /// fall-through list — the fall-through IS the chain
 /// (AVPlayer → VLC → embed), decided once from the
 /// resolved stream.
+///
+/// `NSObject` first, exactly as M7's VLC models
+/// (`VlcFilmPlayerModelV2` / `VlcLivePlayerModelV2`):
+/// this model IS the VLC player/media delegate (the
+/// extensions at the bottom of the file), and those
+/// protocols are `NSObjectProtocol`-bound — a plain
+/// `ObservableObject` class cannot conform to them
+/// (Eric's red build, Dec 10, 2026: "Cannot declare
+/// conformance to 'NSObjectProtocol' in Swift"). The
+/// init needs no explicit `super.init()` for the same
+/// reason the M7 models' don't: every stored property
+/// is set and `NSObject`'s designated init takes no
+/// arguments. No `deinit` exists to reconcile.
 @MainActor
-final class ImportedPlayerModelV2: ObservableObject {
+final class ImportedPlayerModelV2: NSObject, ObservableObject {
     @Published private(set) var avPlayer: AVPlayer?
     @Published private(set) var isLoading = false
     @Published private(set) var isPlaying = false
