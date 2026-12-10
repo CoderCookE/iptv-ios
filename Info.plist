@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Partial Info.plist, shared by the iptv-ios and iptv-tv app
+  targets. Both targets keep GENERATE_INFOPLIST_FILE = YES;
+  Xcode merges this file (INFOPLIST_FILE) with the generated
+  values. It lives at the project root, outside the
+  filesystem-synchronised iptv-ios/ and iptv-tv/ groups, so it
+  is never copied in as a resource (the TV target includes the
+  iptv-ios group too — a plist in there would be seen twice).
+
+  Its one key: ATS arbitrary loads (Eric's decision, Dec 10,
+  2026 — see docs/REBUILD.md). This is a personal player for
+  user-supplied sources, and many of those sources are plain
+  http:// — http-only Xtream panels, and 374 of the Free-TV
+  sample's channels at the time of the decision. The local
+  proxy fetches upstreams with URLSession, so a media-only ATS
+  exception would not cover playback; arbitrary loads is the
+  setting that actually lets an http:// playlist or stream
+  through. NSAppTransportSecurity is a dictionary, which the
+  INFOPLIST_KEY_ build settings do not express — hence this
+  file. App Review justification would be revisited before
+  any submission, same caveat family as the sample sources.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+</dict>
+</plist>

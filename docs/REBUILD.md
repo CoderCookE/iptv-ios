@@ -1227,6 +1227,31 @@ was no bundled sources at all (the App Store 5.2.3 shape —
 a generic player the user adds sources to); this seed is a
 testing convenience and is revisited before any submission.
 
+### HTTP streams *(recorded Dec 10, 2026, Eric's decision)*
+
+HTTP sources are allowed, via ATS arbitrary loads
+(`NSAppTransportSecurity` / `NSAllowsArbitraryLoads`) on both
+app targets. Settled from evidence: TV sample playback worked
+for good HTTPS channels, and Eric's screenshot of an HTTP
+upstream showed the local proxy's URLSession fetch refused by
+App Transport Security and surfaced as a proxy 502 — 374 of
+the Free-TV sample's channels were plain http at probe time,
+and the same wall stood in front of http-only Xtream panels
+(the open B.9 question this closes). Because the proxy fetches
+upstreams with URLSession, a media-only ATS exception would
+not cover playback; arbitrary loads is the setting that lets
+an http:// playlist or stream through. Mechanically: the ATS
+dictionary cannot be expressed as an `INFOPLIST_KEY_` build
+setting, so a shared partial `Info.plist` at the project root
+(outside the filesystem-synchronised groups, so it is never
+copied in as a resource — the TV target includes the iptv-ios
+group too) is merged into each target's generated Info.plist
+via `INFOPLIST_FILE`, Debug and Release, iOS and tvOS.
+**Caveat, known and accepted for now:** this is a personal
+player for user-supplied sources; App Review justification for
+arbitrary loads would be revisited before any submission,
+same caveat family as the sample sources above.
+
 ## B.8 Decisions reversed from v1
 
 1. `sourcesJSON` / `originsJSON` as the only representation of
@@ -1271,7 +1296,6 @@ probe ships either way; its SCHEDULING was settled Dec 9,
 2026: deferred, to be tested last, after the milestones —
 the attempt-or-drop question itself stays open); the YouTube embed endgame (remove the
 embed fallback / remove YouTube import / keep and fix the copy);
-the ATS cleartext exception for http-only Xtream panels;
 per-playlist Referer/User-Agent fields in the config file; lazy
 per-category EPG ingest (v2 keeps v1's all-or-nothing ingest
 per playlist; the trade-off — programme search would cover only
