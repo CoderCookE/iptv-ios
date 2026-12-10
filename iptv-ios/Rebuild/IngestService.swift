@@ -902,6 +902,16 @@ struct IngestEmptyError: LocalizedError {
     }
 }
 
+/// One playlist's bookkeeping, for IngestService's
+/// unmarked-interruption detection.
+nonisolated struct UnmarkedCheckV2: Sendable {
+    var slug: String
+    var isLive: Bool
+    var isVod: Bool
+    var lastFetchedAt: Date?
+    var lastFetchError: String?
+}
+
 actor IngestService {
     private let container: ModelContainer
     let probe = ExecutorProbe()
@@ -958,6 +968,71 @@ actor IngestService {
         } onCancel: {
             job.cancel()
         }
+    }
+
+    /// What a pre-checkpoint build left mid-load, from the
+    /// only evidence on disk. Eric, Dec 10, 2026: "I just
+    /// hit it, I quit and came back, then we stopped
+    /// loading channels" — his store has no marker, and
+    /// the new build must heal it, not just future quits.
+    ///
+    /// Two shapes are proof, and only these two are acted
+    /// on:
+    ///   - never stamped loaded, yet rows are stored, and
+    ///     no failure was recorded: a first load died
+    ///     between chunks (the stamp is written only on
+    ///     success; a recorded error means the load ENDED,
+    ///     badly, and retrying it is the user's call);
+    ///   - stamped loaded, yet CHANNEL rows were written
+    ///     well after that stamp: channel fetchedAt is
+    ///     touched by ingest alone (new or changed rows),
+    ///     so a refresh wrote chunks and never reached its
+    ///     success stamp. Film fetchedAt cannot testify —
+    ///     dedupe restamps survivors after every load — so
+    ///     a stamped film-only playlist, and a refresh
+    ///     whose committed chunks happened to be unchanged
+    ///     (the diff leaves unchanged rows exactly alone),
+    ///     leave no evidence and are not guessed at; their
+    ///     Refresh button works as it always did.
+    ///
+    /// Indexed COUNTs per playlist, in this actor; no rows
+    /// are fetched.
+    func unmarkedInterruptions(
+        _ checks: [UnmarkedCheckV2]
+    ) -> [(slug: String, channels: Int, filmSources: Int)] {
+        probe.record()
+        let context = ModelContext(container)
+        var found: [(slug: String, channels: Int, filmSources: Int)] = []
+        for check in checks where check.lastFetchError == nil {
+            let slug = check.slug
+            let channels = check.isLive
+                ? ((try? context.fetchCount(FetchDescriptor<ChannelV2>(
+                    predicate: #Predicate { $0.playlistSlug == slug }))) ?? 0)
+                : 0
+            let films = check.isVod
+                ? ((try? context.fetchCount(FetchDescriptor<FilmSourceV2>(
+                    predicate: #Predicate { $0.sourceSlug == slug }))) ?? 0)
+                : 0
+            if check.lastFetchedAt == nil {
+                if channels + films > 0 {
+                    found.append((slug, channels, films))
+                }
+            } else if let stamp = check.lastFetchedAt, check.isLive {
+                // A minute of slack: rows written by the
+                // successful load all precede its stamp, but
+                // clock and save ordering owe nobody a
+                // second-exact alibi.
+                let cutoff = stamp.addingTimeInterval(60)
+                let newer = (try? context.fetchCount(FetchDescriptor<ChannelV2>(
+                    predicate: #Predicate {
+                        $0.playlistSlug == slug && $0.fetchedAt > cutoff
+                    }))) ?? 0
+                if newer > 0 {
+                    found.append((slug, channels, films))
+                }
+            }
+        }
+        return found
     }
 
     private func clearInFlight(slug: String, token: UUID) {

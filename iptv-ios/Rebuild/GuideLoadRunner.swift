@@ -37,14 +37,41 @@
 //     later milestone adds one to the ingest service,
 //     reports through the same centre calls.
 //
+// Interrupted loads (Dec 10, 2026 — Eric quit mid-load,
+// came back, and loading simply never continued): the
+// exact reason was that NOTHING re-fired. Load state was
+// memory only (this runner's job, the centre's progress),
+// lastFetchedAt is stamped only on success, and on iPhone
+// no load ever starts by itself — the preload is local
+// reads, the post-entry sequence is dedupe/enrichment, and
+// runLoad ran only from a tap, filtering to never-stamped
+// playlists besides. So a quit first load sat partial
+// behind a "Not loaded" offer nobody had pressed, and a
+// quit refresh sat partial under its old stamp, reading
+// "Loaded", with no offer at all. (TV auto-started the
+// missing load at launch, which still excluded a stamped
+// playlist and re-downloaded everything it did run.)
+// Now every load checkpoints on disk (IngestCheckpointV2),
+// the centre shows the interruption with its counts, and
+// resumeInterruptedLoads() — iPhone post-entry, before
+// dedupe; TV in the launch sequence — continues a load
+// the user already asked for: from the kept payload at
+// the committed chunk when there is one, by honest
+// re-download when there is not. This is not "loads start
+// by themselves": a never-asked-for load still waits for
+// its tap. The first launch of the checkpoint build also
+// examines the pre-checkpoint store once (see
+// IngestService.unmarkedInterruptions), so a device
+// already sitting partial heals instead of waiting for a
+// future quit to be handled properly.
+//
 // Cancellation, honestly: Cancel stops the runner's
-// tracked job — the fetch and the wait end. An ingest
-// job the service already started for that slug is the
-// service's own task and completes in the background
-// (IngestService exposes no cancel hook); its rows land,
-// no stamp is written by the cancelled run, and the
-// offer returns on the next rebuild — the same edge v1
-// documented for its view job vs loader job split.
+// tracked job, and the owner's cancellation cancels the
+// ingest job with it (M11d) at its next chunk boundary.
+// An explicit Cancel CLEARS the checkpoint — committed
+// chunks stay in the catalog, but nothing resumes by
+// itself; only a quit or a kill, which runs no code,
+// leaves the marker behind.
 //
 // The fetch seam: the runner takes its text fetcher as a
 // closure so the tests drive the whole flow with a stub
@@ -54,6 +81,9 @@
 import Combine
 import Foundation
 import SwiftData
+#if os(iOS)
+import UIKit
+#endif
 
 /// Downloads one playlist's text for the runner.
 /// (PlaylistV2 is a @Model and not Sendable; the runner
@@ -85,6 +115,10 @@ final class GuideLoadRunner: ObservableObject {
     private let epg: EpgIngestService
     private let center: GuideLoadCenter
     private let fetchText: GuideTextFetcher
+    /// The checkpoint directory (IngestCheckpointV2).
+    /// Injectable so tests interrupt loads in a temp
+    /// directory, never the app's.
+    let checkpoints: IngestCheckpointStoreV2
 
     /// Called once when a load flow finishes (success,
     /// failure, or cancellation): rows may have been
@@ -125,9 +159,12 @@ final class GuideLoadRunner: ObservableObject {
          fetchText: @escaping GuideTextFetcher = { playlist in
              try await GuidePlaylistFetch.fetchText(for: playlist)
          },
-         epgFetchData: EpgDataFetcher? = nil) {
+         epgFetchData: EpgDataFetcher? = nil,
+         checkpoints: IngestCheckpointStoreV2 = .live,
+         entriesPerChunk: Int = IngestConstants.entriesPerChunk) {
         self.container = container
-        self.ingest = IngestService(container: container)
+        self.ingest = IngestService(
+            container: container, entriesPerChunk: entriesPerChunk)
         // The guide ingest's fetcher is a seam for the
         // tests, like fetchText: a stub EPG fetcher drives
         // the guide phase with no network.
@@ -139,6 +176,12 @@ final class GuideLoadRunner: ObservableObject {
         }
         self.center = center
         self.fetchText = fetchText
+        self.checkpoints = checkpoints
+        // The launch detection, as far as the UI is
+        // concerned: markers are small, and a source that
+        // was interrupted must say so on the first frame,
+        // not after the resume gets around to it.
+        center.setInterrupted(checkpoints.allMarkers())
     }
 
     // MARK: - Entry points (the Guide's buttons)
@@ -196,15 +239,17 @@ final class GuideLoadRunner: ObservableObject {
 
     /// The missing load itself, scoped to `targets`: any
     /// of them whose first channel load never finished
-    /// (lastFetchedAt still nil — including one with
-    /// channels already stored from an interrupted load:
-    /// the refresh diffs against the stored rows, so
-    /// resuming keeps them). Called only from a Load /
-    /// Retry tap — never automatically at launch (a load
-    /// that was interrupted must not restart itself on
-    /// every open; the Guide shows what's stored and
-    /// offers the load). Single-flight via isLoadingMissing:
-    /// a second start while one runs is a no-op.
+    /// (lastFetchedAt still nil), plus any whose load was
+    /// INTERRUPTED — including a stamped playlist whose
+    /// refresh died mid-file, which this filter used to
+    /// exclude outright (Dec 10: the offer never even
+    /// appeared). The checkpoint decides how each one
+    /// continues (see loadOne). Called from a Load /
+    /// Resume / Retry tap; the launch auto-resume is
+    /// resumeInterruptedLoads below, scoped to loads the
+    /// user already asked for. Single-flight via
+    /// isLoadingMissing: a second start while one runs is
+    /// a no-op.
     private func runLoad(for targets: [PlaylistV2], guideIsEmpty: Bool) async {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
@@ -212,7 +257,10 @@ final class GuideLoadRunner: ObservableObject {
             isLoadingMissing = false
             onLoadsFinished?()
         }
-        let missing = targets.filter { $0.lastFetchedAt == nil }
+        let missing = targets.filter { playlist in
+            playlist.lastFetchedAt == nil
+                || checkpoints.marker(slug: playlist.slug)?.work == .playlist
+        }
         if !missing.isEmpty {
             // The full-screen loading state only when there
             // is nothing stored to show: a resumed load keeps
@@ -272,31 +320,127 @@ final class GuideLoadRunner: ObservableObject {
 
     // MARK: - One playlist
 
-    /// Fetch + ingest one playlist, reporting into the
-    /// centre and stamping its row. Returns the ingest
-    /// report on success; on failure the row carries the
-    /// error (and loadError mirrors it), and on
-    /// cancellation nothing is stamped and no error is
-    /// recorded — the old rows stay and the offer returns.
+    /// Fetch (or resume) + ingest one playlist, reporting
+    /// into the centre and stamping its row. Returns the
+    /// ingest report on success; on failure the row carries
+    /// the error (and loadError mirrors it), and on
+    /// cancellation nothing is stamped, no error is
+    /// recorded, and the checkpoint is cleared — Cancel is
+    /// a decision, not an interruption.
+    ///
+    /// The checkpoint decision comes first (Dec 10): a
+    /// usable kept payload resumes at its committed chunk
+    /// with no network at all; a stale, missing, or
+    /// unmarked one re-downloads, and the load screen says
+    /// which happened for the whole load (resumeText) — a
+    /// restart is never silent, and a resume never pretends
+    /// the counts started at zero.
     private func loadOne(_ playlist: PlaylistV2) async -> IngestReport? {
         let slug = playlist.slug
+        let identity = IngestCheckpointStoreV2.identityHash(
+            address: playlist.url, kindRaw: playlist.kindRaw,
+            authUsername: playlist.authUsername)
+        // A home-swipe should finish the current chunk (and
+        // as much more as iOS allows), not freeze the load
+        // mid-save. The checkpoint is the real protection;
+        // this just makes the common case clean.
+        let background = LoadBackgroundTime()
         center.report(
             slug: slug,
             progress: SourceLoadProgressV2(stage: .loadingChannels,
-                                           phase: .downloading))
+                                           phase: .preparing))
         defer {
+            background.end()
             center.finish(slug: slug)
+            center.setInterrupted(checkpoints.allMarkers())
             visibilityMarkBySlug[slug] = nil
         }
         do {
-            let text = try await fetchText(playlist)
+            var note: String? = nil
+            var text: String? = nil
+            var plan: IngestCheckpointPlanV2? = nil
+            if let marker = checkpoints.marker(slug: slug) {
+                if marker.work == .guide {
+                    // A fresh playlist load supersedes an
+                    // interrupted guide; the guide phase
+                    // follows it in every flow.
+                    checkpoints.clear(slug: slug)
+                } else {
+                    // The payload can be hundreds of
+                    // megabytes: reading and validating it is
+                    // never main-actor work.
+                    let store = checkpoints
+                    let inputs = marker.hasPayload
+                        ? await Task.detached(priority: .userInitiated) {
+                            store.resumeInputs(for: marker)
+                        }.value
+                        : nil
+                    switch IngestResumeDecisionV2.decide(
+                        marker: marker, identityHash: identity,
+                        payloadUsable: inputs != nil, now: Date()) {
+                    case .resume:
+                        if let inputs {
+                            text = inputs.text
+                            plan = IngestCheckpointPlanV2(
+                                store: checkpoints, marker: marker,
+                                resumed: true,
+                                seenChannelKeys: inputs.channelKeys,
+                                seenFilmKeys: inputs.filmKeys)
+                            note = "Resumed at \(marker.entriesDone.formatted()) of \(marker.entriesTotal.formatted()) entries — no re-download"
+                        }
+                    case .restartStale:
+                        note = "The interrupted load was over a day old — downloading fresh"
+                        checkpoints.clear(slug: slug)
+                    case .restartNoPayload:
+                        note = marker.unmarked
+                            ? "Picking up an interrupted load — downloading again, stored rows kept"
+                            : "The interrupted file was not kept — downloading again, stored rows kept"
+                        checkpoints.clear(slug: slug)
+                    case .discardIdentityChanged:
+                        checkpoints.clear(slug: slug)
+                    }
+                }
+            }
+            if text == nil {
+                // The marker goes down BEFORE the download:
+                // a quit during the fetch itself is an
+                // interruption too, and must not read as
+                // never-asked-for on the next launch.
+                let marker = IngestCheckpointV2(
+                    slug: slug, work: .playlist, phase: "downloading",
+                    identityHash: identity, startedAt: Date())
+                checkpoints.save(marker)
+                center.report(
+                    slug: slug,
+                    progress: SourceLoadProgressV2(
+                        stage: .loadingChannels, phase: .downloading,
+                        resumeText: note))
+                do {
+                    text = try await fetchText(playlist)
+                } catch {
+                    // A download that FAILED ended; it was not
+                    // interrupted. The row's error (stamped
+                    // below) is its state, and retrying a 403
+                    // by itself at every launch would be a
+                    // worse bug than the one being fixed.
+                    if !(error is CancellationError) {
+                        checkpoints.clear(slug: slug)
+                    }
+                    throw error
+                }
+                plan = IngestCheckpointPlanV2(
+                    store: checkpoints, marker: marker)
+            }
             try Task.checkCancellation()
+            guard let text else { return nil }
+            let resumeNote = note
             // The chunk counts ride the centre's publish
             // gate (at most one publish per 0.25s,
             // change-only, phase changes at once) — the
             // EPG progress idiom, hop included.
             let report = try await ingest.refresh(
                 input: IngestPlaylistInput(playlist: playlist), text: text,
+                checkpoint: plan,
                 progress: { [weak self, center] update in
                     Task { @MainActor in
                         center.report(
@@ -308,7 +452,8 @@ final class GuideLoadRunner: ObservableObject {
                                 entriesInFlight: update.entriesInFlight,
                                 channelsTotal: update.entriesTotal,
                                 storedChannelsAtStart: update.storedChannelsAtStart,
-                                storedFilmsAtStart: update.storedFilmsAtStart))
+                                storedFilmsAtStart: update.storedFilmsAtStart,
+                                resumeText: resumeNote))
                         guard let self, update.phase == .reading else { return }
                         let mark = self.visibilityMarkBySlug[slug] ?? 0
                         if update.entriesDone - mark
@@ -330,17 +475,154 @@ final class GuideLoadRunner: ObservableObject {
             guard stored.channels + stored.filmSources > 0 else {
                 throw IngestEmptyError(entriesTotal: report.totalParsed)
             }
+            // Stamp first, then clear: a kill between the
+            // two resumes a finished file, whose finish()
+            // runs again harmlessly and stamps again.
             stamp(slug: slug, fetchedAt: Date(), error: nil)
+            checkpoints.clear(slug: slug)
             onPlaylistLoaded?(slug)
             return report
         } catch is CancellationError {
+            checkpoints.clear(slug: slug)
+            return nil
+        } catch let empty as IngestEmptyError {
+            // The kept payload proved useless; resuming it
+            // at every launch would loop the same refusal.
+            checkpoints.clear(slug: slug)
+            stamp(slug: slug, fetchedAt: nil,
+                  error: empty.localizedDescription)
+            loadError = empty.localizedDescription
             return nil
         } catch {
-            if Task.isCancelled { return nil }
+            if Task.isCancelled {
+                checkpoints.clear(slug: slug)
+                return nil
+            }
+            // A store error mid-ingest keeps its checkpoint:
+            // the committed chunks and the payload are still
+            // true, and the next attempt picks up there
+            // instead of re-reading the file to reach the
+            // same wall. The error stands on the row either
+            // way.
             let message = error.localizedDescription
             stamp(slug: slug, fetchedAt: nil, error: message)
             loadError = message
             return nil
+        }
+    }
+
+    // MARK: - Interrupted loads (launch)
+
+    /// Continue every load the user already asked for that
+    /// the app's death cut off — the launch half of the
+    /// Dec 10 fix. iPhone runs this post-entry, BEFORE
+    /// dedupe (dedupe re-keys films; a checkpoint's seen
+    /// keys must meet the catalog the interrupted load
+    /// left, not a merged one — the same reason this is
+    /// automatic rather than an offer that could sit
+    /// unpressed while dedupe walks). TV runs it in its
+    /// launch sequence, before the missing load. Entry is
+    /// never blocked on it: a 1.2-million-entry resume
+    /// cannot fit the preload cap, and the stored catalog
+    /// is browsable while it runs, counts and Cancel in
+    /// the load bar as usual.
+    ///
+    /// First launch of the checkpoint build: the store a
+    /// pre-checkpoint build left partial is examined once
+    /// and its interruptions are marked (unmarked), so
+    /// Eric's device — quit mid-load, nothing continued —
+    /// picks the load back up on this build's first launch
+    /// instead of waiting for a better-handled future quit.
+    func resumeInterruptedLoads() async {
+        guard job == nil else { return }
+        let context = ModelContext(container)
+        let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        if !checkpoints.unmarkedHealDone {
+            let marked = Set(checkpoints.allMarkers().map(\.slug))
+            let checks = playlists
+                .filter { !marked.contains($0.slug) }
+                .map {
+                    UnmarkedCheckV2(
+                        slug: $0.slug, isLive: $0.kind.isLive,
+                        isVod: $0.kind.isVod,
+                        lastFetchedAt: $0.lastFetchedAt,
+                        lastFetchError: $0.lastFetchError)
+                }
+            for found in await ingest.unmarkedInterruptions(checks) {
+                guard let playlist = playlists.first(
+                    where: { $0.slug == found.slug }) else { continue }
+                var marker = IngestCheckpointV2(
+                    slug: found.slug, work: .playlist, phase: "reading",
+                    identityHash: IngestCheckpointStoreV2.identityHash(
+                        address: playlist.url, kindRaw: playlist.kindRaw,
+                        authUsername: playlist.authUsername),
+                    startedAt: Date())
+                marker.channels.storedAtStart = found.channels
+                marker.films.storedAtStart = found.filmSources
+                marker.unmarked = true
+                checkpoints.save(marker)
+            }
+            checkpoints.markUnmarkedHealDone()
+        }
+        var markers = checkpoints.allMarkers()
+        // A marker whose playlist is gone (removed on
+        // another device, store reset under it) is litter,
+        // payload included.
+        for marker in markers
+        where !playlists.contains(where: { $0.slug == marker.slug }) {
+            checkpoints.clear(slug: marker.slug)
+        }
+        markers = checkpoints.allMarkers()
+        center.setInterrupted(markers)
+        guard !markers.isEmpty, job == nil else { return }
+        let bySlug = Dictionary(
+            playlists.map { ($0.slug, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let playlistTargets = markers
+            .filter { $0.work == .playlist }
+            .compactMap { bySlug[$0.slug] }
+        let guideTargets = markers
+            .filter { $0.work == .guide }
+            .compactMap { bySlug[$0.slug] }
+        startJob {
+            await self.performResume(
+                playlistTargets: playlistTargets,
+                guideTargets: guideTargets)
+        }
+        await waitForCurrentJob()
+    }
+
+    private func performResume(
+        playlistTargets: [PlaylistV2], guideTargets: [PlaylistV2]
+    ) async {
+        isLoadingMissing = true
+        defer {
+            isLoadingMissing = false
+            center.setInterrupted(checkpoints.allMarkers())
+            onLoadsFinished?()
+        }
+        for playlist in playlistTargets {
+            if Task.isCancelled { return }
+            _ = await loadOne(playlist)
+        }
+        // An interrupted guide re-runs whole and forced (its
+        // old stamp and the 30-minute throttle must not
+        // talk the resume out of it); a resumed playlist
+        // whose guide never loaded gets the ordinary
+        // missing-guide phase behind it.
+        for playlist in guideTargets {
+            if Task.isCancelled { return }
+            guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
+                  freshFacts(slug: playlist.slug)?.channelsLoaded == true
+            else {
+                checkpoints.clear(slug: playlist.slug)
+                continue
+            }
+            await loadGuide(playlist, force: true)
+        }
+        if !Task.isCancelled, !playlistTargets.isEmpty {
+            await runGuidePhase(targets: playlistTargets, force: false)
         }
     }
 
@@ -366,6 +648,7 @@ final class GuideLoadRunner: ObservableObject {
                   facts.channelsLoaded
             else { return false }
             return force || !facts.guideLoaded
+                || checkpoints.marker(slug: playlist.slug)?.work == .guide
         }
         guard !eligible.isEmpty else { return }
         await epg.pruneStaleProgrammes()
@@ -390,10 +673,32 @@ final class GuideLoadRunner: ObservableObject {
     /// failed count.
     private func loadGuide(_ playlist: PlaylistV2, force: Bool) async {
         let slug = playlist.slug
+        // A guide marker, no payload (IngestCheckpointV2):
+        // EPG ingest deletes then re-inserts programmes, so
+        // a kill mid-guide used to leave partial programmes
+        // standing under the old stamp, "Guide loaded".
+        // Now the interruption is on disk and the resume
+        // re-runs the guide whole. Never over a playlist
+        // checkpoint: a channel load that failed mid-file
+        // keeps its resume, guide or no guide.
+        let wroteMarker = checkpoints.marker(slug: slug) == nil
+        if wroteMarker {
+            checkpoints.save(IngestCheckpointV2(
+                slug: slug, work: .guide, phase: "guide",
+                identityHash: IngestCheckpointStoreV2.identityHash(
+                    address: playlist.epgURL, kindRaw: "guide",
+                    authUsername: playlist.authUsername),
+                startedAt: Date()))
+        }
+        let background = LoadBackgroundTime()
         center.report(
             slug: slug,
             progress: SourceLoadProgressV2(stage: .loadingGuide))
-        defer { center.finish(slug: slug) }
+        defer {
+            background.end()
+            center.finish(slug: slug)
+            center.setInterrupted(checkpoints.allMarkers())
+        }
         do {
             _ = try await epg.ingest(
                 input: EpgIngestInput(playlist: playlist), force: force,
@@ -410,13 +715,16 @@ final class GuideLoadRunner: ObservableObject {
                                 programmesStored: progress.programmesStored))
                     }
                 })
+            if wroteMarker { checkpoints.clear(slug: slug) }
         } catch {
             // Cancellation and failure alike: the service
             // recorded what there is to record (nothing
             // for a stopped load; the error on the row
-            // for a failed one). The centre's finish in
-            // the defer hands the snapshot back to the
-            // row's facts.
+            // for a failed one), and both ENDED — the
+            // marker goes with them. Only a death leaves it.
+            // The centre's finish in the defer hands the
+            // snapshot back to the row's facts.
+            if wroteMarker { checkpoints.clear(slug: slug) }
         }
     }
 
@@ -458,6 +766,41 @@ final class GuideLoadRunner: ObservableObject {
         row.lastFetchError = error
         try? context.save()
     }
+}
+
+// MARK: - Background time
+
+/// iOS background time for one load: a home-swipe gets
+/// the current chunk (and whatever else the system
+/// allows, typically well under a minute) instead of a
+/// freeze mid-save. It is NOT a background download and
+/// cannot finish a 1.2-million-entry load from the
+/// pocket — the checkpoint is what survives that; this
+/// only makes the ordinary swipe clean. TV is mains
+/// powered and foreground; no-op there.
+@MainActor
+final class LoadBackgroundTime {
+    #if os(iOS)
+    private var taskId: UIBackgroundTaskIdentifier = .invalid
+
+    init() {
+        taskId = UIApplication.shared.beginBackgroundTask(
+            withName: "Playlist load"
+        ) { [weak self] in
+            // Expiration is delivered on the main thread.
+            MainActor.assumeIsolated { self?.end() }
+        }
+    }
+
+    func end() {
+        guard taskId != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(taskId)
+        taskId = .invalid
+    }
+    #else
+    init() {}
+    func end() {}
+    #endif
 }
 
 // MARK: - Playlist fetch

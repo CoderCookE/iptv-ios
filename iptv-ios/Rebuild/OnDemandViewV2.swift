@@ -365,10 +365,24 @@ struct OnDemandContentViewV2: View {
 
     private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
 
-    /// Vod playlists whose first load never finished —
-    /// the missing-load offer's targets.
+    /// Vod playlists whose first load never finished, or
+    /// whose load was interrupted (Dec 10: a stamped
+    /// playlist partial under its old stamp got no offer
+    /// anywhere) — the missing-load offer's targets. The
+    /// launch resume normally beats this bar to it; it
+    /// stands for a load interrupted since, or one the
+    /// resume could not run.
     private var missingPlaylists: [PlaylistV2] {
-        vodPlaylists.filter { $0.lastFetchedAt == nil }
+        vodPlaylists.filter {
+            $0.lastFetchedAt == nil
+                || services.center.interrupted(for: $0.slug)?.work == .playlist
+        }
+    }
+
+    private var interruptedPlaylists: [PlaylistV2] {
+        missingPlaylists.filter {
+            services.center.interrupted(for: $0.slug)?.work == .playlist
+        }
     }
 
     /// Continue Watching's live values (the named
@@ -546,15 +560,22 @@ struct OnDemandContentViewV2: View {
 
     private var missingLoadBar: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(missingPlaylists.count == 1
+            Text(!interruptedPlaylists.isEmpty
+                 ? "\(interruptedPlaylists[0].name) — "
+                    + (services.center.interrupted(
+                        for: interruptedPlaylists[0].slug)?.interruptedText
+                       ?? "load was interrupted.")
+                 : missingPlaylists.count == 1
                  ? "1 source hasn't been loaded yet"
                  : "\(missingPlaylists.count) sources haven't been loaded yet")
                 .font(.subheadline.weight(.semibold))
-            Text("Loading fetches their film lists. Nothing loads automatically.")
+            Text(interruptedPlaylists.isEmpty
+                 ? "Loading fetches their film lists. Nothing loads automatically."
+                 : "Resume continues the load you already started; stored titles stay.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
             HStack {
-                Button("Load") {
+                Button(interruptedPlaylists.isEmpty ? "Load" : "Resume") {
                     runner.startLoad(for: missingPlaylists, guideIsEmpty: heldRows.isEmpty)
                 }
                 .buttonStyle(.borderedProminent)

@@ -615,6 +615,15 @@ final class AppPreloadV2: ObservableObject {
         // Nothing on screen awaits this: the views are
         // already in, painting from stored rows.
         await awaitCompletion()
+        // Interrupted loads continue BEFORE dedupe (Dec 10,
+        // 2026): dedupe re-keys films, and a checkpoint's
+        // seen keys must meet the catalog the interrupted
+        // load left. This also heals a store a
+        // pre-checkpoint build left partial, once. Nothing
+        // on screen awaits it — the load bar carries the
+        // counts and the Cancel, and a load nobody asked
+        // for still never starts by itself.
+        await loadRunner.resumeInterruptedLoads()
         let dedupe = dedupeService
         let enrichment = enrichmentService
         let warmMode = UserDefaults.standard.string(

@@ -52,6 +52,14 @@ enum SourceLoadStageV2: Equatable, Sendable {
     /// `failedStage` says which stage, `failureReason`
     /// why, in plain language.
     case failed
+    /// A load was running when the app went away
+    /// (IngestCheckpointV2's marker is still on disk).
+    /// Beats every resting stage: an interrupted first
+    /// load is not "not loaded" and an interrupted
+    /// refresh is emphatically not "up to date" under
+    /// its old stamp — the two lies Eric's Dec 10
+    /// question found.
+    case interrupted
 }
 
 /// The resting facts about one source, read off its
@@ -137,6 +145,11 @@ struct SourceLoadProgressV2: Equatable, Sendable {
     /// which state it was, so a screenshot answers itself.
     var storedChannelsAtStart: Int? = nil
     var storedFilmsAtStart: Int? = nil
+    /// How this load relates to an interrupted one, when
+    /// it does: "Resumed at 640,000 of 1,215,512 — no
+    /// re-download", or why a fresh download was the
+    /// honest move. A restart is never silent.
+    var resumeText: String? = nil
 }
 
 /// The one snapshot a view reads for a source: stage, the
@@ -155,6 +168,10 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
     var storedFilmsAtStart: Int? = nil
     var failureReason: String? = nil
     var failedStage: SourceLoadStageV2? = nil
+    var resumeText: String? = nil
+    /// The interruption sentence (stage .interrupted),
+    /// counts and all, from the checkpoint marker.
+    var interruptedText: String? = nil
 
     var isLoading: Bool {
         stage == .loadingChannels || stage == .loadingGuide
@@ -164,6 +181,7 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
     /// loaded).
     var needsLoad: Bool {
         stage == .notLoaded || stage == .guidePending || stage == .failed
+            || stage == .interrupted
     }
 }
 
@@ -173,7 +191,8 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
 /// SourceLoadState, clause for clause.)
 enum SourceLoadStateV2 {
     static func snapshot(facts: SourceLoadFactsV2,
-                         progress: SourceLoadProgressV2?) -> SourceLoadSnapshotV2 {
+                         progress: SourceLoadProgressV2?,
+                         interrupted: IngestCheckpointV2? = nil) -> SourceLoadSnapshotV2 {
         if let progress {
             return SourceLoadSnapshotV2(
                 stage: progress.stage,
@@ -185,7 +204,16 @@ enum SourceLoadStateV2 {
                 guideCovered: progress.guideCovered,
                 programmesStored: progress.programmesStored,
                 storedChannelsAtStart: progress.storedChannelsAtStart,
-                storedFilmsAtStart: progress.storedFilmsAtStart)
+                storedFilmsAtStart: progress.storedFilmsAtStart,
+                resumeText: progress.resumeText)
+        }
+        if let interrupted {
+            return SourceLoadSnapshotV2(
+                stage: .interrupted,
+                hasGuide: facts.hasGuide,
+                channelsStored: interrupted.entriesDone,
+                channelsTotal: interrupted.entriesTotal,
+                interruptedText: interrupted.interruptedText)
         }
         var snap = SourceLoadSnapshotV2(hasGuide: facts.hasGuide)
         guard facts.channelsLoaded else {
@@ -292,6 +320,21 @@ final class GuideLoadCenter: ObservableObject {
     /// source with no load in flight — its snapshot then
     /// derives from the playlist row's facts alone.
     @Published private(set) var progressBySlug: [String: SourceLoadProgressV2] = [:]
+    /// Interrupted loads by slug, from the checkpoint
+    /// markers on disk. The runner (the loaders' owner)
+    /// refreshes this at launch and at every load
+    /// boundary; views only read it.
+    @Published private(set) var interruptedBySlug: [String: IngestCheckpointV2] = [:]
+
+    func setInterrupted(_ markers: [IngestCheckpointV2]) {
+        let next = Dictionary(
+            markers.map { ($0.slug, $0) }, uniquingKeysWith: { first, _ in first })
+        if next != interruptedBySlug { interruptedBySlug = next }
+    }
+
+    func interrupted(for slug: String) -> IngestCheckpointV2? {
+        interruptedBySlug[slug]
+    }
 
     private var gates: [String: LoadProgressPublishGateV2] = [:]
     private var flushTask: Task<Void, Never>?
@@ -367,11 +410,17 @@ struct SourceLoadAggregateV2: Equatable {
     var loadingSnapshot: SourceLoadSnapshotV2? = nil
     var needsLoadCount: Int = 0
     var failedCount: Int = 0
+    var interruptedCount: Int = 0
     var allUpToDate: Bool = true
 
     var anyLoading: Bool { loadingText != nil }
     /// The offer line for the not-loading case.
     var offerText: String {
+        if interruptedCount > 0 {
+            return interruptedCount == 1
+                ? "A load was interrupted — it can pick up where it left off."
+                : "\(interruptedCount) loads were interrupted — they can pick up where they left off."
+        }
         if failedCount > 0 {
             return failedCount == 1
                 ? "A source failed to load."
@@ -391,6 +440,7 @@ enum SourceLoadAggregateBuilderV2 {
             if snap.stage != .upToDate { aggregate.allUpToDate = false }
             if snap.needsLoad { aggregate.needsLoadCount += 1 }
             if snap.stage == .failed { aggregate.failedCount += 1 }
+            if snap.stage == .interrupted { aggregate.interruptedCount += 1 }
             if aggregate.loadingText == nil, snap.isLoading {
                 aggregate.loadingText =
                     "\(item.name) — \(SourceLoadPresentationV2.label(for: snap, isVod: false))"
@@ -407,7 +457,19 @@ enum SourceLoadAggregateBuilderV2 {
 /// share. (v1's SourceLoadPresentation, verbatim.)
 enum SourceLoadPresentationV2 {
     static func label(for snap: SourceLoadSnapshotV2, isVod: Bool) -> String {
+        let base = baseLabel(for: snap, isVod: isVod)
+        // A resumed (or honestly restarted) load says so
+        // beside its counts, for the whole load.
+        if snap.isLoading, let note = snap.resumeText {
+            return base + " · " + note
+        }
+        return base
+    }
+
+    private static func baseLabel(for snap: SourceLoadSnapshotV2, isVod: Bool) -> String {
         switch snap.stage {
+        case .interrupted:
+            return snap.interruptedText ?? "Load was interrupted."
         case .notLoaded:
             return "Not loaded"
         case .loadingChannels:

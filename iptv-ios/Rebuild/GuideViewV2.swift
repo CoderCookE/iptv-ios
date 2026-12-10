@@ -653,7 +653,8 @@ struct GuideContentViewV2: View {
     private func loadSnapshot(for playlist: PlaylistV2) -> SourceLoadSnapshotV2 {
         SourceLoadStateV2.snapshot(
             facts: SourceLoadFactsV2(playlist),
-            progress: center.progress(for: playlist.slug))
+            progress: center.progress(for: playlist.slug),
+            interrupted: center.interrupted(for: playlist.slug))
     }
 
     /// The aggregate over every enabled live source, for
@@ -1062,7 +1063,8 @@ struct GuideContentViewV2: View {
                             .font(.subheadline)
                             .lineLimit(2)
                         Spacer()
-                        Button(aggregate.failedCount > 0 ? "Retry" : "Load") {
+                        Button(aggregate.interruptedCount > 0 ? "Resume"
+                               : aggregate.failedCount > 0 ? "Retry" : "Load") {
                             startMissingLoad()
                         }
                         Button("Not now") { missingLoadDismissed = true }
@@ -1106,7 +1108,8 @@ struct GuideContentViewV2: View {
                     }
                     Spacer()
                     if snapshot.needsLoad {
-                        Button(snapshot.stage == .failed ? "Retry" : "Load") {
+                        Button(snapshot.stage == .interrupted ? "Resume"
+                               : snapshot.stage == .failed ? "Retry" : "Load") {
                             startLoad(for: [playlist])
                         }
                     }

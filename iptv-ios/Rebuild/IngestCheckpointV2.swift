@@ -134,6 +134,15 @@ nonisolated struct IngestCheckpointV2: Codable, Equatable, Sendable {
     var seenBytes: Int = 0
     var channels = IngestSessionCheckpointV2()
     var films = IngestSessionCheckpointV2()
+    /// True when this marker was SYNTHESISED on the first
+    /// launch of the checkpoint build, from a store a
+    /// pre-checkpoint build left mid-load (Eric's device,
+    /// Dec 10: quit, came back, loading simply never
+    /// continued). There is no payload and no offset to
+    /// resume from — the stored counts in the session
+    /// checkpoints are what the interrupted load left,
+    /// and Resume re-downloads and diffs against them.
+    var unmarked: Bool = false
 
     /// The plain sentence the load surfaces show for this
     /// interruption. Counts when there are counts; the
@@ -144,6 +153,11 @@ nonisolated struct IngestCheckpointV2: Codable, Equatable, Sendable {
         case .guide:
             return "Guide load was interrupted — it will reload the guide whole."
         case .playlist:
+            if unmarked {
+                let stored = (channels.storedAtStart ?? 0)
+                    + (films.storedAtStart ?? 0)
+                return "A load was interrupted before checkpoints existed — \(stored.formatted()) rows already stored. Resume downloads the playlist again and picks up by diffing against them."
+            }
             if entriesTotal > 0, entriesDone > 0 {
                 return hasPayload
                     ? "Load interrupted at \(entriesDone.formatted()) of \(entriesTotal.formatted()) entries — Resume picks up there, no re-download."
@@ -319,6 +333,27 @@ nonisolated struct IngestCheckpointStoreV2: Sendable {
                     seenURL(slug: slug)] {
             try? FileManager.default.removeItem(at: url)
         }
+    }
+
+    // MARK: The one-time unmarked heal
+
+    /// Whether the pre-checkpoint store has already been
+    /// examined. One time only, by design: every later
+    /// interruption leaves a marker, and re-running the
+    /// heuristic would resurrect loads the user explicitly
+    /// cancelled (a cancel clears the marker but the
+    /// partial rows it committed look exactly like an
+    /// unmarked interruption).
+    var unmarkedHealDone: Bool {
+        FileManager.default.fileExists(
+            atPath: directory.appendingPathComponent("unmarked-heal-done").path)
+    }
+
+    func markUnmarkedHealDone() {
+        ensureDirectory()
+        FileManager.default.createFile(
+            atPath: directory.appendingPathComponent("unmarked-heal-done").path,
+            contents: Data())
     }
 
     // MARK: Payload

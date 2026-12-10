@@ -233,7 +233,8 @@ struct TVGuideView: View {
             (name: playlist.name,
              snapshot: SourceLoadStateV2.snapshot(
                 facts: SourceLoadFactsV2(playlist),
-                progress: center.progress(for: playlist.slug)))
+                progress: center.progress(for: playlist.slug),
+                interrupted: center.interrupted(for: playlist.slug)))
         })
     }
 
@@ -359,7 +360,8 @@ struct TVGuideView: View {
                     Text(loadAggregate.offerText)
                         .font(.callout)
                         .foregroundStyle(.secondary)
-                    Button(loadAggregate.failedCount > 0 ? "Retry" : "Load") {
+                    Button(loadAggregate.interruptedCount > 0 ? "Resume"
+                           : loadAggregate.failedCount > 0 ? "Retry" : "Load") {
                         runner.startLoad(
                             for: livePlaylists,
                             guideIsEmpty: model.total == 0)

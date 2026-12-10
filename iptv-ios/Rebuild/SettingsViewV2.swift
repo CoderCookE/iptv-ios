@@ -403,7 +403,8 @@ struct SettingsContentViewV2: View {
     private func loadSnapshot(for playlist: PlaylistV2) -> SourceLoadSnapshotV2 {
         SourceLoadStateV2.snapshot(
             facts: SourceLoadFactsV2(playlist),
-            progress: center.progress(for: playlist.slug))
+            progress: center.progress(for: playlist.slug),
+            interrupted: center.interrupted(for: playlist.slug))
     }
 
     private func vpnFragment(for playlist: PlaylistV2) -> String? {

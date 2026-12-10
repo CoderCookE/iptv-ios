@@ -333,6 +333,12 @@ struct TVRootView: View {
         // question; the playlist stamps say it at
         // user scale (a source that fetched once has
         // stored channels to show behind the load).
+        // Interrupted loads first (Dec 10, 2026), the
+        // shared runner's checkpoint resume — including a
+        // stamped playlist whose refresh died mid-file,
+        // which the missing load below excludes, and the
+        // one-time heal of a pre-checkpoint partial store.
+        await runner.resumeInterruptedLoads()
         if loadGate.shouldLoad(forKey: "loadMissing") {
             let targets = livePlaylists
             runner.startLoad(

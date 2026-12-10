@@ -69,8 +69,12 @@ actor SourceAdminService {
     /// enough that each save stays a beat, not a hang.
     private static let batchSize = 500
 
-    init(container: ModelContainer) {
+    private let checkpoints: IngestCheckpointStoreV2
+
+    init(container: ModelContainer,
+         checkpoints: IngestCheckpointStoreV2 = .live) {
         self.container = container
+        self.checkpoints = checkpoints
     }
 
     /// Drop everything one playlist stored: its channels
@@ -79,6 +83,11 @@ actor SourceAdminService {
     /// row itself is the caller's to delete.
     func purgePlaylist(slug: String) async -> SourcePurgeReport {
         probe.record()
+        // Clear catalog and Remove both land here: the
+        // checkpoint (kept payload included) goes first, so
+        // nothing can resume a load into a catalog that was
+        // just deliberately emptied.
+        checkpoints.clear(slug: slug)
         var report = SourcePurgeReport(ranOnMainThread: probe.lastRunOnMainThread ?? true)
         let context = ModelContext(container)
 
