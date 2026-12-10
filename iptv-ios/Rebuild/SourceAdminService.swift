@@ -41,6 +41,7 @@ struct SourcePurgeReport: Equatable, Sendable {
     var originsRemoved: Int = 0
     var filmSourcesRemoved: Int = 0
     var filmsRemoved: Int = 0
+    var programmesRemoved: Int = 0
     var ranOnMainThread: Bool = false
 }
 
@@ -88,6 +89,7 @@ actor SourceAdminService {
         let channels = (try? context.fetch(FetchDescriptor<ChannelV2>(
             predicate: #Predicate { $0.playlistSlug == slug }))) ?? []
         let channelKeys = channels.map(\.key)
+        let guideIds = Array(Set(channels.map(\.tvgKey).filter { !$0.isEmpty }))
         for start in stride(from: 0, to: channelKeys.count, by: Self.batchSize) {
             let chunk = Array(channelKeys[start..<min(start + Self.batchSize, channelKeys.count)])
             let origins = (try? context.fetch(FetchDescriptor<ChannelOriginV2>(
@@ -105,6 +107,26 @@ actor SourceAdminService {
             report.channelsRemoved += min(Self.batchSize, channels.count - start)
             try? context.save()
         }
+
+        // Guide data (M11d — the cascade's missing half;
+        // the confirmation always promised it went).
+        // Programmes are keyed by guide channel id, which
+        // playlists SHARE: a programme goes only when no
+        // surviving channel still uses its id, the film
+        // survival rule in guide clothes.
+        for id in guideIds {
+            let surviving = (try? context.fetchCount(FetchDescriptor<ChannelV2>(
+                predicate: #Predicate { $0.tvgKey == id }))) ?? 0
+            guard surviving == 0 else { continue }
+            let programmes = (try? context.fetch(FetchDescriptor<ProgrammeV2>(
+                predicate: #Predicate { $0.channelId == id }))) ?? []
+            for programme in programmes { context.delete(programme) }
+            report.programmesRemoved += programmes.count
+            if report.programmesRemoved % Self.batchSize < programmes.count {
+                try? context.save()
+            }
+        }
+        try? context.save()
 
         let films = purgeFilmSources(slug: slug, context: context)
         report.filmSourcesRemoved = films.sourcesRemoved

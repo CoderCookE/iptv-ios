@@ -126,3 +126,36 @@ struct SourceAdminServiceTests {
         #expect(none.countsBySlug.isEmpty)
     }
 }
+
+// MARK: - Guide data in the cascade (M11d)
+
+@Suite(.serialized)
+struct SourceAdminProgrammeTests {
+    @Test("Programmes go with their source, unless another channel shares the guide id")
+    func programmeSurvival() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        context.insert(ChannelV2(key: "a1", playlistSlug: "panel", name: "One",
+                                 primaryStreamURL: "https://e.example/1.m3u8",
+                                 tvgKey: "news.example"))
+        context.insert(ChannelV2(key: "a2", playlistSlug: "panel", name: "Two",
+                                 primaryStreamURL: "https://e.example/2.m3u8",
+                                 tvgKey: "solo.example"))
+        context.insert(ChannelV2(key: "b1", playlistSlug: "other", name: "One again",
+                                 primaryStreamURL: "https://e.example/3.m3u8",
+                                 tvgKey: "news.example"))
+        let now = Date()
+        context.insert(ProgrammeV2(channelId: "news.example", title: "Shared",
+                                   start: now, end: now.addingTimeInterval(3600)))
+        context.insert(ProgrammeV2(channelId: "solo.example", title: "Solo",
+                                   start: now, end: now.addingTimeInterval(3600)))
+        try context.save()
+
+        let report = await SourceAdminService(container: container)
+            .purgePlaylist(slug: "panel")
+        #expect(report.channelsRemoved == 2)
+        #expect(report.programmesRemoved == 1)
+        let left = try ModelContext(container).fetch(FetchDescriptor<ProgrammeV2>())
+        #expect(left.map(\.channelId) == ["news.example"])
+    }
+}

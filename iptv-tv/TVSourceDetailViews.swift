@@ -187,18 +187,18 @@ struct TVPlaylistDetailView: View {
                 Text("This Apple TV cannot detect a VPN — tvOS has no API that reports one — so a VPN-only source stays locked here. The flag syncs with the source through iCloud; on the iPhone, where detection works, it does its job.")
             }
             Section {
-                Button("Delete playlist", role: .destructive) {
+                Button("Remove playlist", role: .destructive) {
                     showingDeleteConfirm = true
                 }
             }
         }
         .navigationTitle(playlist.name)
-        .confirmationDialog("Delete “\(playlist.name)”?",
+        .confirmationDialog("Remove “\(playlist.name)”?",
                             isPresented: $showingDeleteConfirm) {
-            Button("Delete playlist", role: .destructive) { deletePlaylist() }
+            Button("Remove playlist", role: .destructive) { deletePlaylist() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
+            Text(removePlaylistMessage)
         }
     }
 
@@ -268,6 +268,15 @@ struct TVPlaylistDetailView: View {
         headersMessage = overrides.isEmpty
             ? "Headers cleared — this playlist's own headers apply again."
             : "Headers saved — they apply the next time a channel or film from this playlist plays."
+    }
+
+    private var removePlaylistMessage: String {
+        let counts = SettingsStatusLogicV2.countsText(
+            isLive: playlist.kind.isLive, isVod: playlist.kind.isVod,
+            channels: storedChannels, titles: titleCount)
+        let head = counts.map { "Its \($0), guide data and saved sign-in go with it." }
+            ?? "Its channels, titles, guide data and saved sign-in go with it."
+        return head + " The removal syncs to your other devices. Favourites and resume positions stay, but will point at a source that is gone. A large playlist clears in the background — the source itself goes at once."
     }
 
     private func deletePlaylist() {
@@ -371,18 +380,18 @@ struct TVOnDemandSourceDetailView: View {
                 }
             }
             Section {
-                Button("Delete source", role: .destructive) {
+                Button("Remove source", role: .destructive) {
                     showingDeleteConfirm = true
                 }
             }
         }
         .navigationTitle(source.name)
-        .confirmationDialog("Delete “\(source.name)”?",
+        .confirmationDialog("Remove “\(source.name)”?",
                             isPresented: $showingDeleteConfirm) {
-            Button("Delete source", role: .destructive) { deleteSource() }
+            Button("Remove source", role: .destructive) { deleteSource() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Its titles go with it, unless another source has the same title. It can be added again from Not imported yet or a config import.")
+            Text("Its titles go with it, unless another source has the same title. The removal syncs to your other devices. It can be added again from Not imported yet, Sample sources, or a config import.")
         }
     }
 
@@ -423,6 +432,7 @@ struct TVOnDemandSourceDetailView: View {
             _ = await SourceAdminService(container: container)
                 .purgeFilmSources(slug: id)
         }
+        ICloudSettingsSync.shared.pushSoon()
         dismiss()
     }
 }

@@ -1022,9 +1022,18 @@ struct SettingsContentViewV2: View {
                     }
                     Spacer()
                     if samplePresent(sample) {
-                        Text("Loaded")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                        // Loaded opens the source itself —
+                        // switch off or remove there (M11d;
+                        // it was static text, the same dead
+                        // end as the TV's).
+                        Button("Loaded") {
+                            if let slug = sample.playlistSlug {
+                                detailPlaylistSlug = slug
+                            } else {
+                                detailSourceId = SampleSeedV2.archiveSourceId
+                            }
+                        }
+                        .buttonStyle(.borderless)
                     } else {
                         Button("Load") {
                             Task { await loadSample(sample) }
@@ -1945,6 +1954,7 @@ struct SettingsContentViewV2: View {
             modelContext.delete(playlist)
         }
         try? modelContext.save()
+        ICloudSettingsSync.shared.pushSoon()
         Task {
             for slug in slugs {
                 _ = await admin.purgePlaylist(slug: slug)
@@ -1967,6 +1977,7 @@ struct SettingsContentViewV2: View {
             modelContext.delete(source)
         }
         try? modelContext.save()
+        ICloudSettingsSync.shared.pushSoon()
         Task {
             for id in ids {
                 _ = await admin.purgeFilmSources(slug: id)

@@ -243,14 +243,14 @@ struct PlaylistDetailViewV2: View {
                         .foregroundStyle(.secondary)
                 }
                 Section {
-                    Button("Delete playlist", role: .destructive) {
+                    Button("Remove playlist", role: .destructive) {
                         showingDeleteConfirm = true
                     }
                 }
             }
-            .confirmationDialog("Delete “\(playlist.name)”?",
+            .confirmationDialog("Remove “\(playlist.name)”?",
                                 isPresented: $showingDeleteConfirm) {
-                Button("Delete playlist", role: .destructive) { deletePlaylist() }
+                Button("Remove playlist", role: .destructive) { deletePlaylist() }
                 Button("Cancel", role: .cancel) { }
             } message: {
                 Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
@@ -402,6 +402,7 @@ struct PlaylistDetailViewV2: View {
         Task {
             _ = await admin.purgePlaylist(slug: slug)
         }
+        ICloudSettingsSync.shared.pushSoon()
         onDeleted()
         dismiss()
     }
@@ -489,14 +490,14 @@ struct OnDemandSourceDetailViewV2: View {
                     }
                 }
                 Section {
-                    Button("Delete source", role: .destructive) {
+                    Button("Remove source", role: .destructive) {
                         showingDeleteConfirm = true
                     }
                 }
             }
-            .confirmationDialog("Delete “\(source.name)”?",
+            .confirmationDialog("Remove “\(source.name)”?",
                                 isPresented: $showingDeleteConfirm) {
-                Button("Delete source", role: .destructive) { deleteSource() }
+                Button("Remove source", role: .destructive) { deleteSource() }
                 Button("Cancel", role: .cancel) { }
             } message: {
                 Text("Its titles go with it, unless another source has the same title. It can be added again from Not imported yet or a config import.")
@@ -548,6 +549,7 @@ struct OnDemandSourceDetailViewV2: View {
         modelContext.delete(source)
         try? modelContext.save()
         Task { _ = await admin.purgeFilmSources(slug: id) }
+        ICloudSettingsSync.shared.pushSoon()
         onDeleted()
         dismiss()
     }
