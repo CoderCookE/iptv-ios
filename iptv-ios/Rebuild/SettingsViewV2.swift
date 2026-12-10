@@ -42,6 +42,7 @@ import Combine
 import SwiftUI
 import SwiftData
 import UniformTypeIdentifiers
+import UIKit
 
 /// Settings' v2 plumbing, owned by the shell view: the
 /// catalog / guide services, the load centre + runner
@@ -1574,4 +1575,22 @@ struct SettingsContentViewV2: View {
         }
     }
 }
+
+// MARK: - Share sheet (moved from v1's ConfigExport.swift at M10)
+
+/// The iOS share sheet (UIActivityViewController) as a SwiftUI
+/// sheet: no ShareLink item exists until Export builds the file,
+/// so the sheet is driven by a button tap, not by a link. The
+/// file URL points at the temp playlists.json Export wrote; the
+/// sheet offers Save to Files, Copy, AirDrop, and the rest.
+struct ActivityView: UIViewControllerRepresentable {
+    let activityItems: [Any]
+
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
 #endif // os(iOS)

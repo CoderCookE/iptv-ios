@@ -303,4 +303,125 @@ enum ConfigExportV2 {
         return message
     }
 }
+
+// MARK: - Exported config document (moved from v1's
+// ConfigExport.swift at M10)
+
+/// The exported document types and the exporter's
+/// result, moved here at the M10 cutover: they are the
+/// config FILE FORMAT (version 2, the web app's
+/// config/playlists.json shape), shared by definition.
+// v1's ConfigExporter.build(...) over the v1 models
+// does not move — ConfigTransferV2 above carries the
+// construction over v2 rows (its header has the
+// story); only the Result value and the document
+// structs live on.
+
+/// The exported document: version 2, same top-level shape as the
+/// web app's config/playlists.json. No comment field — the web
+/// file's comment is documentation, not data.
+struct ExportedConfigFile: Encodable {
+    var version: Int = 2
+    var playlists: [ExportedConfigPlaylist]
+    var onDemandSources: [ExportedConfigSource]
+}
+
+/// One playlist entry. Optional fields are omitted when empty,
+/// matching the web file (a playlist with no EPG has no epgUrl
+/// key at all); `auth` is present only as a flag, never with a
+/// credential (see the file header).
+struct ExportedConfigPlaylist: Encodable {
+    var id: String
+    var name: String
+    var url: String
+    var kind: String
+    var enabled: Bool
+    var country: String?
+    var category: String?
+    var epgUrl: String?
+    var epgLabel: String?
+    var auth: ExportedConfigAuthFlag?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, url, kind, enabled, country, category
+        case epgUrl, epgLabel, auth
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(url, forKey: .url)
+        try container.encode(kind, forKey: .kind)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encodeIfPresent(country, forKey: .country)
+        try container.encodeIfPresent(category, forKey: .category)
+        try container.encodeIfPresent(epgUrl, forKey: .epgUrl)
+        try container.encodeIfPresent(epgLabel, forKey: .epgLabel)
+        try container.encodeIfPresent(auth, forKey: .auth)
+    }
+}
+
+/// Auth flag only: the kind, so a reader of the file knows this
+/// playlist needs a sign-in re-entered after re-importing. No
+/// username, no password, no token.
+struct ExportedConfigAuthFlag: Encodable {
+    var kind: String
+}
+
+/// One entry of `onDemandSources`, matching the web config's
+/// frozen schema field for field. `licenseFilterQuery` is written
+/// as null when there is none (the web file does the same); the
+/// type-specific fields are omitted when they do not apply.
+struct ExportedConfigSource: Encodable {
+    var id: String
+    var type: String
+    var name: String
+    var enabled: Bool
+    var mediaType: String
+    var licenseFilter: String
+    var licenseFilterQuery: String?
+    var notes: String
+    var playlistId: String?
+    var collection: String?
+    var kind: String?
+    var apiBaseUrl: String?
+    var seedQueries: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case id, type, name, enabled, mediaType, licenseFilter
+        case licenseFilterQuery, notes, playlistId, collection
+        case kind, apiBaseUrl, seedQueries
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(type, forKey: .type)
+        try container.encode(name, forKey: .name)
+        try container.encode(enabled, forKey: .enabled)
+        try container.encode(mediaType, forKey: .mediaType)
+        try container.encode(licenseFilter, forKey: .licenseFilter)
+        try container.encode(licenseFilterQuery, forKey: .licenseFilterQuery)
+        try container.encode(notes, forKey: .notes)
+        try container.encodeIfPresent(playlistId, forKey: .playlistId)
+        try container.encodeIfPresent(collection, forKey: .collection)
+        try container.encodeIfPresent(kind, forKey: .kind)
+        try container.encodeIfPresent(apiBaseUrl, forKey: .apiBaseUrl)
+        try container.encodeIfPresent(seedQueries, forKey: .seedQueries)
+    }
+}
+
+enum ConfigExporter {
+    struct Result {
+        /// The JSON document, ready to write to playlists.json.
+        let data: Data
+        let playlistCount: Int
+        let sourceCount: Int
+        /// Playlists carrying an auth flag (sign-in to re-enter
+        /// after re-importing).
+        let authFlaggedCount: Int
+    }
+}
+
 #endif // os(iOS)
