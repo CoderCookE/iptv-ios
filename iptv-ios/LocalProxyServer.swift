@@ -76,7 +76,17 @@ struct ProxySession {
 enum LocalProxyError: LocalizedError {
     case notRunning
     case noSession
-    case upstream(host: String, status: Int)
+    /// `authSent` is whether any sign-in actually rode on
+    /// the request — the Authorization header, or
+    /// credentials carried in the address itself (Xtream
+    /// query / path forms). It decides what a 401/403 is
+    /// allowed to blame: a no-auth public stream refused
+    /// with 403 must never be reported as a rejected
+    /// username/password (Eric's sample screenshot,
+    /// Dec 10, 2026 — stream.mcquack.net nginx 403 for
+    /// every client, and the error told him to check a
+    /// sign-in that does not exist).
+    case upstream(host: String, status: Int, authSent: Bool)
     case notAPlaylist(host: String, contentType: String)
     case noVariant
     case tooDeep
@@ -87,9 +97,18 @@ enum LocalProxyError: LocalizedError {
             return "The local proxy isn't running."
         case .noSession:
             return "That play session has ended — open the channel again."
-        case .upstream(let host, let status):
+        case .upstream(let host, let status, let authSent):
             if status == 403 {
-                return "The stream host (\(host)) answered HTTP 403 — the username/password were rejected, or were not sent (the host may have redirected to a different address, where the sign-in is not forwarded). Check the sign-in in Settings for that playlist."
+                if authSent {
+                    return "The stream host (\(host)) answered HTTP 403 — the username/password were rejected, or were not sent (the host may have redirected to a different address, where the sign-in is not forwarded). Check the sign-in in Settings for that playlist."
+                }
+                return "The stream host (\(host)) answered HTTP 403 — it refused this request. No sign-in was involved: public streams answer this way when they are region-locked, only serve certain players or networks, or are no longer public."
+            }
+            if status == 401 {
+                if authSent {
+                    return "The stream host (\(host)) answered HTTP 401 — it rejected the sign-in that was sent. Check the sign-in in Settings for that playlist."
+                }
+                return "The stream host (\(host)) answered HTTP 401 — it wants a sign-in this playlist doesn't carry, so this stream is not public as listed."
             }
             return "The stream host (\(host)) answered HTTP \(status)."
         case .notAPlaylist(let host, let contentType):
@@ -99,6 +118,42 @@ enum LocalProxyError: LocalizedError {
         case .tooDeep:
             return "That playlist nests too many levels deep to proxy."
         }
+    }
+
+    /// The upstream error for one failed fetch, with the
+    /// auth context read off the origin and the address
+    /// actually asked for.
+    static func upstreamFailure(url: URL, status: Int, origin: StreamOrigin) -> LocalProxyError {
+        .upstream(host: url.host ?? url.absoluteString, status: status,
+                  authSent: authWasSent(origin: origin, url: url))
+    }
+
+    /// Whether any sign-in rode on a fetch: the origin's
+    /// Authorization header, or credentials in an address
+    /// — URL userinfo, an Xtream username/password query,
+    /// or the Xtream stream path form
+    /// (`/live/<user>/<pass>/<id>.m3u8`, likewise
+    /// movie/series, numeric id required so a public
+    /// `/live/hls/stream/index.m3u8` is never mistaken
+    /// for one). Both the fetched URL and the origin's
+    /// own are read: a variant or segment address often
+    /// carries no credentials even when the channel's
+    /// address did.
+    static func authWasSent(origin: StreamOrigin, url: URL) -> Bool {
+        if !origin.authorization.isEmpty { return true }
+        return [url, URL(string: origin.url)].compactMap { $0 }.contains {
+            $0.user != nil || XtreamURL.hasQueryCredentials($0)
+                || hasXtreamPathCredentials($0)
+        }
+    }
+
+    private static func hasXtreamPathCredentials(_ url: URL) -> Bool {
+        let parts = url.pathComponents.filter { $0 != "/" }
+        guard parts.count == 4,
+              ["live", "movie", "series"].contains(parts[0].lowercased())
+        else { return false }
+        let stem = (parts[3] as NSString).deletingPathExtension
+        return !stem.isEmpty && stem.allSatisfy(\.isNumber)
     }
 }
 
@@ -527,7 +582,7 @@ final class LocalProxyServer {
             throw error
         }
         guard let http = response as? HTTPURLResponse else {
-            throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: 0)
+            throw LocalProxyError.upstreamFailure(url: url, status: 0, origin: origin)
         }
         // Diagnostic log: host + path only, never the full URL or query,
         // and never the header value — only whether auth was sent, and
@@ -583,7 +638,7 @@ final class LocalProxyServer {
             // returned whole with 200, never as a truncated 206.
             let (status, contentType, _, data, finalURL) = try await fetchUpstream(url, origin: origin, range: nil)
             guard (200..<300).contains(status) else {
-                throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: status)
+                throw LocalProxyError.upstreamFailure(url: url, status: status, origin: origin)
             }
             let text = String(decoding: data, as: UTF8.self)
                 .replacingOccurrences(of: "\u{FEFF}", with: "")
@@ -646,7 +701,7 @@ final class LocalProxyServer {
         do {
             let (status, contentType, contentRange, data, _) = try await fetchUpstream(url, origin: origin, range: range)
             guard (200..<300).contains(status) else {
-                throw LocalProxyError.upstream(host: url.host ?? url.absoluteString, status: status)
+                throw LocalProxyError.upstreamFailure(url: url, status: status, origin: origin)
             }
             var extra: [String: String] = [:]
             if let contentRange {
@@ -739,7 +794,7 @@ final class LocalProxyServer {
             // No separate audio: fetch and rewrite the variant alone.
             let (status, _, _, data, variantFinalURL) = try await fetchUpstream(variantURL, origin: origin, range: nil)
             guard (200..<300).contains(status) else {
-                throw LocalProxyError.upstream(host: variantURL.host ?? "", status: status)
+                throw LocalProxyError.upstreamFailure(url: variantURL, status: status, origin: origin)
             }
             let variantText = String(decoding: data, as: UTF8.self)
             guard variantText.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") else {
@@ -803,7 +858,7 @@ final class LocalProxyServer {
     private func fetchVariantText(_ url: URL, origin: StreamOrigin) async throws -> (String, URL) {
         let (status, _, _, data, finalURL) = try await fetchUpstream(url, origin: origin, range: nil)
         guard (200..<300).contains(status) else {
-            throw LocalProxyError.upstream(host: url.host ?? "", status: status)
+            throw LocalProxyError.upstreamFailure(url: url, status: status, origin: origin)
         }
         let text = String(decoding: data, as: UTF8.self)
             .replacingOccurrences(of: "\u{FEFF}", with: "")
