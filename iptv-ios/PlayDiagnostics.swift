@@ -39,6 +39,64 @@
 import Combine
 import Foundation
 
+// MARK: - Redaction (the diagnostics boundary)
+
+/// One redaction function for everything a diagnostic
+/// can show, copy or export (Dec 10, 2026: a pasted
+/// proxy log carried a panel sign-in in clear text).
+/// The log already dropped query strings and called
+/// that safe — but an Xtream panel puts the sign-in in
+/// the PATH (/live/<user>/<pass>/<id>.m3u8), so
+/// host+path was the leak, in the file whose header
+/// promised nothing sensitive could reach a pasted
+/// log. Applied at the boundary, not at each call
+/// site's discretion: hostAndPath, every ProxyLog
+/// append (path, host and note — error text can carry
+/// an address), and the whole diagnostic record on
+/// the way out. What survives is what diagnosis needs:
+/// host, shape (/live/•••/•••/10352635.m3u8), status,
+/// bytes, session ids. Pure and nonisolated; the tests
+/// drive it with invented credentials only.
+nonisolated enum DiagnosticsRedaction {
+    /// Credential path segments, sensitive query values,
+    /// URL userinfo and auth header values, wherever
+    /// they appear in the text.
+    static func redact(_ text: String) -> String {
+        var out = text
+        // Xtream VOD/live shapes: the two segments after
+        // the marker are the sign-in; the id after them
+        // stays, it is what the log is about.
+        out = replace(
+            "(?i)(/(?:live|movie|series)/)[^/\\s?#]+/[^/\\s?#]+/",
+            with: "$1•••/•••/", in: out)
+        // Sensitive query values (get.php, xmltv.php,
+        // player_api and the generic names). The name
+        // stays, the value goes.
+        out = replace(
+            "(?i)([?&](?:username|user|password|passwd|pass|token|auth|api[_-]?key|key|secret|credential)=)[^&\\s#]*",
+            with: "$1•••", in: out)
+        // URL userinfo, however spelled.
+        out = replace("(://)[^/@\\s]+@", with: "$1•••@", in: out)
+        // Auth values in prose or error text. Header
+        // NAMES were already all the proxy logged; this
+        // is the backstop for text nobody here wrote.
+        out = replace(
+            "(?i)\\b(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+",
+            with: "$1 •••", in: out)
+        out = replace(
+            "(?i)(Authorization\\s*[:=]\\s*)\\S+",
+            with: "$1•••", in: out)
+        return out
+    }
+
+    private static func replace(_ pattern: String, with template: String, in text: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return text }
+        return regex.stringByReplacingMatches(
+            in: text, range: NSRange(text.startIndex..., in: text),
+            withTemplate: template)
+    }
+}
+
 // MARK: - Proxy log
 
 /// One request the local proxy made (or answered), for the log.
@@ -91,7 +149,7 @@ struct ProxyLogEntry: Identifiable, Equatable {
         let path = url.path.isEmpty ? "/" : url.path
         let lowered = host.lowercased()
         guard lowered == "googlevideo.com" || lowered.hasSuffix(".googlevideo.com")
-        else { return (host, path) }
+        else { return (host, DiagnosticsRedaction.redact(path)) }
         let segments = url.pathComponents.filter { $0 != "/" }
         let kept = segments.first == "api" ? Array(segments.prefix(3)) : Array(segments.prefix(1))
         return (host, "/" + kept.joined(separator: "/") + "/…")
@@ -116,8 +174,17 @@ final class ProxyLog: ObservableObject {
 
     func append(method: String, host: String, path: String,
                 status: Int?, bytes: Int, note: String = "") {
-        let entry = ProxyLogEntry(time: Date(), method: method, host: host,
-                                  path: path, status: status, bytes: bytes, note: note)
+        // The boundary: whatever a caller hands in —
+        // a path, an error's localizedDescription with
+        // an address inside it — is redacted before it
+        // is stored, so no display or copy path can
+        // forget.
+        let entry = ProxyLogEntry(
+            time: Date(), method: method,
+            host: DiagnosticsRedaction.redact(host),
+            path: DiagnosticsRedaction.redact(path),
+            status: status, bytes: bytes,
+            note: DiagnosticsRedaction.redact(note))
         lock.lock()
         stored.append(entry)
         if stored.count > Self.maxEntries {
@@ -230,7 +297,7 @@ struct PlayDiagnostic: Equatable {
             lines.append("Proxy (last \(min(proxyLog.count, 6)) of \(proxyLog.count)):")
             lines.append(contentsOf: proxyLog.suffix(6).map { "  " + $0.line })
         }
-        return lines.joined(separator: "\n")
+        return DiagnosticsRedaction.redact(lines.joined(separator: "\n"))
     }
 
     /// The full record as plain text, for Copy diagnostics.
@@ -265,6 +332,6 @@ struct PlayDiagnostic: Equatable {
         lines.append(contentsOf: proxyLog.isEmpty
             ? ["  (no proxy requests recorded for this attempt)"]
             : proxyLog.map { "  " + $0.line })
-        return lines.joined(separator: "\n")
+        return DiagnosticsRedaction.redact(lines.joined(separator: "\n"))
     }
 }

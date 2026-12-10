@@ -211,12 +211,17 @@ enum ConfigExportV2 {
             ExportedConfigPlaylist(
                 id: playlist.slug,
                 name: playlist.name,
-                url: playlist.url,
+                // Sanitized like sync (Dec 10 redaction
+                // sweep): the export says sign-in
+                // passwords are left out, but a get.php
+                // address carries one in its query and
+                // this used to write the address whole.
+                url: SetupSyncLogicV2.sanitizedAddress(playlist.url),
                 kind: playlist.kind.rawValue,
                 enabled: ProfileStoreV2.isPlaylistEnabled(playlist, profile: profile),
                 country: playlist.country.isEmpty ? nil : playlist.country,
                 category: playlist.category.isEmpty ? nil : playlist.category,
-                epgUrl: playlist.epgURL.isEmpty ? nil : playlist.epgURL,
+                epgUrl: playlist.epgURL.isEmpty ? nil : SetupSyncLogicV2.sanitizedAddress(playlist.epgURL),
                 epgLabel: playlist.epgLabel.isEmpty ? nil : playlist.epgLabel,
                 refererOverride: playlist.headerOverrides.referer.isEmpty
                     ? nil : playlist.headerOverrides.referer,
