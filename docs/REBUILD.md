@@ -1227,6 +1227,46 @@ was no bundled sources at all (the App Store 5.2.3 shape —
 a generic player the user adds sources to); this seed is a
 testing convenience and is revisited before any submission.
 
+*Sample list + Pluto (Dec 10, 2026, Eric's decision):*
+"can you add Pluto to the list of sample Playlists we can
+load?" Samples are now a LIST (`SampleSourceV2` /
+`loadSample`), not all-or-nothing: iPhone Settings carries
+an always-present Sample sources section (Free-TV, Pluto
+TV US, Internet Archive films — per-row Load/Loaded, per-
+sample outcome), the TV empty state and Sources carry the
+live rows, and the iPhone Guide empty state gains a Pluto
+button. That shape matters beyond tidiness: the old button
+lived only in empty states, so a sample added later was
+unreachable on any install that already had sources. The
+launch seed and the empty-state "Load sample sources"
+button are unchanged (Free-TV + Archive); Pluto is opt-in
+only. The playlist is Eric's own web-app source
+(BuddyChewChew app-m3u-generator `plutotv_us`, regenerated
+Dec 7, 2026; verified Dec 10: 458 jmp2.uk redirector
+channels, 22 groups, no adult, its i.mjh.nz gzip XMLTV
+guide live) as `sample-pluto`, an ordinary live row with
+the guide preset and NO header overrides preset — the
+playlist supplies none and the web proxy played these
+addresses Dec 6 with no manual pair. On what Pluto
+actually needed from us: CORS was only ever a browser
+problem (the native proxy has none); session parameters
+are minted by the jmp2 redirect at play time, not baked
+into the playlist; and the real work was already in the
+proxy — redirect base URL (35d7d119), the 414 query-strip
+retry for stitcher variant URLs, CODECS sniffing, and
+serving a muxed variant directly instead of a skewed
+constructed master — plus, this pass, Referer/User-Agent
+surviving redirect hops. Headers are the one part that was
+NOT load-bearing for Pluto. Honest gap: jmp2.uk times out
+to the build VM's datacenter network and 403s the web
+crawler, so channels were not re-verified end-to-end on
+Dec 10; the first on-device play is that check, and a
+host that starts refusing the app's default identity is
+exactly what the new per-playlist overrides are for. Same
+caveat as the seed above, sharper for a commercial FAST
+service: personal testing convenience, revisited before
+any submission.
+
 ### HTTP streams *(recorded Dec 10, 2026, Eric's decision)*
 
 HTTP sources are allowed, via ATS arbitrary loads
