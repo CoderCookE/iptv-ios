@@ -1368,6 +1368,107 @@ test stops the line).
   import reuses `ConfigTransferV2` (check its gating
   before assuming, as M11c checked the film model).
 
+  *M11d landed (Dec 10, 2026; not compiled on the build
+  machine — Eric built intermediate pushes live and caught
+  three lessons: a TV Settings root referencing views in the
+  NEXT commit is a red build, so every pushed commit must be
+  compile-complete; Sendable Codable DTOs under default
+  MainActor isolation must be `nonisolated`; and a pushed TV
+  screen with zero focusable elements cannot hold focus, so
+  Menu exits to the tvOS Home Screen instead of popping —
+  every pushed screen now has a focus stop in every state):*
+  the slice grew by Eric's calls through the day, in order.
+
+  **Settings redesigned, both platforms, same organization**
+  ("just 1 long disorganized list of options"): five sections
+  with status subtitles — Sources / Profile / Playback / Data
+  / About — each its own screen, source detail its own screen,
+  sub-screens for rails and watch-provider categories.
+  `SettingsOrganizationV2` holds the full inventory so nothing
+  was lost: Sources (playlists, On Demand sources, all on/off,
+  Add, missing titles, not imported, samples, playlist and
+  source detail, sign-in home, headers, VPN flag, YouTube &
+  Vimeo iPhone-only); Profile (who's watching, manage profiles,
+  Guide defaults, On Demand filters including the previously
+  control-less Local only, rails, film details, watch
+  providers, Recently Watched; TMDB rail toggles, curated lists
+  and imported rail iPhone-only, matching M11c's cuts);
+  Playback (automatic routing stated — no invented switches —
+  VPN, and the proxy log v2 Settings never had, with error copy
+  corrected to Settings → Playback → Proxy log); Data (config
+  import, iPhone export, iCloud, TMDB key/cache, storage);
+  About. No app reset exists and none was invented. TV gained
+  full source management, header-override editing, profile
+  switching, TMDB key entry (secure, presence only), and the
+  controls that unlock country / only-guide-data / film toggles
+  / rail switches through the one logic place each.
+  `ConfigTransferV2` was un-gated after inspection (UIKit had
+  already left it) and config import from a typed URL landed
+  on both platforms — capped, ephemeral, scheme filled in,
+  address never logged, same secret rules; TV export skipped
+  (nowhere to export to); a LAN listener deferred as a new
+  authenticated surface, not a reuse of the loopback proxy.
+
+  **MP4 on demand fixed** (The Pawnshop and Sita, identical
+  -1001s): the proxy relay buffered the upstream body WHOLE
+  and only logged and sent on completion, and AVPlayer's
+  request after its 2-byte probe is the file — 88 MB at
+  Archive's ~2.5 MB/s before the first byte. HLS segments
+  never showed it. The media relay now streams delegate
+  chunks with backpressure (suspend above 4 MB pending),
+  head and log line first, client disconnect cancels the
+  download. Shared proxy: iPhone had the same ceiling.
+
+  **Large-playlist loading shows real state**: the centre's
+  counts and publish gate always existed; channel ingest fed
+  them nothing. Phases at real boundaries (Downloading /
+  Checking what's stored / Loading… 40,000 of 103,000 entries
+  at committed chunks / Finishing / guide counts), one shared
+  loading view, a bar only for a real fraction. Channels
+  appear per playlist, not per chunk — re-scanning a growing
+  100k catalog would spend the load's CPU on display and set
+  TV focus chasing rows; loaded sources stay browsable.
+
+  **iPhone and Apple TV sync** ("we want the iOS and appletv
+  app to sync", overriding the separate-stores design): both
+  entitlements name the iPhone's KVS identifier, so the TV
+  joins the existing store; Xcode must still regenerate both
+  profiles with the capability — a plist does not prove
+  provisioning, and the Settings text names both causes of
+  "Not available". `SetupSyncV2`: source definitions,
+  provider prefs, favourites (500) and resume (200) in one KVS
+  key beside toggles/profiles; union first sync, tombstoned
+  deletions, newest per item, playlist identity by sanitized
+  address. Secrets never enter KVS — query passwords are
+  stripped, the username becomes the Basic sign-in, and
+  fetch-time completion puts the Keychain secret back into
+  get.php/xmltv.php. iCloud Keychain deferred (shared access
+  group + migration needs two real devices to prove). Catalog,
+  programmes and TMDB cache never sync.
+
+  **Removing a source** is reachable everywhere (loaded
+  samples were static text on both platforms; they open the
+  detail now), the cascade gained its missing programme
+  purge with cross-source guide-id survival, and every removal
+  pushes its tombstone at once. **All web-app sources** are in
+  Sample sources: 41 of 42 config playlists verified live
+  Dec 10 with counts (dzh0ni 404, left out), plus the ten
+  known On Demand, grouped FAST / aggregators / On Demand /
+  Adult (18+) opt-in; channel playback not claimed from the
+  VM (jmp2/FAST block datacenter egress). The catalogue comes
+  out before any App Store submission.
+
+  For M11e: the sign-in home is `TVPlaylistDetailView`'s
+  sign-in section (saved kind/username, Keychain-secret
+  presence, bare-server state, "sign-in needed on this device"
+  for synced definitions). Mirror the iPhone rules exactly —
+  none/basic/bearer, blank secret keeps a same-kind saved one,
+  secret only in Keychain, save refreshes through the runner —
+  and design Add-source sign-in too, since a bare Xtream
+  server cannot validate without credentials. Synced and
+  config-imported definitions are the test fixtures already on
+  the TV.
+
 ### Demo seed data *(recorded Dec 9, 2026, Eric's decision)*
 
 For easier testing, a v2 store with no playlists and no On
