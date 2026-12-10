@@ -230,7 +230,19 @@ struct OnDemandContentViewV2: View {
     /// title order, paged in by rebuildCatalog.
     @State private var heldRows: [FilmRow] = []
     @State private var toggleHiddenCount = 0
-    @State private var catalogLoaded = false
+    /// The catalog key whose rebuild last reached the
+    /// end of the store (Dec 10 cold launch). The empty
+    /// state keys on THIS, not on a bare loaded flag:
+    /// an empty grid whose current key has not finished
+    /// is loading, however many films are stored — the
+    /// old flag was written and never read, and a cold
+    /// launch read "No titles match your filters" over
+    /// 1.17M stored films.
+    @State private var loadedCatalogKey: String?
+    /// The query whose search last finished, so an
+    /// in-flight search reads as loading, not as the
+    /// previous query's empty answer.
+    @State private var finishedSearchQuery: String?
     /// Titles published so far while a large catalog is
     /// still paging in (nil at rest) — browsable first,
     /// honest about the rest.
@@ -246,6 +258,20 @@ struct OnDemandContentViewV2: View {
     @State private var frozenForKey = ""
     @State private var rebuildGate = AppearanceGateV2()
     @State private var didAdoptPreload = false
+    /// First paints by catalog key (see
+    /// OnDemandFirstPaintV2): a Movies/TV swap back to
+    /// an unchanged catalog paints from here at once.
+    @State private var firstPaintCache = OnDemandFirstPaintCacheV2()
+    /// The filter the held rows belong to. A filter
+    /// change (the Movies/TV swap above all) clears them
+    /// before the new first slice: the old mode's grid
+    /// standing under the new mode's title until a page
+    /// returned was half of "very slow to swap" — it
+    /// read as a frozen screen, and it was the wrong
+    /// catalog besides. An epoch-only change (a refresh
+    /// landing) keeps the rows browsable while it
+    /// re-reads, as before.
+    @State private var heldFilterSignature: String?
     @State private var selectedFilm: FilmRow?
     /// The TMDB sheet's request (M9d): the tapped TMDB
     /// title plus the library row it matched, resolved
@@ -778,10 +804,7 @@ struct OnDemandContentViewV2: View {
                 .font(.headline)
                 .padding(.horizontal)
             if gridRows.isEmpty {
-                Text(emptyMessage)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal)
+                emptyGridState
             } else {
                 LazyVGrid(
                     columns: [GridItem(.adaptive(minimum: 110), spacing: 12)],
@@ -807,12 +830,61 @@ struct OnDemandContentViewV2: View {
         }
     }
 
-    private var emptyMessage: String {
-        if isSearching { return "No titles match your search." }
-        if !missingPlaylists.isEmpty {
-            return "Nothing loaded yet — load a source above to fill this in."
+    /// What the empty grid means right now — the pure
+    /// decision over this view's values (see
+    /// OnDemandCatalogStateV2). The enabled count is the
+    /// filter's own source set, so sources switched off
+    /// for this profile are named as such instead of
+    /// reading as an empty catalog.
+    private var catalogState: OnDemandCatalogStateV2 {
+        OnDemandCatalogStateV2.decide(
+            rowCount: gridRows.count,
+            isSearching: isSearching,
+            searchFinished: finishedSearchQuery
+                == searchText.trimmingCharacters(in: .whitespaces),
+            sourcesExist: !playlists.isEmpty || !archiveSources.isEmpty,
+            enabledFilmSourceCount: filmFilter.sourceIds.count,
+            missingSourceCount: missingPlaylists.count,
+            finishedCurrentKey: loadedCatalogKey == catalogKey)
+    }
+
+    /// The empty grid, honestly: a spinner while the
+    /// stored catalog is still being read, a named
+    /// reason otherwise. Never nothing, and never
+    /// "no matches" for a catalog that has not finished
+    /// loading (Dec 10 cold launch).
+    @ViewBuilder
+    private var emptyGridState: some View {
+        switch catalogState {
+        case .loading:
+            HStack(spacing: 10) {
+                ProgressView()
+                Text(isSearching ? "Searching…" : "Loading your library…")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal)
+            .padding(.vertical, 24)
+        case .rows:
+            EmptyView()
+        case .noSources:
+            emptyText("No sources yet — add one in Settings.")
+        case .sourcesOff:
+            emptyText("No film sources are switched on for this profile. Switch one on in Settings.")
+        case .notLoadedYet:
+            emptyText("Nothing loaded yet — load a source above to fill this in.")
+        case .noMatches:
+            emptyText("No titles match your filters.")
+        case .searchNoMatches:
+            emptyText("No titles match your search.")
         }
-        return "No titles match your filters."
+    }
+
+    private func emptyText(_ message: String) -> some View {
+        Text(message)
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal)
     }
 
     // MARK: Rebuild + search (never in body, A.3)
@@ -834,24 +906,87 @@ struct OnDemandContentViewV2: View {
             frozenForKey = key
         }
         let filter = filmFilter
+        if heldFilterSignature != filter.signature {
+            heldFilterSignature = filter.signature
+            heldRows = []
+            libraryIndex = [:]
+            catalogPagingCount = nil
+        }
         var rows: [FilmRow] = []
         var offset = 0
         var hidden = 0
         var exhausted = false
 
-        if !didAdoptPreload, let preload = services.preload,
+        if let cached = firstPaintCache.paint(forKey: key) {
+            // An unchanged catalog seen before — the
+            // Movies/TV swap back. Paint the cached first
+            // slice and its rails NOW, resume paging
+            // where that slice stopped; no store read
+            // stands between the tap and the screen.
+            rows = cached.rows
+            offset = cached.nextOffset
+            hidden = cached.toggleHiddenCount
+            exhausted = cached.isComplete
+            heldRows = rows
+            toggleHiddenCount = hidden
+            catalogPagingCount = exhausted ? nil : rows.count
+            if let cachedRails = cached.rails {
+                railsFreeze.refresh { cachedRails }
+            } else {
+                await freezeEarlyRailsIfNeeded(rows: rows)
+                guard !Task.isCancelled else { return }
+            }
+        } else if !didAdoptPreload, let preload = services.preload,
            let taken = preload.takeFilmPreload(matching: filter.signature) {
             didAdoptPreload = true
             rows = taken.rows
             offset = taken.nextOffset
             hidden = taken.toggleHiddenCount
             exhausted = taken.isComplete
+            // PUBLISH THE ADOPTED SLICE NOW, before any
+            // further read (Dec 10, Eric: "Empty on cold
+            // launch, appears later"). The warmed rows
+            // used to sit in this local while the loop
+            // below awaited the NEXT page — a full
+            // 10,000-row page at a large offset, beside
+            // the post-entry dedupe walk — and heldRows
+            // was first assigned only when that page
+            // returned. The preload had done its work and
+            // the tab showed an empty catalog anyway;
+            // "appears later" was that second page landing.
+            // Stored rows render immediately; paging and
+            // refresh update in place behind them.
+            if !rows.isEmpty {
+                heldRows = rows
+                toggleHiddenCount = hidden
+                catalogPagingCount = exhausted ? nil : rows.count
+                await freezeEarlyRailsIfNeeded(rows: rows)
+                guard !Task.isCancelled else { return }
+                firstPaintCache.store(
+                    OnDemandFirstPaintV2(
+                        rows: rows, nextOffset: offset,
+                        toggleHiddenCount: hidden,
+                        isComplete: exhausted,
+                        rails: railsFreeze.current),
+                    forKey: key)
+            }
         }
         while !exhausted {
             if Task.isCancelled { return }
-            let slice = await services.catalog.page(filter: filter, offset: offset)
+            // A cold tab with no adopted slice reads the
+            // same bounded first slice the preload warms,
+            // not a full catalog page; every page after
+            // the first paint is pageSize.
+            let slice = await services.catalog.page(
+                filter: filter, offset: offset,
+                limit: rows.isEmpty && offset == 0
+                    ? FilmCatalogConstants.firstSliceSize
+                    : FilmCatalogConstants.pageSize)
             guard !Task.isCancelled else { return }
-            hidden = slice.toggleHiddenCount
+            // Each slice counts only what IT passed over;
+            // the note is the whole walk's count, adopted
+            // slice included.
+            hidden += slice.toggleHiddenCount
             offset = slice.nextOffset
             exhausted = slice.isExhausted
             if !slice.keys.isEmpty {
@@ -868,27 +1003,47 @@ struct OnDemandContentViewV2: View {
             // rails freeze from the first slice too, then
             // again at the end with the whole set.
             heldRows = rows
-            catalogLoaded = true
+            toggleHiddenCount = hidden
             catalogPagingCount = exhausted ? nil : rows.count
-            if railsFreeze.current == nil, !rows.isEmpty {
-                let first = rows
-                let early = await Task.detached {
-                    OnDemandRailBuilderV2.rails(rows: first, perRailLimit: 80)
-                }.value
-                guard !Task.isCancelled else { return }
-                railsFreeze.refresh { early }
+            await freezeEarlyRailsIfNeeded(rows: rows)
+            guard !Task.isCancelled else { return }
+            if firstPaintCache.paint(forKey: key) == nil {
+                // The first slice this key ever painted:
+                // cache it before the rest of the mode
+                // pages in, so a swap away and back is a
+                // paint, not a re-read.
+                firstPaintCache.store(
+                    OnDemandFirstPaintV2(
+                        rows: rows, nextOffset: offset,
+                        toggleHiddenCount: hidden,
+                        isComplete: exhausted,
+                        rails: railsFreeze.current),
+                    forKey: key)
             }
         }
         catalogPagingCount = nil
         heldRows = rows
         toggleHiddenCount = hidden
-        catalogLoaded = true
-        libraryIndex = TmdbLibraryMatchV2.index(rows: rows)
-        // Off main, bounded shelves: sorting a million
-        // rows into rails is not view work.
-        var rails = await Task.detached {
-            OnDemandRailBuilderV2.rails(rows: rows, perRailLimit: 80)
+        // The store is exhausted for this key: from here
+        // an empty grid is a real answer, not a load
+        // still in flight. Recorded before the rails and
+        // the TMDB warm below — an empty catalog must not
+        // read as loading for as long as a warm takes.
+        loadedCatalogKey = key
+        // Off main, all of it (Dec 10 mode swap): the
+        // library index alone is a cleanTitle regex pass
+        // per held row and it ran HERE, on the main
+        // actor, at every boundary — a million rows
+        // between the tap and a responsive screen.
+        // Rails and index are one detached boundary
+        // computation over the same values.
+        let boundary = await Task.detached {
+            (rails: OnDemandRailBuilderV2.rails(rows: rows, perRailLimit: 80),
+             index: TmdbLibraryMatchV2.index(rows: rows))
         }.value
+        guard !Task.isCancelled else { return }
+        libraryIndex = boundary.index
+        var rails = boundary.rails
         if hasTmdbKey {
             // The boundary warm (M9d): cache-only TMDB
             // rails over the held rows, plus the cached
@@ -896,9 +1051,12 @@ struct OnDemandContentViewV2: View {
             // body (the Dec 8 rule). One genre-list read
             // (cache-first in the service) bridges the
             // trending genre ids to names for scoring.
-            let inputs = rows.map {
-                TmdbFilmInputV2(key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
-            }
+            let inputs = await Task.detached {
+                rows.map {
+                    TmdbFilmInputV2(key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
+                }
+            }.value
+            guard !Task.isCancelled else { return }
             let warm = await services.enrichment.warm(mode: moviesOrTV, films: inputs)
             guard !Task.isCancelled else { return }
             rails.featured = warm.trending.first
@@ -914,16 +1072,38 @@ struct OnDemandContentViewV2: View {
                     forIds: genreIds,
                     mediaKind: moviesOrTV == "tv" ? "tv" : "movie")
                 guard !Task.isCancelled else { return }
-                rails.suggestions = OnDemandRailBuilderV2.suggestions(
-                    rows: rows, genresByFilmKey: warm.genresByFilmKey,
-                    trendingGenreNames: names)
+                let genresByFilmKey = warm.genresByFilmKey
+                rails.suggestions = await Task.detached {
+                    OnDemandRailBuilderV2.suggestions(
+                        rows: rows, genresByFilmKey: genresByFilmKey,
+                        trendingGenreNames: names)
+                }.value
+                guard !Task.isCancelled else { return }
             }
             let ratings = await services.tmdb.cachedRatings(for: inputs)
             rails.ratingsByKey = ratings
-            rails.highestRated = OnDemandRailBuilderV2.highestRated(
-                rows: rows, ratings: ratings)
+            rails.highestRated = await Task.detached {
+                OnDemandRailBuilderV2.highestRated(
+                    rows: rows, ratings: ratings)
+            }.value
+            guard !Task.isCancelled else { return }
         }
         railsFreeze.refresh { rails }
+    }
+
+    /// Freeze the rails from the first rows in hand, if
+    /// no rails are frozen yet — the shelves paint with
+    /// the first slice instead of waiting for the whole
+    /// catalog, and the rebuild's end refreezes them
+    /// from the full set at the same boundary. Off main:
+    /// rail building is not view work, even bounded.
+    private func freezeEarlyRailsIfNeeded(rows: [FilmRow]) async {
+        guard railsFreeze.current == nil, !rows.isEmpty else { return }
+        let early = await Task.detached {
+            OnDemandRailBuilderV2.rails(rows: rows, perRailLimit: 80)
+        }.value
+        guard !Task.isCancelled else { return }
+        railsFreeze.refresh { early }
     }
 
     /// Search re-filters only: the service finds the
@@ -934,6 +1114,7 @@ struct OnDemandContentViewV2: View {
         let query = searchText.trimmingCharacters(in: .whitespaces)
         guard !query.isEmpty else {
             searchRows = nil
+            finishedSearchQuery = nil
             return
         }
         let result = await services.catalog.search(filter: filmFilter, query: query)
@@ -941,6 +1122,7 @@ struct OnDemandContentViewV2: View {
         let rows = await services.catalog.byKeys(result.keys)
         guard !Task.isCancelled else { return }
         searchRows = rows.rows
+        finishedSearchQuery = query
     }
 
     // MARK: Continue Watching actions

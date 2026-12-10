@@ -274,7 +274,14 @@ nonisolated enum OnDemandRailBuilderV2 {
 /// mark "In your library" and to hand the title sheet
 /// the library row behind a TMDB card — the sheet
 /// itself never pretends to Play.
-enum TmdbLibraryMatchV2 {
+/// nonisolated (Dec 10 mode swap): the index is built
+/// over the whole held mode — a million cleanTitle
+/// regex passes at Riverman scale — and it ran on the
+/// MAIN actor at every rebuild boundary, which is a
+/// large part of why swapping Movies/TV felt frozen.
+/// Pure values in, pure values out; the view builds it
+/// detached.
+nonisolated enum TmdbLibraryMatchV2 {
 
     static func match(for title: TmdbTitleV2, among rows: [FilmRow]) -> FilmRow? {
         let wanted = normalized(title.displayTitle)
@@ -320,6 +327,125 @@ enum TmdbLibraryMatchV2 {
         return candidates.first {
             $0.year == title.year || $0.year == 0 || title.year == 0
         }
+    }
+}
+
+// MARK: - What an empty grid means
+
+/// What On Demand's grid is showing, decided from
+/// values alone (Dec 10, Eric: "Empty on cold launch,
+/// appears later"). The tab used to render one bare
+/// "No titles match your filters" for every empty
+/// grid — including a cold launch with 1.17M stored
+/// films whose first slice simply had not returned
+/// yet, because nothing in the empty state ever asked
+/// whether the catalog had finished loading. A stored
+/// catalog must never read as an empty one: rows, or
+/// an honest loading state, or a named reason there
+/// are no rows.
+nonisolated enum OnDemandCatalogStateV2: Equatable, Sendable {
+    /// Rows are held; render them (more may still be
+    /// paging in behind them).
+    case rows
+    /// No rows yet and the current catalog key has not
+    /// finished its rebuild — the stored catalog is
+    /// still being read. Never a bare empty state.
+    case loading
+    /// No playlist or Archive source exists at all.
+    case noSources
+    /// Sources exist, but none feeding films is
+    /// switched on for the active profile.
+    case sourcesOff
+    /// Enabled film sources exist but at least one has
+    /// never been loaded, and the finished rebuild
+    /// found nothing stored.
+    case notLoadedYet
+    /// The rebuild finished, sources are on and loaded,
+    /// and the filters genuinely match nothing.
+    case noMatches
+    /// A search finished with no matches.
+    case searchNoMatches
+
+    /// The decision. `finishedCurrentKey` is the load-
+    /// bearing input: it is true only when the rebuild
+    /// for the key on screen reached the end of the
+    /// store, so every not-yet-finished empty grid with
+    /// somewhere to read from is `loading`, whatever
+    /// else is true. Sources-off and no-sources do not
+    /// wait for a rebuild — there is nothing a read
+    /// could return, and saying so at once is the
+    /// honest state. Search keeps its own answer: the
+    /// catalog behind it may still be paging, but the
+    /// service searched the store, not the held rows.
+    static func decide(
+        rowCount: Int,
+        isSearching: Bool,
+        searchFinished: Bool,
+        sourcesExist: Bool,
+        enabledFilmSourceCount: Int,
+        missingSourceCount: Int,
+        finishedCurrentKey: Bool
+    ) -> OnDemandCatalogStateV2 {
+        if rowCount > 0 { return .rows }
+        if isSearching { return searchFinished ? .searchNoMatches : .loading }
+        if !sourcesExist { return .noSources }
+        if enabledFilmSourceCount == 0 { return .sourcesOff }
+        if !finishedCurrentKey { return .loading }
+        if missingSourceCount > 0 { return .notLoadedYet }
+        return .noMatches
+    }
+}
+
+// MARK: - First paint, cached per catalog key
+
+/// One catalog key's first paint: the bounded first
+/// slice, where paging resumes, and the rails frozen
+/// from it (Dec 10, Eric: "very slow to swap between
+/// tv and [movies]"). A swap used to re-read the mode
+/// from an empty local every time — first page, then
+/// the whole mode paging in, then a million-row
+/// library index on main — and swapping BACK paid it
+/// all again. The cache holds only the first slice per
+/// key, never the mode: both modes held whole is the
+/// memory problem this tab already has once, doubled.
+/// The key is the full catalog key (filter, load
+/// epochs, dedupe passes, source stamps), so a
+/// refresh, a toggle, a profile or an enablement
+/// change is a different key and can never paint stale
+/// rows; an unchanged swap back paints at once and
+/// pages the rest in behind it, exactly as a cold
+/// launch adopting the preload does.
+nonisolated struct OnDemandFirstPaintV2: Equatable, Sendable {
+    var rows: [FilmRow]
+    var nextOffset: Int
+    var toggleHiddenCount: Int
+    var isComplete: Bool
+    var rails: OnDemandRailsV2?
+}
+
+/// The first-paint cache, bounded: a handful of keys
+/// (the two modes, a toggle or two), oldest out first.
+/// A value the view holds in @State; the bound is what
+/// keeps "cache per mode" from becoming "hold every
+/// catalog Eric ever filtered to".
+nonisolated struct OnDemandFirstPaintCacheV2: Equatable, Sendable {
+    nonisolated static let capacity = 4
+    private(set) var entries: [String: OnDemandFirstPaintV2] = [:]
+    private var order: [String] = []
+
+    func paint(forKey key: String) -> OnDemandFirstPaintV2? {
+        entries[key]
+    }
+
+    mutating func store(_ paint: OnDemandFirstPaintV2, forKey key: String) {
+        guard !paint.rows.isEmpty else { return }
+        if entries[key] == nil {
+            order.append(key)
+            while order.count > Self.capacity {
+                entries[order.removeFirst()] = nil
+            }
+        }
+        entries[key] = paint
     }
 }
 
