@@ -182,7 +182,7 @@ struct GuideGridViewV2: View {
                             // is the right edge of the
                             // channel column.
                             ZStack(alignment: .topLeading) {
-                                programmeRow(channel, width: totalGridWidth, start: start)
+                                programmeRow(channel, width: totalGridWidth, start: start, offset: offset)
                                     .offset(x: -offset)
                             }
                             .frame(width: programmeVisibleWidth, alignment: .topLeading)
@@ -271,7 +271,23 @@ struct GuideGridViewV2: View {
     /// horizontal offset as the programme rows.
     private func rulerHeader(start: Date, offset: CGFloat, width: CGFloat) -> some View {
         HStack(spacing: 0) {
-            Color.clear.frame(width: channelColumnWidth + dividerWidth)
+            // The corner says what clock this grid is on:
+            // the window is the previous hour through the
+            // next eleven and the red line is `now` in the
+            // same coordinates as the labels, so if the line
+            // ever looks hours from where the user is, this
+            // is the fact that settles whose clock it is
+            // (Dec 10: a screenshot read as a 10 PM line at
+            // 6:22 PM; the math below cannot draw that, and
+            // now the grid states its own time instead of
+            // leaving it to be argued from a picture).
+            Text(now.formatted(
+                .dateTime.weekday(.abbreviated).hour().minute()))
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .padding(.leading, 8)
+                .frame(width: channelColumnWidth + dividerWidth,
+                       height: rulerHeight, alignment: .bottomLeading)
             // Same clipped programme viewport as the rows:
             // the hour labels are shifted left by the time
             // offset INSIDE this viewport, so the first
@@ -405,7 +421,7 @@ struct GuideGridViewV2: View {
         }
     }
 
-    private func programmeRow(_ channel: ChannelRow, width: CGFloat, start: Date) -> some View {
+    private func programmeRow(_ channel: ChannelRow, width: CGFloat, start: Date, offset: CGFloat) -> some View {
         VStack(spacing: 0) {
             Button { onSelect(channel) } label: {
                 // The row renders the values the grid's
@@ -421,6 +437,7 @@ struct GuideGridViewV2: View {
                     rowHeight: rowHeight,
                     width: width,
                     now: now,
+                    visibleOffset: offset,
                     isEpgLoading: epgLoadingSlugs.contains(channel.playlistSlug)
                 )
             }
@@ -499,6 +516,15 @@ private struct ChannelProgrammeRowV2: View {
     let rowHeight: CGFloat
     let width: CGFloat
     let now: Date
+    /// Where the visible viewport starts in this row's
+    /// coordinates (the time scroll's offset). The empty
+    /// label rides it: it used to sit at the row's x=8
+    /// while the row itself was shifted left by the
+    /// offset, so at the resting one-hour offset
+    /// "Loading…"/"Unknown" was clipped behind the
+    /// channel column and every programme-less row was a
+    /// bare dark cell (Eric's Dec 10 screenshot).
+    let visibleOffset: CGFloat
     let isEpgLoading: Bool
 
     var body: some View {
@@ -509,7 +535,7 @@ private struct ChannelProgrammeRowV2: View {
                 Text(display.emptyLabel)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                    .padding(.leading, 8)
+                    .padding(.leading, visibleOffset + 8)
                 Spacer(minLength: 0)
             }
             .frame(width: width, height: rowHeight, alignment: .leading)

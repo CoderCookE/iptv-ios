@@ -171,6 +171,12 @@ struct GuideViewV2: View {
 
 struct GuideContentViewV2: View {
     @Environment(\.modelContext) private var modelContext
+    /// Wide layouts get the categories as a real column
+    /// beside the grid, not a drawer over the channel
+    /// names (Eric's Dec 10 iPad screenshot: the sidebar
+    /// covered the name column, only the stars peeking
+    /// out, and hid half the load banner with it).
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @Query(sort: \FavoriteV2.createdAt) private var favorites: [FavoriteV2]
@@ -705,6 +711,11 @@ struct GuideContentViewV2: View {
         // wrapping the whole NavigationStack re-rendered
         // everything every minute.
         NavigationStack {
+          HStack(spacing: 0) {
+            if showingCategoryDrawer, horizontalSizeClass == .regular {
+                categoryPanel
+                Divider()
+            }
             VStack(spacing: 0) {
                 loadStatusBar
                 if livePlaylists.isEmpty, playlists.contains(where: { $0.kind.isLive }) {
@@ -817,6 +828,7 @@ struct GuideContentViewV2: View {
                     }
                 }
             }
+          }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // The mini-player slot (M7): pinned
                 // above the tab bar while a live AVPlayer
@@ -833,14 +845,41 @@ struct GuideContentViewV2: View {
                 }
             }
             .navigationTitle("Guide")
-            .searchable(text: $searchText, prompt: "Search channels and programmes")
+            // The top nav stays (Eric, Dec 10: "the top nav
+            // disappears sometimes" — iPad, a load running,
+            // filter/Now/refresh and search on screen but no
+            // Guide / On Demand / Settings tabs and no
+            // title). Nothing in this app ever hid a toolbar;
+            // what the code did do was crowd the one row
+            // iPadOS shares between the floating tab bar and
+            // the navigation bar — a long leading Categories
+            // label, three trailing items, and a search field
+            // the system also places in that row — and leave
+            // the large title to a scroll-collapse state
+            // machine fed by a grid nested under a load banner
+            // that comes and goes. So: search lives in the
+            // drawer below the bar, always; the tab and
+            // navigation bars are declared visible; and the
+            // Categories button is an icon with the pick in
+            // its accessibility label, not a sentence in the
+            // tab bar's row.
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search channels and programmes")
+            .toolbar(.visible, for: .tabBar)
+            .toolbar(.visible, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button {
-                        showingCategoryDrawer = true
+                        showingCategoryDrawer.toggle()
                     } label: {
                         Label(selectedCategory ?? "Categories", systemImage: "line.3.horizontal.decrease")
+                            .labelStyle(.iconOnly)
                     }
+                    .accessibilityLabel(
+                        selectedCategory.map { "Categories, \($0) selected" }
+                            ?? "Categories")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
@@ -977,51 +1016,61 @@ struct GuideContentViewV2: View {
     /// drawer; "All categories" clears it.
     @ViewBuilder
     private var categoryDrawerOverlay: some View {
-        if showingCategoryDrawer {
+        // Compact only: a regular-width layout shows the
+        // same panel as a column beside the grid (see the
+        // body), so it never covers the channel names or
+        // the load banner there.
+        if showingCategoryDrawer, horizontalSizeClass != .regular {
             ZStack(alignment: .leading) {
                 Color.black.opacity(0.3)
                     .ignoresSafeArea()
                     .onTapGesture { showingCategoryDrawer = false }
-                VStack(alignment: .leading, spacing: 0) {
-                    Text("Categories")
-                        .font(.headline)
-                        .padding(16)
-                    List {
-                        Button {
-                            selectCategory(nil)
-                        } label: {
-                            HStack {
-                                Text("All categories")
-                                Spacer()
-                                if selectedCategory == nil {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                        ForEach(availableCategories, id: \.name) { category in
-                            Button {
-                                selectCategory(category.name)
-                            } label: {
-                                HStack {
-                                    Text(category.name)
-                                    Spacer()
-                                    Text("\(category.count)")
-                                        .foregroundStyle(.secondary)
-                                    if selectedCategory == category.name {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .listStyle(.plain)
-                }
-                .frame(width: 280)
-                .frame(maxHeight: .infinity)
-                .background(Color(.systemBackground))
+                categoryPanel
             }
             .transition(.move(edge: .leading))
         }
+    }
+
+    /// The categories themselves, one panel for both
+    /// shapes: the compact drawer and the wide column.
+    private var categoryPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Categories")
+                .font(.headline)
+                .padding(16)
+            List {
+                Button {
+                    selectCategory(nil)
+                } label: {
+                    HStack {
+                        Text("All categories")
+                        Spacer()
+                        if selectedCategory == nil {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                ForEach(availableCategories, id: \.name) { category in
+                    Button {
+                        selectCategory(category.name)
+                    } label: {
+                        HStack {
+                            Text(category.name)
+                            Spacer()
+                            Text("\(category.count)")
+                                .foregroundStyle(.secondary)
+                            if selectedCategory == category.name {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.plain)
+        }
+        .frame(width: 280)
+        .frame(maxHeight: .infinity)
+        .background(Color(.systemBackground))
     }
 
     /// Apply a drawer pick (nil = All categories) and

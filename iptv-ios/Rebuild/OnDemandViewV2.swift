@@ -472,7 +472,17 @@ struct OnDemandContentViewV2: View {
                     .frame(width: 160)
                 }
             }
-            .searchable(text: $searchText, prompt: "Search titles")
+            // Search below the bar and the bars declared
+            // visible, for the Guide's Dec 10 reason: on
+            // iPad the floating tab bar shares its row with
+            // the navigation bar, and a crowded row is how
+            // the top nav went missing there.
+            .searchable(
+                text: $searchText,
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: "Search titles")
+            .toolbar(.visible, for: .tabBar)
+            .toolbar(.visible, for: .navigationBar)
             .refreshable {
                 runner.refreshAll(targets: vodPlaylists)
             }
