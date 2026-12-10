@@ -139,17 +139,31 @@ final class GuideLoadRunner: ObservableObject {
     /// that first wires the two together.)
     var onPlaylistLoaded: ((String) -> Void)?
 
-    /// Entries at the last mid-load visibility boundary,
-    /// per slug (M11d scale fix). Chunks commit as they
-    /// land, but the grids only rebuilt per playlist —
-    /// at 1.2 million entries that is an empty On Demand
-    /// for the whole load. Every 100,000 entries the
-    /// same tick a finished playlist bumps is bumped
-    /// again: defined boundaries, a dozen rebuilds for
-    /// the biggest panel anyone has shown us, never a
-    /// scan per chunk.
-    private var visibilityMarkBySlug: [String: Int] = [:]
+    /// Mid-load visibility, per slug (M11d scale fix,
+    /// cadence split Dec 10 — LoadVisibilityGateV2 has
+    /// the whole story). Chunks commit as they land, but
+    /// the grids only rebuilt per playlist — at 1.2
+    /// million entries that is an empty On Demand for the
+    /// whole load. Defined boundaries, never a scan per
+    /// chunk, and a resume's starting count is a baseline,
+    /// never work already ticked for.
+    private var catalogGateBySlug: [String: LoadVisibilityGateV2] = [:]
+    /// The Guide's own, tighter gate (see
+    /// LoadVisibilityGateV2: Eric's Dec 10 "on resume, the
+    /// categories on the side of the guide don't update" —
+    /// the resume's starting count consumed the one
+    /// 100,000-entry boundary both surfaces shared, and
+    /// the sidebar froze for twenty more chunks).
+    private var guideGateBySlug: [String: LoadVisibilityGateV2] = [:]
     static let visibilityBoundaryEntries = 100_000
+
+    /// The Guide's catalog changed under it mid-load: a
+    /// favourites-first commit, a guide-cadence boundary,
+    /// favourite programmes landing. Separate from
+    /// onPlaylistLoaded on purpose — On Demand pages the
+    /// film catalog on that tick and must not restart
+    /// every time the Guide's sidebar moves.
+    var onGuideCatalogChanged: ((String) -> Void)?
 
     private var job: Task<Void, Never>?
     private var jobGeneration = 0
@@ -353,7 +367,8 @@ final class GuideLoadRunner: ObservableObject {
             background.end()
             center.finish(slug: slug)
             center.setInterrupted(checkpoints.allMarkers())
-            visibilityMarkBySlug[slug] = nil
+            catalogGateBySlug[slug] = nil
+            guideGateBySlug[slug] = nil
         }
         do {
             var note: String? = nil
@@ -456,24 +471,34 @@ final class GuideLoadRunner: ObservableObject {
                                 resumeText: resumeNote,
                                 favoritesStored: update.favoritesStored))
                         guard let self else { return }
+                        let now = Date()
                         if update.phase == .favoritesFirst,
                            update.favoritesStored > 0 {
                             // The stars just committed
                             // (FavoritesFirstV2): rebuild the
-                            // grids NOW, not at the first
-                            // 100,000-entry boundary — a
-                            // favourite stored but not shown
-                            // is the feature not happening.
-                            self.onPlaylistLoaded?(slug)
+                            // Guide NOW, categories included,
+                            // not at a boundary — a favourite
+                            // stored but not shown is the
+                            // feature not happening. The gate
+                            // counts its cadence from here.
+                            var gate = self.guideGateBySlug[slug] ?? .guide
+                            gate.noteTick(
+                                entriesDone: update.entriesDone, now: now)
+                            self.guideGateBySlug[slug] = gate
+                            self.onGuideCatalogChanged?(slug)
                             return
                         }
                         guard update.phase == .reading else { return }
-                        let mark = self.visibilityMarkBySlug[slug] ?? 0
-                        if update.entriesDone - mark
-                            >= Self.visibilityBoundaryEntries {
-                            self.visibilityMarkBySlug[slug] = update.entriesDone
-                            self.onPlaylistLoaded?(slug)
-                        }
+                        var guideGate = self.guideGateBySlug[slug] ?? .guide
+                        let guideTick = guideGate.observe(
+                            entriesDone: update.entriesDone, now: now)
+                        self.guideGateBySlug[slug] = guideGate
+                        if guideTick { self.onGuideCatalogChanged?(slug) }
+                        var catalogGate = self.catalogGateBySlug[slug] ?? .catalog
+                        let catalogTick = catalogGate.observe(
+                            entriesDone: update.entriesDone, now: now)
+                        self.catalogGateBySlug[slug] = catalogGate
+                        if catalogTick { self.onPlaylistLoaded?(slug) }
                     }
                 })
             try Task.checkCancellation()

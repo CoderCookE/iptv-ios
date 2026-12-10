@@ -109,7 +109,7 @@ enum TVChannelSurface {
             category: category, searchText: searchText,
             favoritesOnly: favoritesOnly, onlyGuideData: onlyGuideData,
             adultVisible: adultVisible, hideUnplayable: true)
-        return "\(signals.refreshEpoch)|\(signals.loadProgressTick)"
+        return "\(signals.refreshEpoch)|\(signals.loadProgressTick)|\(signals.guideTick)"
             + "|\(searchProgrammesEpoch)|\(signature)"
             + "|\(favoritesCount)|\(slugs.joined(separator: ","))"
     }
@@ -303,7 +303,7 @@ struct TVGuideView: View {
                     onlyGuideData: onlyGuideData,
                     hiddenCategories: hiddenLiveCategories),
                 refreshEpoch: signals.refreshEpoch,
-                loadProgressTick: signals.loadProgressTick,
+                loadProgressTick: signals.loadProgressTick + signals.guideTick,
                 loadInFlight: loadInFlight)
             ensureFocus()
         }

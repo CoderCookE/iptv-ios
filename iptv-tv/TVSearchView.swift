@@ -239,7 +239,7 @@ struct TVSearchView: View {
                         programmeTvgKeys: programmeTvgKeys,
                         hiddenCategories: hiddenLiveCategories),
                     refreshEpoch: signals.refreshEpoch,
-                    loadProgressTick: signals.loadProgressTick,
+                    loadProgressTick: signals.loadProgressTick + signals.guideTick,
                     loadInFlight: runner.isLoading || runner.isLoadingMissing)
                 guard !Task.isCancelled else { return }
             }

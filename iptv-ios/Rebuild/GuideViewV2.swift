@@ -83,6 +83,13 @@ final class GuideServicesV2: ObservableObject {
     /// input; mid-load it is the tick that lets channels
     /// pop in per playlist rather than per flow.
     @Published var loadProgressTick = 0
+    /// The Guide's own mid-load tick
+    /// (LoadVisibilityGateV2): first committed chunk past
+    /// a load's baseline, then a sidebar cadence — what
+    /// keeps the categories and their counts moving on a
+    /// resumed load, where the shared 100,000-entry
+    /// boundary froze them (Eric, Dec 10).
+    @Published var guideTick = 0
 
     /// The preload holder the host handed over (M5's
     /// entry wiring), when it did: the centre and runner
@@ -105,6 +112,9 @@ final class GuideServicesV2: ObservableObject {
             preload.loadEvents.$playlistLoaded
                 .sink { [weak self] in self?.loadProgressTick = $0 }
                 .store(in: &cancellables)
+            preload.loadEvents.$guideCatalogChanged
+                .sink { [weak self] in self?.guideTick = $0 }
+                .store(in: &cancellables)
         } else {
             center = GuideLoadCenter()
             runner = GuideLoadRunner(container: container, center: center)
@@ -113,6 +123,9 @@ final class GuideServicesV2: ObservableObject {
             }
             runner.onPlaylistLoaded = { [weak self] _ in
                 self?.loadProgressTick += 1
+            }
+            runner.onGuideCatalogChanged = { [weak self] _ in
+                self?.guideTick += 1
             }
         }
     }
@@ -391,7 +404,7 @@ struct GuideContentViewV2: View {
     /// a playlist landing mid-load (loadProgressTick),
     /// a finished programme search.
     private var derivedKey: String {
-        "\(services.refreshEpoch)|\(services.loadProgressTick)"
+        "\(services.refreshEpoch)|\(services.loadProgressTick)|\(services.guideTick)"
             + "|\(searchProgrammesEpoch)|\(filterSignature)"
             + "|\(favorites.count)|"
             // Slug AND load stamp: a load that landed
@@ -489,7 +502,11 @@ struct GuideContentViewV2: View {
         let result = await services.catalog.scan(
             filter,
             refreshEpoch: services.refreshEpoch,
-            refreshCompleted: services.loadProgressTick)
+            // Both ticks only ever rise, so their sum moves
+            // exactly when either does — the scan cache must
+            // miss on a sidebar tick, not serve the frozen
+            // categories back.
+            refreshCompleted: services.loadProgressTick + services.guideTick)
         // The .task(id:) is cancelled and restarted when
         // derivedKey changes, so a scan that finishes
         // after a newer rebuild started belongs to a

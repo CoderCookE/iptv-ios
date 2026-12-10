@@ -274,9 +274,14 @@ final class V2LoadEvents: ObservableObject {
     @Published private(set) var finished = 0
     /// Bumped as each playlist inside a flow lands.
     @Published private(set) var playlistLoaded = 0
+    /// Bumped when the Guide's catalog changes mid-load
+    /// on the Guide's own cadence (LoadVisibilityGateV2) —
+    /// the sidebar's tick, never On Demand's.
+    @Published private(set) var guideCatalogChanged = 0
 
     func recordLoadsFinished() { finished += 1 }
     func recordPlaylistLoaded() { playlistLoaded += 1 }
+    func recordGuideCatalogChanged() { guideCatalogChanged += 1 }
 }
 
 // MARK: - The entry race
@@ -436,6 +441,7 @@ final class AppPreloadV2: ObservableObject {
         let runner = GuideLoadRunner(container: container, center: center)
         runner.onLoadsFinished = { events.recordLoadsFinished() }
         runner.onPlaylistLoaded = { _ in events.recordPlaylistLoaded() }
+        runner.onGuideCatalogChanged = { _ in events.recordGuideCatalogChanged() }
         loadRunner = runner
         dedupeService = DedupeService(container: container)
         enrichmentService = EnrichmentService(container: container)

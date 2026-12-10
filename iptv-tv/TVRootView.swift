@@ -112,6 +112,10 @@ final class TVLoadSignals: ObservableObject {
     /// input; mid-load it is the tick that lets channels
     /// pop in per playlist rather than per flow.
     @Published private(set) var loadProgressTick = 0
+    /// The Guide's own mid-load tick (LoadVisibilityGateV2
+    /// — the categories sidebar on a resumed load, Eric
+    /// Dec 10; the iPhone Guide's guideTick, same signal).
+    @Published private(set) var guideTick = 0
 
     init(runner: GuideLoadRunner) {
         runner.onLoadsFinished = { [weak self] in
@@ -119,6 +123,9 @@ final class TVLoadSignals: ObservableObject {
         }
         runner.onPlaylistLoaded = { [weak self] _ in
             self?.loadProgressTick += 1
+        }
+        runner.onGuideCatalogChanged = { [weak self] _ in
+            self?.guideTick += 1
         }
     }
 }

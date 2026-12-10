@@ -322,6 +322,98 @@ struct LoadProgressPublishGateV2: Equatable {
     }
 }
 
+/// When a running load's committed chunks become
+/// VISIBLE — the cadence at which a surface is told to
+/// rebuild, per source. Pure, clock injected, so the
+/// tests drive it with simulated loads.
+///
+/// Eric, Dec 10, 2026, on a resumed Riverman load: "on
+/// resume, the categories on the side of the guide don't
+/// update". The exact reason: the old boundary was a
+/// bare mark starting at zero — tick every 100,000
+/// entries past it. A resume's FIRST progress report
+/// already carries the interrupted load's count, so it
+/// consumed the boundary before one new chunk landed,
+/// set the mark there, and the next tick owed another
+/// 100,000 NEW entries: twenty chunks of a 1.2-million
+/// panel, minutes of Debug ingest, and nothing at all
+/// when less than that remained. The categories, their
+/// counts and the grid are one stage-1 scan, so all of
+/// them sat frozen while the bar's counts moved. A fresh
+/// load had the same cadence and merely looked less
+/// broken, because its first boundary was still ahead.
+///
+/// The rules now, and the baseline is the fix: the first
+/// count a load reports is where it STARTED, never work
+/// it did; the first commit past the baseline ticks at
+/// once; after that, a tick per `entriesPerTick` new
+/// entries or `secondsPerTick` with new commits waiting,
+/// whichever comes first, never closer than
+/// `minSeconds` (the Guide debounces a rebuild two
+/// seconds while a load runs — ticks closer than that
+/// would cancel each other's rebuild and show nothing,
+/// the same bug wearing a faster costume). Two gates
+/// ride one load: the Guide's, tight, because its scan
+/// is the channel table's light rows (tens of thousands,
+/// never the film catalog) and its sidebar is what the
+/// user is looking at; and the catalog's, the old
+/// 100,000, because On Demand's rebuild pages films and
+/// must not be restarted every few seconds by a sidebar
+/// it does not have.
+struct LoadVisibilityGateV2: Equatable, Sendable {
+    var entriesPerTick: Int
+    var secondsPerTick: TimeInterval
+    var minSeconds: TimeInterval = 3
+    private(set) var baseline: Int? = nil
+    private(set) var lastTickEntries: Int = 0
+    private(set) var lastTickAt: Date? = nil
+
+    /// The Guide's cadence: a sidebar that moves while
+    /// the user watches it, at a scan cost the channel
+    /// table can afford.
+    static let guide = LoadVisibilityGateV2(
+        entriesPerTick: 20_000, secondsPerTick: 10)
+    /// On Demand's: the M11d boundary, baseline-fixed.
+    static let catalog = LoadVisibilityGateV2(
+        entriesPerTick: 100_000, secondsPerTick: .infinity)
+
+    /// One progress report's committed count. True when
+    /// the surface should rebuild now.
+    mutating func observe(entriesDone: Int, now: Date) -> Bool {
+        guard baseline != nil else {
+            baseline = entriesDone
+            lastTickEntries = entriesDone
+            return false
+        }
+        guard entriesDone > lastTickEntries else { return false }
+        guard let last = lastTickAt else {
+            // The first commit past the baseline — on a
+            // resume, the first chunk the interrupted load
+            // never reached.
+            noteTick(entriesDone: entriesDone, now: now)
+            return true
+        }
+        let elapsed = now.timeIntervalSince(last)
+        guard elapsed >= minSeconds,
+              entriesDone - lastTickEntries >= entriesPerTick
+                || elapsed >= secondsPerTick
+        else { return false }
+        noteTick(entriesDone: entriesDone, now: now)
+        return true
+    }
+
+    /// A tick raised for another reason (the
+    /// favourites-first commit): the surface just rebuilt,
+    /// so the cadence counts from here — and a load whose
+    /// favourites landed before its first reading report
+    /// takes that count as its baseline, not as work.
+    mutating func noteTick(entriesDone: Int, now: Date) {
+        if baseline == nil { baseline = entriesDone }
+        lastTickEntries = max(lastTickEntries, entriesDone)
+        lastTickAt = now
+    }
+}
+
 /// The app-level owner of in-flight load progress, keyed
 /// by playlist slug. The loaders report; views read. The
 /// throttle gate sits in front of every publish, so a fast
