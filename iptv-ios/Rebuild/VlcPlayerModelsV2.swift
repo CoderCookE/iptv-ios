@@ -640,11 +640,33 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             return
         }
         let origin = origins[index]
+        // A web page becomes a stream here, at play time,
+        // or fails this origin plainly — the AVPlayer
+        // live model's rule, mirrored (Dec 10, 2026): a
+        // channel routed to VLC by a .ts first origin can
+        // still fall through to a YouTube page, and it
+        // resolves the same way. The generation guard
+        // runs again after the wait, so a stop during
+        // resolution starts no player.
+        let generation = playGeneration
+        let playable: StreamOrigin
+        do {
+            playable = try await LivePageResolverV2.playableOrigin(for: origin) { label, detail in
+                self.recordStep(label, detail)
+            }
+        } catch {
+            guard generation == playGeneration else { return }
+            failCurrentOrigin(detail: error.localizedDescription)
+            return
+        }
+        guard generation == playGeneration else { return }
         let proxy = LocalProxyServer.shared
         if let sessionId {
             proxy.endSession(sessionId)
         }
-        let session = proxy.createSession(origins: Array(origins[index...]))
+        var sessionOrigins = Array(origins[index...])
+        sessionOrigins[0] = playable
+        let session = proxy.createSession(origins: sessionOrigins)
         sessionId = session
         currentDiagnostic?.sessionId = session
         recordStep("Trying origin \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
@@ -736,12 +758,25 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
 
     private func handleFailure() {
         guard mediaPlayer != nil else { return }
+        failCurrentOrigin(detail: nil)
+    }
+
+    /// One origin failed — the VLC player rejected it
+    /// (`detail` nil: libvlc gives no sentence of its
+    /// own), or a web page could not become a stream and
+    /// the resolver's plain sentence is the detail
+    /// (Dec 10, 2026). Either way the next origin is
+    /// tried, and the terminal error keeps the sentence
+    /// when there is one.
+    private func failCurrentOrigin(detail: String?) {
         startupTask?.cancel()
         startupTask = nil
         let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
-        recordStep("Origin \(originIndex + 1) failed (VLC)", failedHost)
+        recordStep("Origin \(originIndex + 1) failed (VLC)",
+                   detail.map { "\(failedHost) — \($0)" } ?? failedHost)
         currentDiagnostic?.originAttempts.append(
-            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: VLC player error"))
+            DiagnosticOriginAttempt(index: originIndex, host: failedHost,
+                                    result: "failed: \(detail ?? "VLC player error")"))
         mediaPlayer?.stop()
         mediaPlayer = nil
         if originIndex + 1 < origins.count {
@@ -751,10 +786,16 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         }
         isLoading = false
         isPlaying = false
-        finishDiagnostic(errorChain: "VLC player error")
-        errorMessage = origins.count > 1
-            ? "None of this channel's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Tools say what the hosts answered."
-            : "This channel couldn't play in the VLC player. The Details below and the proxy log in Settings → Tools say what the host answered."
+        finishDiagnostic(errorChain: detail ?? "VLC player error")
+        if let detail {
+            errorMessage = origins.count > 1
+                ? "None of this channel's \(origins.count) sources played. Last error: \(detail)"
+                : detail
+        } else {
+            errorMessage = origins.count > 1
+                ? "None of this channel's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Tools say what the hosts answered."
+                : "This channel couldn't play in the VLC player. The Details below and the proxy log in Settings → Tools say what the host answered."
+        }
     }
 }
 

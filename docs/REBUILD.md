@@ -1252,6 +1252,46 @@ player for user-supplied sources; App Review justification for
 arbitrary loads would be revisited before any submission,
 same caveat family as the sample sources above.
 
+### YouTube live channels *(recorded Dec 10, 2026, Eric's decision)*
+
+"Resolve YouTube live channels to real streams." A live origin
+whose address is a YouTube page — `watch?v=…`, `youtu.be/…`,
+`/live/<id>`, `/@handle/live`, `/c/…/live`, `/channel/…/live`,
+`/user/…/live`, legacy `/<name>/live`, mobile variants, bare
+channel addresses — is resolved **at play time, every play**
+(`LivePageResolverV2`), never at ingest: a resolved
+googlevideo manifest expires and is bound to the address that
+asked for it, so it is stored on no channel row and cached
+across no plays. The primary path is the live page itself
+fetched with the iOS Safari header set, which is what makes
+YouTube serve the mobile page carrying
+`streamingData.hlsManifestUrl` (verified live Dec 10, 2026 on
+the sample's real addresses, Eric's `user/canalabctv/live`
+included; the desktop page carries no manifest, and the
+player API answered UNPLAYABLE / LOGIN_REQUIRED for the same
+videos from the probe network). A channel-live URL needs no
+video id up front — the page's canonical link names the live
+video, and a channel that is not live serves the channel page,
+which is reported as exactly that. Only a page that says the
+video is playable but carried no manifest falls back to the
+imported-video player-API resolver, extended to take
+`hlsManifestUrl` — one YouTube resolver, not two. The resolved
+manifest plays through `LocalProxyServer` like any other
+origin (the proxy already sends its YouTube header set to
+googlevideo hosts, and segments being address-bound is why
+resolution and relay both happen on the device); it carries no
+playlist headers and no Authorization, and the proxy log cuts
+googlevideo paths to their kind, since the session — device
+address and signature — rides in the path. Failure is a plain
+sentence naming the real problem (not live, private, sign-in
+wall, YouTube's own reason), the channel's next origin is
+tried, and there is **no embed fallback for live**: tvOS has no
+WebKit, and the iPhone live players keep the same plain error
+rather than growing a second surface — B.5's embed chain stays
+imported-videos-only. Twitch / Dailymotion / Vimeo pages in a
+live playlist are recognised and refused plainly as web pages,
+not streams; no Twitch resolver was built.
+
 ## B.8 Decisions reversed from v1
 
 1. `sourcesJSON` / `originsJSON` as the only representation of

@@ -27,6 +27,16 @@
 //     AVPlayer models never got (the Dec 8 sweep's
 //     flagged gap, closed here).
 //
+// Since Dec 10, 2026 an origin whose address is a web
+// page is resolved before the proxy session is made
+// (LivePageResolverV2 — Eric's "Resolve YouTube live
+// channels to real streams"): a YouTube live page
+// becomes its HLS manifest and plays through the proxy
+// like any other origin, a page that cannot become a
+// stream fails that origin in plain language and the
+// channel's next origin is tried, exactly as a stream
+// failure does.
+//
 // The mini-player contract is v1's: ContentView owns
 // this model (through PlaybackCenterV2), the player
 // sheet and the Guide's mini-player are two views of
@@ -166,11 +176,32 @@ final class LivePlayerModelV2: ObservableObject {
             return
         }
         let origin = origins[index]
+        // A web page becomes a stream here, at play time,
+        // or fails this origin plainly (LivePageResolverV2).
+        // The attempt guard runs again after the wait: a
+        // stop or retry during resolution must not have a
+        // player started under it.
+        let playable: StreamOrigin
+        do {
+            playable = try await LivePageResolverV2.playableOrigin(for: origin) { label, detail in
+                self.recordStep(label, detail)
+            }
+        } catch {
+            guard attempt == attemptId else { return }
+            attemptId += 1
+            failCurrentOrigin(detail: error.localizedDescription,
+                              diagnosticChain: error.localizedDescription,
+                              failingURL: "", singleOriginPrefix: false)
+            return
+        }
+        guard attempt == attemptId else { return }
         let proxy = LocalProxyServer.shared
         if let sessionId {
             proxy.endSession(sessionId)
         }
-        let session = proxy.createSession(origins: Array(origins[index...]))
+        var sessionOrigins = Array(origins[index...])
+        sessionOrigins[0] = playable
+        let session = proxy.createSession(origins: sessionOrigins)
         sessionId = session
         currentDiagnostic?.sessionId = session
         recordStep("Trying origin \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
@@ -249,12 +280,47 @@ final class LivePlayerModelV2: ObservableObject {
         attemptId += 1
         let (chain, failingURL) = PlaybackFailureTextV2.errorChain(error, currentPlayURL: currentPlayURL)
         let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
-        recordStep("Origin \(originIndex + 1) failed", "\(failedHost) — \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)")
+        // The record's proxy-log section current first:
+        // the 414 check below reads it, and the last step
+        // recorded predates the fetch that failed.
+        if let startedAt = currentDiagnostic?.startedAt {
+            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt)
+        }
+        var detail = PlaybackFailureTextV2.describe(error, subject: .live, failedHost: failedHost)
+        // Surface a 414 plainly (v1's rule): the player
+        // only ever reports -1008 → -16848 for it, so
+        // without this the 414 in the attempt's proxy
+        // log is invisible in the error line itself.
+        if (currentDiagnostic?.proxyLog ?? []).contains(where: { $0.status == 414 }) {
+            detail += PlaybackFailureTextV2.uriTooLongAddendum
+        }
+        failCurrentOrigin(
+            detail: detail, diagnosticChain: chain, failingURL: failingURL,
+            singleOriginPrefix: true,
+            result: chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)
+    }
+
+    /// One origin failed — a stream the player rejected,
+    /// or a web page that could not become a stream
+    /// (Dec 10, 2026): record it, try the next origin,
+    /// or end the play with the plain sentence. The
+    /// attempt id is already bumped by the caller, so a
+    /// second notification for the same failure cannot
+    /// re-enter. `singleOriginPrefix` is false when the
+    /// detail is already a whole sentence about this
+    /// channel (the resolver's), which needs no "This
+    /// channel couldn't play." in front of it.
+    private func failCurrentOrigin(
+        detail: String, diagnosticChain: String, failingURL: String,
+        singleOriginPrefix: Bool, result: String? = nil
+    ) {
+        let failedHost = origins.indices.contains(originIndex) ? origins[originIndex].host : "(unknown host)"
+        let result = result ?? detail
+        recordStep("Origin \(originIndex + 1) failed", "\(failedHost) — \(result)")
         currentDiagnostic?.originAttempts.append(
-            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: \(chain.isEmpty ? (error?.localizedDescription ?? "no error") : chain)"))
+            DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: \(result)"))
         if originIndex + 1 < origins.count {
-            let failed = origins[originIndex]
-            statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failed.host)) didn't play — trying the next one…"
+            statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failedHost)) didn't play — trying the next one…"
             let nextIndex = originIndex + 1
             let nextAttempt = attemptId
             Task { await tryOrigin(at: nextIndex, attempt: nextAttempt) }
@@ -279,19 +345,13 @@ final class LivePlayerModelV2: ObservableObject {
             LocalProxyServer.shared.endSession(sessionId)
             self.sessionId = nil
         }
-        finishDiagnostic(errorChain: chain, failingURL: failingURL)
-        var detail = PlaybackFailureTextV2.describe(error, subject: .live, failedHost: failedHost)
-        // Surface a 414 plainly (v1's rule): the player
-        // only ever reports -1008 → -16848 for it, so
-        // without this the 414 in the attempt's proxy
-        // log is invisible in the error line itself.
-        if (currentDiagnostic?.proxyLog ?? []).contains(where: { $0.status == 414 }) {
-            detail += PlaybackFailureTextV2.uriTooLongAddendum
-        }
+        finishDiagnostic(errorChain: diagnosticChain, failingURL: failingURL)
         if origins.count > 1 {
             errorMessage = "None of this channel's \(origins.count) sources played. Last error: \(detail)"
-        } else {
+        } else if singleOriginPrefix {
             errorMessage = "This channel couldn't play. \(detail)"
+        } else {
+            errorMessage = detail
         }
     }
 
