@@ -156,6 +156,11 @@ struct PlaylistDetailViewV2: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                Section {
+                    NavigationLink("Categories") {
+                        PlaylistCategoriesViewV2(playlist: playlist, profile: profile)
+                    }
+                }
                 Section("Sign-in") {
                     if let bareURL = URL(string: playlist.url), XtreamURL.isBareServer(bareURL) {
                         if playlist.authKind == .basic {

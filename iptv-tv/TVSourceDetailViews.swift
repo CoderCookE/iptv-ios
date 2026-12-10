@@ -158,6 +158,11 @@ struct TVPlaylistDetailView: View {
                         .foregroundStyle(.secondary)
                 }
             }
+            Section {
+                NavigationLink("Categories") {
+                    PlaylistCategoriesViewV2(playlist: playlist, profile: activeProfile)
+                }
+            }
             Section("Sign-in") {
                 signInState
             }
