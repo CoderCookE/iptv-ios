@@ -184,6 +184,7 @@ struct SettingsContentViewV2: View {
     }()
     /// Slug of the playlist whose detail sheet is open.
     @State private var detailPlaylistSlug: String?
+    @State private var detailSourceId: String?
     @State private var showingClearRecentlyWatched = false
     @State private var showingAddProfile = false
     @State private var newProfileName = ""
@@ -461,6 +462,12 @@ struct SettingsContentViewV2: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                detailSourceId = source.id
+            } label: {
+                Image(systemName: "info.circle")
+            }
+            .buttonStyle(.borderless)
             Toggle("", isOn: sourceEnabledBinding(for: source))
                 .labelsHidden()
         }
@@ -527,9 +534,25 @@ struct SettingsContentViewV2: View {
                    let playlist = playlists.first(where: { $0.slug == slug }) {
                     PlaylistDetailViewV2(
                         playlist: playlist, profile: activeProfile,
-                        runner: services.runner, admin: services.admin
+                        runner: services.runner, admin: services.admin,
+                        titleCount: catalogCounts?.titleCounts[playlist.slug]
                     ) {
                         detailPlaylistSlug = nil
+                    }
+                }
+            }
+            .sheet(isPresented: Binding(
+                get: { detailSourceId != nil },
+                set: { if !$0 { detailSourceId = nil } }
+            )) {
+                if let id = detailSourceId,
+                   let source = archiveSources.first(where: { $0.id == id }) {
+                    OnDemandSourceDetailViewV2(
+                        source: source, profile: activeProfile,
+                        center: services.center, admin: services.admin,
+                        titleCount: catalogCounts?.titleCounts[source.id]
+                    ) {
+                        detailSourceId = nil
                     }
                 }
             }

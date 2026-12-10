@@ -42,6 +42,15 @@ struct PlaylistDetailViewV2: View {
     let admin: SourceAdminService
     /// Called after a delete, so Settings closes the sheet.
     let onDeleted: () -> Void
+    /// Stored titles for this playlist, from Settings'
+    /// held FilmCatalogService counts (nil until counted
+    /// or for a live-only source). Channels are counted
+    /// here, once, through the admin actor.
+    var titleCount: Int? = nil
+    @State private var channelCount: Int?
+    @State private var refreshMessage: String?
+    @State private var isRefreshing = false
+    @State private var showingDeleteConfirm = false
 
     @StateObject private var vpnMonitor = VpnMonitor.shared
     @State private var editAuthKind: PlaylistAuthKind
@@ -55,11 +64,13 @@ struct PlaylistDetailViewV2: View {
 
     init(playlist: PlaylistV2, profile: ViewingProfileV2? = nil,
          runner: GuideLoadRunner, admin: SourceAdminService,
+         titleCount: Int? = nil,
          onDeleted: @escaping () -> Void) {
         self.playlist = playlist
         self.profile = profile
         self.runner = runner
         self.admin = admin
+        self.titleCount = titleCount
         self.onDeleted = onDeleted
         _editAuthKind = State(initialValue: playlist.authKind)
         _editAuthUsername = State(initialValue: playlist.authUsername)
@@ -76,8 +87,40 @@ struct PlaylistDetailViewV2: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                Section("Source") {
                     LabeledContent("Type", value: playlist.kind.label)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Address")
+                        Text(SettingsStatusLogicV2.displayURL(playlist.url))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    if !playlist.epgURL.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(playlist.epgLabel.isEmpty ? "Guide (EPG)" : "Guide (EPG) · \(playlist.epgLabel)")
+                            Text(SettingsStatusLogicV2.displayURL(playlist.epgURL))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                            if let error = playlist.epgLastFetchError {
+                                Text("Guide last failed: \(error)")
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            } else if let fetched = playlist.epgLastFetchedAt {
+                                Text("Guide loaded \(fetched, style: .relative) ago")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    if let counts = SettingsStatusLogicV2.countsText(
+                        isLive: playlist.kind.isLive, isVod: playlist.kind.isVod,
+                        channels: channelCount, titles: titleCount) {
+                        LabeledContent("Stored", value: counts)
+                    }
+                }
+                Section {
                     Toggle("Enabled", isOn: Binding(
                         get: { ProfileStoreV2.isPlaylistEnabled(playlist, profile: profile) },
                         set: { newValue in
@@ -95,6 +138,17 @@ struct PlaylistDetailViewV2: View {
                             .foregroundStyle(.red)
                     } else if let fetched = playlist.lastFetchedAt {
                         Text("Last loaded \(fetched, style: .relative) ago")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Button(isRefreshing ? "Refreshing…" : playlist.lastFetchedAt == nil ? "Load now" : "Refresh now") {
+                        refreshNow()
+                    }
+                    .disabled(isRefreshing)
+                    if let refreshMessage {
+                        Text(refreshMessage)
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -190,9 +244,21 @@ struct PlaylistDetailViewV2: View {
                 }
                 Section {
                     Button("Delete playlist", role: .destructive) {
-                        deletePlaylist()
+                        showingDeleteConfirm = true
                     }
                 }
+            }
+            .confirmationDialog("Delete “\(playlist.name)”?",
+                                isPresented: $showingDeleteConfirm) {
+                Button("Delete playlist", role: .destructive) { deletePlaylist() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
+            }
+            .task {
+                guard playlist.kind.isLive else { return }
+                channelCount = await admin.channelCounts(
+                    slugs: [playlist.slug]).countsBySlug[playlist.slug]
             }
             .navigationTitle(playlist.name)
             .navigationBarTitleDisplayMode(.inline)
@@ -200,6 +266,28 @@ struct PlaylistDetailViewV2: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Done") { dismiss() }
                 }
+            }
+        }
+    }
+
+    /// Refresh this one source through the shared runner
+    /// and say what the row's stamps say afterwards.
+    private func refreshNow() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        refreshMessage = nil
+        let runner = runner
+        let playlist = playlist
+        Task {
+            runner.refreshAll(targets: [playlist])
+            await runner.waitForCurrentJob()
+            isRefreshing = false
+            refreshMessage = playlist.lastFetchError.map {
+                "Could not refresh: \($0)"
+            } ?? "Refreshed."
+            if playlist.kind.isLive {
+                channelCount = await admin.channelCounts(
+                    slugs: [playlist.slug]).countsBySlug[playlist.slug]
             }
         }
     }
@@ -318,4 +406,151 @@ struct PlaylistDetailViewV2: View {
         dismiss()
     }
 }
+
+/// One On Demand (Archive / API) source's detail —
+/// M11d. These rows used to be a name, a subtitle and a
+/// swipe: no way to see what a source IS, load just it,
+/// or delete it without a gesture. Same shape as the
+/// playlist detail: what it is, on/off for the active
+/// profile, load state and the load itself, delete at
+/// the bottom with a confirmation.
+struct OnDemandSourceDetailViewV2: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    let source: OnDemandSourceV2
+    let profile: ViewingProfileV2?
+    let center: GuideLoadCenter
+    let admin: SourceAdminService
+    var titleCount: Int? = nil
+    let onDeleted: () -> Void
+
+    @State private var loadMessage: String?
+    @State private var isLoading = false
+    @State private var showingDeleteConfirm = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Source") {
+                    LabeledContent("Type", value: source.kindLabel)
+                    if let collection = source.collection, !collection.isEmpty {
+                        LabeledContent("Collection", value: collection)
+                    }
+                    if let api = source.apiBaseUrl, !api.isEmpty {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Address")
+                            Text(SettingsStatusLogicV2.displayURL(api))
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    LabeledContent("Titles", value: source.mediaType == "tv" ? "Shows" : "Movies")
+                    if let titleCount {
+                        LabeledContent("Stored", value: SettingsViewLogicV2.titlesText(titleCount))
+                    }
+                    if !source.notes.isEmpty {
+                        Text(source.notes)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Toggle("Enabled", isOn: Binding(
+                        get: { ProfileStoreV2.isSourceEnabled(source, profile: profile) },
+                        set: { newValue in
+                            if let profile {
+                                ProfileStoreV2.setSourceEnabled(newValue, id: source.id, profile: profile, context: modelContext)
+                            } else {
+                                source.isEnabled = newValue
+                                try? modelContext.save()
+                            }
+                        }
+                    ))
+                    if let state = SettingsStatusLogicV2.loadStateText(
+                        lastFetchedAt: source.lastFetchedAt,
+                        lastFetchError: source.lastFetchError) {
+                        Text(state)
+                            .font(.subheadline)
+                            .foregroundStyle(source.lastFetchError == nil ? Color.secondary : Color.red)
+                    } else if let fetched = source.lastFetchedAt {
+                        Text("Last loaded \(fetched, style: .relative) ago")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(isLoading ? "Loading…" : source.lastFetchedAt == nil ? "Load titles" : "Refresh titles") {
+                        loadNow()
+                    }
+                    .disabled(isLoading)
+                    if let loadMessage {
+                        Text(loadMessage)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Section {
+                    Button("Delete source", role: .destructive) {
+                        showingDeleteConfirm = true
+                    }
+                }
+            }
+            .confirmationDialog("Delete “\(source.name)”?",
+                                isPresented: $showingDeleteConfirm) {
+                Button("Delete source", role: .destructive) { deleteSource() }
+                Button("Cancel", role: .cancel) { }
+            } message: {
+                Text("Its titles go with it, unless another source has the same title. It can be added again from Not imported yet or a config import.")
+            }
+            .navigationTitle(source.name)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }
+                }
+            }
+        }
+    }
+
+    /// Load just this source, through the same service
+    /// and load centre the missing-titles flow uses, with
+    /// a dedupe pass behind new titles.
+    private func loadNow() {
+        guard !isLoading else { return }
+        isLoading = true
+        loadMessage = nil
+        let container = modelContext.container
+        let spec = ArchiveSourceSpecV2(source)
+        center.report(slug: source.id,
+                      progress: SourceLoadProgressV2(stage: .loadingChannels))
+        Task {
+            do {
+                let result = try await ArchiveSourceService(container: container)
+                    .refresh(spec: spec)
+                center.finish(slug: source.id)
+                if result.resolvedCount > 0 {
+                    let dedupe = await DedupeService(container: container).run()
+                    FilmDedupeCompletionV2.shared.record(outcome: dedupe)
+                }
+                loadMessage = result.resolvedCount == 0
+                    ? "Loaded — nothing new."
+                    : "Loaded \(result.resolvedCount) new title\(result.resolvedCount == 1 ? "" : "s")."
+            } catch {
+                center.finish(slug: source.id)
+                loadMessage = "Could not load: \(error.localizedDescription)"
+            }
+            isLoading = false
+        }
+    }
+
+    private func deleteSource() {
+        let id = source.id
+        let admin = admin
+        modelContext.delete(source)
+        try? modelContext.save()
+        Task { _ = await admin.purgeFilmSources(slug: id) }
+        onDeleted()
+        dismiss()
+    }
+}
+
 #endif // os(iOS)

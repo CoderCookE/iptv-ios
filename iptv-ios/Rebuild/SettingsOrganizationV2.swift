@@ -303,6 +303,33 @@ enum SettingsStatusLogicV2 {
         return lastFetchedAt == nil ? "Not loaded yet" : nil
     }
 
+    /// A source address as a screen may show it. The
+    /// user typed it and it is their device, but a
+    /// playlist address can carry its sign-in in the
+    /// query (an Xtream get.php with username and
+    /// password), and a Settings screen is exactly what
+    /// gets screenshotted into a bug report. Sensitive
+    /// query values and any userinfo password are
+    /// replaced; host, path and harmless parameters stay,
+    /// so the row still identifies the source. The stored
+    /// address is never changed — this is display only.
+    nonisolated static func displayURL(_ raw: String) -> String {
+        guard var components = URLComponents(string: raw),
+              components.scheme != nil else { return raw }
+        if components.password != nil { components.password = String(repeating: "•", count: 4) }
+        if let items = components.queryItems {
+            components.queryItems = items.map { item in
+                let name = item.name.lowercased()
+                let sensitive = ["pass", "token", "secret", "key", "auth", "credential"]
+                    .contains { name.contains($0) }
+                return sensitive
+                    ? URLQueryItem(name: item.name, value: "••••")
+                    : item
+            }
+        }
+        return components.string ?? raw
+    }
+
     /// Bytes as a storage line. ByteCountFormatter is
     /// the platform's own wording; zero / unknown says
     /// so rather than "Zero KB".
