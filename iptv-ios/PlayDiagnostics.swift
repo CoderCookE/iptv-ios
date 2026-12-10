@@ -76,8 +76,25 @@ struct ProxyLogEntry: Identifiable, Equatable {
 
     /// Host + path only, from a URL. Query strings and fragments are
     /// dropped; a URL with no host keeps its path only.
+    ///
+    /// Googlevideo is the exception that proves why (Dec 10, 2026,
+    /// when YouTube live channels started resolving to real
+    /// manifests): its manifest and segment addresses carry the
+    /// session in the PATH — this device's own IP address, an
+    /// expiry, and a signature, hundreds of characters of it. A
+    /// diagnostics record is made to be pasted, so a googlevideo
+    /// path is cut to what identifies the request's kind
+    /// ("/api/manifest/hls_variant/…", "/videoplayback/…") and the
+    /// rest never reaches the log.
     static func hostAndPath(of url: URL) -> (host: String, path: String) {
-        (url.host ?? "", url.path.isEmpty ? "/" : url.path)
+        let host = url.host ?? ""
+        let path = url.path.isEmpty ? "/" : url.path
+        let lowered = host.lowercased()
+        guard lowered == "googlevideo.com" || lowered.hasSuffix(".googlevideo.com")
+        else { return (host, path) }
+        let segments = url.pathComponents.filter { $0 != "/" }
+        let kept = segments.first == "api" ? Array(segments.prefix(3)) : Array(segments.prefix(1))
+        return (host, "/" + kept.joined(separator: "/") + "/…")
     }
 }
 

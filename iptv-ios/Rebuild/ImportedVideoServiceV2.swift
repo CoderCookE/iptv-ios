@@ -676,7 +676,20 @@ enum ImportedStreamResolverV2 {
     /// carries its declared mimeType out, so the
     /// routing can send an AVPlayer-incompatible pick
     /// (VP9/AV1 in MP4) to VLC instead of failing it.
-    private static func resolveYouTubeStream(videoId: String) async throws -> ResolvedImportStreamV2 {
+    ///
+    /// Internal since Dec 10, 2026, and `preferHLS`
+    /// with it: a live channel resolved from a YouTube
+    /// page (LivePageResolverV2) falls back to this one
+    /// resolver rather than growing a second, and what
+    /// a live video offers here is
+    /// streamingData.hlsManifestUrl — its formats are
+    /// adaptive, separate audio and video. An imported
+    /// video keeps its progressive pick first and takes
+    /// the manifest only when no direct format is
+    /// usable, where before it failed outright.
+    static func resolveYouTubeStream(
+        videoId: String, preferHLS: Bool = false
+    ) async throws -> ResolvedImportStreamV2 {
         struct ClientProfile {
             var name: String
             var version: String
@@ -749,7 +762,15 @@ enum ImportedStreamResolverV2 {
                                                note: "YouTube player API as \(client.name) — browser headers; LOGIN_REQUIRED: \(wallReason)")
                 continue
             }
-            let formats = ((json["streamingData"] as? [String: Any])?["formats"] as? [[String: Any]]) ?? []
+            let streamingData = (json["streamingData"] as? [String: Any]) ?? [:]
+            let hlsManifest = (streamingData["hlsManifestUrl"] as? String)
+                .flatMap { $0.isEmpty ? nil : URL(string: $0) }
+            if preferHLS, let hlsManifest {
+                ProxyLog.shared.appendUpstream(method: "POST", url: url, status: 200, bytes: data.count,
+                                               note: "YouTube player API as \(client.name) — browser headers; resolved the HLS manifest")
+                return ResolvedImportStreamV2(url: hlsManifest, mimeType: "application/x-mpegURL")
+            }
+            let formats = (streamingData["formats"] as? [[String: Any]]) ?? []
             let direct = formats.compactMap { format -> (itag: Int, url: String, mime: String, height: Int)? in
                 guard let streamURL = format["url"] as? String, !streamURL.isEmpty else { return nil }
                 return ((format["itag"] as? Int) ?? 0, streamURL,
@@ -763,6 +784,11 @@ enum ImportedStreamResolverV2 {
                 ProxyLog.shared.appendUpstream(method: "POST", url: url, status: 200, bytes: data.count,
                                                note: "YouTube player API as \(client.name) — browser headers; resolved itag \(pick.itag)")
                 return ResolvedImportStreamV2(url: streamURL, mimeType: pick.mime)
+            }
+            if let hlsManifest {
+                ProxyLog.shared.appendUpstream(method: "POST", url: url, status: 200, bytes: data.count,
+                                               note: "YouTube player API as \(client.name) — browser headers; no directly usable format, resolved the HLS manifest")
+                return ResolvedImportStreamV2(url: hlsManifest, mimeType: "application/x-mpegURL")
             }
             ProxyLog.shared.appendUpstream(method: "POST", url: url, status: 200, bytes: data.count,
                                            note: "YouTube player API as \(client.name) — browser headers; \(formats.count) format(s), none directly usable")
