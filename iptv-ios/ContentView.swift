@@ -67,15 +67,27 @@ struct ContentView: View {
             get: { AppTab(rawValue: selectedTabRaw) ?? .guide },
             set: { selectedTabRaw = $0.rawValue }
         )) {
+            // All three tab shells build their services
+            // from the environment's modelContext.container
+            // on first appearance, so the container arrives
+            // ONLY through .modelContainer below — none of
+            // them takes it as an argument. (Dec 10, 2026:
+            // On Demand and Settings were still passed a
+            // stale `container:` here, a red build; the
+            // Guide had it right. The .modelContainer on
+            // each tab is load-bearing, not decoration —
+            // without it a shell would build services on
+            // whatever container the scene happened to
+            // carry.)
             GuideViewV2(preload: rebuildPreload, playback: playbackCenter)
                 .modelContainer(rebuildContainer)
                 .tabItem { Label(AppTab.guide.title, systemImage: AppTab.guide.systemImage) }
                 .tag(AppTab.guide)
-            OnDemandViewV2(container: rebuildContainer, preload: rebuildPreload, playback: playbackCenter)
+            OnDemandViewV2(preload: rebuildPreload, playback: playbackCenter)
                 .modelContainer(rebuildContainer)
                 .tabItem { Label(AppTab.vod.title, systemImage: AppTab.vod.systemImage) }
                 .tag(AppTab.vod)
-            SettingsViewV2(container: rebuildContainer, preload: rebuildPreload)
+            SettingsViewV2(preload: rebuildPreload)
                 .modelContainer(rebuildContainer)
                 .tabItem { Label(AppTab.settings.title, systemImage: AppTab.settings.systemImage) }
                 .tag(AppTab.settings)
