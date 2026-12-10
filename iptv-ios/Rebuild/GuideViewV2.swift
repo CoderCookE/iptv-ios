@@ -680,7 +680,12 @@ struct GuideContentViewV2: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(isSeedingSamples)
-                            Text("Open the Settings tab to add one.")
+                            Button("Load Pluto TV sample") {
+                                loadPlutoSample()
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(isSeedingSamples)
+                            Text("Open the Settings tab to add one — the full sample list is there too.")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                             if let sampleSeedMessage {
@@ -1084,6 +1089,20 @@ struct GuideContentViewV2: View {
             let result = await SampleSeedService(
                 container: modelContext.container).loadSamples()
             sampleSeedMessage = result.message
+            isSeedingSamples = false
+        }
+    }
+
+    /// The empty state's Pluto row, one sample only
+    /// (the full list lives in Settings): the inserted
+    /// row arrives through @Query and the load bar offers
+    /// its first load, as with the samples button above.
+    private func loadPlutoSample() {
+        isSeedingSamples = true
+        Task {
+            let outcome = await SampleSeedService(
+                container: modelContext.container).loadSample(.pluto)
+            sampleSeedMessage = SampleSourceV2.pluto.message(for: outcome)
             isSeedingSamples = false
         }
     }

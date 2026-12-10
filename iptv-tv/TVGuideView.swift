@@ -36,7 +36,11 @@
 // as an ordinary PlaylistV2 in the TV's own store and loads
 // it through the runner exactly like an added source. The
 // sorted TV source UI is M11's; this is the escape hatch
-// ahead of it.
+// ahead of it. Dec 10, 2026: the button became the live
+// sample LIST (Free-TV / Pluto, one focusable button each,
+// shared SampleSeedService rows), and Sources carries the
+// same rows so a later sample is reachable once sources
+// already exist.
 //
 // Not compiled here (no Xcode); Swift verified by inspection only.
 
@@ -120,7 +124,7 @@ struct TVGuideView: View {
             if livePlaylists.isEmpty {
                 TVEmptySourcesView(
                     onAddSource: { showingAddSource = true },
-                    onLoadSamples: { loadSampleSource() }
+                    onLoadSample: { loadLiveSample($0) }
                 )
             } else if visibleChannels.isEmpty {
                 ContentUnavailableView {
@@ -506,45 +510,27 @@ struct TVGuideView: View {
         runner.refreshAll(targets: livePlaylists)
     }
 
-    /// The empty state's "Load sample sources" button: insert
-    /// the Free-TV sample as an ordinary playlist in the TV's
-    /// own store, then load it through the runner exactly
-    /// like an added source — no typing a URL with the remote.
-    /// Live sample only: the iPhone seed's Archive half is On
-    /// Demand, which the TV does not have yet (M11).
-    ///
-    /// Idempotent: the sample is looked up by its slug (the
-    /// model's unique attribute) before anything is inserted.
-    /// Check + insert + save are synchronous, with no await
-    /// between them, so a second tap can only ever find the
-    /// row already there — and then it just loads it again.
-    /// The empty state transitions on its own once the row
-    /// exists and its channels land.
-    private func loadSampleSource() {
-        let sampleSlug = TVSampleSource.slug
-        let descriptor = FetchDescriptor<PlaylistV2>(
-            predicate: #Predicate { $0.slug == sampleSlug })
-        let existing = (try? modelContext.fetch(descriptor))?.first
-        if let existing {
-            runner.startLoad(for: [existing], guideIsEmpty: programmes.isEmpty)
-            return
+    /// One live sample row's button (the empty state and,
+    /// in its own copy, Sources): insert that sample
+    /// through the shared SampleSeedService — same slugs
+    /// and rows as the iPhone, Free-TV or Pluto — then
+    /// load it through the runner exactly like an added
+    /// source, no typing a URL with the remote. Live
+    /// samples only: the Archive sample is On Demand,
+    /// which the TV does not have yet (M11). Idempotent
+    /// in the service; an already-present sample just
+    /// loads again.
+    private func loadLiveSample(_ sample: SampleSourceV2) {
+        let container = container
+        Task {
+            _ = await SampleSeedService(container: container).loadSample(sample)
+            guard let slug = sample.playlistSlug,
+                  let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
+                      predicate: #Predicate { $0.slug == slug })))?.first
+            else { return }
+            ICloudSettingsSync.shared.pushSoon()
+            runner.startLoad(for: [playlist], guideIsEmpty: programmes.isEmpty)
         }
-        let playlist = PlaylistV2(
-            slug: TVSampleSource.slug,
-            name: TVSampleSource.name,
-            url: TVSampleSource.url,
-            kind: .live
-        )
-        modelContext.insert(playlist)
-        do {
-            try modelContext.save()
-        } catch {
-            // A failed save leaves the empty state in place;
-            // the button stays there to try again.
-            return
-        }
-        ICloudSettingsSync.shared.pushSoon()
-        runner.startLoad(for: [playlist], guideIsEmpty: programmes.isEmpty)
     }
 }
 
@@ -648,21 +634,13 @@ private struct TVChannelRowBody<Label: View>: View {
 
 // MARK: - Empty state
 
-/// The one sample the TV loads: the Free-TV project's
-/// playlist (free-to-air channels) — the same live sample
-/// the iPhone app seeds (SampleSeedV2 on the v2 side), with
-/// the same slug and name, written as an ordinary PlaylistV2
-/// in the TV's own store since the M10 move.
-private enum TVSampleSource {
-    static let slug = "sample-freetv"
-    static let name = "Sample — Free-TV (free-to-air)"
-    static let url =
-        "https://raw.githubusercontent.com/Free-TV/IPTV/master/playlist.m3u8"
-}
-
+/// The TV empty state: add a source, or load one of the
+/// live samples by name (the sample list, TV-shaped —
+/// big focusable buttons, one sample each; Sources
+/// carries the same rows once sources exist).
 private struct TVEmptySourcesView: View {
     let onAddSource: () -> Void
-    let onLoadSamples: () -> Void
+    let onLoadSample: (SampleSourceV2) -> Void
 
     var body: some View {
         ContentUnavailableView {
@@ -671,11 +649,15 @@ private struct TVEmptySourcesView: View {
             // Honest about the store: the TV keeps its own
             // playlists — the iPhone's do not sync to it — so
             // "add one on your iPhone" would be a lie here.
-            Text("Apple TV ships empty, like the iPhone app — no playlists are bundled. Add your own source below, or load the free sample playlist to get started.")
+            Text("Apple TV ships empty, like the iPhone app — no playlists are bundled. Add your own source below, or load a free sample playlist to get started.")
         } actions: {
-            Button("Add source", action: onAddSource)
-                .buttonStyle(.borderedProminent)
-            Button("Load sample sources", action: onLoadSamples)
+            VStack(spacing: 16) {
+                Button("Add source", action: onAddSource)
+                    .buttonStyle(.borderedProminent)
+                ForEach(SampleSourceV2.liveSamples, id: \.self) { sample in
+                    Button("Load \(sample.label) sample") { onLoadSample(sample) }
+                }
+            }
         }
     }
 }
@@ -802,6 +784,8 @@ private struct TVAddSourceView: View {
 private struct TVSourcesView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var runner: GuideLoadRunner
+    @State private var sampleMessage: String?
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query private var channels: [ChannelV2]
 
@@ -840,6 +824,34 @@ private struct TVSourcesView: View {
                     }
                     .padding(.vertical, 8)
                 }
+                Section("Sample sources") {
+                    ForEach(SampleSourceV2.liveSamples, id: \.self) { sample in
+                        HStack(spacing: 24) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(sample.label)
+                                    .font(.title3)
+                                    .bold()
+                                Text(sample.detail)
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if let slug = sample.playlistSlug,
+                               playlists.contains(where: { $0.slug == slug }) {
+                                Text("Loaded")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Button("Load") { loadLiveSample(sample) }
+                            }
+                        }
+                        .padding(.vertical, 8)
+                    }
+                    if let sampleMessage {
+                        Text(sampleMessage)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             .navigationTitle("Sources")
             .toolbar {
@@ -860,6 +872,25 @@ private struct TVSourcesView: View {
 
     private func channelCount(for playlist: PlaylistV2) -> Int {
         channels.count { $0.playlistSlug == playlist.slug }
+    }
+
+    /// One sample row: insert through the shared service,
+    /// then load through the runner like an added source
+    /// (the empty state's path, reachable once sources
+    /// already exist — how Pluto lands on a TV that
+    /// already has Free-TV).
+    private func loadLiveSample(_ sample: SampleSourceV2) {
+        let container = container
+        Task {
+            let outcome = await SampleSeedService(container: container).loadSample(sample)
+            sampleMessage = sample.message(for: outcome)
+            guard outcome != .failed, let slug = sample.playlistSlug,
+                  let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
+                      predicate: #Predicate { $0.slug == slug })))?.first
+            else { return }
+            ICloudSettingsSync.shared.pushSoon()
+            runner.startLoad(for: [playlist], guideIsEmpty: channels.isEmpty)
+        }
     }
 
     /// Remove a source for good: the cascade deletes its

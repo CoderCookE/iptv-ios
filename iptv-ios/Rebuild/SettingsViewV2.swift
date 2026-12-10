@@ -442,6 +442,7 @@ struct SettingsContentViewV2: View {
                 onDemandSourcesSections
                 missingTitlesSection
                 livePlaylistsSection
+                sampleSourcesSection
                 profileSection
                 syncSection
                 vpnSection
@@ -633,6 +634,66 @@ struct SettingsContentViewV2: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// The sample LIST (Dec 10, 2026): one row per
+    /// sample, always here — not only in the empty states,
+    /// so a sample added later (Pluto) is reachable on an
+    /// install that already has sources. Each row loads
+    /// only its own sample and answers with its own
+    /// outcome; a loaded sample says so instead of
+    /// offering a button that would do nothing. Inserted
+    /// rows are ordinary sources above; their channels /
+    /// titles load through the existing offers.
+    private var sampleSourcesSection: some View {
+        Section {
+            ForEach(SampleSourceV2.allCases, id: \.self) { sample in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(sample.label)
+                        Text(sample.detail)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if samplePresent(sample) {
+                        Text("Loaded")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Button("Load") {
+                            Task { await loadSample(sample) }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(isSeedingSamples)
+                    }
+                }
+            }
+            if let sampleSeedMessage {
+                Text(sampleSeedMessage)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            Text("Sample sources")
+        } footer: {
+            Text("Free sample playlists for trying the app, loaded one at a time. They are ordinary sources once loaded — switch them off or delete them like any other.")
+        }
+    }
+
+    private func samplePresent(_ sample: SampleSourceV2) -> Bool {
+        if let slug = sample.playlistSlug {
+            return playlists.contains { $0.slug == slug }
+        }
+        return archiveSources.contains { $0.id == SampleSeedV2.archiveSourceId }
+    }
+
+    private func loadSample(_ sample: SampleSourceV2) async {
+        isSeedingSamples = true
+        let outcome = await SampleSeedService(
+            container: modelContext.container).loadSample(sample)
+        sampleSeedMessage = sample.message(for: outcome)
+        isSeedingSamples = false
     }
 
     private func loadSampleSources() async {
