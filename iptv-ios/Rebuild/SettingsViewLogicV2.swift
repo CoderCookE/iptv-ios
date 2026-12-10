@@ -373,7 +373,7 @@ enum KnownOnDemandSources {
         var seedQueries: [String]
 
         /// Short kind label for the Settings row subtitle — the
-        /// same mapping as OnDemandSource.kindLabel.
+        /// same mapping as OnDemandSourceV2.kindLabel.
         var kindLabel: String {
             switch type {
             case .m3u: return "Playlist"
@@ -382,24 +382,10 @@ enum KnownOnDemandSources {
             }
         }
 
-        /// The stored row this definition becomes when the user
-        /// taps Add. Switched on, never loaded yet.
-        func makeSource() -> OnDemandSource {
-            OnDemandSource(
-                id: id,
-                type: type,
-                name: name,
-                isEnabled: true,
-                mediaType: mediaType,
-                licenseFilter: licenseFilter,
-                licenseFilterQuery: licenseFilterQuery,
-                notes: "",
-                collection: collection,
-                kind: kind,
-                apiBaseUrl: apiBaseUrl,
-                seedQueries: seedQueries
-            )
-        }
+        // M10: v1's Entry.makeSource() (which built a v1
+        // OnDemandSource row) does not move with the
+        // table — SettingsViewLogicV2.makeSourceV2(from:)
+        // above is its v2 form, building OnDemandSourceV2.
     }
 
     static let all: [Entry] = [
