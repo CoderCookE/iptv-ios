@@ -1,4 +1,4 @@
-#if os(iOS)
+#if os(iOS) || os(tvOS)
 // FilmPlayerModelV2.swift
 //
 // The v2 film AVPlayer model — Milestone 7 of the
@@ -25,6 +25,18 @@
 // seconds of the end deletes the row — the decisions
 // themselves are PlaybackResumeV2's, shared with the
 // VLC film model.
+//
+// M11c un-gated this model for tvOS, verified by
+// inspection rather than assumed: AVFoundation /
+// Combine / Foundation only, no UIKit, no sheet or
+// mini-player TYPES (currentTitle/currentKey/isActive
+// are plain values the iPhone mini-player reads; the
+// TV simply never shows one), and every AVPlayer call
+// here — allowsExternalPlayback included — is one the
+// already-shared LivePlayerModelV2 makes on tvOS
+// today. AirPlay needs no TV code: the native player
+// owns its own controls there. Two refusal lines lost
+// their iPhone-only wording in the same pass.
 
 import AVFoundation
 import Combine
@@ -136,7 +148,7 @@ final class FilmPlayerModelV2: ObservableObject {
             errorMessage = data.allSourcesVpnLocked
                 ? VpnMonitor.vpnRestrictedMessage
                 : (enabledSetProvided && data.storedSourceCount > 0
-                    ? "This title's sources are all switched off in Settings → On Demand sources."
+                    ? "This title's sources are all switched off for this profile."
                     : "This title has no playable file saved.")
             currentDiagnostic = PlayDiagnostic(
                 channelName: data.title, sessionId: "", startedAt: Date())
@@ -311,7 +323,7 @@ final class FilmPlayerModelV2: ObservableObject {
         if origins.count > 1 {
             errorMessage = "None of this title's \(origins.count) sources played. Last error: \(detail)"
         } else if let data = lastPlayData, data.isWebmOnly {
-            errorMessage = "This title is only available as WEBM, which the iPhone can't play natively — and this app doesn't convert it on-device. \(detail)"
+            errorMessage = "This title is only available as WEBM, which this device can't play natively — and this app doesn't convert it on-device. \(detail)"
         } else {
             errorMessage = "This title couldn't play. \(detail)"
         }
@@ -449,4 +461,4 @@ final class FilmPlayerModelV2: ObservableObject {
     }
 }
 
-#endif // os(iOS)
+#endif // os(iOS) || os(tvOS)

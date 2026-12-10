@@ -60,6 +60,17 @@ import UIKit
 final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     @Published private(set) var isLoading = false
     @Published private(set) var isPlaying = false
+    /// Paused by the remote (M11c). Separate from
+    /// isPlaying on purpose: isPlaying means "a session
+    /// is under way" to the resume save, and a paused
+    /// film must still save its exact exit point when
+    /// Menu stops it.
+    @Published private(set) var isPaused = false
+    /// The playhead, about once a second (M11c, for the
+    /// TV player's status line and its skips). 0 until
+    /// libvlc reports a real time / length.
+    @Published private(set) var positionSeconds: Double = 0
+    @Published private(set) var durationSeconds: Double = 0
     /// Plain-language status, e.g. "Playing from an alternate source (2 of 3)".
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
@@ -155,6 +166,9 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         originIndex = 0
         triedOrigins = 0
         didSeekToResume = false
+        isPaused = false
+        positionSeconds = 0
+        durationSeconds = 0
         errorMessage = nil
         statusMessage = nil
         guard !origins.isEmpty else {
@@ -258,6 +272,47 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Transport (M11c)
+
+    /// Play / pause for the remote's Play/Pause button —
+    /// the live VLC model's implementation, which the
+    /// film model never had because the iPhone sheet
+    /// offered no VLC transport. isPaused follows the
+    /// player's own state callbacks as well, so a pause
+    /// libvlc makes by itself is not misreported.
+    func togglePlayPause() {
+        guard let mediaPlayer else { return }
+        if mediaPlayer.isPlaying {
+            mediaPlayer.pause()
+            isPaused = true
+        } else {
+            mediaPlayer.play()
+            isPaused = false
+        }
+    }
+
+    /// Skip by a signed number of seconds, clamped by
+    /// TVFilmTransportLogic and applied as the fraction
+    /// libvlc takes — the same path the resume seek
+    /// uses, no new libvlc surface. No duration yet
+    /// means no seek, never a guessed jump. The
+    /// published playhead moves at once so the status
+    /// line answers the remote before the next time
+    /// callback lands.
+    func seek(bySeconds delta: Double) {
+        guard let mediaPlayer else { return }
+        let position = Double(mediaPlayer.time.intValue) / 1000
+        let duration = Double(mediaPlayer.media?.length.intValue ?? 0) / 1000
+        guard let fraction = TVFilmTransportLogic.seekFraction(
+                position: position, delta: delta, duration: duration),
+              let target = TVFilmTransportLogic.seekTarget(
+                position: position, delta: delta, duration: duration)
+        else { return }
+        mediaPlayer.position = fraction
+        positionSeconds = target
+        durationSeconds = duration
+    }
+
     /// Stop playback and end the proxy session. Saves
     /// the final position first, so closing the player
     /// keeps the resume point — the same contract as
@@ -276,6 +331,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         mediaPlayer?.delegate = nil
         mediaPlayer = nil
         isPlaying = false
+        isPaused = false
         isLoading = false
         pendingPlay = false
         if let sessionId {
@@ -327,6 +383,18 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         lastResumeSave = now
         let service = self.service
         Task { await write.perform(service) }
+    }
+
+    /// Publish the playhead about once a second:
+    /// libvlc's time callbacks can arrive far faster
+    /// than a status line needs, and every publish is a
+    /// player-view render.
+    private func publishPlayhead() {
+        guard let player = mediaPlayer else { return }
+        let position = Double(player.time.intValue) / 1000
+        let duration = Double(player.media?.length.intValue ?? 0) / 1000
+        if duration != durationSeconds { durationSeconds = duration }
+        if abs(position - positionSeconds) >= 1 { positionSeconds = position }
     }
 
     /// Seek once, to the saved position, when playback
@@ -413,6 +481,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
                 self.startupTask = nil
                 self.isLoading = false
                 self.isPlaying = true
+                self.isPaused = false
                 self.recordStep("Player ready — playing (VLC)", "source \(self.originIndex + 1) of \(self.origins.count)")
                 self.finishDiagnostic(errorChain: "")
                 if self.originIndex > 0 {
@@ -446,7 +515,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
                     self.handleFailure()
                 }
             case .paused:
-                break
+                self.isPaused = true
             @unknown default:
                 break
             }
@@ -457,6 +526,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
         Task { @MainActor in
             self.saveResume()
             self.seekToResumeIfNeeded()
+            self.publishPlayhead()
         }
     }
 }

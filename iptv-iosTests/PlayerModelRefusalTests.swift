@@ -67,7 +67,7 @@ struct PlayerModelRefusalTests {
         await offModel.play(
             data: off, resumeFrom: nil, enabledSetProvided: true)
         #expect(offModel.errorMessage
-            == "This title's sources are all switched off in Settings → On Demand sources.")
+            == "This title's sources are all switched off for this profile.")
         // The refusal is a diagnostic record too (v1's
         // rule): the sheet's Details can show it.
         #expect(offModel.diagnostic?.steps.contains(
