@@ -1305,6 +1305,68 @@ test stops the line).
   (the TVLoadSignals precedent), and the Archive sample
   row joins Settings/On Demand with the surface that
   can show it.
+  *M11c landed (Dec 10, 2026; not compiled on the
+  build machine — Eric's TV build is the check, and it
+  caught the slice's first lesson live: TVRootView
+  declared ObservableObjects without `import Combine`,
+  which MemberImportVisibility makes a conformance
+  error in the USING file; every iptv-tv file now
+  imports Combine itself):* Guide / On Demand / Search
+  / Settings. The tab is the LIBRARY, and its one real
+  design difference from iPhone is recorded rather than
+  drifted into: the iPhone pages the whole visible
+  catalog into a held set behind its launch preload;
+  the TV has no preload gate and no B.3/B.4 exemption,
+  so rails come from `FilmCatalogService.railScan` — a
+  bounded walk of light title-ordered pages into an
+  accumulator that keeps thirty keys per canonical
+  genre/decade, the newest twenty, and true counts
+  (iPhone rail rules unchanged) — and the grid pages
+  sixty at a time, whole mode or one genre (`page`
+  gained a genre narrowing). `TVOnDemandModel` carries
+  the channel model's discipline (gates per half, so a
+  genre pick never rescans rails; load debounce; never
+  blank; superseded pages dropped). Filters only where
+  the TV has controls (Movies/TV, genre; unplayable
+  always hidden, WEBM visible through VLC; iPhone
+  toggles and rail switches wait for M11d). Loading:
+  missing film sources are offered on the tab, never
+  auto-loaded at launch — the app opens on the Guide
+  and a 30k-title Archive fetch must not stand in front
+  of it; explicit sample/Add-source loads run at once;
+  Archive stamps ride the catalog key; dedupe follows
+  film loads. Playback: `FilmPlayerModelV2` un-gated
+  after inspection (UIKit-free, every AVPlayer call
+  already made by the shared live model on tvOS), one
+  cover and one presenter seam for live+film, AVKit
+  owns native transport, VLC gained Play/Pause and
+  clamped 30-second skips over its resume-seek fraction
+  path plus a finished state; Menu stops and the models
+  force-save resume exactly as on iPhone. Detail:
+  backdrop/poster, Resume-at first, whole-row source
+  buttons naming source and player, TMDB details and
+  TMDB-aware related, where-to-watch DISPLAY-ONLY (no
+  tvOS browser/WebKit), no film favourites invented
+  (iPhone has none), no-key degradation stated. Search
+  runs both film modes under the same query. Scope cuts,
+  for a later slice to pick up deliberately: TMDB rails
+  (Featured/Trending/curated/For you/Highest rated —
+  the iPhone warm takes the held catalog as input, so
+  TV needs a bounded warm and a TMDB title surface
+  built properly, not half of M11c) and imported
+  YouTube/Vimeo (no TV imported player; resume rows
+  untouched, just not posters). For M11d: Settings
+  currently lists Archive sources read-only and VOD
+  playlists without a title count; the tab's filter
+  logic (`TVFilmFilterLogic`) is the one place new
+  controls (Local only, Hide WEBM-only, rail toggles,
+  country/only-guide-data for the Guide) plug in;
+  TMDB key entry belongs there (the detail already
+  degrades and says so); source switches must write
+  through `ProfileStoreV2` so `TVFilmSurface` and
+  `TVChannelSurface` keep reading one truth; config
+  import reuses `ConfigTransferV2` (check its gating
+  before assuming, as M11c checked the film model).
 
 ### Demo seed data *(recorded Dec 9, 2026, Eric's decision)*
 
