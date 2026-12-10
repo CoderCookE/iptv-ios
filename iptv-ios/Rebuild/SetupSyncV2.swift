@@ -69,7 +69,14 @@ import SwiftData
 
 // MARK: - The document
 
-protocol SetupSyncItemV2: Codable, Equatable, Sendable {
+// nonisolated throughout the document and logic: the
+// targets build with default MainActor isolation, and
+// a Sendable protocol's requirements are nonisolated —
+// main-actor-isolated conformers do not conform
+// (Eric's red build, Dec 10 2026). These are plain
+// values and pure functions; only the engine below,
+// which touches SwiftData rows, is main-actor.
+nonisolated protocol SetupSyncItemV2: Codable, Equatable, Sendable {
     var syncId: String { get }
     var updatedAt: Date { get set }
     /// Field equality for change detection: everything
@@ -79,7 +86,7 @@ protocol SetupSyncItemV2: Codable, Equatable, Sendable {
     func sameFields(as other: Self) -> Bool
 }
 
-struct SyncedPlaylistV2: SetupSyncItemV2 {
+nonisolated struct SyncedPlaylistV2: SetupSyncItemV2 {
     var syncId: String
     var updatedAt: Date
     var slug: String
@@ -105,7 +112,7 @@ struct SyncedPlaylistV2: SetupSyncItemV2 {
     }
 }
 
-struct SyncedSourceV2: SetupSyncItemV2 {
+nonisolated struct SyncedSourceV2: SetupSyncItemV2 {
     var syncId: String
     var updatedAt: Date
     var typeRaw: String
@@ -128,7 +135,7 @@ struct SyncedSourceV2: SetupSyncItemV2 {
     }
 }
 
-struct SyncedProviderPrefV2: SetupSyncItemV2 {
+nonisolated struct SyncedProviderPrefV2: SetupSyncItemV2 {
     var syncId: String
     var updatedAt: Date
     var providerId: Int
@@ -142,7 +149,7 @@ struct SyncedProviderPrefV2: SetupSyncItemV2 {
     }
 }
 
-struct SyncedFavoriteV2: SetupSyncItemV2 {
+nonisolated struct SyncedFavoriteV2: SetupSyncItemV2 {
     var syncId: String
     var updatedAt: Date
     var name: String
@@ -155,7 +162,7 @@ struct SyncedFavoriteV2: SetupSyncItemV2 {
     }
 }
 
-struct SyncedResumeV2: SetupSyncItemV2 {
+nonisolated struct SyncedResumeV2: SetupSyncItemV2 {
     var syncId: String
     var updatedAt: Date
     var positionSeconds: Double
@@ -171,7 +178,7 @@ struct SyncedResumeV2: SetupSyncItemV2 {
     }
 }
 
-struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
+nonisolated struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
     var version = 1
     var playlists: [String: SyncedPlaylistV2] = [:]
     var sources: [String: SyncedSourceV2] = [:]
@@ -185,7 +192,7 @@ struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
 
 // MARK: - Pure logic
 
-enum SetupSyncLogicV2 {
+nonisolated enum SetupSyncLogicV2 {
     static let favoriteCap = 500
     static let resumeCap = 200
     static let tombstoneDays: Double = 180
@@ -196,7 +203,7 @@ enum SetupSyncLogicV2 {
     /// credential, pass). The username stays — it is
     /// not a secret, and the fetch-time completion
     /// needs to know whose password to insert.
-    nonisolated static func sanitizedAddress(_ raw: String) -> String {
+    static func sanitizedAddress(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: trimmed),
               components.host != nil
@@ -209,7 +216,7 @@ enum SetupSyncLogicV2 {
         return components.string ?? trimmed
     }
 
-    nonisolated static func isSecretParameter(_ name: String) -> Bool {
+    static func isSecretParameter(_ name: String) -> Bool {
         let lower = name.lowercased()
         return ["password", "passwd", "pass", "token", "secret",
                 "api_key", "apikey", "auth", "credential", "key"]
@@ -219,13 +226,13 @@ enum SetupSyncLogicV2 {
     /// The query username an Xtream address carries, if
     /// any — it becomes the Basic sign-in username when
     /// the row itself has none.
-    nonisolated static func queryUsername(_ raw: String) -> String? {
+    static func queryUsername(_ raw: String) -> String? {
         URLComponents(string: raw)?.queryItems?
             .first { $0.name.lowercased() == "username" }?.value
             .flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    nonisolated static func hasSecret(_ raw: String) -> Bool {
+    static func hasSecret(_ raw: String) -> Bool {
         sanitizedAddress(raw) != raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
