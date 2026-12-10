@@ -149,4 +149,28 @@ struct RelatedFilmsServiceTests {
         // same-group TV entry is excluded by kind.
         #expect(result.related.map(\.key) == ["alpha-kin", "zeta-kin"])
     }
+
+    /// Dec 10, 2026: the detail held TMDB's recommendation
+    /// order as [String], passed it where the service takes
+    /// Set<String> (red build, with the next line's key path
+    /// poisoned by the failed call), and rendered only the
+    /// rule's half. The merge is the pure rule now: TMDB
+    /// first in TMDB's order, unmatched keys dropped, the
+    /// rule's films after, nothing twice.
+    @Test func mergedKeysPutTmdbFirstInTmdbOrder() {
+        func row(_ key: String) -> RelatedFilmRowV2 {
+            RelatedFilmRowV2(key: key, title: key, year: 2000, group: "Action", posterURL: "")
+        }
+        let keys = RelatedFilmsV2.mergedKeys(
+            tmdbOrder: ["zeta-pick", "gone", "alpha-pick", "zeta-pick"],
+            matchesByKey: ["zeta-pick": row("zeta-pick"), "alpha-pick": row("alpha-pick")],
+            related: [row("alpha-kin"), row("alpha-pick"), row("zeta-kin")])
+        #expect(keys == ["zeta-pick", "alpha-pick", "alpha-kin", "zeta-kin"])
+        // No TMDB half: the rule's order, untouched.
+        #expect(RelatedFilmsV2.mergedKeys(
+            tmdbOrder: [], matchesByKey: [:],
+            related: [row("a"), row("b")]) == ["a", "b"])
+        #expect(RelatedFilmsV2.mergedKeys(
+            tmdbOrder: ["gone"], matchesByKey: [:], related: []).isEmpty)
+    }
 }

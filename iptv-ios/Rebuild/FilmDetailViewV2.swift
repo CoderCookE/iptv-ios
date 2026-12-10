@@ -379,13 +379,23 @@ struct FilmDetailViewV2: View {
             tmdbKeys = await tmdbRelatedKeys()
             guard !Task.isCancelled else { return }
         }
+        // The service takes membership (a Set); the
+        // recommendation ORDER stays in tmdbKeys for the
+        // merge below — TMDB's picks first, then the
+        // library rule's, no film twice
+        // (RelatedFilmsV2.mergedKeys). byKeys preserves
+        // key order, so the rows land as merged.
         let relatedResult = await services.related.related(
             target: FilmDetailLogicV2.relatedTarget(for: film),
             enabledSourceIds: enabledSourceIds,
-            tmdbKeys: tmdbKeys)
+            tmdbKeys: Set(tmdbKeys))
         guard !Task.isCancelled else { return }
-        if !relatedResult.related.isEmpty {
-            let rows = await services.catalog.byKeys(relatedResult.related.map(\.key))
+        let mergedKeys = RelatedFilmsV2.mergedKeys(
+            tmdbOrder: tmdbKeys,
+            matchesByKey: relatedResult.matchesByKey,
+            related: relatedResult.related)
+        if !mergedKeys.isEmpty {
+            let rows = await services.catalog.byKeys(mergedKeys)
             guard !Task.isCancelled else { return }
             related = rows.rows
         } else {

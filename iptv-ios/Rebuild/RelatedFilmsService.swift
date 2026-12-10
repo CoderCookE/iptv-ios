@@ -71,6 +71,39 @@ enum RelatedFilmsV2 {
            abs(candidate.year - target.year) <= 10 { return true }
         return false
     }
+
+    /// The detail's related order: TMDB's recommendations
+    /// first, in TMDB's own order, then the library rule's
+    /// films that were not already named. The two halves
+    /// arrive in different shapes on purpose — the service
+    /// takes the TMDB keys as a Set (membership during its
+    /// pass) and returns matches by key, while the CALLER
+    /// holds the recommendation order — so the merge needs
+    /// both, and it lives here as a pure rule rather than
+    /// in a view body. A TMDB key the service did not match
+    /// (not visible, or gone) drops out; no key appears
+    /// twice. (Dec 10, 2026: the view passed its ordered
+    /// [String] where the service takes Set<String> — a red
+    /// build — and then rendered only the rule's half, so
+    /// the recommendations it had just resolved never
+    /// showed. Set at the boundary, order kept for here.)
+    static func mergedKeys(
+        tmdbOrder: [String],
+        matchesByKey: [String: RelatedFilmRowV2],
+        related: [RelatedFilmRowV2]
+    ) -> [String] {
+        var seen: Set<String> = []
+        var keys: [String] = []
+        for key in tmdbOrder where matchesByKey[key] != nil && !seen.contains(key) {
+            seen.insert(key)
+            keys.append(key)
+        }
+        for film in related where !seen.contains(film.key) {
+            seen.insert(film.key)
+            keys.append(film.key)
+        }
+        return keys
+    }
 }
 
 /// What one computation returns: the related films (rule
