@@ -61,6 +61,29 @@
 // always fetched whole and served whole with 200. Range is only
 // honoured on /seg (segments/keys/init) and on direct media
 // files, where it is relayed with its Content-Range intact.
+//
+// Streamed relay (M11d, Eric's TV MP4 screenshots, Dec 10
+// 2026 — The Pawnshop and Sita Sings the Blues, identical):
+// AVPlayer probes `Range: bytes=0-1`, the proxy answered a
+// correct 206 (video/mp4, Content-Range with the total,
+// Content-Length 2 — verified against the real Archive
+// file), and then the log went silent until AVPlayer timed
+// out (-1001). The silence was the tell: the relay fetched
+// the upstream body WHOLE with URLSession.data and only
+// logged, and only sent, on completion — and AVPlayer's
+// request after the probe is the file, or a range the size
+// of one (88 MB for the Pawnshop at Archive's ~2.5 MB/s is
+// half a minute before the first byte; a 1080p Sita is far
+// worse). HLS never showed it because segments are small.
+// The media relay now STREAMS: head first (status, type,
+// Content-Range, declared length, Accept-Ranges), body in
+// chunks as it arrives, each chunk awaited so a slow or
+// gone player applies backpressure instead of the proxy
+// buffering a film in memory, and a client disconnect
+// cancels the upstream task. Playlists stay buffered —
+// they are small and rewritten whole. This was never a TV
+// bug: the proxy is shared, and iPhone MP4 had the same
+// ceiling, just fewer whole-file timeouts to notice.
 
 import Combine
 import Foundation
@@ -532,6 +555,45 @@ final class LocalProxyServer {
     /// (host + path only). Split out of fetchUpstream so the 414
     /// retry above reuses it exactly.
     private func fetchOnce(_ url: URL, origin: StreamOrigin, range: String?) async throws -> (Int, String, String?, Data, URL) {
+        let (request, browserHeadersNote) = upstreamRequest(url, origin: origin, range: range)
+        let (data, response): (Data, URLResponse)
+        do {
+            // AuthenticatedFetch, not URLSession.shared: its
+            // delegate re-adds the Authorization header on a
+            // same-host redirect, which URLSession.shared strips
+            // (see AuthenticatedFetch.swift) — a stripped header
+            // is exactly how a correct password comes back 403.
+            (data, response) = try await AuthenticatedFetch.data(for: request)
+        } catch {
+            ProxyLog.shared.appendUpstream(url: url, status: nil, bytes: 0,
+                                           note: "could not be reached: \(error.localizedDescription)")
+            throw error
+        }
+        guard let http = response as? HTTPURLResponse else {
+            throw LocalProxyError.upstreamFailure(url: url, status: 0, origin: origin)
+        }
+        logUpstream(url: url, request: request, response: response, http: http,
+                    origin: origin, range: range, bytes: data.count,
+                    browserHeadersNote: browserHeadersNote, streaming: false)
+        // The FINAL url rides back too: a redirected
+        // playlist's relative variant/segment lines
+        // resolve against where it actually came from,
+        // not the address that was asked for (i.mjh.nz →
+        // dai.google.com session paths, Dec 10 2026 —
+        // resolving against the original 404s every
+        // relative line).
+        return (http.statusCode, http.value(forHTTPHeaderField: "Content-Type") ?? "",
+                http.value(forHTTPHeaderField: "Content-Range"), data,
+                response.url ?? url)
+    }
+
+    /// One upstream request with the origin's headers —
+    /// the buffered playlist fetch and the streamed media
+    /// relay build the SAME request, so auth, overrides
+    /// and the YouTube set can never drift between them.
+    private func upstreamRequest(
+        _ url: URL, origin: StreamOrigin, range: String?
+    ) -> (URLRequest, String) {
         var request = URLRequest(url: url, timeoutInterval: 30)
         if !origin.referer.isEmpty {
             request.setValue(origin.referer, forHTTPHeaderField: "Referer")
@@ -568,22 +630,22 @@ final class LocalProxyServer {
         if let range {
             request.setValue(range, forHTTPHeaderField: "Range")
         }
-        let (data, response): (Data, URLResponse)
-        do {
-            // AuthenticatedFetch, not URLSession.shared: its
-            // delegate re-adds the Authorization header on a
-            // same-host redirect, which URLSession.shared strips
-            // (see AuthenticatedFetch.swift) — a stripped header
-            // is exactly how a correct password comes back 403.
-            (data, response) = try await AuthenticatedFetch.data(for: request)
-        } catch {
-            ProxyLog.shared.appendUpstream(url: url, status: nil, bytes: 0,
-                                           note: "could not be reached: \(error.localizedDescription)")
-            throw error
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw LocalProxyError.upstreamFailure(url: url, status: 0, origin: origin)
-        }
+        return (request, browserHeadersNote)
+    }
+
+    /// The upstream log line, shared by the buffered and
+    /// streamed paths. The streamed path logs when the
+    /// HEAD lands, with the declared length — a relay
+    /// that only logs on completion is invisible for
+    /// exactly the minutes it is failing (the MP4
+    /// timeout's log showed the 2-byte probe and then
+    /// silence, because the whole-file request behind it
+    /// had not finished buffering).
+    private func logUpstream(
+        url: URL, request: URLRequest, response: URLResponse,
+        http: HTTPURLResponse, origin: StreamOrigin, range: String?,
+        bytes: Int, browserHeadersNote: String, streaming: Bool
+    ) {
         // Diagnostic log: host + path only, never the full URL or query,
         // and never the header value — only whether auth was sent, and
         // whether the request was redirected to a different host (in
@@ -607,19 +669,12 @@ final class LocalProxyServer {
         ].compactMap { $0 }
         let headersNote = headerNames.isEmpty
             ? "" : "headers: \(headerNames.joined(separator: "+"))"
-        let note = [browserHeadersNote, headersNote, rangeNote, authNote, redirectNote].filter { !$0.isEmpty }.joined(separator: "; ")
-        ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: data.count,
+        let note = [browserHeadersNote, headersNote, rangeNote,
+                    streaming ? "streaming to player" : "",
+                    authNote, redirectNote]
+            .filter { !$0.isEmpty }.joined(separator: "; ")
+        ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: bytes,
                                        note: note)
-        // The FINAL url rides back too: a redirected
-        // playlist's relative variant/segment lines
-        // resolve against where it actually came from,
-        // not the address that was asked for (i.mjh.nz →
-        // dai.google.com session paths, Dec 10 2026 —
-        // resolving against the original 404s every
-        // relative line).
-        return (http.statusCode, http.value(forHTTPHeaderField: "Content-Type") ?? "",
-                http.value(forHTTPHeaderField: "Content-Range"), data,
-                response.url ?? url)
     }
 
     // MARK: - Playlist endpoint
@@ -706,21 +761,98 @@ final class LocalProxyServer {
 
     // MARK: - Segment / key / init relay
 
+    /// The media relay, STREAMED (see the file header):
+    /// the head goes out when the host answers, the body
+    /// in chunks as it arrives. Segments take this path
+    /// too — a segment is just a small stream, and one
+    /// relay is one set of header rules. The 414 retry
+    /// is decided on the head, before anything is sent,
+    /// exactly as the buffered fetch decided it.
     private func respondRelay(_ url: URL, origin: StreamOrigin,
                               range: String?, on connection: NWConnection) async {
         do {
-            let (status, contentType, contentRange, data, _) = try await fetchUpstream(url, origin: origin, range: range)
-            guard (200..<300).contains(status) else {
-                throw LocalProxyError.upstreamFailure(url: url, status: status, origin: origin)
+            var opened = try await openUpstreamStream(url, origin: origin, range: range)
+            if opened.http.statusCode == 414,
+               let query = url.query, !query.isEmpty {
+                opened.stream.cancel()
+                var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+                components?.query = nil
+                components?.queryItems = nil
+                if let stripped = components?.url {
+                    let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+                    ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil, bytes: 0,
+                                           note: "origin answered 414 URI Too Long — retrying without query parameters")
+                    opened = try await openUpstreamStream(stripped, origin: origin, range: range)
+                }
             }
-            var extra: [String: String] = [:]
-            if let contentRange {
+            let http = opened.http
+            guard (200..<300).contains(http.statusCode) else {
+                opened.stream.cancel()
+                throw LocalProxyError.upstreamFailure(url: url, status: http.statusCode, origin: origin)
+            }
+            var extra: [String: String] = ["Accept-Ranges": "bytes"]
+            if let contentRange = http.value(forHTTPHeaderField: "Content-Range") {
                 extra["Content-Range"] = contentRange
-                extra["Accept-Ranges"] = "bytes"
             }
-            send(connection, status: status,
-                 contentType: contentType.isEmpty ? "application/octet-stream" : contentType,
-                 body: data, extraHeaders: extra)
+            // Validators ride through when the host sent
+            // them: a player resuming a range may present
+            // them back, and inventing none is the rule.
+            for field in ["ETag", "Last-Modified"] {
+                if let value = http.value(forHTTPHeaderField: field) {
+                    extra[field] = value
+                }
+            }
+            let contentType = http.value(forHTTPHeaderField: "Content-Type") ?? ""
+            // A declared length is only the body's length
+            // when URLSession is not transparently
+            // decompressing it; an encoded body goes out
+            // close-delimited rather than with a wrong
+            // number (media hosts do not gzip films, but a
+            // wrong Content-Length is a hang, not a guess
+            // worth making).
+            let encoding = http.value(forHTTPHeaderField: "Content-Encoding")?
+                .lowercased()
+            let declared = (encoding == nil || encoding == "identity")
+                ? http.expectedContentLength : -1
+            let head = ProxyHTTPResponse.head(
+                status: http.statusCode,
+                contentType: contentType.isEmpty ? "application/octet-stream" : contentType,
+                contentLength: declared >= 0 ? declared : nil,
+                extraHeaders: extra)
+            guard await sendBytes(Data(head.utf8), on: connection) else {
+                opened.stream.cancel()
+                connection.cancel()
+                return
+            }
+            // Body chunks with backpressure: each chunk is
+            // awaited into the socket before more is pulled,
+            // so memory is O(chunk) whatever the file, and a
+            // player that went away (seek, stop, a superseded
+            // attempt) stops the upstream download with it.
+            var clientGone = false
+            do {
+                for try await chunk in opened.stream.chunks {
+                    if await !sendBytes(chunk, on: connection) {
+                        clientGone = true
+                        break
+                    }
+                    opened.stream.consumed(chunk.count)
+                }
+            } catch {
+                // The upstream died mid-body. The head (with
+                // its declared length) is already with the
+                // player, so the honest ending is closing
+                // short — the player reports the truncated
+                // stream, and the log says why.
+                let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+                ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil,
+                                       bytes: 0,
+                                       note: "upstream stream ended early: \(error.localizedDescription)")
+            }
+            if clientGone {
+                opened.stream.cancel()
+            }
+            connection.cancel()
         } catch let error as LocalProxyError {
             // Log the 502 decision: a segment/key/init fetch that
             // answers non-2xx is otherwise only visible as the
@@ -738,6 +870,43 @@ final class LocalProxyServer {
                                    bytes: 0, note: "502 relaying segment/key — host could not be reached: \(error.localizedDescription)")
             send(connection, status: 502, contentType: "text/plain",
                  body: Data("The stream host (\(url.host ?? url.absoluteString)) could not be reached: \(error.localizedDescription)".utf8))
+        }
+    }
+
+    /// Open one upstream stream: the same request the
+    /// buffered fetch builds, the head logged the moment
+    /// it lands (declared length, range, redirect), the
+    /// body still in flight.
+    private func openUpstreamStream(
+        _ url: URL, origin: StreamOrigin, range: String?
+    ) async throws -> (stream: AuthenticatedStream, http: HTTPURLResponse) {
+        let (request, browserHeadersNote) = upstreamRequest(url, origin: origin, range: range)
+        let stream: AuthenticatedStream
+        do {
+            stream = try await AuthenticatedFetch.stream(for: request)
+        } catch {
+            ProxyLog.shared.appendUpstream(url: url, status: nil, bytes: 0,
+                                           note: "could not be reached: \(error.localizedDescription)")
+            throw error
+        }
+        guard let http = stream.response as? HTTPURLResponse else {
+            stream.cancel()
+            throw LocalProxyError.upstreamFailure(url: url, status: 0, origin: origin)
+        }
+        logUpstream(url: url, request: request, response: stream.response, http: http,
+                    origin: origin, range: range,
+                    bytes: Int(max(0, http.expectedContentLength)),
+                    browserHeadersNote: browserHeadersNote, streaming: true)
+        return (stream, http)
+    }
+
+    /// One socket write, awaited: true when the stack took
+    /// the bytes, false when the peer is gone.
+    private func sendBytes(_ data: Data, on connection: NWConnection) async -> Bool {
+        await withCheckedContinuation { continuation in
+            connection.send(content: data, completion: .contentProcessed { error in
+                continuation.resume(returning: error == nil)
+            })
         }
     }
 
@@ -1134,22 +1303,9 @@ final class LocalProxyServer {
     /// response — the reader then reports the resource unavailable.
     private func send(_ connection: NWConnection, status: Int, contentType: String,
                       body: Data, extraHeaders: [String: String] = [:]) {
-        let reason: String
-        switch status {
-        case 200: reason = "OK"
-        case 206: reason = "Partial Content"
-        case 400: reason = "Bad Request"
-        case 404: reason = "Not Found"
-        case 405: reason = "Method Not Allowed"
-        case 410: reason = "Gone"
-        case 502: reason = "Bad Gateway"
-        default: reason = "OK"
-        }
-        var head = "HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n"
-        for (name, value) in extraHeaders {
-            head += "\(name): \(value)\r\n"
-        }
-        head += "\r\n"
+        let head = ProxyHTTPResponse.head(
+            status: status, contentType: contentType,
+            contentLength: Int64(body.count), extraHeaders: extraHeaders)
         var payload = Data(head.utf8)
         payload.append(body)
         // Every completion below runs on the connection's queue, so
@@ -1174,6 +1330,47 @@ final class LocalProxyServer {
                 close()
             }
         })
+    }
+}
+
+/// The proxy's HTTP response head, in one pure place so
+/// the tests pin exactly what AVPlayer is handed — the
+/// MP4 probe answer included (206, the host's type, the
+/// declared length, Content-Range and Accept-Ranges
+/// passed through, headers in a stable order). A nil
+/// length means the host declared none: the body is
+/// delimited by the close, which the head says.
+enum ProxyHTTPResponse {
+    nonisolated static func reason(for status: Int) -> String {
+        switch status {
+        case 200: return "OK"
+        case 206: return "Partial Content"
+        case 400: return "Bad Request"
+        case 404: return "Not Found"
+        case 405: return "Method Not Allowed"
+        case 410: return "Gone"
+        case 416: return "Range Not Satisfiable"
+        case 502: return "Bad Gateway"
+        default: return "OK"
+        }
+    }
+
+    nonisolated static func head(
+        status: Int, contentType: String,
+        contentLength: Int64?, extraHeaders: [String: String] = [:]
+    ) -> String {
+        var head = "HTTP/1.1 \(status) \(reason(for: status))\r\n"
+        head += "Content-Type: \(contentType)\r\n"
+        if let contentLength {
+            head += "Content-Length: \(contentLength)\r\n"
+        }
+        // Stable order: a dictionary's iteration order is
+        // not a wire format.
+        for name in extraHeaders.keys.sorted() {
+            head += "\(name): \(extraHeaders[name] ?? "")\r\n"
+        }
+        head += "Connection: close\r\n\r\n"
+        return head
     }
 }
 

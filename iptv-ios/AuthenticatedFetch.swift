@@ -185,3 +185,169 @@ enum AuthenticatedFetch {
         return finalHost
     }
 }
+
+// MARK: - Streamed fetch (M11d)
+
+/// One upstream response as a head plus body chunks —
+/// the local proxy media relay's fetch. Delegate
+/// chunks, not `URLSession.AsyncBytes`: byte-at-a-time
+/// iteration in a Debug build can be slower than the
+/// stream it is relaying, and the player would starve
+/// on CPU instead of network. Flow control is real:
+/// the task suspends when more than a few megabytes
+/// are waiting for the socket and resumes as the
+/// consumer drains them, so a fast host and a slow
+/// player never buffer a film in memory.
+final class AuthenticatedStream: @unchecked Sendable {
+    let response: URLResponse
+    let chunks: AsyncThrowingStream<Data, Error>
+    private let delegate: StreamingFetchDelegate
+
+    fileprivate init(response: URLResponse,
+                     chunks: AsyncThrowingStream<Data, Error>,
+                     delegate: StreamingFetchDelegate) {
+        self.response = response
+        self.chunks = chunks
+        self.delegate = delegate
+    }
+
+    /// The consumer wrote this many bytes to its socket.
+    func consumed(_ bytes: Int) { delegate.consumed(bytes) }
+
+    /// The player went away: stop downloading.
+    func cancel() { delegate.cancel() }
+}
+
+final class StreamingFetchDelegate: NSObject, URLSessionDataDelegate,
+    @unchecked Sendable {
+    private let lock = NSLock()
+    private var responseContinuation: CheckedContinuation<URLResponse, Error>?
+    private var chunkContinuation: AsyncThrowingStream<Data, Error>.Continuation?
+    private var task: URLSessionDataTask?
+    private var session: URLSession?
+    private var pendingBytes = 0
+    private var isSuspended = false
+    private var finished = false
+
+    /// Suspend above this, resume below the low mark:
+    /// enough in flight to keep a socket fed, nowhere
+    /// near a film.
+    private static let highWaterBytes = 4 * 1024 * 1024
+    private static let lowWaterBytes = 1 * 1024 * 1024
+
+    func start(request: URLRequest) async throws -> AuthenticatedStream {
+        let chunks = AsyncThrowingStream<Data, Error> { continuation in
+            lock.lock()
+            chunkContinuation = continuation
+            lock.unlock()
+        }
+        let session = URLSession(configuration: .default,
+                                 delegate: self, delegateQueue: nil)
+        let task = session.dataTask(with: request)
+        lock.lock()
+        self.session = session
+        self.task = task
+        lock.unlock()
+        let response = try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<URLResponse, Error>) in
+            lock.lock()
+            responseContinuation = continuation
+            lock.unlock()
+            task.resume()
+        }
+        return AuthenticatedStream(response: response, chunks: chunks,
+                                   delegate: self)
+    }
+
+    func consumed(_ bytes: Int) {
+        lock.lock()
+        pendingBytes = max(0, pendingBytes - bytes)
+        let shouldResume = isSuspended && pendingBytes < Self.lowWaterBytes
+        if shouldResume { isSuspended = false }
+        let task = task
+        lock.unlock()
+        if shouldResume { task?.resume() }
+    }
+
+    func cancel() {
+        lock.lock()
+        let task = task
+        lock.unlock()
+        task?.cancel()
+    }
+
+    // Redirects: the one rule, shared with the buffered
+    // session (auth same-host only, Referer/User-Agent
+    // every hop, Xtream query preserved).
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(AuthRedirectDelegate.redirectedRequest(
+            original: task.originalRequest, proposed: request))
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let continuation = responseContinuation
+        responseContinuation = nil
+        lock.unlock()
+        continuation?.resume(returning: response)
+        completionHandler(.allow)
+    }
+
+    func urlSession(
+        _ session: URLSession, dataTask: URLSessionDataTask,
+        didReceive data: Data
+    ) {
+        lock.lock()
+        pendingBytes += data.count
+        let shouldSuspend = !isSuspended && pendingBytes > Self.highWaterBytes
+        if shouldSuspend { isSuspended = true }
+        let continuation = chunkContinuation
+        lock.unlock()
+        continuation?.yield(data)
+        if shouldSuspend { dataTask.suspend() }
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        guard !finished else { lock.unlock(); return }
+        finished = true
+        let responseWaiter = responseContinuation
+        responseContinuation = nil
+        let chunks = chunkContinuation
+        chunkContinuation = nil
+        let session = self.session
+        self.session = nil
+        lock.unlock()
+        if let error {
+            // Before the head, the error is the answer;
+            // after it, the body ended early and the
+            // consumer hears that from the stream.
+            responseWaiter?.resume(throwing: error)
+            chunks?.finish(throwing: error)
+        } else {
+            chunks?.finish()
+        }
+        session?.finishTasksAndInvalidate()
+    }
+}
+
+extension AuthenticatedFetch {
+    /// Open a streamed fetch: returns when the head
+    /// lands, body still in flight.
+    static func stream(for request: URLRequest) async throws -> AuthenticatedStream {
+        try await StreamingFetchDelegate().start(request: request)
+    }
+}

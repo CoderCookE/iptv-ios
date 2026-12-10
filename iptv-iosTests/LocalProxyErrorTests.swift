@@ -86,3 +86,59 @@ struct LocalProxyErrorTests {
         #expect(text == "The stream host (edge.example) answered HTTP 404.")
     }
 }
+
+// MARK: - Streamed relay head (M11d, the MP4 timeout)
+
+/// Eric's TV screenshots: AVPlayer's `Range: bytes=0-1`
+/// probe answered 206, then silence until -1001 — the
+/// relay was buffering the whole-file request behind it.
+/// The head was never wrong, and these pin that it stays
+/// exactly what AVFoundation needs while the body now
+/// streams behind it.
+@Suite("Proxy streamed relay head")
+struct ProxyStreamedRelayHeadTests {
+    @Test("The MP4 probe answer: 206, type, length, range, accept-ranges")
+    func mp4ProbeHead() {
+        // The real Pawnshop numbers (probed Dec 10 2026):
+        // 88,687,079 bytes, video/mp4, faststart moov.
+        let head = ProxyHTTPResponse.head(
+            status: 206, contentType: "video/mp4", contentLength: 2,
+            extraHeaders: ["Accept-Ranges": "bytes",
+                           "Content-Range": "bytes 0-1/88687079"])
+        #expect(head.hasPrefix("HTTP/1.1 206 Partial Content\r\n"))
+        #expect(head.contains("Content-Type: video/mp4\r\n"))
+        #expect(head.contains("Content-Length: 2\r\n"))
+        #expect(head.contains("Content-Range: bytes 0-1/88687079\r\n"))
+        #expect(head.contains("Accept-Ranges: bytes\r\n"))
+        #expect(head.hasSuffix("\r\n\r\n"))
+    }
+
+    @Test("A whole-file range declares its length up front")
+    func wholeFileHead() {
+        let head = ProxyHTTPResponse.head(
+            status: 206, contentType: "video/mp4",
+            contentLength: 88_687_079,
+            extraHeaders: ["Accept-Ranges": "bytes",
+                           "Content-Range": "bytes 0-88687078/88687079"])
+        #expect(head.contains("Content-Length: 88687079\r\n"))
+    }
+
+    @Test("No declared length means close-delimited, never a guessed number")
+    func undeclaredLength() {
+        let head = ProxyHTTPResponse.head(
+            status: 200, contentType: "video/mp2t", contentLength: nil)
+        #expect(!head.contains("Content-Length"))
+        #expect(head.contains("Connection: close\r\n"))
+    }
+
+    @Test("Header order is stable, not a dictionary's mood")
+    func stableOrder() {
+        let a = ProxyHTTPResponse.head(
+            status: 200, contentType: "video/mp4", contentLength: 1,
+            extraHeaders: ["ETag": "\"x\"", "Accept-Ranges": "bytes"])
+        let b = ProxyHTTPResponse.head(
+            status: 200, contentType: "video/mp4", contentLength: 1,
+            extraHeaders: ["Accept-Ranges": "bytes", "ETag": "\"x\""])
+        #expect(a == b)
+    }
+}
