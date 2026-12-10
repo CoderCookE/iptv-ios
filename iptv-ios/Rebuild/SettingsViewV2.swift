@@ -1049,7 +1049,7 @@ struct SettingsContentViewV2: View {
     private var curatedRailsSection: some View {
         Section {
             ForEach(TmdbCuratedListV2.allCases, id: \.rawValue) { list in
-                Toggle(list.displayName, isOn: railShownBinding(raw: $hiddenCuratedRailsRaw, id: list.rawValue))
+                Toggle(list.label, isOn: railShownBinding(raw: $hiddenCuratedRailsRaw, id: list.rawValue))
             }
         } header: {
             Text("TMDB lists")

@@ -96,7 +96,7 @@ struct TmdbCuratedRailV2: Equatable, Identifiable, Sendable {
     var titles: [TmdbTitleV2]
 
     var id: String { list.rawValue }
-    var title: String { list.displayName }
+    var title: String { list.label }
 }
 
 /// The frozen rail set On Demand renders: the library
