@@ -597,7 +597,17 @@ final class LocalProxyServer {
         } else {
             redirectNote = ""
         }
-        let note = [browserHeadersNote, rangeNote, authNote, redirectNote].filter { !$0.isEmpty }.joined(separator: "; ")
+        // Which origin headers rode along — names only,
+        // never values — so a per-playlist override (or a
+        // playlist-supplied pair) is confirmable in the
+        // proxy log on device.
+        let headerNames = [
+            origin.referer.isEmpty ? nil : "Referer",
+            origin.userAgent.isEmpty ? nil : "User-Agent",
+        ].compactMap { $0 }
+        let headersNote = headerNames.isEmpty
+            ? "" : "headers: \(headerNames.joined(separator: "+"))"
+        let note = [browserHeadersNote, headersNote, rangeNote, authNote, redirectNote].filter { !$0.isEmpty }.joined(separator: "; ")
         ProxyLog.shared.appendUpstream(url: url, status: http.statusCode, bytes: data.count,
                                        note: note)
         // The FINAL url rides back too: a redirected
