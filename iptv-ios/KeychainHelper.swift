@@ -121,17 +121,6 @@ enum KeychainHelper {
         delete(account: playlistAccount(forSlug: slug))
     }
 
-    /// The `Authorization` header value for one playlist, built
-    /// from its stored kind + username + Keychain secret. Nil when
-    /// the playlist has no auth or no secret saved. The value is
-    /// built in memory for the request and is never logged.
-    static func authorizationHeader(for playlist: UserPlaylist) -> String? {
-        authorizationHeader(
-            kind: playlist.authKind,
-            username: playlist.authUsername,
-            secret: playlistSecret(forSlug: playlist.slug))
-    }
-
     /// Build an `Authorization` header value from a kind, a
     /// username, and a secret, without needing a playlist row.
     /// Used by Add Playlist validation, before the playlist exists.

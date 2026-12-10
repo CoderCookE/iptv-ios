@@ -62,15 +62,18 @@ struct LivePlaybackRoutingTests {
     }
 
     @Test func channelModelFeedsTheDecision() {
-        // The decision PlayerView makes, from the stored
-        // channel row itself (origins decoded from the row).
-        let tsChannel = GuideChannel(
-            key: "c1", playlistSlug: "p", name: "TS Channel",
-            streamURL: "http://panel.example/live/u/p/7.ts")
-        #expect(LivePlaybackRouting.engine(forOrigins: tsChannel.origins) == .vlc)
-        let hlsChannel = GuideChannel(
-            key: "c2", playlistSlug: "p", name: "HLS Channel",
-            streamURL: "https://cdn.example/x.m3u8")
-        #expect(LivePlaybackRouting.engine(forOrigins: hlsChannel.origins) == .avPlayer)
+        // The decision the players make, from the origins
+        // the store seam resolved for a channel row. (M10:
+        // this used to build v1 GuideChannel rows and read
+        // their decoded origins; the row-level path — a
+        // ChannelV2's origins resolved by PlaybackService
+        // into exactly these values — is covered by
+        // PlaybackServiceTests, so the fixture here is the
+        // resolved origins themselves, with the same
+        // assertions.)
+        let tsOrigins = [origin("http://panel.example/live/u/p/7.ts")]
+        #expect(LivePlaybackRouting.engine(forOrigins: tsOrigins) == .vlc)
+        let hlsOrigins = [origin("https://cdn.example/x.m3u8")]
+        #expect(LivePlaybackRouting.engine(forOrigins: hlsOrigins) == .avPlayer)
     }
 }
