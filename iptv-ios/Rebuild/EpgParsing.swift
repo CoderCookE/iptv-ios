@@ -39,7 +39,7 @@ import Foundation
 import zlib
 
 /// One programme from an XMLTV guide, ready to store.
-struct EpgProgrammeEntryV2: Equatable, Sendable {
+nonisolated struct EpgProgrammeEntryV2: Equatable, Sendable {
     /// Channel id normalised (any "@…" suffix stripped).
     var channelId: String
     var title: String
@@ -48,7 +48,14 @@ struct EpgProgrammeEntryV2: Equatable, Sendable {
     var end: Date
 }
 
-enum EpgParserV2 {
+/// `nonisolated`, delegates included (M11e): under the
+/// targets' default MainActor isolation this parser was
+/// MainActor-isolated, so the EpgIngestService actor
+/// would hop to main for a whole XMLTV parse — the exact
+/// trap Eric's Dec 10 trace proved for the playlist
+/// parsers (90.2 s severe hang), waiting at the end of
+/// the Riverman load.
+nonisolated enum EpgParserV2 {
 
     /// Parse XMLTV data into programmes in the useful
     /// window. `data` may be plain XML or gzip; gzip is
@@ -204,7 +211,7 @@ enum EpgParserV2 {
 /// at the first <programme> (XMLTV declares its channels
 /// first). Ids only — a Set<String> is all this pass ever
 /// holds.
-private final class EpgChannelIndexDelegateV2: NSObject, XMLParserDelegate {
+private nonisolated final class EpgChannelIndexDelegateV2: NSObject, XMLParserDelegate {
     private(set) var channelIds = Set<String>()
 
     func parser(
@@ -226,7 +233,7 @@ private final class EpgChannelIndexDelegateV2: NSObject, XMLParserDelegate {
 /// Streaming XMLTV parser: only <programme> elements are
 /// kept, and only ones inside the useful window, so a
 /// 60k-programme guide never has to sit in memory whole.
-private final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
+private nonisolated final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
     private let now: Date
     private let windowStart: Date
     private let windowEnd: Date
