@@ -58,13 +58,18 @@ struct IPTVTVApp: App {
     @StateObject private var loadRunner: GuideLoadRunner
 
     init() {
-        let service = PlaybackService(container: sharedModelContainer)
+        // Hoisted local: StateObject(wrappedValue:) takes
+        // an escaping autoclosure, so naming
+        // sharedModelContainer inside one would capture
+        // mutating self during init.
+        let container = sharedModelContainer
+        let service = PlaybackService(container: container)
         _livePlayer = StateObject(wrappedValue: LivePlayerModelV2(service: service))
         _vlcLivePlayer = StateObject(wrappedValue: VlcLivePlayerModelV2(service: service))
         let center = GuideLoadCenter()
         _loadCenter = StateObject(wrappedValue: center)
         _loadRunner = StateObject(wrappedValue: GuideLoadRunner(
-            container: sharedModelContainer, center: center))
+            container: container, center: center))
     }
 
     var body: some Scene {
