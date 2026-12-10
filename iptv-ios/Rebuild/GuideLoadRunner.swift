@@ -226,11 +226,25 @@ final class GuideLoadRunner: ObservableObject {
     /// one. The generation guard keeps an older job's
     /// cleanup from clearing a newer job's handle.
     private func startJob(_ work: @escaping () async -> Void) {
-        job?.cancel()
+        // Cancel AND WAIT (Dec 10, 2026 — Eric's flashing
+        // banner). Cancelling without waiting let a
+        // takeover (Refresh over an auto-resume, say) run
+        // beside the old job while it unwound: two loads
+        // of one slug reporting into one centre, counts
+        // jumping between them, and the old job's
+        // cancellation cleanup clearing the checkpoint and
+        // the progress the new job had just written.
+        // Single-flight means the old job is FINISHED
+        // before the new one touches anything; a cancelled
+        // ingest stops at its next chunk boundary, so the
+        // wait is bounded by one chunk.
+        let previous = job
+        previous?.cancel()
         jobGeneration += 1
         let generation = jobGeneration
         job = Task {
-            await work()
+            await previous?.value
+            if !Task.isCancelled { await work() }
             if generation == self.jobGeneration { self.job = nil }
         }
     }
@@ -421,7 +435,9 @@ final class GuideLoadRunner: ObservableObject {
                                 resumed: true,
                                 seenChannelKeys: inputs.channelKeys,
                                 seenFilmKeys: inputs.filmKeys)
-                            note = "Resumed at \(marker.entriesDone.formatted()) of \(marker.entriesTotal.formatted()) entries — no re-download"
+                            note = marker.entriesDone > 0
+                                ? "Resumed at \(marker.entriesDone.formatted()) of \(marker.entriesTotal.formatted()) entries — no re-download"
+                                : "Picked up the kept file from the start — no re-download"
                         }
                     case .restartStale:
                         note = "The interrupted load was over a day old — downloading fresh"
@@ -432,6 +448,15 @@ final class GuideLoadRunner: ObservableObject {
                             : "The interrupted file was not kept — downloading again, stored rows kept"
                         checkpoints.clear(slug: slug)
                     case .discardIdentityChanged:
+                        checkpoints.clear(slug: slug)
+                    case .restartUnusable:
+                        // Inconsistent numbers, or this
+                        // checkpoint already failed its
+                        // bounded attempts (Dec 10, 2026):
+                        // discarded whole and said out loud,
+                        // never auto-resumed into the same
+                        // wall at every launch.
+                        note = "The interrupted load's checkpoint could not be trusted — discarded it and downloading fresh, stored rows kept"
                         checkpoints.clear(slug: slug)
                     }
                 }
@@ -561,8 +586,23 @@ final class GuideLoadRunner: ObservableObject {
             // true, and the next attempt picks up there
             // instead of re-reading the file to reach the
             // same wall. The error stands on the row either
-            // way.
-            let message = error.localizedDescription
+            // way. But the attempt is COUNTED (Dec 10,
+            // 2026): a checkpoint that fails the same way
+            // at every launch is a loop wearing a resume's
+            // clothes, so at the cap it is discarded and
+            // the message says the next load starts fresh.
+            var message = error.localizedDescription
+            if var marker = checkpoints.marker(slug: slug),
+               marker.work == .playlist {
+                let attempts = (marker.failedAttempts ?? 0) + 1
+                if attempts >= IngestCheckpointV2.failedAttemptCap {
+                    checkpoints.clear(slug: slug)
+                    message += " This checkpoint failed \(attempts) times, so it was discarded — the next load downloads fresh and diffs against the stored rows."
+                } else {
+                    marker.failedAttempts = attempts
+                    checkpoints.save(marker)
+                }
+            }
             stamp(slug: slug, fetchedAt: nil, error: message)
             loadError = message
             return nil

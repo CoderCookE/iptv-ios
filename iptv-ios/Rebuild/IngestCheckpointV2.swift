@@ -156,6 +156,42 @@ nonisolated struct IngestCheckpointV2: Codable, Equatable, Sendable {
     /// still apply every entry. Optional, so an older
     /// marker's JSON (which has no such key) still decodes.
     var favoritesFirstDone: Bool? = nil
+    /// Load attempts that ENDED in an error at this
+    /// checkpoint (Dec 10, 2026 — Eric's flashing banner:
+    /// a checkpoint that fails the same way every launch
+    /// must not be auto-resumed forever). Nil on markers
+    /// older builds wrote. At the cap the checkpoint is
+    /// discarded plainly and the next load downloads
+    /// fresh; the error stands on the playlist row either
+    /// way, so the stop is never silent.
+    var failedAttempts: Int? = nil
+
+    /// Attempts allowed at one checkpoint before it is
+    /// discarded rather than resumed again.
+    nonisolated static let failedAttemptCap = 3
+
+    /// Whether the marker's own numbers can describe a
+    /// real interrupted load. The invariants the ingest
+    /// loop maintains by construction: the count never
+    /// passes the total, the byte offset never passes
+    /// the payload, count and offset move together (the
+    /// favourites pass moves neither), and committed
+    /// chunks always left seen keys. A marker breaking
+    /// one was torn, hand-mangled, or written by a build
+    /// whose checkpoint died mid-load — resuming it is
+    /// how a load re-chews the same chunks at every
+    /// launch and calls it progress.
+    var isConsistent: Bool {
+        guard entriesDone >= 0, entriesTotal >= 0,
+              byteOffset >= 0, seenBytes >= 0, payloadBytes >= 0,
+              entriesDone <= entriesTotal
+        else { return false }
+        guard hasPayload else { return true }
+        return payloadBytes > 0 && entriesTotal > 0
+            && byteOffset <= payloadBytes
+            && (entriesDone == 0) == (byteOffset == 0)
+            && (entriesDone == 0 || seenBytes > 0)
+    }
 
     /// The plain sentence the load surfaces show for this
     /// interruption. Counts when there are counts; the
@@ -199,6 +235,11 @@ nonisolated enum IngestResumeDecisionV2: Equatable, Sendable {
     /// silently — the user edited the source, that is the
     /// explanation.
     case discardIdentityChanged
+    /// The marker's numbers cannot describe a real load,
+    /// or this checkpoint already failed its bounded
+    /// attempts: discard it whole, download fresh, and
+    /// say so. Never resume it again hoping.
+    case restartUnusable
 
     nonisolated static func decide(
         marker: IngestCheckpointV2, identityHash: String,
@@ -207,6 +248,10 @@ nonisolated enum IngestResumeDecisionV2: Equatable, Sendable {
         guard marker.identityHash == identityHash else {
             return .discardIdentityChanged
         }
+        guard marker.isConsistent,
+              (marker.failedAttempts ?? 0)
+                < IngestCheckpointV2.failedAttemptCap
+        else { return .restartUnusable }
         guard marker.hasPayload, payloadUsable,
               let fetchedAt = marker.fetchedAt
         else { return .restartNoPayload }
@@ -319,11 +364,25 @@ nonisolated struct IngestCheckpointStoreV2: Sendable {
 
     // MARK: Marker
 
-    func save(_ marker: IngestCheckpointV2) {
+    /// Write the marker, bounded retries, and SAY whether
+    /// it landed. This used to be a silent `try?` (Dec 10,
+    /// 2026): a checkpoint write that failed left the
+    /// marker frozen where it was — at 0, for Eric — while
+    /// the load ran on in memory, so every relaunch
+    /// "resumed" at 0 and re-chewed the same chunks. A
+    /// caller checkpointing a load must now stop plainly
+    /// when this is false, never run uncheckpointed.
+    @discardableResult
+    func save(_ marker: IngestCheckpointV2) -> Bool {
         ensureDirectory()
-        guard let data = try? JSONEncoder().encode(marker) else { return }
-        try? data.write(to: markerURL(slug: marker.slug),
-                        options: writingOptions)
+        guard let data = try? JSONEncoder().encode(marker) else { return false }
+        for _ in 0..<3 {
+            if (try? data.write(to: markerURL(slug: marker.slug),
+                                options: writingOptions)) != nil {
+                return true
+            }
+        }
+        return false
     }
 
     func marker(slug: String) -> IngestCheckpointV2? {
@@ -448,6 +507,26 @@ nonisolated struct IngestCheckpointStoreV2: Sendable {
     /// recording a checkpoint whose keys are not there.
     func appendSeen(slug: String, channelKeys: [String],
                     filmKeys: [String]) -> Int? {
+        // Bounded retries, then nil — and nil is now a
+        // terminal, plainly-reported stop in the ingest,
+        // not a silent end to checkpointing (Dec 10: the
+        // silent version froze Eric's marker at 0 while
+        // chunks committed in memory, so no relaunch ever
+        // kept the progress). A retry after a write that
+        // landed but failed to sync duplicates one line;
+        // the resume unions keys, so that is harmless.
+        for _ in 0..<3 {
+            if let bytes = appendSeenOnce(
+                slug: slug, channelKeys: channelKeys,
+                filmKeys: filmKeys) {
+                return bytes
+            }
+        }
+        return nil
+    }
+
+    private func appendSeenOnce(slug: String, channelKeys: [String],
+                                filmKeys: [String]) -> Int? {
         ensureDirectory()
         let url = seenURL(slug: slug)
         if !FileManager.default.fileExists(atPath: url.path) {
@@ -541,4 +620,20 @@ nonisolated struct IngestCheckpointPlanV2: Sendable {
 nonisolated enum FavoritesInterruptionV2: Sendable {
     case beforeCheckpoint
     case afterCheckpoint
+}
+
+/// A checkpoint write failed its bounded retries. The
+/// load stops HERE, with this sentence on the playlist
+/// row, instead of the Dec 10, 2026 behaviour: silently
+/// stop checkpointing, keep committing chunks in memory,
+/// and let every relaunch resume from the frozen marker
+/// ("Resumed at 0") and re-chew them. Committed rows
+/// stay; the checkpoint still describes the last whole
+/// chunk that landed, and the runner counts the failed
+/// attempt against it.
+nonisolated struct IngestCheckpointError: LocalizedError {
+    var entriesDone: Int
+    var errorDescription: String? {
+        "The load stopped at \(entriesDone.formatted()) entries because its checkpoint could not be written after repeated tries — stored rows are kept, and the next attempt picks up at the last whole chunk instead of silently starting over. Check free space on the device, then try again."
+    }
 }
