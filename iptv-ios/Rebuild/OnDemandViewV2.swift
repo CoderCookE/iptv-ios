@@ -438,7 +438,7 @@ struct OnDemandContentViewV2: View {
                     libraryFilm: request.libraryFilm,
                     onOpenLibraryFilm: { selectedFilm = $0 })
             }
-            .sheet(item: $playingImportedVideo) { video in
+            .fullScreenCover(item: $playingImportedVideo) { video in
                 ImportedVideoPlayerViewV2(
                     video: video, service: services.importedPlaybackService)
             }

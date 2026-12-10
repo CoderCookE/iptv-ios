@@ -100,7 +100,15 @@ struct GuideGridViewV2: View {
 
     private let rowHeight: CGFloat = 76
     private let rulerHeight: CGFloat = 36
-    private let channelColumnWidth: CGFloat = 176
+    /// 176pt left ~80pt for the name after logo, star and
+    /// padding — Eric's iPad screenshot: every channel
+    /// name truncated to "..." with only stars visible.
+    /// Wide screens get a real column; phones keep the
+    /// programme area usable.
+    private var channelColumnWidth: CGFloat {
+        let width = guideSize.width > 0 ? guideSize.width : UIScreen.main.bounds.width
+        return width > 700 ? 300 : 196
+    }
     private let dividerWidth: CGFloat = 1
     private let hourWidth: CGFloat = 180
     private let hoursShown = 12
@@ -349,12 +357,14 @@ struct GuideGridViewV2: View {
                                 .font(.body)
                                 .fontWeight(.semibold)
                                 .lineLimit(2)
+                                .truncationMode(.tail)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                             Text(IngestProjection.keys(in: channel.categoryKeys).first ?? "Uncategorized")
                                 .font(.subheadline)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
-                        Spacer(minLength: 0)
                         // VPN-only and no VPN detected: a
                         // lock, so the row itself says why
                         // Play will be disabled (M7
@@ -366,6 +376,7 @@ struct GuideGridViewV2: View {
                         }
                     }
                     .padding(.leading, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .frame(height: rowHeight, alignment: .leading)
                 }
                 .buttonStyle(.plain)

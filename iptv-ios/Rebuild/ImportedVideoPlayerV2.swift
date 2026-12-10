@@ -845,29 +845,20 @@ struct ImportedVideoPlayerViewV2: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                playerArea
-                statusArea
-            }
-            .navigationTitle(video.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                if model.engine != .vlc {
-                    ToolbarItem(placement: .navigationBarLeading) {
-                        AirPlayButton()
-                    }
-                }
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        model.stop()
-                        dismiss()
-                    }
-                }
-            }
-            .task { await model.play(video: video) }
-            .onDisappear { model.stop() }
+        PlayerFullScreenV2(
+            title: video.title, closeLabel: "Close",
+            showsAirPlay: model.engine != .vlc,
+            banner: model.errorMessage ?? model.statusMessage,
+            onClose: { model.stop(); dismiss() }
+        ) {
+            playerArea
+        } controls: {
+            EmptyView()
+        } status: {
+            statusArea
         }
+        .task { await model.play(video: video) }
+        .onDisappear { model.stop() }
     }
 
     // MARK: Player area

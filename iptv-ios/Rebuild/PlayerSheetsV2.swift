@@ -44,7 +44,13 @@ struct PlaybackSheetHostV2: View {
 
     var body: some View {
         Color.clear
-            .sheet(item: $center.activeSheet) { sheet in
+            // Full screen, not a sheet (Eric, Dec 10: "the
+            // video in the iOS version doesn't play full
+            // screen"): a sheet is a form sheet on iPad and
+            // a card with a status column under the video
+            // on iPhone. Session ownership is unchanged —
+            // the centre starts playback, this only presents.
+            .fullScreenCover(item: $center.activeSheet) { sheet in
                 switch sheet {
                 case .liveAVPlayer(let data):
                     LivePlayerSheetV2(center: center, data: data)
@@ -100,6 +106,96 @@ private struct SourceCountV2: View {
     }
 }
 
+
+/// The full-screen player chrome, one shape for all four
+/// engines: video edge to edge on black, a top bar
+/// (close/minimize, title, AirPlay where it exists,
+/// Details), an error/status banner when there is one,
+/// and everything that used to eat the column under the
+/// video — diagnostics, source count, Stop, Retry —
+/// behind the Details button, reachable without leaving
+/// playback. On iPhone the scene is asked for landscape
+/// on the way in and portrait on the way out (the app
+/// already allows both); iPad keeps whatever orientation
+/// it is in, full screen either way.
+struct PlayerFullScreenV2<Content: View, Controls: View, Status: View>: View {
+    let title: String
+    let closeLabel: String
+    let showsAirPlay: Bool
+    var banner: String?
+    let onClose: () -> Void
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let controls: () -> Controls
+    @ViewBuilder let status: () -> Status
+    @State private var showingDetails = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea()
+            Group {
+                VStack(spacing: 0) {
+                    HStack(spacing: 16) {
+                        Button(closeLabel) { onClose() }
+                            .font(.subheadline.weight(.semibold))
+                        Text(title)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        Spacer()
+                        controls()
+                        if showsAirPlay { AirPlayButton().frame(width: 36, height: 36) }
+                        Button {
+                            showingDetails = true
+                        } label: {
+                            Image(systemName: "info.circle")
+                        }
+                        .accessibilityLabel("Playback details")
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.55))
+                    Spacer()
+                    if let banner {
+                        Text(banner)
+                            .font(.subheadline)
+                            .foregroundStyle(.white)
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(.black.opacity(0.65))
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showingDetails) {
+            NavigationStack {
+                ScrollView { status() }
+                    .navigationTitle(title)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { showingDetails = false }
+                        }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .onAppear { requestOrientation(landscape: true) }
+        .onDisappear { requestOrientation(landscape: false) }
+    }
+
+    private func requestOrientation(landscape: Bool) {
+        guard UIDevice.current.userInterfaceIdiom == .phone,
+              let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first
+        else { return }
+        scene.requestGeometryUpdate(
+            .iOS(interfaceOrientations: landscape ? .landscape : .portrait))
+    }
+}
+
 // MARK: - Live AVPlayer sheet
 
 struct LivePlayerSheetV2: View {
@@ -116,26 +212,17 @@ struct LivePlayerSheetV2: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                playerArea
-                Divider()
-                statusArea
-            }
-            .navigationTitle(data.channelName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    AirPlayButton()
-                }
-                ToolbarItem(placement: .cancellationAction) {
-                    // Minimize, not stop: dismissing the
-                    // sheet leaves the stream playing under
-                    // the mini-player in the Guide. Stop
-                    // (below) is what ends the session.
-                    Button("Minimize") { dismiss() }
-                }
-            }
+        PlayerFullScreenV2(
+            title: data.channelName, closeLabel: "Minimize",
+            showsAirPlay: true,
+            banner: model.errorMessage ?? model.statusMessage,
+            onClose: { dismiss() }
+        ) {
+            playerArea
+        } controls: {
+            EmptyView()
+        } status: {
+            statusArea
         }
     }
 
@@ -243,24 +330,17 @@ struct FilmPlayerSheetV2: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                playerArea
-                Divider()
-                statusArea
-            }
-            .navigationTitle(data.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    AirPlayButton()
-                }
-                ToolbarItem(placement: .cancellationAction) {
-                    // Minimize, not stop (see the live
-                    // sheet): Stop ends the session.
-                    Button("Minimize") { dismiss() }
-                }
-            }
+        PlayerFullScreenV2(
+            title: data.title, closeLabel: "Minimize",
+            showsAirPlay: true,
+            banner: model.errorMessage ?? model.statusMessage,
+            onClose: { dismiss() }
+        ) {
+            playerArea
+        } controls: {
+            EmptyView()
+        } status: {
+            statusArea
         }
     }
 
@@ -360,22 +440,20 @@ struct VlcFilmPlayerSheetV2: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                playerArea
-                Divider()
-                statusArea
+        PlayerFullScreenV2(
+            title: data.title, closeLabel: "Close",
+            showsAirPlay: false,
+            banner: model.errorMessage ?? model.statusMessage,
+            onClose: { model.stop(); dismiss() }
+        ) {
+            playerArea
+        } controls: {
+            Button { model.togglePlayPause() } label: {
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
             }
-            .navigationTitle(data.title)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        model.stop()
-                        dismiss()
-                    }
-                }
-            }
+            .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+        } status: {
+            statusArea
         }
     }
 
@@ -474,22 +552,20 @@ struct VlcLivePlayerSheetV2: View {
     }
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                playerArea
-                Divider()
-                statusArea
+        PlayerFullScreenV2(
+            title: data.channelName, closeLabel: "Close",
+            showsAirPlay: false,
+            banner: model.errorMessage ?? model.statusMessage,
+            onClose: { model.stop(); dismiss() }
+        ) {
+            playerArea
+        } controls: {
+            Button { model.togglePlayPause() } label: {
+                Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
             }
-            .navigationTitle(data.channelName)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") {
-                        model.stop()
-                        dismiss()
-                    }
-                }
-            }
+            .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+        } status: {
+            statusArea
         }
     }
 

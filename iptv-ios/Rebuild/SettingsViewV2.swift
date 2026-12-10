@@ -604,7 +604,7 @@ struct SettingsContentViewV2: View {
                 }
                 proxyEntryCount = ProxyLog.shared.snapshot().count
             }
-            .sheet(item: $playingImportedVideo) { video in
+            .fullScreenCover(item: $playingImportedVideo) { video in
                 ImportedVideoPlayerViewV2(
                     video: video, service: services.playbackService)
             }
