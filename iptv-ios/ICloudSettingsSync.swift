@@ -4,32 +4,36 @@
 // server of ours (and no server of anyone's: there is no custom
 // backend in this app, everything is on-device or Apple iCloud).
 //
-// What syncs:
-// - The Guide / On Demand toggles and defaults (Favorites only,
-//   Only guide data, Adult visibility, Local only, Hide WEBM-only,
-//   Hide no-playable-source, the film-detail toggles, Trending /
-//   Suggestions, Movies-or-TV, the default country / category).
-// - Which profile is active, and every profile's settings
-//   (including its per-source on/off map).
-// - Each playlist's VPN-only flag and manual Referer /
-//   User-Agent overrides (by slug, for playlists the other
-//   device already has — the playlists themselves never
-//   travel). M11d correction, on entitlement evidence:
-//   "the other device" means another device running the
-//   SAME target. The iPhone (codercooke.iptv-ios) and TV
-//   (codercooke.iptv-tv) targets have different bundle
-//   ids and both entitlements use the per-app
-//   $(TeamIdentifierPrefix)$(CFBundleIdentifier) KVS id,
-//   so they hold SEPARATE key-value stores and cannot see
-//   each other at all — an override typed on the iPhone
-//   never reached the TV, whatever an earlier version of
-//   this comment hoped. Config import is the bridge.
+// What syncs — ONE shared store for iPhone and Apple TV
+// since M11d (Eric, Dec 10 2026: "we want the iOS and
+// appletv app to sync"; both entitlements name the
+// iPhone's store identifier, so the TV joined the store
+// that already held the iPhone's settings):
+// - This file: the Guide / On Demand toggles and
+//   defaults, rail switches and hidden-rail sets, which
+//   profile is active, and every profile's settings.
+// - SetupSyncV2, called from every push and pull here:
+//   playlist and On Demand source DEFINITIONS (addresses
+//   sanitized of secrets), watch-provider preferences,
+//   favourites and resume positions, union-merged with
+//   tombstoned deletions. Its header is the contract.
 // What NEVER syncs:
-// - Credentials: playlist passwords / tokens and the TMDB key stay
-//   in the Keychain on the device that entered them.
-// - Playlist contents, channels, films, favourites, resume
-//   positions: local SwiftData, never in iCloud.
+// - Credentials: playlist passwords / tokens and the
+//   TMDB key stay in the Keychain on the device that
+//   entered them. A synced source that needs one says
+//   so on its detail screen.
+// - The catalog, programmes, TMDB cache: local
+//   SwiftData, rebuilt per device from the synced
+//   definitions. KVS is 1 MB; setup is kilobytes.
 //
+// "Not available" (Eric's TV screenshot, same day) is
+// FileManager.ubiquityIdentityToken == nil: this app
+// can see no iCloud account. Apple gives no API to tell
+// "no iCloud signed in on this TV" (the Apple TV's
+// media account is not its iCloud account) from "the
+// provisioning profile lacks the iCloud capability",
+// so the Settings text names both checks instead of
+// guessing.
 // How it works: NSUbiquitousKeyValueStore, the same store Apple
 // documents for small settings. Local changes are pushed after a
 // short debounce (toggles via a UserDefaults observer, profile
@@ -126,6 +130,14 @@ final class ICloudSettingsSync: ObservableObject {
         (AppSettingsKey.showWhereToWatch, true),
         (AppSettingsKey.showTrending, true),
         (AppSettingsKey.showSuggestions, true),
+        (AppSettingsKey.showFeatured, true),
+        (AppSettingsKey.showCuratedRails, true),
+        (AppSettingsKey.showDecadeRails, true),
+        (AppSettingsKey.showContinueWatching, true),
+        (AppSettingsKey.showImportedVideos, true),
+        (AppSettingsKey.showNewlyAdded, true),
+        (AppSettingsKey.showHighestRated, true),
+        (AppSettingsKey.showGenreRails, true),
     ]
 
     /// String setting keys, with the app's own default for each.
@@ -133,6 +145,9 @@ final class ICloudSettingsSync: ObservableObject {
         (AppSettingsKey.moviesOrTV, "movies"),
         (AppSettingsKey.defaultGuideCountry, ""),
         (AppSettingsKey.defaultGuideCategory, ""),
+        (AppSettingsKey.hiddenGenreRails, ""),
+        (AppSettingsKey.hiddenCuratedRails, ""),
+        (AppSettingsKey.hiddenDecadeRails, ""),
     ]
 
     // MARK: - Lifecycle
@@ -180,6 +195,19 @@ final class ICloudSettingsSync: ObservableObject {
             await pullFromCloud(policy: .launch)
             pushAll()
         }
+        // Sources, favourites and resume positions change
+        // in SwiftData, where no UserDefaults observer
+        // fires. A quiet periodic sync while running
+        // moves them within a couple of minutes; the
+        // merge is user-scale and writes only on change.
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 90_000_000_000)
+                guard let self else { return }
+                await self.pullFromCloud(policy: .external)
+                self.pushAll()
+            }
+        }
     }
 
     private func refreshAvailability() {
@@ -206,11 +234,12 @@ final class ICloudSettingsSync: ObservableObject {
         guard started else { return }
         pushUserDefaults()
         pushSwiftData()
+        if let context { SetupSyncEngineV2.synchronize(context: context) }
         NSUbiquitousKeyValueStore.default.synchronize()
         lastSyncAt = Date()
         lastSyncNote = isICloudAvailable
-            ? "Settings synced to iCloud."
-            : "iCloud isn't available — settings stay on this device."
+            ? "Sources, settings and activity synced to iCloud."
+            : "iCloud isn't available to this app — everything stays on this device."
     }
 
     /// Pull from iCloud, then push. The Settings → Sync now button.
@@ -236,9 +265,14 @@ final class ICloudSettingsSync: ObservableObject {
         defer { applyingRemote = false }
         pullUserDefaults(policy: policy)
         pullSwiftData(policy: policy)
+        // Setup and activity merge the same way in both
+        // directions — union, newest per item, tombstones
+        // — so launch and external change share one path
+        // and a first sync can never clobber (SetupSyncV2).
+        if let context { SetupSyncEngineV2.synchronize(context: context) }
         lastSyncAt = Date()
         if !isICloudAvailable {
-            lastSyncNote = "iCloud isn't available — settings stay on this device."
+            lastSyncNote = "iCloud isn't available to this app — everything stays on this device."
         }
     }
 
@@ -296,7 +330,18 @@ final class ICloudSettingsSync: ObservableObject {
         guard let context else { return }
         let store = NSUbiquitousKeyValueStore.default
         if let profiles = try? context.fetch(FetchDescriptor<ViewingProfileV2>()) {
+            // Union with the cloud's profiles, never a
+            // replace: a device that has not pulled yet
+            // (a samples-only TV on its first push) must
+            // not erase profiles it has never seen.
+            // Profile deletions therefore still do not
+            // propagate — stated, and the safe direction.
             var dict: [String: [String: String]] = [:]
+            if let existing = store.dictionary(forKey: Self.profilesKey) {
+                for (id, entry) in existing {
+                    if let entry = entry as? [String: String] { dict[id] = entry }
+                }
+            }
             for profile in profiles {
                 dict[profile.id] = [
                     "name": profile.name,
@@ -420,4 +465,18 @@ final class ICloudSettingsSync: ObservableObject {
             if changed { try? context.save() }
         }
     }
+}
+
+/// The iCloud screen's words, one copy for both
+/// platforms so they can never describe different
+/// syncs (M11d).
+enum ICloudSyncCopyV2 {
+    static let whatSyncs =
+        "The iPhone and Apple TV apps share one iCloud store. Syncs: your sources themselves — playlists and On Demand sources, with their guide addresses, VPN flags and header overrides — profiles and their settings, the Guide and On Demand toggles and rail switches, watch-provider preferences, favourites, and where you left off in films. Add a source on the iPhone and it appears here; delete one and the deletion travels too. The first sync only ever adds: neither device can wipe the other."
+    static let whatNever =
+        "Never syncs: passwords and tokens (Keychain, on the device that entered them — a synced source that needs a sign-in says so on its detail screen), the TMDB key, and the channels, films and guide data themselves, which each device downloads from the synced definitions. A password carried in a playlist address is removed before the definition syncs."
+    static let unavailable =
+        "Not available means this app can see no iCloud account. Apple does not say which of the two it is: on Apple TV, check Settings → Users and Accounts → iCloud is signed in (the media account is not the iCloud account); in Xcode, both targets need the iCloud Key-Value Storage capability and a regenerated provisioning profile."
+    static let appleOnly =
+        "This is Apple's iCloud Key-Value Storage — no server of ours, and no server of anyone's. Config import and export in Data remain as a backup and for moving a setup by hand."
 }

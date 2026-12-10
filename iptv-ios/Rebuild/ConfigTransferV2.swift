@@ -453,15 +453,14 @@ enum ConfigExporter {
 /// tvOS has no Files app, no paste, and no share sheet,
 /// so "put playlists.json somewhere this TV can reach
 /// and type the short address" is the mechanism that
-/// is genuinely real without a backend. What it is
-/// NOT, and why (docs/REBUILD.md, M11d record): iCloud
-/// cannot hand it over — the two targets have different
-/// bundle ids and per-app Key-Value Storage ids, so
-/// they cannot see each other's store at all, and
-/// merging the ids would also merge the settings sync
-/// the separation exists to prevent — and the local
-/// proxy is loopback-only by design, so a LAN listener
-/// would be a new, authenticated surface, not a reuse.
+/// is genuinely real without a backend. Since later
+/// in M11d the targets share one iCloud store and
+/// definitions sync on their own (SetupSyncV2), so this
+/// is the backup / by-hand path — and still the only
+/// one that can carry a sign-in, in a file the user
+/// moves themselves. The local proxy stays
+/// loopback-only by design; a LAN listener would be a
+/// new, authenticated surface, not a reuse.
 ///
 /// The address is never logged and never stored: a
 /// config URL can carry a token in its query, and the

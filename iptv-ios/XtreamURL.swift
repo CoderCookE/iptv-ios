@@ -167,6 +167,37 @@ enum XtreamURL {
         return hasUser && hasPass
     }
 
+    /// A synced Xtream definition arrives with its
+    /// password removed (SetupSyncV2 — secrets never
+    /// enter iCloud key-value storage): the query keeps
+    /// the username, and this puts the Keychain secret
+    /// back at fetch time, the one place it may exist.
+    /// Only panel endpoints (get.php / player_api.php /
+    /// xmltv.php) whose query names a username and no
+    /// password are completed, and only from a Basic
+    /// sign-in — an address that already carries its
+    /// credentials, or any other host's URL, is returned
+    /// exactly as configured.
+    static func completingQueryCredentials(_ url: URL, authorization: String?) -> URL {
+        let last = url.lastPathComponent.lowercased()
+        guard ["get.php", "player_api.php", "xmltv.php"].contains(last),
+              let credentials = basicCredentials(from: authorization),
+              var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return url }
+        var items = components.queryItems ?? []
+        let hasUser = items.contains {
+            $0.name.lowercased() == "username" && !($0.value?.isEmpty ?? true)
+        }
+        let hasPass = items.contains {
+            $0.name.lowercased() == "password" && !($0.value?.isEmpty ?? true)
+        }
+        guard hasUser, !hasPass else { return url }
+        items.removeAll { $0.name.lowercased() == "password" }
+        items.append(URLQueryItem(name: "password", value: credentials.password))
+        components.queryItems = items
+        return components.url ?? url
+    }
+
     /// `host` or `host:port` — the only part of a URL that ever goes
     /// into a log or an error message.
     static func hostDescription(_ url: URL) -> String {
@@ -206,7 +237,9 @@ enum XtreamURL {
             components.queryItems = items
         }
         guard let encodedURL = components.url else { return nil }
-        var request = URLRequest(url: encodedURL, timeoutInterval: timeout)
+        var request = URLRequest(
+            url: completingQueryCredentials(encodedURL, authorization: authorization),
+            timeoutInterval: timeout)
         // A bare Xtream server address is not a playlist: with a
         // Basic sign-in, build the get.php playlist URL from it
         // and send no Authorization header — the credentials

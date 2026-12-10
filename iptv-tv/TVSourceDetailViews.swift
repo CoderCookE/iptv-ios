@@ -170,7 +170,7 @@ struct TVPlaylistDetailView: View {
             } header: {
                 Text("Request headers")
             } footer: {
-                Text("For hosts that only serve certain players. A value here wins over any Referer or User-Agent the playlist file itself supplies — channels, films, refresh and guide, each field on its own. Leave a field blank to keep the playlist's own. Typing a User-Agent with the remote is miserable; a config import carries these too, which is the sane way to get a long one here — the iPhone's settings cannot sync to this TV (separate iCloud stores), so an override typed there stays there unless it travels in a config.")
+                Text("For hosts that only serve certain players. A value here wins over any Referer or User-Agent the playlist file itself supplies — channels, films, refresh and guide, each field on its own. Leave a field blank to keep the playlist's own. Typing a User-Agent with the remote is miserable — set it on the iPhone instead and it syncs here with the source.")
             }
             Section {
                 Toggle("Only when VPN is connected", isOn: Binding(
@@ -184,7 +184,7 @@ struct TVPlaylistDetailView: View {
             } header: {
                 Text("VPN")
             } footer: {
-                Text("This Apple TV cannot detect a VPN — tvOS has no API that reports one — so a VPN-only source stays locked here. The flag is still yours to set here; it does not sync with the iPhone (separate iCloud stores), where detection works and the flag is set separately.")
+                Text("This Apple TV cannot detect a VPN — tvOS has no API that reports one — so a VPN-only source stays locked here. The flag syncs with the source through iCloud; on the iPhone, where detection works, it does its job.")
             }
             Section {
                 Button("Delete playlist", role: .destructive) {

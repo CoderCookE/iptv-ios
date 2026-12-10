@@ -1,0 +1,652 @@
+// SetupSyncV2.swift
+//
+// iPhone ↔ Apple TV setup and activity sync (M11d,
+// Eric Dec 10 2026: "we want the iOS and appletv app
+// to sync"). The two targets now share ONE iCloud
+// key-value store (the iPhone's identifier in both
+// entitlements files, so data already synced stays),
+// and this file is what rides it beyond the toggles
+// and profiles ICloudSettingsSync already carried:
+//
+// - Playlists and On Demand sources, whole definitions
+//   — the TV gets the Xtream panel without anyone
+//   typing a URL with a remote.
+// - Watch-provider preferences.
+// - Favourites and resume positions, capped.
+//
+// NEVER: the catalog, the TMDB cache, programmes, or a
+// secret. A playlist URL can carry its password in the
+// query (Xtream get.php, xmltv.php, token parameters),
+// so every address is sanitized before it enters the
+// document: secret parameters and URL passwords are
+// removed, a query username becomes the row's Basic
+// sign-in username, and the receiving device says
+// "sign-in needed on this device" until the password
+// is entered there (or arrives in a config file the
+// user moves themselves). At fetch time
+// XtreamURL.completingQueryCredentials puts the
+// Keychain secret back into the query, so a synced
+// definition works the moment the sign-in exists.
+// Favourite stream URLs never travel at all — an
+// Xtream stream address embeds credentials in its
+// path. iCloud Keychain for the secrets themselves was
+// considered and deferred: synchronizable items plus a
+// shared keychain access group is a provisioning and
+// item-migration change that needs two real devices to
+// prove, and M11e's sign-in entry is the honest path
+// until then.
+//
+// Merge safety, the part that must not clobber:
+// - Identity is the sanitized address for playlists
+//   (hand-added slugs are per-device UUIDs; the same
+//   panel added on both devices is one source, and no
+//   slug is ever renamed under a stored catalog), the
+//   stable id for On Demand sources, the row key for
+//   favourites and resume.
+// - First sync is a UNION: absence is never deletion.
+//   A samples-only TV meeting an iPhone with real
+//   sources gains them and loses nothing, both ways.
+// - Deletions propagate only as tombstones, generated
+//   by comparing this device's rows with the last
+//   document this device synced — an item that was
+//   there and is gone was deleted here, on purpose.
+// - Per item, newest wins; a tombstone newer than the
+//   item wins, an item edited after the tombstone
+//   (re-added) wins back. Applying never deletes an
+//   item merely for being absent from the document.
+//
+// KVS math (1 MB total, 1024 keys; this is ONE key):
+// a playlist definition is a few hundred bytes of
+// JSON, a source similar, a favourite ~150, a resume
+// ~250. Caps — 500 favourites, 200 resumes, tombstones
+// pruned at 180 days — keep the document near 200 KB
+// in the worst realistic case, beside the small
+// toggle/profile keys. The catalog is why KVS was
+// never an option for data; setup is tiny.
+
+import Foundation
+import SwiftData
+
+// MARK: - The document
+
+protocol SetupSyncItemV2: Codable, Equatable, Sendable {
+    var syncId: String { get }
+    var updatedAt: Date { get set }
+    /// Field equality for change detection: everything
+    /// except the timestamp and per-device identity
+    /// (a playlist's slug differs across devices and
+    /// must not read as an edit every sync).
+    func sameFields(as other: Self) -> Bool
+}
+
+struct SyncedPlaylistV2: SetupSyncItemV2 {
+    var syncId: String
+    var updatedAt: Date
+    var slug: String
+    var name: String
+    var url: String
+    var kindRaw: String
+    var isEnabled: Bool
+    var country: String
+    var category: String
+    var epgURL: String
+    var epgLabel: String
+    var authKindRaw: String
+    var authUsername: String
+    var vpnOnly: Bool
+    var refererOverride: String
+    var userAgentOverride: String
+    var createdAt: Date
+
+    func sameFields(as other: Self) -> Bool {
+        var a = self; var b = other
+        a.updatedAt = b.updatedAt; a.slug = b.slug
+        return a == b
+    }
+}
+
+struct SyncedSourceV2: SetupSyncItemV2 {
+    var syncId: String
+    var updatedAt: Date
+    var typeRaw: String
+    var name: String
+    var isEnabled: Bool
+    var mediaType: String
+    var licenseFilter: String
+    var licenseFilterQuery: String?
+    var notes: String
+    var playlistId: String?
+    var collection: String?
+    var kind: String?
+    var apiBaseUrl: String?
+    var seedQueriesJSON: String
+    var createdAt: Date
+
+    func sameFields(as other: Self) -> Bool {
+        var a = self; a.updatedAt = other.updatedAt
+        return a == other
+    }
+}
+
+struct SyncedProviderPrefV2: SetupSyncItemV2 {
+    var syncId: String
+    var updatedAt: Date
+    var providerId: Int
+    var name: String
+    var isEnabled: Bool
+    var lastSeenCategory: String
+
+    func sameFields(as other: Self) -> Bool {
+        var a = self; a.updatedAt = other.updatedAt
+        return a == other
+    }
+}
+
+struct SyncedFavoriteV2: SetupSyncItemV2 {
+    var syncId: String
+    var updatedAt: Date
+    var name: String
+    var tvgId: String
+    var createdAt: Date
+
+    func sameFields(as other: Self) -> Bool {
+        var a = self; a.updatedAt = other.updatedAt
+        return a == other
+    }
+}
+
+struct SyncedResumeV2: SetupSyncItemV2 {
+    var syncId: String
+    var updatedAt: Date
+    var positionSeconds: Double
+    var durationSeconds: Double
+    var title: String
+    var year: Int
+    var posterURL: String
+    var group: String
+
+    func sameFields(as other: Self) -> Bool {
+        var a = self; a.updatedAt = other.updatedAt
+        return a == other
+    }
+}
+
+struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
+    var version = 1
+    var playlists: [String: SyncedPlaylistV2] = [:]
+    var sources: [String: SyncedSourceV2] = [:]
+    var providerPrefs: [String: SyncedProviderPrefV2] = [:]
+    var favorites: [String: SyncedFavoriteV2] = [:]
+    var resumes: [String: SyncedResumeV2] = [:]
+    /// "playlist|<id>" / "source|…" / "favorite|…" /
+    /// "resume|…" / "provider|…" → when it was deleted.
+    var tombstones: [String: Date] = [:]
+}
+
+// MARK: - Pure logic
+
+enum SetupSyncLogicV2 {
+    static let favoriteCap = 500
+    static let resumeCap = 200
+    static let tombstoneDays: Double = 180
+
+    /// An address with every secret removed: URL
+    /// password, and query parameters whose names say
+    /// secret (password, token, key, auth, secret,
+    /// credential, pass). The username stays — it is
+    /// not a secret, and the fetch-time completion
+    /// needs to know whose password to insert.
+    nonisolated static func sanitizedAddress(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard var components = URLComponents(string: trimmed),
+              components.host != nil
+        else { return trimmed }
+        components.password = nil
+        if let items = components.queryItems {
+            let kept = items.filter { !isSecretParameter($0.name) }
+            components.queryItems = kept.isEmpty ? nil : kept
+        }
+        return components.string ?? trimmed
+    }
+
+    nonisolated static func isSecretParameter(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return ["password", "passwd", "pass", "token", "secret",
+                "api_key", "apikey", "auth", "credential", "key"]
+            .contains { lower == $0 || lower.hasSuffix("_" + $0) }
+    }
+
+    /// The query username an Xtream address carries, if
+    /// any — it becomes the Basic sign-in username when
+    /// the row itself has none.
+    nonisolated static func queryUsername(_ raw: String) -> String? {
+        URLComponents(string: raw)?.queryItems?
+            .first { $0.name.lowercased() == "username" }?.value
+            .flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    nonisolated static func hasSecret(_ raw: String) -> Bool {
+        sanitizedAddress(raw) != raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Stamp one collection: unchanged items keep the
+    /// timestamp this device last synced them with,
+    /// changed and new items are now (or their own
+    /// row timestamp when the caller supplies one in
+    /// `updatedAt` and `trustRowTimestamps`), and items
+    /// the last document had that are gone become
+    /// tombstones. No previous document, no tombstones:
+    /// first sync absence is not deletion.
+    static func stamp<Item: SetupSyncItemV2>(
+        current: [String: Item], previous: [String: Item]?,
+        kind: String, now: Date, trustRowTimestamps: Bool = false
+    ) -> (items: [String: Item], tombstones: [String: Date]) {
+        var items: [String: Item] = [:]
+        for (id, item) in current {
+            var item = item
+            if let old = previous?[id], item.sameFields(as: old) {
+                item.updatedAt = old.updatedAt
+            } else if previous != nil, !trustRowTimestamps {
+                item.updatedAt = now
+            }
+            // First sync keeps the row's own dates, so a
+            // years-old iPhone setup does not outrank a
+            // TV edit made yesterday merely by syncing
+            // today — and the union keeps both regardless.
+            items[id] = item
+        }
+        var tombstones: [String: Date] = [:]
+        if let previous {
+            for id in previous.keys where current[id] == nil {
+                tombstones["\(kind)|\(id)"] = now
+            }
+        }
+        return (items, tombstones)
+    }
+
+    /// Newest per id, tombstones honoured by time: a
+    /// tombstone at or after the item removes it, an
+    /// item newer than its tombstone (re-added) stays
+    /// and the tombstone is spent.
+    static func merge<Item: SetupSyncItemV2>(
+        _ a: [String: Item], _ b: [String: Item],
+        kind: String, tombstones: inout [String: Date]
+    ) -> [String: Item] {
+        var out = a
+        for (id, item) in b {
+            if let mine = out[id] {
+                if item.updatedAt > mine.updatedAt { out[id] = item }
+            } else {
+                out[id] = item
+            }
+        }
+        for (id, item) in Array(out) {
+            let key = "\(kind)|\(id)"
+            if let deletedAt = tombstones[key] {
+                if deletedAt >= item.updatedAt {
+                    out[id] = nil
+                } else {
+                    tombstones[key] = nil
+                }
+            }
+        }
+        return out
+    }
+
+    static func capped<Item: SetupSyncItemV2>(
+        _ items: [String: Item], cap: Int
+    ) -> [String: Item] {
+        guard items.count > cap else { return items }
+        let kept = items.values
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(cap)
+        return Dictionary(uniqueKeysWithValues: kept.map { ($0.syncId, $0) })
+    }
+
+    /// The whole merge: this device's stamped state and
+    /// the cloud's, unioned, tombstones combined
+    /// (newest per key) and pruned, activity capped.
+    static func merged(
+        local: SetupSyncDocumentV2, cloud: SetupSyncDocumentV2,
+        now: Date
+    ) -> SetupSyncDocumentV2 {
+        var tombstones = cloud.tombstones
+        for (key, date) in local.tombstones {
+            tombstones[key] = max(tombstones[key] ?? .distantPast, date)
+        }
+        let cutoff = now.addingTimeInterval(-tombstoneDays * 86_400)
+        tombstones = tombstones.filter { $0.value > cutoff }
+        var doc = SetupSyncDocumentV2()
+        doc.playlists = merge(local.playlists, cloud.playlists,
+                              kind: "playlist", tombstones: &tombstones)
+        doc.sources = merge(local.sources, cloud.sources,
+                            kind: "source", tombstones: &tombstones)
+        doc.providerPrefs = merge(local.providerPrefs, cloud.providerPrefs,
+                                  kind: "provider", tombstones: &tombstones)
+        doc.favorites = capped(
+            merge(local.favorites, cloud.favorites,
+                  kind: "favorite", tombstones: &tombstones),
+            cap: favoriteCap)
+        doc.resumes = capped(
+            merge(local.resumes, cloud.resumes,
+                  kind: "resume", tombstones: &tombstones),
+            cap: resumeCap)
+        doc.tombstones = tombstones
+        return doc
+    }
+}
+
+// MARK: - The engine
+
+/// One synchronize: read this device's rows, stamp them
+/// against the last document this device synced, merge
+/// with the cloud's, apply the result here (upserts and
+/// tombstoned deletions only — absence deletes
+/// nothing), and write the merged document back to both
+/// places when it changed. User-scale reads only; the
+/// catalog is never touched except the purge a remote
+/// source deletion owes, in the admin actor.
+@MainActor
+enum SetupSyncEngineV2 {
+    static let cloudKey = "setup.v2"
+    private static let snapshotKey = "setupSync.lastDocument.v2"
+
+    static func synchronize(context: ModelContext, now: Date = Date()) {
+        let store = NSUbiquitousKeyValueStore.default
+        let previous = decode(UserDefaults.standard.data(forKey: snapshotKey))
+        let cloud = decode(store.data(forKey: cloudKey)) ?? SetupSyncDocumentV2()
+        let local = stampedLocal(context: context, previous: previous, now: now)
+        let merged = SetupSyncLogicV2.merged(local: local, cloud: cloud, now: now)
+        apply(merged, context: context)
+        if let data = try? JSONEncoder().encode(merged) {
+            if store.data(forKey: cloudKey) != data {
+                store.set(data, forKey: cloudKey)
+            }
+            if UserDefaults.standard.data(forKey: snapshotKey) != data {
+                UserDefaults.standard.set(data, forKey: snapshotKey)
+            }
+        }
+    }
+
+    private static func decode(_ data: Data?) -> SetupSyncDocumentV2? {
+        data.flatMap { try? JSONDecoder().decode(SetupSyncDocumentV2.self, from: $0) }
+    }
+
+    // MARK: Local rows → stamped document
+
+    private static func stampedLocal(
+        context: ModelContext, previous: SetupSyncDocumentV2?, now: Date
+    ) -> SetupSyncDocumentV2 {
+        var doc = SetupSyncDocumentV2()
+        var tombstones: [String: Date] = [:]
+
+        let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>())) ?? []
+        var playlistItems: [String: SyncedPlaylistV2] = [:]
+        for row in playlists {
+            let item = playlistItem(row)
+            playlistItems[item.syncId] = item
+        }
+        let p = SetupSyncLogicV2.stamp(
+            current: playlistItems, previous: previous?.playlists,
+            kind: "playlist", now: now)
+        doc.playlists = p.items; tombstones.merge(p.tombstones) { max($0, $1) }
+
+        let sources = (try? context.fetch(FetchDescriptor<OnDemandSourceV2>())) ?? []
+        var sourceItems: [String: SyncedSourceV2] = [:]
+        for row in sources {
+            sourceItems[row.id] = SyncedSourceV2(
+                syncId: row.id, updatedAt: row.createdAt, typeRaw: row.typeRaw,
+                name: row.name, isEnabled: row.isEnabled, mediaType: row.mediaType,
+                licenseFilter: row.licenseFilter,
+                licenseFilterQuery: row.licenseFilterQuery, notes: row.notes,
+                playlistId: row.playlistId, collection: row.collection,
+                kind: row.kind,
+                apiBaseUrl: row.apiBaseUrl.map(SetupSyncLogicV2.sanitizedAddress),
+                seedQueriesJSON: row.seedQueriesJSON, createdAt: row.createdAt)
+        }
+        let s = SetupSyncLogicV2.stamp(
+            current: sourceItems, previous: previous?.sources,
+            kind: "source", now: now)
+        doc.sources = s.items; tombstones.merge(s.tombstones) { max($0, $1) }
+
+        let prefs = (try? context.fetch(FetchDescriptor<WatchProviderPrefV2>())) ?? []
+        var prefItems: [String: SyncedProviderPrefV2] = [:]
+        for row in prefs {
+            let id = String(row.providerId)
+            prefItems[id] = SyncedProviderPrefV2(
+                syncId: id, updatedAt: now, providerId: row.providerId,
+                name: row.name, isEnabled: row.isEnabled,
+                lastSeenCategory: row.lastSeenCategory)
+        }
+        let v = SetupSyncLogicV2.stamp(
+            current: prefItems, previous: previous?.providerPrefs,
+            kind: "provider", now: now)
+        doc.providerPrefs = v.items; tombstones.merge(v.tombstones) { max($0, $1) }
+
+        let favorites = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
+        var favoriteItems: [String: SyncedFavoriteV2] = [:]
+        for row in favorites {
+            favoriteItems[row.key] = SyncedFavoriteV2(
+                syncId: row.key, updatedAt: row.createdAt, name: row.name,
+                tvgId: row.tvgId, createdAt: row.createdAt)
+        }
+        let f = SetupSyncLogicV2.stamp(
+            current: favoriteItems, previous: previous?.favorites,
+            kind: "favorite", now: now, trustRowTimestamps: true)
+        doc.favorites = f.items; tombstones.merge(f.tombstones) { max($0, $1) }
+
+        let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>())) ?? []
+        var resumeItems: [String: SyncedResumeV2] = [:]
+        for row in resumes {
+            resumeItems[row.key] = SyncedResumeV2(
+                syncId: row.key, updatedAt: row.updatedAt,
+                positionSeconds: row.positionSeconds,
+                durationSeconds: row.durationSeconds, title: row.title,
+                year: row.year,
+                posterURL: SetupSyncLogicV2.sanitizedAddress(row.posterURL),
+                group: row.group)
+        }
+        let r = SetupSyncLogicV2.stamp(
+            current: resumeItems, previous: previous?.resumes,
+            kind: "resume", now: now, trustRowTimestamps: true)
+        doc.resumes = r.items; tombstones.merge(r.tombstones) { max($0, $1) }
+
+        doc.tombstones = tombstones
+        return doc
+    }
+
+    private static func playlistItem(_ row: PlaylistV2) -> SyncedPlaylistV2 {
+        let url = SetupSyncLogicV2.sanitizedAddress(row.url)
+        var authKind = row.authKindRaw
+        var username = row.authUsername
+        if authKind == PlaylistAuthKind.none.rawValue,
+           SetupSyncLogicV2.hasSecret(row.url),
+           let queryUser = SetupSyncLogicV2.queryUsername(row.url) {
+            // The password lived in the address; the
+            // synced definition carries the sign-in's
+            // shape and username, never the password.
+            authKind = PlaylistAuthKind.basic.rawValue
+            username = queryUser
+        }
+        return SyncedPlaylistV2(
+            syncId: url, updatedAt: row.createdAt, slug: row.slug,
+            name: row.name, url: url, kindRaw: row.kindRaw,
+            isEnabled: row.isEnabled, country: row.country,
+            category: row.category,
+            epgURL: SetupSyncLogicV2.sanitizedAddress(row.epgURL),
+            epgLabel: row.epgLabel, authKindRaw: authKind,
+            authUsername: username, vpnOnly: row.vpnOnly,
+            refererOverride: row.refererOverride,
+            userAgentOverride: row.userAgentOverride,
+            createdAt: row.createdAt)
+    }
+
+    // MARK: Apply
+
+    private static func apply(_ doc: SetupSyncDocumentV2, context: ModelContext) {
+        var changed = false
+        let container = context.container
+
+        // Playlists: matched by sanitized address, local
+        // slug always kept, a local address carrying its
+        // own credentials never overwritten by the
+        // sanitized synced one.
+        let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>())) ?? []
+        var byAddress: [String: PlaylistV2] = [:]
+        for row in playlists {
+            byAddress[SetupSyncLogicV2.sanitizedAddress(row.url)] = row
+        }
+        for (id, item) in doc.playlists {
+            if let row = byAddress[id] {
+                if row.name != item.name || row.kindRaw != item.kindRaw
+                    || row.isEnabled != item.isEnabled || row.vpnOnly != item.vpnOnly
+                    || row.country != item.country || row.category != item.category
+                    || row.epgLabel != item.epgLabel
+                    || row.refererOverride != item.refererOverride
+                    || row.userAgentOverride != item.userAgentOverride {
+                    row.name = item.name; row.kindRaw = item.kindRaw
+                    row.isEnabled = item.isEnabled; row.vpnOnly = item.vpnOnly
+                    row.country = item.country; row.category = item.category
+                    row.epgLabel = item.epgLabel
+                    row.refererOverride = item.refererOverride
+                    row.userAgentOverride = item.userAgentOverride
+                    changed = true
+                }
+                if SetupSyncLogicV2.sanitizedAddress(row.epgURL) != item.epgURL {
+                    row.epgURL = item.epgURL; changed = true
+                }
+                // Sign-in shape only fills a gap: a device
+                // that has its own sign-in keeps it.
+                if row.authKind == .none, item.authKindRaw != PlaylistAuthKind.none.rawValue {
+                    row.authKindRaw = item.authKindRaw
+                    row.authUsername = item.authUsername
+                    changed = true
+                }
+            } else {
+                let slug = playlists.contains { $0.slug == item.slug }
+                    ? "user-\(UUID().uuidString)" : item.slug
+                context.insert(PlaylistV2(
+                    slug: slug, name: item.name, url: item.url,
+                    kind: PlaylistKind(rawValue: item.kindRaw) ?? .live,
+                    isEnabled: item.isEnabled, country: item.country,
+                    category: item.category, epgURL: item.epgURL,
+                    epgLabel: item.epgLabel,
+                    authKind: PlaylistAuthKind(rawValue: item.authKindRaw) ?? .none,
+                    authUsername: item.authUsername, vpnOnly: item.vpnOnly,
+                    refererOverride: item.refererOverride,
+                    userAgentOverride: item.userAgentOverride,
+                    createdAt: item.createdAt))
+                changed = true
+            }
+        }
+        for (key, _) in doc.tombstones where key.hasPrefix("playlist|") {
+            let id = String(key.dropFirst("playlist|".count))
+            if doc.playlists[id] == nil, let row = byAddress[id] {
+                let slug = row.slug
+                KeychainHelper.deletePlaylistSecret(forSlug: slug)
+                context.delete(row)
+                changed = true
+                Task { _ = await SourceAdminService(container: container)
+                    .purgePlaylist(slug: slug) }
+            }
+        }
+
+        let sources = (try? context.fetch(FetchDescriptor<OnDemandSourceV2>())) ?? []
+        let sourceById = Dictionary(uniqueKeysWithValues: sources.map { ($0.id, $0) })
+        for (id, item) in doc.sources {
+            if let row = sourceById[id] {
+                if row.name != item.name || row.isEnabled != item.isEnabled
+                    || row.notes != item.notes {
+                    row.name = item.name; row.isEnabled = item.isEnabled
+                    row.notes = item.notes; changed = true
+                }
+            } else {
+                context.insert(OnDemandSourceV2(
+                    id: item.syncId,
+                    type: OnDemandSourceType(rawValue: item.typeRaw) ?? .archive_collection,
+                    name: item.name, isEnabled: item.isEnabled,
+                    mediaType: item.mediaType, licenseFilter: item.licenseFilter,
+                    licenseFilterQuery: item.licenseFilterQuery, notes: item.notes,
+                    playlistId: item.playlistId, collection: item.collection,
+                    kind: item.kind, apiBaseUrl: item.apiBaseUrl,
+                    seedQueriesJSON: item.seedQueriesJSON,
+                    createdAt: item.createdAt))
+                changed = true
+            }
+        }
+        for (key, _) in doc.tombstones where key.hasPrefix("source|") {
+            let id = String(key.dropFirst("source|".count))
+            if doc.sources[id] == nil, let row = sourceById[id] {
+                context.delete(row); changed = true
+                Task { _ = await SourceAdminService(container: container)
+                    .purgeFilmSources(slug: id) }
+            }
+        }
+
+        let prefs = (try? context.fetch(FetchDescriptor<WatchProviderPrefV2>())) ?? []
+        let prefById = Dictionary(uniqueKeysWithValues: prefs.map { (String($0.providerId), $0) })
+        for (id, item) in doc.providerPrefs {
+            if let row = prefById[id] {
+                if row.isEnabled != item.isEnabled || row.name != item.name {
+                    row.isEnabled = item.isEnabled; row.name = item.name
+                    changed = true
+                }
+            } else {
+                context.insert(WatchProviderPrefV2(
+                    providerId: item.providerId, name: item.name,
+                    isEnabled: item.isEnabled,
+                    lastSeenCategory: item.lastSeenCategory))
+                changed = true
+            }
+        }
+
+        let favorites = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
+        let favoriteByKey = Dictionary(uniqueKeysWithValues: favorites.map { ($0.key, $0) })
+        for (id, item) in doc.favorites where favoriteByKey[id] == nil {
+            // No stream address: it never travelled (see
+            // the file header). The key finds the channel
+            // in this device's own catalog.
+            context.insert(FavoriteV2(key: id, name: item.name,
+                                      tvgId: item.tvgId,
+                                      createdAt: item.createdAt))
+            changed = true
+        }
+        for (key, _) in doc.tombstones where key.hasPrefix("favorite|") {
+            let id = String(key.dropFirst("favorite|".count))
+            if doc.favorites[id] == nil, let row = favoriteByKey[id] {
+                context.delete(row); changed = true
+            }
+        }
+
+        let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>())) ?? []
+        let resumeByKey = Dictionary(uniqueKeysWithValues: resumes.map { ($0.key, $0) })
+        for (id, item) in doc.resumes {
+            if let row = resumeByKey[id] {
+                if item.updatedAt > row.updatedAt {
+                    row.positionSeconds = item.positionSeconds
+                    row.durationSeconds = item.durationSeconds
+                    row.updatedAt = item.updatedAt
+                    row.title = item.title; row.year = item.year
+                    row.posterURL = item.posterURL; row.group = item.group
+                    changed = true
+                }
+            } else {
+                context.insert(ResumePositionV2(
+                    key: id, positionSeconds: item.positionSeconds,
+                    durationSeconds: item.durationSeconds,
+                    updatedAt: item.updatedAt, title: item.title,
+                    year: item.year, posterURL: item.posterURL,
+                    group: item.group))
+                changed = true
+            }
+        }
+        for (key, _) in doc.tombstones where key.hasPrefix("resume|") {
+            let id = String(key.dropFirst("resume|".count))
+            if doc.resumes[id] == nil, let row = resumeByKey[id] {
+                context.delete(row); changed = true
+            }
+        }
+
+        if changed { try? context.save() }
+    }
+}

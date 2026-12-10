@@ -5,11 +5,11 @@
 //
 // Data is where this TV gets set up. Typing a dozen
 // playlist addresses with a remote is not a setup path,
-// tvOS has no Files app and no paste, and the two
-// targets cannot see each other's iCloud key-value
-// store (different bundle ids, per-app store ids — the
-// M11d record has the evidence), so config import from
-// a typed address is the first-class mechanism:
+// tvOS has no Files app and no paste. Source
+// definitions now sync through the shared iCloud store
+// (SetupSyncV2, later in M11d), so config import from
+// a typed address is the backup / by-hand mechanism —
+// and the only path that can carry a sign-in:
 // ConfigURLImportV2 fetches the same version-2
 // playlists.json the iPhone file picker reads, through
 // the same decode and the same secret rules (sign-ins
@@ -59,7 +59,7 @@ struct TVSettingsPlaybackView: View {
                         Section {
                             Text("tvOS has no API that reports whether a VPN is connected, and this Apple TV has no VPN of its own to detect. A source marked VPN-only therefore stays locked here — the row and the Guide say so instead of failing silently in the player.")
                                 .foregroundStyle(.secondary)
-                            Text("The VPN-only flag itself is still yours to set on a source's detail screen, where detection works and the full readout lives in Settings → Playback → VPN. The flag does not sync between the devices — separate iCloud stores — so each is set on its own.")
+                            Text("The VPN-only flag itself is still yours to set on a source's detail screen, where detection works and the full readout lives in Settings → Playback → VPN. The flag syncs with the source definition through iCloud.")
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -216,11 +216,15 @@ struct TVICloudSyncView: View {
                 TVSettingsFactRow(
                     label: "iCloud sync",
                     value: icloudSync.isICloudAvailable ? "Available" : "Not available")
-                Text("This TV and the iPhone app have separate iCloud key-value stores — different apps, different store identities — so settings, profiles and sources do not cross between them, and neither device can overwrite the other. What syncs here is this TV app's own settings across Apple TVs signed in to the same account: the Guide and On Demand toggles and defaults, the active profile and every profile's settings, and each playlist's VPN-only flag and header overrides.")
+                Text(ICloudSyncCopyV2.whatSyncs)
                     .foregroundStyle(.secondary)
-                Text("Never syncs, anywhere: passwords and tokens (Keychain, on the device that entered them), the TMDB key, playlist contents, favourites and resume positions. To set this TV up like the iPhone, import a config — Settings → Data → Import config.")
+                Text(ICloudSyncCopyV2.whatNever)
                     .foregroundStyle(.secondary)
-                Text("This is Apple's iCloud Key-Value Storage — no server of ours, and no server of anyone's.")
+                if !icloudSync.isICloudAvailable {
+                    Text(ICloudSyncCopyV2.unavailable)
+                        .foregroundStyle(.secondary)
+                }
+                Text(ICloudSyncCopyV2.appleOnly)
                     .foregroundStyle(.secondary)
                 Button("Sync now") { Task { await icloudSync.syncNow() } }
                     .disabled(!icloudSync.isICloudAvailable)

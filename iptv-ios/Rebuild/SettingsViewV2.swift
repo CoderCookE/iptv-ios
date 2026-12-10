@@ -856,7 +856,7 @@ struct SettingsContentViewV2: View {
                 Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text("Each device keeps its own sources and library. Settings and profiles sync through iCloud where it is available; passwords, the TMDB key, and playlist contents never do. To set up another device, export the config in Data and import it there.")
+                Text("Sources, profiles, settings, favourites and resume positions sync between iPhone and Apple TV through iCloud; passwords, the TMDB key, and the downloaded library never do — each device builds its own from the synced definitions.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -1220,13 +1220,18 @@ struct SettingsContentViewV2: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            Text("Syncs: the Guide and On Demand toggles and defaults, the active profile and every profile's settings, and each playlist's VPN-only flag.")
+            Text(ICloudSyncCopyV2.whatSyncs)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("Never syncs: passwords and tokens (they stay in the Keychain on the device that entered them), the TMDB key, playlist contents, favourites, and resume positions.")
+            Text(ICloudSyncCopyV2.whatNever)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("This is Apple's iCloud Key-Value Storage — no server of ours, and no server of anyone's. It needs the iCloud capability on in Xcode and an iCloud account signed in; without either, settings stay on this device.")
+            if !icloudSync.isICloudAvailable {
+                Text(ICloudSyncCopyV2.unavailable)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text(ICloudSyncCopyV2.appleOnly)
                 .font(.caption)
                 .foregroundStyle(.secondary)
             Button("Sync now") { Task { await icloudSync.syncNow() } }

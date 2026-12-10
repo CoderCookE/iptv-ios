@@ -198,7 +198,9 @@ enum EpgGuideFetch {
         else {
             throw EpgErrorV2.invalidURL
         }
-        var request = URLRequest(url: url, timeoutInterval: 60)
+        var request = URLRequest(
+            url: XtreamURL.completingQueryCredentials(url, authorization: authorization),
+            timeoutInterval: 60)
         request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
         request.setValue("*/*", forHTTPHeaderField: "Accept")
         // Manual overrides over the default User-Agent,
