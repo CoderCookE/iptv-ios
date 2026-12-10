@@ -242,4 +242,17 @@ struct SettingsViewLogicV2Tests {
         #expect(groups.first?.rows.map(\.name) == ["Alpha Stream", "Zulu Stream"])
         #expect(groups.first?.allOn == false)
     }
+    @Test func loadedButEmptyNeedsBothCountsAndAStamp() {
+        let stamp = Date()
+        #expect(SettingsViewLogicV2.isLoadedButEmpty(
+            kind: .both, lastFetchedAt: stamp, channelCount: 0, titleCount: 0))
+        #expect(!SettingsViewLogicV2.isLoadedButEmpty(
+            kind: .both, lastFetchedAt: stamp, channelCount: 5, titleCount: 0))
+        #expect(!SettingsViewLogicV2.isLoadedButEmpty(
+            kind: .both, lastFetchedAt: stamp, channelCount: nil, titleCount: 0))
+        #expect(!SettingsViewLogicV2.isLoadedButEmpty(
+            kind: .live, lastFetchedAt: nil, channelCount: 0, titleCount: nil))
+        #expect(SettingsViewLogicV2.isLoadedButEmpty(
+            kind: .vod, lastFetchedAt: stamp, channelCount: nil, titleCount: 0))
+    }
 }

@@ -42,6 +42,26 @@ enum SettingsViewLogicV2 {
         return playlistPart + "|" + archivePart
     }
 
+    // MARK: - Loaded, but empty?
+
+    /// Whether a playlist's stamp disagrees with the
+    /// catalog: stamped loaded, yet the kinds it feeds
+    /// hold nothing for it. Counts are the caller's
+    /// committed reality (indexed channel count, distinct
+    /// title count); nil means not counted yet and never
+    /// condemns a source. A both-kind panel with only
+    /// channels (or only titles) is real and stays loaded.
+    static func isLoadedButEmpty(
+        kind: PlaylistKind, lastFetchedAt: Date?,
+        channelCount: Int?, titleCount: Int?
+    ) -> Bool {
+        guard lastFetchedAt != nil else { return false }
+        let channels = kind.isLive ? channelCount : 0
+        let titles = kind.isVod ? titleCount : 0
+        guard let channels, let titles else { return false }
+        return channels + titles == 0
+    }
+
     // MARK: - Combined on/off state
 
     /// Every On Demand source switched on, M3U playlists

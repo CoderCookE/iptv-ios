@@ -300,7 +300,13 @@ enum FilmCatalogConstants {
     /// fill it in a handful of fetches).
     nonisolated static let pageSize = 2000
     /// Raw rows per internal scan page.
-    nonisolated static let scanPageSize = 2000
+    nonisolated static let scanPageSize = 20000
+    /// Counts pages: unsorted, so they can be large —
+    /// 2,000-row sorted offset pages over a 1.2-million
+    /// catalog was hundreds of whole-store re-sorts
+    /// (the Dec 10 trace's dedupe shape), and Settings'
+    /// counts simply never arrived.
+    nonisolated static let countsPageSize = 50000
     /// Keys per IN fetch (materialisation, source
     /// membership).
     nonisolated static let keyChunkSize = 5000
@@ -612,13 +618,12 @@ actor FilmCatalogService {
     func counts() async -> FilmCatalogCounts {
         probe.record()
         let context = ModelContext(container)
-        let pageSize = FilmCatalogConstants.scanPageSize
+        let pageSize = FilmCatalogConstants.countsPageSize
 
         var filmsBySlug: [String: Set<String>] = [:]
         var offset = 0
         while !Task.isCancelled {
-            var descriptor = FetchDescriptor<FilmSourceV2>(
-                sortBy: [SortDescriptor(\.id)])
+            var descriptor = FetchDescriptor<FilmSourceV2>()
             descriptor.propertiesToFetch = [\.filmKey, \.sourceSlug]
             descriptor.fetchLimit = pageSize
             descriptor.fetchOffset = offset
@@ -640,8 +645,7 @@ actor FilmCatalogService {
         var decadeCounts: [Int: Int] = [:]
         offset = 0
         while !Task.isCancelled {
-            var descriptor = FetchDescriptor<FilmV2>(
-                sortBy: [SortDescriptor(\.key)])
+            var descriptor = FetchDescriptor<FilmV2>()
             descriptor.propertiesToFetch = [\.year]
             descriptor.fetchLimit = pageSize
             descriptor.fetchOffset = offset

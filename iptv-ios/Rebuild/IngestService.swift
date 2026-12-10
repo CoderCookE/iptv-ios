@@ -832,6 +832,17 @@ nonisolated enum IngestProgressLogicV2 {
 /// the refresh keeps going; cancelling the job's task is
 /// what stops it, at the parsers' next cancellation check
 /// or the sessions' next batch.
+/// The refresh read a playlist and got no usable
+/// entries out of it. Never a success, never a wipe.
+struct IngestEmptyError: LocalizedError {
+    var entriesTotal: Int
+    var errorDescription: String? {
+        entriesTotal == 0
+            ? "The playlist came back empty (no entries) — nothing was changed. The panel may be rate-limiting, or the address/sign-in now points somewhere empty; try Refresh again."
+            : "The playlist held \(entriesTotal.formatted()) entries but none could be read as channels or titles — nothing was changed."
+    }
+}
+
 actor IngestService {
     private let container: ModelContainer
     let probe = ExecutorProbe()
@@ -977,6 +988,24 @@ actor IngestService {
                 entriesTotal: entriesTotal,
                 storedChannelsAtStart: storedChannels,
                 storedFilmsAtStart: storedFilms))
+        }
+        // A playlist that yielded NOTHING must never reach
+        // finish(): finish deletes every stored key the
+        // refresh did not see, so an empty answer (a panel
+        // returning a bare #EXTM3U under load, a sign-in
+        // that now resolves somewhere empty, entries the
+        // parsers could not use) would wipe the catalog
+        // and then be stamped "Loaded" — Eric, Dec 10:
+        // "the ui says loaded, but nothing shows up?"
+        // The stamp only ever followed a returned ingest,
+        // but a returned ingest could be an empty one.
+        // Refuse it here, stored rows untouched, with the
+        // entry count in the message so the next screenshot
+        // says which empty it was.
+        let parsedChannels = await channelSession?.processed ?? 0
+        let parsedFilms = await filmSession?.processed ?? 0
+        guard parsedChannels + parsedFilms > 0 else {
+            throw IngestEmptyError(entriesTotal: entriesTotal)
         }
         progress?(IngestProgressV2(phase: .finishing,
                                    entriesDone: entriesTotal,

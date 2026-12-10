@@ -248,7 +248,7 @@ struct GuideSearchResult: Equatable, Sendable {
 /// the project's companion-trap rule (A.2).
 enum GuideCatalogConstants {
     /// Light rows per stage-1 chunk (v1's scanChunkSize).
-    nonisolated static let scanChunkSize = 5000
+    nonisolated static let scanChunkSize = 20000
     /// Rows per stage-2 page (v1's Guide page size).
     nonisolated static let pageSize = 300
     /// Channel ids per window-fetch IN list — the cap
@@ -340,9 +340,15 @@ actor GuideCatalogService {
 
         let context = ModelContext(container)
         let slugs = filter.slugs
+        // No store sort (Dec 10 trace law): sorted offset
+        // pages made the store re-sort the whole set under
+        // a localised compare for EVERY page (dedupe: 140 s
+        // and counting). Nothing here needs scan order —
+        // matched rows are name-sorted in Swift below — and
+        // a key seen twice (a load inserting mid-scan) is
+        // dropped by `seenKeys`.
         var descriptor = FetchDescriptor<ChannelV2>(
-            predicate: #Predicate { slugs.contains($0.playlistSlug) },
-            sortBy: [SortDescriptor(\.key)]
+            predicate: #Predicate { slugs.contains($0.playlistSlug) }
         )
         descriptor.propertiesToFetch = [
             \.key, \.name, \.nameSearch, \.country, \.categoryKeys,
@@ -357,6 +363,7 @@ actor GuideCatalogService {
 
         var result = GuideScanResultV2()
         var matched: [(name: String, key: String)] = []
+        var seenKeys = Set<String>()
 
         var offset = 0
         while !Task.isCancelled {
@@ -368,7 +375,7 @@ actor GuideCatalogService {
                 return rows.map(LightChannel.init)
             }
             if chunk.isEmpty { break }
-            for row in chunk {
+            for row in chunk where seenKeys.insert(row.key).inserted {
                 // Counts, over the whole base set — v1's
                 // counts pass, clause for clause.
                 result.total += 1

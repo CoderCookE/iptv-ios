@@ -167,6 +167,10 @@ struct SettingsContentViewV2: View {
     /// first pass lands: unknown counts render as
     /// "counting", never as a wrong zero.
     @State private var catalogCounts: FilmCatalogCounts?
+    /// Stored channels per playlist (indexed COUNTs) —
+    /// the other half of committed reality, beside the
+    /// title counts. Nil until counted.
+    @State private var channelCountsBySlug: [String: Int]?
     @State private var showingAddPlaylist = false
     @State private var addPlaylistKind: PlaylistKind = .live
     @State private var showingImporter = false
@@ -422,13 +426,49 @@ struct SettingsContentViewV2: View {
             lastFetchError: source.lastFetchError)
     }
 
+    /// A stamp the catalog disagrees with does not get
+    /// to suppress the retry (Eric, Dec 10: Riverman
+    /// "Loaded, but nothing shows up"): once BOTH counts
+    /// are in and a stamped playlist holds nothing for
+    /// the kinds it feeds, the stamp is cleared with the
+    /// reason on the row, so every missing-load offer
+    /// sees it again. Never while a load is in flight,
+    /// never on a guess (nil counts condemn nothing).
+    private func healLoadedButEmpty() {
+        var changed = false
+        for playlist in playlists
+        where center.progress(for: playlist.slug) == nil
+            && SettingsViewLogicV2.isLoadedButEmpty(
+                kind: playlist.kind,
+                lastFetchedAt: playlist.lastFetchedAt,
+                channelCount: channelCountsBySlug?[playlist.slug],
+                titleCount: catalogCounts.map { $0.titleCounts[playlist.slug] ?? 0 }) {
+            playlist.lastFetchedAt = nil
+            playlist.epgLastFetchedAt = nil
+            playlist.lastFetchError =
+                "It was marked loaded but nothing was stored for it — load it again."
+            changed = true
+        }
+        if changed { try? modelContext.save() }
+    }
+
     private func liveSubtitle(for playlist: PlaylistV2) -> String {
-        SettingsViewLogicV2.liveSubtitle(
+        let base = SettingsViewLogicV2.liveSubtitle(
             kindLabel: playlist.kind.label,
             authKindLabel: playlist.authKind == .none ? nil : playlist.authKind.label,
             loadLabel: SourceLoadPresentationV2.label(for: loadSnapshot(for: playlist), isVod: false),
             vpnFragment: vpnFragment(for: playlist),
             isEnabled: playlistEnabled(playlist))
+        // Committed reality on the row itself: "Loaded"
+        // alone is bookkeeping; the counts are the store.
+        var facts: [String] = []
+        if let channels = channelCountsBySlug?[playlist.slug] {
+            facts.append("\(channels.formatted()) channels stored")
+        }
+        if playlist.kind.isVod, let catalogCounts {
+            facts.append("\((catalogCounts.titleCounts[playlist.slug] ?? 0).formatted()) titles")
+        }
+        return facts.isEmpty ? base : base + " · " + facts.joined(separator: " · ")
     }
 
     // MARK: - Rows
@@ -491,7 +531,10 @@ struct SettingsContentViewV2: View {
             }
             .navigationTitle("Settings")
             .task(id: countsSignature) {
+                channelCountsBySlug = await services.admin
+                    .channelCounts(slugs: playlists.map(\.slug)).countsBySlug
                 catalogCounts = await services.catalog.counts()
+                healLoadedButEmpty()
             }
             .task {
                 // Once: the codes change only when playlists

@@ -319,6 +319,17 @@ final class GuideLoadRunner: ObservableObject {
                     }
                 })
             try Task.checkCancellation()
+            // Bookkeeping follows committed reality, not
+            // the report alone (Eric, Dec 10: "Loaded, but
+            // nothing shows up"): count what the store
+            // actually holds for this slug — indexed
+            // COUNTs, no rows fetched — and refuse the
+            // success stamp when a load that parsed entries
+            // left nothing behind.
+            let stored = storedCounts(slug: slug)
+            guard stored.channels + stored.filmSources > 0 else {
+                throw IngestEmptyError(entriesTotal: report.totalParsed)
+            }
             stamp(slug: slug, fetchedAt: Date(), error: nil)
             onPlaylistLoaded?(slug)
             return report
@@ -418,6 +429,18 @@ final class GuideLoadRunner: ObservableObject {
         let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
             predicate: #Predicate { $0.slug == slug })))?.first
         return row.map(SourceLoadFactsV2.init)
+    }
+
+    /// What the store holds for one slug right now:
+    /// channels, and film source records (a film can be
+    /// shared, its source record is this slug's proof).
+    private func storedCounts(slug: String) -> (channels: Int, filmSources: Int) {
+        let context = ModelContext(container)
+        let channels = (try? context.fetchCount(FetchDescriptor<ChannelV2>(
+            predicate: #Predicate { $0.playlistSlug == slug }))) ?? 0
+        let films = (try? context.fetchCount(FetchDescriptor<FilmSourceV2>(
+            predicate: #Predicate { $0.sourceSlug == slug }))) ?? 0
+        return (channels, films)
     }
 
     /// Write one playlist row's load stamps on a fresh

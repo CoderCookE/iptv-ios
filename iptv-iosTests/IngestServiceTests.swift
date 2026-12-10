@@ -228,24 +228,34 @@ struct IngestServiceTests {
         // Primary is the MP4 (rank beats the MKV).
         #expect(films[0].primaryURL == "https://a.example/dune.mp4")
 
-        // Playlist A drops Dune: the film survives on B's
-        // source alone, primary re-picked.
+        // Playlist A drops Dune (a playlist holding
+        // something else — an EMPTY answer is refused
+        // outright now, see emptyRefreshRefusesAndKeeps):
+        // the film survives on B's source alone.
+        let otherA = """
+        #EXTM3U
+        #EXTINF:7200 group-title="Sci-Fi",Arrival (2016)
+        https://a.example/arrival.mp4
+        """
         let dropped = try await service.refresh(
-            input: vodInput(slug: "a-src"), text: "#EXTM3U\n")
+            input: vodInput(slug: "a-src"), text: otherA)
         #expect(dropped.films.removed == 0)
-        #expect(dropped.films.updated == 1)
         films = try context.fetch(FetchDescriptor<FilmV2>())
-        #expect(films.count == 1)
-        #expect(films[0].primaryURL == "https://b.example/dune.mkv")
-        let remaining = try context.fetch(FetchDescriptor<FilmSourceV2>())
-        #expect(remaining.map(\.sourceSlug) == ["b-src"])
+        #expect(films.count == 2)
+        let dune = try #require(films.first { $0.title.contains("Dune") })
+        #expect(dune.primaryURL == "https://b.example/dune.mkv")
 
         // Playlist B drops it too: now the film is deleted.
+        let otherB = """
+        #EXTM3U
+        #EXTINF:7200 group-title="Sci-Fi",Contact (1997)
+        https://b.example/contact.mp4
+        """
         let gone = try await service.refresh(
-            input: vodInput(slug: "b-src"), text: "#EXTM3U\n")
+            input: vodInput(slug: "b-src"), text: otherB)
         #expect(gone.films.removed == 1)
-        #expect(try context.fetchCount(FetchDescriptor<FilmV2>()) == 0)
-        #expect(try context.fetchCount(FetchDescriptor<FilmSourceV2>()) == 0)
+        #expect(try context.fetch(FetchDescriptor<FilmV2>())
+            .allSatisfy { !$0.title.contains("Dune") })
     }
 
     @Test func gainingASourceUpdatesInPlace() async throws {
@@ -293,5 +303,23 @@ struct IngestServiceTests {
         let context = ModelContext(container)
         #expect(try context.fetchCount(FetchDescriptor<ChannelV2>()) == 1)
         #expect(try context.fetchCount(FetchDescriptor<FilmV2>()) == 2)
+    }
+    @Test func emptyRefreshRefusesAndKeepsStoredRows() async throws {
+        // Eric, Dec 10: "Loaded, but nothing shows up".
+        // An empty answer must neither wipe (finish()
+        // deletes unseen keys) nor return success.
+        let (service, container) = try makeService()
+        let one = """
+        #EXTM3U
+        #EXTINF:-1 group-title="News",Alpha
+        https://example.com/alpha.m3u8
+        """
+        _ = try await service.refresh(input: liveInput(), text: one)
+        await #expect(throws: IngestEmptyError.self) {
+            _ = try await service.refresh(
+                input: liveInput(), text: "#EXTM3U\n")
+        }
+        let context = ModelContext(container)
+        #expect(try context.fetchCount(FetchDescriptor<ChannelV2>()) == 1)
     }
 }

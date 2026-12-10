@@ -312,7 +312,10 @@ struct OnDemandContentViewV2: View {
     private var catalogKey: String {
         OnDemandKeysV2(filter: filmFilter, searchText: "").catalog
             + "|\(services.refreshEpoch)|\(services.loadTick)"
-            + "|\(dedupeCompletion.changedPasses)"
+            + "|\(dedupeCompletion.changedPasses)|"
+            + vodPlaylists.map {
+                "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
+            }.joined(separator: ",")
     }
 
     private var fullKey: String {

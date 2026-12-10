@@ -383,7 +383,15 @@ struct GuideContentViewV2: View {
     private var derivedKey: String {
         "\(services.refreshEpoch)|\(services.loadProgressTick)"
             + "|\(searchProgrammesEpoch)|\(filterSignature)"
-            + "|\(favorites.count)|\(livePlaylists.map(\.slug).joined(separator: ","))"
+            + "|\(favorites.count)|"
+            // Slug AND load stamp: a load that landed
+            // without this session's signals (another
+            // surface, a relaunch race) must still rescan
+            // — "Loaded, but nothing shows up" must never
+            // be a cache key's opinion.
+            + livePlaylists.map {
+                "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
+            }.joined(separator: ",")
     }
 
     /// A load is in flight somewhere the Guide can see:
