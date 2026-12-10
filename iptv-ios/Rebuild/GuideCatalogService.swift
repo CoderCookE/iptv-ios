@@ -89,6 +89,11 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// is genuinely a cause of an empty Guide. Zero whenever
     /// the toggle is off (the clause excludes nothing).
     var guideDataBlockedCount: Int = 0
+    /// Channels whose playlist guide lists their id
+    /// (Dec 10): the honest denominator sentence when
+    /// Only guide data empties a panel whose EPG matched
+    /// almost nothing.
+    var guideDataCount: Int = 0
     /// True when this result came from the service's scan
     /// cache — the store was not touched.
     var fromCache: Bool = false
@@ -404,30 +409,49 @@ actor GuideCatalogService {
                 let isAdult = cats.contains("Adult")
                 if isAdult { result.hasAdultChannels = true }
                 if !row.isPlayable { result.hasUnplayableChannels = true }
-                if filter.adultVisible || !isAdult {
+                if row.hasGuideData { result.guideDataCount += 1 }
+
+                // ONE definition (Dec 10, Eric: counts in
+                // the categories, No Channels match in the
+                // grid): every clause is a value, the grid
+                // requires all of them, and a drawer's
+                // counts require all of them EXCEPT that
+                // drawer's own dimension - so a count
+                // predicts exactly what tapping it shows.
+                // Counts used to apply only the adult rule.
+                // "Only guide data" means hasGuideData:
+                // the playlist's guide lists this channel's
+                // id (matched EPG identity, marked at EPG
+                // ingest), not programmes in the current
+                // window - a matched channel between
+                // programmes still has guide data.
+                let passesAdult = filter.adultVisible || !isAdult
+                let passesFavourites = !filter.favoritesOnly
+                    || favoriteKeys.contains(row.key)
+                let passesPlayable = !filter.hideUnplayable || row.isPlayable
+                let passesCountry = filter.country.map { row.country == $0 } ?? true
+                let passesCategory = filter.category.map {
+                    IngestProjection.containsKey(row.categoryKeys, $0)
+                } ?? true
+                let passesSearch = !hasSearch
+                    || row.nameSearch.contains(searchNeedle)
+                    || filter.programmeTvgKeys.contains(row.tvgKey)
+                let passesGuide = !filter.onlyGuideData || row.hasGuideData
+                let common = passesAdult && passesFavourites
+                    && passesPlayable && passesSearch && passesGuide
+                if common && passesCategory {
                     result.countryCounts[row.country, default: 0] += 1
+                }
+                if common && passesCountry {
                     for category in cats {
                         result.categoryCounts[category, default: 0] += 1
                     }
                 }
-
-                // The full filter — v1's in-memory clauses.
-                // The guide-data clause runs LAST so the scan
-                // can count the rows it alone excludes (see
-                // guideDataBlockedCount); conjunction order
-                // does not change which rows match.
-                if !filter.adultVisible, isAdult { continue }
-                if filter.favoritesOnly, !favoriteKeys.contains(row.key) { continue }
-                if filter.hideUnplayable, !row.isPlayable { continue }
-                if let country = filter.country, row.country != country { continue }
-                if let category = filter.category,
-                   !IngestProjection.containsKey(row.categoryKeys, category) { continue }
-                if hasSearch {
-                    let nameMatch = row.nameSearch.contains(searchNeedle)
-                    let programmeMatch = filter.programmeTvgKeys.contains(row.tvgKey)
-                    if !nameMatch && !programmeMatch { continue }
+                guard passesAdult, passesFavourites, passesPlayable,
+                      passesCountry, passesCategory, passesSearch else {
+                    continue
                 }
-                if filter.onlyGuideData, !row.hasGuideData {
+                if !passesGuide {
                     result.guideDataBlockedCount += 1
                     continue
                 }

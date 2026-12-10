@@ -551,6 +551,19 @@ struct TVGuideView: View {
         if model.total == 0 {
             return "The sources are added but no channels loaded yet."
         }
+        if let guideSentence = GuideOnlyEmptyV2.sentence(
+            onlyGuideData: onlyGuideData,
+            blockedCount: model.guideDataBlockedCount,
+            guideDataCount: model.guideDataCount,
+            total: model.total,
+            epgLoading: !epgLoadingSlugs.isEmpty,
+            epgAbsent: livePlaylists.allSatisfy { $0.epgURL.isEmpty },
+            epgNeverLoaded: !livePlaylists.filter { !$0.epgURL.isEmpty }.isEmpty
+                && livePlaylists.filter { !$0.epgURL.isEmpty }
+                    .allSatisfy { $0.epgLastFetchedAt == nil },
+            epgError: livePlaylists.compactMap(\.epgLastFetchError).first) {
+            return guideSentence
+        }
         let filters = GuideActiveFilterText.descriptions(
             searchText: "",
             country: GuideSettingsCountryV2.filterValue(

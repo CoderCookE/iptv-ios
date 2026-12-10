@@ -76,6 +76,8 @@ final class TVChannelListModel: ObservableObject {
     @Published private(set) var categories: [(name: String, count: Int)] = []
     /// Facts the empty-state wording needs, from the scan.
     @Published private(set) var hasAdultChannels = false
+    @Published private(set) var guideDataCount = 0
+    @Published private(set) var guideDataBlockedCount = 0
     @Published private(set) var hasUnplayableChannels = false
     @Published private(set) var hasMorePages = false
     /// False until the first rebuild lands, so a tab can
@@ -156,6 +158,8 @@ final class TVChannelListModel: ObservableObject {
         total = result.total
         matchingCount = result.matchingCount
         hasAdultChannels = result.hasAdultChannels
+        guideDataCount = result.guideDataCount
+        guideDataBlockedCount = result.guideDataBlockedCount
         hasUnplayableChannels = result.hasUnplayableChannels
         categories = TVGuideFilterLogic.categories(from: result.categoryCounts)
         keys = result.keys

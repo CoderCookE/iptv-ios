@@ -173,6 +173,35 @@ enum GuideEmptyStateV2 {
     }
 }
 
+/// Why Only guide data shows nothing (Dec 10). EPG
+/// loading, failed, absent, never loaded and
+/// loaded-but-unmatched are different sentences; "No
+/// channels match" was all of them at once. Nil when
+/// the guide clause is not the cause.
+nonisolated enum GuideOnlyEmptyV2 {
+    static func sentence(
+        onlyGuideData: Bool, blockedCount: Int,
+        guideDataCount: Int, total: Int,
+        epgLoading: Bool, epgAbsent: Bool,
+        epgNeverLoaded: Bool, epgError: String?
+    ) -> String? {
+        guard onlyGuideData, blockedCount > 0 else { return nil }
+        if epgLoading {
+            return "Guide data is still loading. Channels appear here as their guide listings arrive."
+        }
+        if epgAbsent {
+            return "“Only guide data” is on, but no enabled playlist has a guide address, so no channel can match."
+        }
+        if let epgError, !epgError.isEmpty, guideDataCount == 0 {
+            return "The guide load failed (\(epgError)), so “Only guide data” has nothing to show yet."
+        }
+        if epgNeverLoaded {
+            return "“Only guide data” is on, but guide data hasn't been loaded yet — so no channel can match. \(total) channels loaded."
+        }
+        return "“Only guide data” is on. The loaded guides list \(guideDataCount) of \(total) channels, and none of those pass the other filters."
+    }
+}
+
 // MARK: - Active-filter wording
 
 /// Every filter currently narrowing the Guide, in plain

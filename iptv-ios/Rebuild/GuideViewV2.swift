@@ -267,6 +267,7 @@ struct GuideContentViewV2: View {
     /// test for whether that clause is genuinely why the
     /// Guide is empty (see GuideEmptyStateV2).
     @State private var derivedGuideDataBlockedCount = 0
+    @State private var derivedGuideDataCount = 0
     /// The stage-1 scan's key list for the current
     /// filter. The grid pages over THIS — visibleChannels
     /// holds only the pages fetched so far — so a rebuild
@@ -512,6 +513,7 @@ struct GuideContentViewV2: View {
         hasAdultChannels = result.hasAdultChannels
         hasUnplayableChannels = result.hasUnplayableChannels
         derivedGuideDataBlockedCount = result.guideDataBlockedCount
+        derivedGuideDataCount = result.guideDataCount
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
         derivedCountries = countryCounts.keys.sorted { a, b in
@@ -910,6 +912,7 @@ struct GuideContentViewV2: View {
 
     private var emptyTitle: String {
         if runner.loadError != nil { return "Couldn't load channels" }
+        if onlyGuideData, derivedGuideDataBlockedCount > 0 { return epgLoadingSlugs.isEmpty ? "No guide data to show" : "Guide data is loading" }
         if emptyStateKind == .loadGuideData { return "Guide data hasn't loaded yet" }
         if hasActiveFilters { return "No channels match" }
         return "No channels to show"
@@ -918,6 +921,17 @@ struct GuideContentViewV2: View {
     private var emptyReason: String {
         if let loadError = runner.loadError {
             return loadError
+        }
+        if let guideSentence = GuideOnlyEmptyV2.sentence(
+            onlyGuideData: onlyGuideData,
+            blockedCount: derivedGuideDataBlockedCount,
+            guideDataCount: derivedGuideDataCount,
+            total: totalLiveChannels,
+            epgLoading: !epgLoadingSlugs.isEmpty,
+            epgAbsent: livePlaylists.allSatisfy { $0.epgURL.isEmpty },
+            epgNeverLoaded: epgNeverLoaded,
+            epgError: livePlaylists.compactMap(\.epgLastFetchError).first) {
+            return guideSentence
         }
         if emptyStateKind == .loadGuideData {
             // The actual situation, plainly: channels ARE
