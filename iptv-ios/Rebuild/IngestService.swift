@@ -178,6 +178,32 @@ actor ChannelIngestSession {
                          wasIncremental: wasIncremental, ranOnMainThread: sawMainThread)
     }
 
+    /// This session's counters for the load checkpoint
+    /// (IngestCheckpointV2).
+    func checkpointState(storedAtStart: Int?) -> IngestSessionCheckpointV2 {
+        IngestSessionCheckpointV2(
+            added: added, updated: updated, processed: processed,
+            wasIncremental: wasIncremental, storedAtStart: storedAtStart)
+    }
+
+    /// Pick up an interrupted load (IngestCheckpointV2):
+    /// the keys its committed chunks saw — without them
+    /// finish() would delete those very rows, and a
+    /// cross-chunk duplicate would read as a first
+    /// sighting — and its counters, so the report
+    /// describes the whole load. Call after prepare():
+    /// the stored keys are read fresh (they include the
+    /// committed chunks, which is exactly what the diff
+    /// wants), only the load's own memory is restored.
+    func restore(seenKeys: Set<String>, state: IngestSessionCheckpointV2) {
+        noteExecutor()
+        seen = seenKeys
+        added = state.added
+        updated = state.updated
+        processed = state.processed
+        if let was = state.wasIncremental { wasIncremental = was }
+    }
+
     /// The stored side as KEYS ONLY (M11d, Eric's
     /// 1,215,433-entry Riverman panel — ten times the
     /// scale M2 was designed around, and "Checking what's
@@ -473,6 +499,32 @@ actor FilmIngestSession {
     var counts: IngestDiffCounts {
         IngestDiffCounts(added: added, updated: updated, removed: removed,
                          wasIncremental: wasIncremental, ranOnMainThread: sawMainThread)
+    }
+
+    /// This session's counters for the load checkpoint
+    /// (IngestCheckpointV2).
+    func checkpointState(storedAtStart: Int?) -> IngestSessionCheckpointV2 {
+        IngestSessionCheckpointV2(
+            added: added, updated: updated, processed: processed,
+            wasIncremental: wasIncremental, storedAtStart: storedAtStart)
+    }
+
+    /// Pick up an interrupted load (IngestCheckpointV2):
+    /// the keys its committed chunks saw — without them
+    /// finish() would delete those very rows, and a
+    /// cross-chunk duplicate would read as a first
+    /// sighting — and its counters, so the report
+    /// describes the whole load. Call after prepare():
+    /// the stored keys are read fresh (they include the
+    /// committed chunks, which is exactly what the diff
+    /// wants), only the load's own memory is restored.
+    func restore(seenKeys: Set<String>, state: IngestSessionCheckpointV2) {
+        noteExecutor()
+        seen = seenKeys
+        added = state.added
+        updated = state.updated
+        processed = state.processed
+        if let was = state.wasIncremental { wasIncremental = was }
     }
 
     /// Keys only (M11d scale fix — this used to fetch
@@ -855,8 +907,15 @@ actor IngestService {
     let probe = ExecutorProbe()
     private var inFlight: [String: (task: Task<IngestReport, Error>, token: UUID)] = [:]
 
-    init(container: ModelContainer) {
+    /// Entries per chunk; the production constant, with a
+    /// test seam so interruption tests can cut a synthetic
+    /// playlist into chunks without 5,000-entry fixtures.
+    private let entriesPerChunk: Int
+
+    init(container: ModelContainer,
+         entriesPerChunk: Int = IngestConstants.entriesPerChunk) {
         self.container = container
+        self.entriesPerChunk = entriesPerChunk
     }
 
     /// Refresh one playlist from its already-fetched text.
@@ -865,6 +924,7 @@ actor IngestService {
     /// splits its entries by URL (see EntryClassifierV2).
     func refresh(
         input: IngestPlaylistInput, text: String,
+        checkpoint: IngestCheckpointPlanV2? = nil,
         progress: (@Sendable (IngestProgressV2) -> Void)? = nil
     ) async throws -> IngestReport {
         if let running = inFlight[input.slug], !running.task.isCancelled {
@@ -883,7 +943,7 @@ actor IngestService {
             guard let self else { throw CancellationError() }
             return try await self.runRefresh(
                 input: input, text: text, container: container,
-                progress: progress)
+                checkpoint: checkpoint, progress: progress)
         }
         inFlight[input.slug] = (task: job, token: token)
         // The OWNER's cancellation cancels the job (M11d:
@@ -910,15 +970,44 @@ actor IngestService {
         input: IngestPlaylistInput,
         text: String,
         container: ModelContainer,
+        checkpoint: IngestCheckpointPlanV2? = nil,
         progress: (@Sendable (IngestProgressV2) -> Void)? = nil
     ) async throws -> IngestReport {
         probe.record()
         let isLive = input.kind.isLive
         let isVod = input.kind.isVod
         let isBoth = input.kind == .both
-        let entriesTotal = IngestProgressLogicV2.entryCount(in: text)
-        progress?(IngestProgressV2(phase: .preparing,
-                                   entriesTotal: entriesTotal))
+        // The checkpoint (IngestCheckpointV2), when the
+        // caller runs a load lifecycle: a fresh download is
+        // kept for a possible resume BEFORE any chunk is
+        // parsed (this actor's executor, never the main
+        // thread — the payload can be hundreds of
+        // megabytes), and a resumed load trusts the
+        // marker's total instead of re-scanning the file it
+        // already counted.
+        var plan = checkpoint
+        let resumed = plan?.resumed == true
+        let markerTotal = plan?.marker.entriesTotal ?? 0
+        let entriesTotal = resumed && markerTotal > 0
+            ? markerTotal
+            : IngestProgressLogicV2.entryCount(in: text)
+        if var current = plan, !resumed {
+            current.marker.entriesTotal = entriesTotal
+            current.marker.entriesDone = 0
+            current.marker.byteOffset = 0
+            current.marker.seenBytes = 0
+            current.marker.fetchedAt = Date()
+            current.marker.payloadBytes = text.utf8.count
+            current.marker.hasPayload = current.store.writePayload(
+                slug: input.slug, text: text)
+            current.marker.phase = "preparing"
+            current.store.save(current.marker)
+            plan = current
+        }
+        progress?(IngestProgressV2(
+            phase: .preparing,
+            entriesDone: resumed ? (plan?.marker.entriesDone ?? 0) : 0,
+            entriesTotal: entriesTotal))
 
         // The sessions read stored KEYS once, up front,
         // on their own background contexts, and apply one
@@ -938,6 +1027,18 @@ actor IngestService {
             : nil
         var storedFilms: Int? = nil
         if let filmSession { storedFilms = await filmSession.prepare() }
+        if resumed, let plan {
+            // The load's own memory, restored over the fresh
+            // stored-key reads (see the sessions' restore).
+            // The "already stored" counts are the original
+            // load's, not today's partial catalog's.
+            await channelSession?.restore(
+                seenKeys: plan.seenChannelKeys, state: plan.marker.channels)
+            await filmSession?.restore(
+                seenKeys: plan.seenFilmKeys, state: plan.marker.films)
+            storedChannels = plan.marker.channels.storedAtStart ?? storedChannels
+            storedFilms = plan.marker.films.storedAtStart ?? storedFilms
+        }
 
         // The parse runs here, in the refresh's own task —
         // off the main thread, and its cancellation checks
@@ -953,14 +1054,17 @@ actor IngestService {
         // types are nonisolated now, and the probe rides
         // into each parse so the probe tests would catch a
         // regression where it happens, not at the door.
-        var chunker = PlaylistChunkerV2(text: text, maxEntries: IngestConstants.entriesPerChunk)
-        var entriesDone = 0
+        var chunker = PlaylistChunkerV2(
+            text: text, maxEntries: entriesPerChunk,
+            startOffset: resumed ? (plan?.marker.byteOffset ?? 0) : 0)
+        var entriesDone = resumed ? (plan?.marker.entriesDone ?? 0) : 0
         // Held only so an all-empty parse can name its
         // own shape (see IngestParseDiagnosticsV2): one
         // chunk, a few thousand entries, dropped with
         // the refresh.
         var firstChunk: (text: String, entries: Int)? = nil
         progress?(IngestProgressV2(phase: .reading,
+                                   entriesDone: min(entriesDone, entriesTotal),
                                    entriesTotal: entriesTotal,
                                    storedChannelsAtStart: storedChannels,
                                    storedFilmsAtStart: storedFilms))
@@ -978,16 +1082,20 @@ actor IngestService {
                 entriesTotal: entriesTotal,
                 storedChannelsAtStart: storedChannels,
                 storedFilmsAtStart: storedFilms))
+            var chunkChannelKeys: [String] = []
+            var chunkFilmKeys: [String] = []
             if let channelSession {
                 let parsed = try ChannelParserV2.parseThrowing(
                     text: chunkText, input: input, liveOnly: isBoth,
                     probe: probe)
+                chunkChannelKeys = parsed.map(\.key)
                 try await channelSession.applyChunk(parsed)
             }
             if let filmSession {
                 let parsed = try FilmParserV2.parseThrowing(
                     text: chunkText, input: input, excludeHls: isBoth,
                     probe: probe)
+                chunkFilmKeys = parsed.map(\.key)
                 try await filmSession.applyChunk(parsed)
             }
             // The chunk is committed (each session saves
@@ -995,6 +1103,52 @@ actor IngestService {
             // entries that chunk held, and the centre's
             // publish gate leashes the display.
             entriesDone += chunkEntries
+            // Checkpoint AFTER the commit, seen keys before
+            // the marker (IngestCheckpointV2's order): a
+            // quit or kill from here on resumes at the next
+            // chunk. A cancelled load writes nothing more —
+            // Cancel is about to clear the checkpoint, and
+            // must not race it back into existence. A failed
+            // seen append stops checkpointing rather than
+            // recording an offset whose keys are not on disk
+            // (that checkpoint would delete committed rows
+            // at finish()); the marker stays at the last
+            // whole chunk, which is still a true resume.
+            if var current = plan, !Task.isCancelled {
+                var keysLanded = true
+                if current.marker.hasPayload {
+                    if let seenBytes = current.store.appendSeen(
+                        slug: input.slug, channelKeys: chunkChannelKeys,
+                        filmKeys: chunkFilmKeys) {
+                        current.marker.seenBytes = seenBytes
+                    } else {
+                        keysLanded = false
+                    }
+                }
+                if keysLanded {
+                    current.marker.phase = "reading"
+                    current.marker.entriesDone = entriesDone
+                    current.marker.byteOffset = chunker.byteOffset
+                    if let channelSession {
+                        current.marker.channels = await channelSession
+                            .checkpointState(storedAtStart: storedChannels)
+                    }
+                    if let filmSession {
+                        current.marker.films = await filmSession
+                            .checkpointState(storedAtStart: storedFilms)
+                    }
+                    current.store.save(current.marker)
+                    plan = current
+                } else {
+                    plan = nil
+                }
+            }
+            if let stop = checkpoint?.interruptionAfterEntries,
+               entriesDone >= stop {
+                // The test seam (see the plan): die here, no
+                // cleanup, exactly as a kill between chunks.
+                throw CancellationError()
+            }
             progress?(IngestProgressV2(
                 phase: .reading,
                 entriesDone: min(entriesDone, entriesTotal),
@@ -1024,6 +1178,14 @@ actor IngestService {
                     IngestParseDiagnosticsV2.summary(
                         text: $0.text, entryMarkers: $0.entries)
                 } ?? "")
+        }
+        if var current = plan, !Task.isCancelled {
+            // Killed mid-deletion, the resume finds the
+            // offset at the end, the seen keys whole, and
+            // finish() simply runs again over what is left.
+            current.marker.phase = "finishing"
+            current.store.save(current.marker)
+            plan = current
         }
         progress?(IngestProgressV2(phase: .finishing,
                                    entriesDone: entriesTotal,

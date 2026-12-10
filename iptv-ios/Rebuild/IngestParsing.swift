@@ -1457,10 +1457,21 @@ nonisolated struct PlaylistChunkerV2: IteratorProtocol {
     private var finished = false
     private static let marker = Data("#EXTINF:".utf8)
 
-    init(text: String, maxEntries: Int) {
+    init(text: String, maxEntries: Int, startOffset: Int = 0) {
         self.data = Data(text.utf8)
         self.maxEntries = maxEntries
+        // A resumed load starts where its checkpoint left
+        // off (IngestCheckpointV2): an entry boundary a
+        // previous chunker produced, so the chunks from
+        // here are the chunks the uninterrupted load would
+        // have cut, whatever maxEntries is now.
+        self.cursor = min(max(0, startOffset), self.data.count)
     }
+
+    /// Byte offset where the next chunk starts — the
+    /// checkpoint's resume point, read after each chunk
+    /// commits.
+    var byteOffset: Int { cursor }
 
     mutating func next() -> String? {
         guard !finished, cursor < data.count else { return nil }
@@ -1494,6 +1505,7 @@ nonisolated struct PlaylistChunkerV2: IteratorProtocol {
             entries += 1
         }
         finished = true
+        cursor = data.count
         return String(decoding: data[chunkStart..<data.count], as: UTF8.self)
     }
 
