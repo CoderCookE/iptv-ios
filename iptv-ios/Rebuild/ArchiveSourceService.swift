@@ -689,3 +689,26 @@ struct NasaSearchItemV2: Equatable, Sendable {
     var year: Int
     var posterURL: String
 }
+
+// MARK: - Source load errors (moved from v1's
+// OnDemandSourceLoader.swift at M10)
+
+enum OnDemandSourceError: LocalizedError {
+    case missingField(String)
+    case badStatus(Int)
+    case requestFailed(underlying: Error)
+    case emptySource
+
+    var errorDescription: String? {
+        switch self {
+        case .missingField(let field):
+            return "That source is missing its \(field) in the config file."
+        case .badStatus(let code):
+            return "The server answered with status \(code) instead of 200."
+        case .requestFailed(let underlying):
+            return "Couldn't fetch that source: \(underlying.localizedDescription)"
+        case .emptySource:
+            return "That source answered but returned no playable titles."
+        }
+    }
+}

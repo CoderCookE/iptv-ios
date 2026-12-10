@@ -334,3 +334,143 @@ enum SettingsViewLogicV2 {
             .sorted { $0.group < $1.group }
     }
 }
+
+// MARK: - The known On Demand sources (moved from v1's
+// OnDemandSourceLoader.swift at M10)
+
+/// The web app's frozen config v2 Archive / API On Demand sources
+/// (the `onDemandSources` of config/playlists.json in
+/// CoderCookE/iptv, version 2) — the 9 Internet Archive collections
+/// plus the NASA API source. Copied here verbatim: ids, names,
+/// collections, kinds, media types, licence filters and the NASA
+/// search base + seed queries.
+///
+/// Why this list lives in the app at all: the app ships with no
+/// playlists, and these 10 sources only ever existed as rows once
+/// a version-2 config file was imported. Eric imported a file
+/// without them (an older copy with no `onDemandSources` array),
+/// so Settings showed only the 3 M3U sources and nothing anywhere
+/// said the other 10 were missing — the import just said
+/// "Imported N playlists". This catalogue lets Settings list the
+/// sources that were never imported, with an Add button that
+/// creates the row from the definition below — no config file
+/// needed for these ten. No M3U playlist URL is bundled here:
+/// the 3 M3U sources still come only from a config import or Add
+/// Playlist, and nothing here is a credential. If the web app's
+/// frozen config ever changes, update this list with it.
+enum KnownOnDemandSources {
+
+    struct Entry: Identifiable {
+        var id: String
+        var type: OnDemandSourceType
+        var name: String
+        var mediaType: String
+        var licenseFilter: String
+        var licenseFilterQuery: String?
+        var collection: String?
+        var kind: String?
+        var apiBaseUrl: String?
+        var seedQueries: [String]
+
+        /// Short kind label for the Settings row subtitle — the
+        /// same mapping as OnDemandSource.kindLabel.
+        var kindLabel: String {
+            switch type {
+            case .m3u: return "Playlist"
+            case .archive_collection: return "Internet Archive"
+            case .archive_api: return "NASA API"
+            }
+        }
+
+        /// The stored row this definition becomes when the user
+        /// taps Add. Switched on, never loaded yet.
+        func makeSource() -> OnDemandSource {
+            OnDemandSource(
+                id: id,
+                type: type,
+                name: name,
+                isEnabled: true,
+                mediaType: mediaType,
+                licenseFilter: licenseFilter,
+                licenseFilterQuery: licenseFilterQuery,
+                notes: "",
+                collection: collection,
+                kind: kind,
+                apiBaseUrl: apiBaseUrl,
+                seedQueries: seedQueries
+            )
+        }
+    }
+
+    static let all: [Entry] = [
+        Entry(id: "ia-feature", type: .archive_collection,
+              name: "Internet Archive · Feature Films",
+              mediaType: "movies", licenseFilter: "none",
+              licenseFilterQuery: nil,
+              collection: "feature_films", kind: "feature",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-tv", type: .archive_collection,
+              name: "Internet Archive · TV",
+              mediaType: "movies", licenseFilter: "none",
+              licenseFilterQuery: nil,
+              collection: "television", kind: "tv",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-cartoons", type: .archive_collection,
+              name: "Internet Archive · Cartoons & Animation",
+              mediaType: "movies", licenseFilter: "none",
+              licenseFilterQuery: nil,
+              collection: "animationandcartoons", kind: "cartoons",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-docs", type: .archive_collection,
+              name: "Internet Archive · Prelinger / Documentaries",
+              mediaType: "movies", licenseFilter: "publicdomain",
+              licenseFilterQuery: "licenseurl:*publicdomain*",
+              collection: "prelinger", kind: "docs",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-classictv", type: .archive_collection,
+              name: "Internet Archive · Classic TV",
+              mediaType: "movies", licenseFilter: "publicdomain",
+              licenseFilterQuery: "licenseurl:*publicdomain*",
+              collection: "classic_tv", kind: "classictv",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-vhsvault", type: .archive_collection,
+              name: "Internet Archive · VHS Vault",
+              mediaType: "movies", licenseFilter: "publicdomain",
+              licenseFilterQuery: "licenseurl:*publicdomain*",
+              collection: "vhsvault", kind: "vhsvault",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-fedflix", type: .archive_collection,
+              name: "Internet Archive · FedFlix / US Government Films",
+              mediaType: "movies", licenseFilter: "publicdomain",
+              licenseFilterQuery: "licenseurl:*publicdomain*",
+              collection: "FedFlix", kind: "fedflix",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-avgeeks", type: .archive_collection,
+              name: "Internet Archive · A/V Geeks Ephemeral Films",
+              mediaType: "movies",
+              licenseFilter: "publicdomain-or-unlicensed",
+              licenseFilterQuery: "(licenseurl:*publicdomain* OR -licenseurl:[* TO *])",
+              collection: "avgeeks", kind: "avgeeks",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "ia-newsreels", type: .archive_collection,
+              name: "Internet Archive · Universal Newsreels",
+              mediaType: "movies", licenseFilter: "publicdomain",
+              licenseFilterQuery: "licenseurl:*publicdomain*",
+              collection: "universal_newsreels", kind: "newsreels",
+              apiBaseUrl: nil, seedQueries: []),
+        Entry(id: "nasa", type: .archive_api,
+              name: "NASA Image & Video Library",
+              mediaType: "video", licenseFilter: "publicdomain",
+              licenseFilterQuery: nil,
+              collection: nil, kind: nil,
+              apiBaseUrl: "https://images-api.nasa.gov/search",
+              seedQueries: ["Apollo 11", "Mars rover",
+                            "International Space Station",
+                            "Earth from space", "Hubble",
+                            "rocket launch"]),
+    ]
+
+    static func entry(for id: String) -> Entry? {
+        all.first { $0.id == id }
+    }
+}
