@@ -1069,6 +1069,77 @@ test stops the line).
 - **M9 — TMDB + imported videos:** cache store (namespaced
   keys, TTLs), enrichment sequenced after dedupe, watch
   providers, YouTube/Vimeo incl. the B.5 VLC fallback.
+  *Amendments recorded while building M9: (1) The TMDB
+  layer landed as TmdbServiceV2 + TmdbCacheStoreV2
+  (M9a): the v3 key read from the Keychain per request,
+  TTLs as B.1 records (30d metadata / 7d providers and
+  directory / 7d recommendations / 24h trending, stale
+  fallback), the stored key namespaced "<kind>|<key>"
+  from day one (M1's fix of v1's collision), the free
+  rule applied at sighting time (a paid carrier is
+  never also Free/Ads), and provider preferences as
+  WatchProviderPrefV2 rows created lazily — turning a
+  provider ON with no row is a deliberate no-op (the
+  row's absence IS "on"), where v1 seeded a row per
+  directory provider up front. (2) Enrichment is
+  EnrichmentService (M9b), sequenced by the post-entry
+  sequence AFTER dedupe (B.3.5): a paged light scan,
+  cache-batch genres, network details capped at 30 per
+  run, provider priming capped at 30 per run, attempt
+  claims by film key across runs; its warm(mode:films:)
+  is cache-only and is ALSO the On Demand boundary's
+  rail source (M9d) — the tab runs it at each rebuild
+  boundary over the held rows. (3) Watch providers
+  (M9c): Settings sections group directory ∪ prefs by
+  last-seen category (a provider with no sighting yet
+  groups under Other), per-provider toggles plus
+  per-group All on/off, writes through the cache store
+  with the scoped providers-only invalidation; film
+  detail's Where to watch links to the service itself
+  (WatchProviderLinksV2's verified search-URL table),
+  TMDB's watch page only as the labelled fallback;
+  Settings' key check rewired to TmdbServiceV2. (4)
+  The TMDB rails (M9d) fill the frozen rail set at the
+  boundary — Featured (first trending), Trending, the
+  mode's curated lists, Highest rated from CACHED
+  ratings only. For you runs on the genre signal only:
+  v1 also scored trending providers, but the v2
+  service does not surface per-film provider sightings
+  as values, so the rail scores genre overlap with
+  what's trending (the genre list bridges trending
+  ids to names). TMDB cards open TmdbTitleSheetV2 —
+  details + providers, "In your library" with the
+  jump when TmdbLibraryMatchV2 matches, the plain
+  not-in-library line otherwise; Play lives only in
+  the library detail. (5) Imported videos (M9e):
+  ImportedVideoImportService (actor, own context,
+  executor probe — B.3's inventory gains its row) owns
+  inserts/deletes; classification, oEmbed/playlist
+  metadata, and the resolvers are network statics
+  ported from v1 verbatim, except the resolver now
+  returns the stream's mimeType and
+  ImportedPlaybackRoutingV2 routes by its codecs —
+  B.5's chain in ImportedPlayerModelV2: resolve →
+  AVPlayer → VLC (resolved but AVPlayer-incompatible)
+  → the embed only when resolution itself failed
+  (YouTube only; Vimeo's failures stay honest
+  errors). Playback is a one-origin proxy session with
+  the models' diagnostic/resume discipline; resume
+  rows live under the yt|… / vimeo|… keys, and
+  Continue Watching's tap routes those keys to the
+  imported player. The On Demand rail's tap opens the
+  player directly — v1 interposed a detail view; in
+  v2 the player sheet is the detail and management
+  lives in Settings. (6) The platform enum's v2 home
+  is ImportedVideoServiceV2.swift AT M10: the enum
+  cannot be defined twice in one module, and v1's
+  ImportedVideo.swift still compiles on this branch,
+  so M10 moves the enum definition into the v2 file
+  verbatim in the same commit that deletes v1's file —
+  it must not delete the file first. (7) The TMDB
+  cache Settings section (the M6 amendment's M9
+  assignment) landed with M9e: held stats + a clear
+  through the cache store.*
 - **M10 — TV + cutover:** the TV app on the new layer (its own
   store, as v1), the cutover (B.6 — the one-time setup copy
   runs; no catalog or activity data moves), v1 layer deletion.

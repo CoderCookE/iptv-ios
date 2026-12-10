@@ -22,7 +22,7 @@ enum RebuildInfo {
 
     /// The current milestone tag (docs/REBUILD.md B.7).
     /// Bump per milestone — see the bump rule above.
-    nonisolated static let milestone = "M8"
+    nonisolated static let milestone = "M9"
 
     /// The label the profile gate renders, e.g.
     /// "1.0 (1) · Rebuild M1": the bundle's short version
