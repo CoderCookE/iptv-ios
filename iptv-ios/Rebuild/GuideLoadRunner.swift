@@ -264,6 +264,26 @@ final class GuideLoadRunner: ObservableObject {
     /// user already asked for. Single-flight via
     /// isLoadingMissing: a second start while one runs is
     /// a no-op.
+    /// A flow's targets with the favourites-bearing
+    /// sources first (FavoritesFirstV2): a source holding
+    /// stars should not wait behind a panel nobody starred
+    /// anything on, in any flow — missing, refresh, resume
+    /// or guide. Stable within each half; no stars
+    /// anywhere, the order it always was. The star table
+    /// is user-scale, read fresh per flow on this actor.
+    private func favoritesFirst(_ targets: [PlaylistV2]) -> [PlaylistV2] {
+        guard targets.count > 1 else { return targets }
+        let context = ModelContext(container)
+        let refs = ((try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? [])
+            .map {
+                FavoriteChannelRefV2(key: $0.key, name: $0.name, tvgId: $0.tvgId)
+            }
+        return FavoritesScopeV2.favoritesFirst(
+            targets,
+            favoriteSlugs: FavoritesScopeV2.slugsWithFavorites(refs),
+            slug: { $0.slug })
+    }
+
     private func runLoad(for targets: [PlaylistV2], guideIsEmpty: Bool) async {
         guard !isLoadingMissing else { return }
         isLoadingMissing = true
@@ -271,7 +291,7 @@ final class GuideLoadRunner: ObservableObject {
             isLoadingMissing = false
             onLoadsFinished?()
         }
-        let missing = targets.filter { playlist in
+        let missing = favoritesFirst(targets).filter { playlist in
             playlist.lastFetchedAt == nil
                 || checkpoints.marker(slug: playlist.slug)?.work == .playlist
         }
@@ -309,7 +329,7 @@ final class GuideLoadRunner: ObservableObject {
             isLoading = false
             onLoadsFinished?()
         }
-        for playlist in targets {
+        for playlist in favoritesFirst(targets) {
             if Task.isCancelled { break }
             if let report = await loadOne(playlist) {
                 let line = "\(playlist.name): \(report.summary)"
@@ -640,7 +660,7 @@ final class GuideLoadRunner: ObservableObject {
             center.setInterrupted(checkpoints.allMarkers())
             onLoadsFinished?()
         }
-        for playlist in playlistTargets {
+        for playlist in favoritesFirst(playlistTargets) {
             if Task.isCancelled { return }
             _ = await loadOne(playlist)
         }
@@ -649,7 +669,7 @@ final class GuideLoadRunner: ObservableObject {
         // talk the resume out of it); a resumed playlist
         // whose guide never loaded gets the ordinary
         // missing-guide phase behind it.
-        for playlist in guideTargets {
+        for playlist in favoritesFirst(guideTargets) {
             if Task.isCancelled { return }
             guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
                   freshFacts(slug: playlist.slug)?.channelsLoaded == true
@@ -690,7 +710,7 @@ final class GuideLoadRunner: ObservableObject {
         }
         guard !eligible.isEmpty else { return }
         await epg.pruneStaleProgrammes()
-        for playlist in eligible {
+        for playlist in favoritesFirst(eligible) {
             if Task.isCancelled { break }
             await loadGuide(playlist, force: force)
         }
@@ -744,7 +764,7 @@ final class GuideLoadRunner: ObservableObject {
         do {
             _ = try await epg.ingest(
                 input: EpgIngestInput(playlist: playlist), force: force,
-                progress: { [center] progress in
+                progress: { [weak self, center] progress in
                     // The service calls this on its own
                     // executor; hop to the centre's actor
                     // (the player models' idiom).
@@ -754,7 +774,17 @@ final class GuideLoadRunner: ObservableObject {
                             progress: SourceLoadProgressV2(
                                 stage: .loadingGuide,
                                 guideCovered: progress.coveredChannels,
-                                programmesStored: progress.programmesStored))
+                                programmesStored: progress.programmesStored,
+                                favoritesStored: progress.favoritesStored))
+                        if progress.coverageJustMarked
+                            || progress.favoritesJustStored {
+                            // Coverage changed what Guide Only
+                            // and the counts say, or the stars'
+                            // programmes just landed: rebuild
+                            // the Guide now, not when the whole
+                            // guide finishes inserting.
+                            self?.onGuideCatalogChanged?(slug)
+                        }
                     }
                 })
             if wroteMarker { checkpoints.clear(slug: slug) }

@@ -124,6 +124,17 @@ struct EpgIngestInput: Sendable {
 struct EpgIngestProgress: Equatable, Sendable {
     var coveredChannels: Int = 0
     var programmesStored: Int = 0
+    /// Favourite channels whose programmes have landed
+    /// (FavoritesFirstV2) — carried on every report after
+    /// the favourites commit, so the label never un-says it.
+    var favoritesStored: Int = 0
+    /// One-shot cues for the runner to rebuild the Guide
+    /// NOW: coverage marks just changed what Guide Only
+    /// and the counts say, and the favourites' programmes
+    /// just committed, so their rows leave "Loading…"
+    /// while the rest of the guide is still inserting.
+    var coverageJustMarked: Bool = false
+    var favoritesJustStored: Bool = false
 }
 
 /// The outcome of one ingest, as plain values.
@@ -345,32 +356,72 @@ actor EpgIngestService {
             // even if the programme ingest below fails.
             let covered = markCoverage(coveredIds: coveredIds, slug: slug, in: context)
             report.channelsCovered = covered
-            progress?(EpgIngestProgress(coveredChannels: covered, programmesStored: 0))
+            progress?(EpgIngestProgress(
+                coveredChannels: covered, programmesStored: 0,
+                coverageJustMarked: true))
 
             // Only this playlist's channels lose their old
             // programmes, and only programmes for those
             // channels are stored (unknown ids skipped).
+            //
+            // FAVOURITES FIRST (FavoritesFirstV2, Eric Dec
+            // 10), and the honest shape of it here: the
+            // guide is one file and both parse passes above
+            // already ran over the whole of it, so what can
+            // be ordered is the COMMIT — which is not
+            // nothing, because the old order deleted every
+            // stored programme first and then inserted in
+            // file order, leaving the channels the user
+            // watches blank for however long a panel-sized
+            // guide took to insert. Now the stars' old
+            // programmes go and their new ones land first,
+            // the Guide rebuilds on that commit, and only
+            // then does the rest lose its old rows — so a
+            // cancel or a kill mid-guide also leaves the
+            // not-yet-reached channels showing yesterday's
+            // programmes instead of nothing. The partition
+            // is one pass over entries already in memory;
+            // no second parse, no new copy of the file.
             let knownIds = channelIds(slug: slug, in: context)
-            deleteProgrammes(forChannelIds: knownIds, in: context)
-            let toStore = entries.filter { knownIds.contains($0.channelId) }
-            var stored = 0
-            for start in stride(from: 0, to: toStore.count, by: EpgIngestConstants.batchSize) {
-                try Task.checkCancellation()
-                probe.record()
-                let end = min(start + EpgIngestConstants.batchSize, toStore.count)
-                for entry in toStore[start..<end] {
-                    context.insert(ProgrammeV2(
-                        channelId: entry.channelId,
-                        title: entry.title,
-                        desc: entry.desc,
-                        start: entry.start,
-                        end: entry.end,
-                        fetchedAt: now))
+            let favoriteIds = favoriteChannelIds(slug: slug, in: context)
+                .intersection(knownIds)
+            var favoriteEntries: [EpgProgrammeEntryV2] = []
+            var restEntries: [EpgProgrammeEntryV2] = []
+            for entry in entries where knownIds.contains(entry.channelId) {
+                if favoriteIds.contains(entry.channelId) {
+                    favoriteEntries.append(entry)
+                } else {
+                    restEntries.append(entry)
                 }
-                try context.save()
-                stored = end
+            }
+            var stored = 0
+            var favoritesStored = 0
+            if !favoriteIds.isEmpty {
+                deleteProgrammes(forChannelIds: favoriteIds, in: context)
+                stored = try insertProgrammes(
+                    favoriteEntries, fetchedAt: now, in: context,
+                    startingAt: stored) { total in
+                    progress?(EpgIngestProgress(
+                        coveredChannels: covered, programmesStored: total))
+                }
+                favoritesStored = favoriteIds.count
+                // Even when the guide held no programmes for
+                // a star: its old rows are gone and its row
+                // owes the honest "Unknown", not a
+                // "Loading…" that outlives the work.
                 progress?(EpgIngestProgress(
-                    coveredChannels: covered, programmesStored: stored))
+                    coveredChannels: covered, programmesStored: stored,
+                    favoritesStored: favoritesStored,
+                    favoritesJustStored: true))
+            }
+            deleteProgrammes(
+                forChannelIds: knownIds.subtracting(favoriteIds), in: context)
+            stored = try insertProgrammes(
+                restEntries, fetchedAt: now, in: context,
+                startingAt: stored) { total in
+                progress?(EpgIngestProgress(
+                    coveredChannels: covered, programmesStored: total,
+                    favoritesStored: favoritesStored))
             }
 
             // Success stamps: the guide stage's facts, on
@@ -499,6 +550,58 @@ actor EpgIngestService {
             if rows.count < EpgIngestConstants.batchSize { break }
         }
         return ids
+    }
+
+    /// This playlist's starred channel ids, normalised as
+    /// programmes store them (the star row kept the raw
+    /// tvg-id; IngestProjection.tvgKey is the one spelling
+    /// of the rule). A name-only star has no tvg-id and can
+    /// never have programmes, so it contributes nothing.
+    /// User-scale table, read on this actor.
+    private func favoriteChannelIds(
+        slug: String, in context: ModelContext
+    ) -> Set<String> {
+        probe.record()
+        let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
+        let refs = FavoritesScopeV2.favorites(
+            rows.map {
+                FavoriteChannelRefV2(key: $0.key, name: $0.name, tvgId: $0.tvgId)
+            },
+            forSlug: slug)
+        return Set(refs.compactMap { ref in
+            let id = IngestProjection.tvgKey(tvgId: ref.tvgId)
+            return id.isEmpty ? nil : id
+        })
+    }
+
+    /// Insert programme entries in bounded batches, a save
+    /// per batch, reporting the running total (this run's,
+    /// favourites and rest together) as each lands.
+    /// Returns the new total.
+    private func insertProgrammes(
+        _ entries: [EpgProgrammeEntryV2], fetchedAt: Date,
+        in context: ModelContext, startingAt stored: Int,
+        report: (Int) -> Void
+    ) throws -> Int {
+        var total = stored
+        for start in stride(from: 0, to: entries.count, by: EpgIngestConstants.batchSize) {
+            try Task.checkCancellation()
+            probe.record()
+            let end = min(start + EpgIngestConstants.batchSize, entries.count)
+            for entry in entries[start..<end] {
+                context.insert(ProgrammeV2(
+                    channelId: entry.channelId,
+                    title: entry.title,
+                    desc: entry.desc,
+                    start: entry.start,
+                    end: entry.end,
+                    fetchedAt: fetchedAt))
+            }
+            try context.save()
+            total = stored + end
+            report(total)
+        }
+        return total
     }
 
     /// Delete stored programmes for a set of channel ids,
