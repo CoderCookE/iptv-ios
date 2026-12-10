@@ -85,19 +85,33 @@ struct FilmLoadFilterV2: Equatable, Sendable {
 /// pure over the film's stored projections.
 private struct FilmLightRow {
     var key: String
+    var title: String
+    var year: Int
     var kind: String
     var group: String
+    var genreKeys: String
     var nameSearch: String
     var isPlayable: Bool
     var isWebmOnly: Bool
 
     init(_ film: FilmV2) {
         key = film.key
+        title = film.title
+        year = film.year
         kind = film.kind
         group = film.group
+        genreKeys = film.genreKeys
         nameSearch = film.nameSearch
         isPlayable = film.isPlayable
         isWebmOnly = film.isWebmOnly
+    }
+
+    /// Whether the stored padded genreKeys
+    /// (";Action;Drama;") carry one canonical genre —
+    /// the padded form exists so this is a substring
+    /// test that can never match a longer name.
+    func hasGenre(_ genre: String) -> Bool {
+        genreKeys.contains(";\(genre);")
     }
 }
 
@@ -332,7 +346,8 @@ actor FilmCatalogService {
         filter: FilmLoadFilterV2,
         offset: Int,
         limit: Int = FilmCatalogConstants.pageSize,
-        scanPageSize: Int = FilmCatalogConstants.scanPageSize
+        scanPageSize: Int = FilmCatalogConstants.scanPageSize,
+        genre: String? = nil
     ) async -> FilmSliceValuesV2 {
         probe.record()
         var slice = FilmSliceValuesV2(
@@ -354,8 +369,17 @@ actor FilmCatalogService {
             for row in rows {
                 consumed += 1
                 let hasSource = visible.contains(row.key)
+                // The genre walk (M11c's TV genre grid) is
+                // a narrowing of the same visible set, not
+                // a second filter definition: a row outside
+                // the genre is simply not this grid's row,
+                // and the hidden count stays the whole
+                // catalog's toggle count, as page(...) has
+                // always reported it.
                 if filter.passes(row, hasEnabledSource: hasSource) {
-                    slice.keys.append(row.key)
+                    if genre == nil || row.hasGenre(genre ?? "") {
+                        slice.keys.append(row.key)
+                    }
                 } else if filter.isToggleHidden(row, hasEnabledSource: hasSource) {
                     slice.toggleHiddenCount += 1
                 }
@@ -394,7 +418,8 @@ actor FilmCatalogService {
         var descriptor = FetchDescriptor<FilmV2>(
             sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
         descriptor.propertiesToFetch = [
-            \.key, \.kind, \.group, \.nameSearch, \.isPlayable, \.isWebmOnly,
+            \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
+            \.nameSearch, \.isPlayable, \.isWebmOnly,
         ]
         descriptor.fetchLimit = limit
         descriptor.fetchOffset = offset
@@ -429,6 +454,55 @@ actor FilmCatalogService {
             index += chunk.count
         }
         return visible
+    }
+
+    // MARK: - Bounded rail scan (M11c)
+
+    /// Every rail as bounded keys, in ONE walk over the
+    /// raw title-ordered pages: the same filter page(...)
+    /// applies, each visible row fed to
+    /// FilmRailAccumulatorV2 and dropped. This is the TV
+    /// tab's answer to the iPhone's held catalog (see
+    /// TVOnDemandLogic's header): memory is the rails
+    /// plus one raw page, however large the catalog, and
+    /// the counts are true counts, not page counts.
+    /// Cancellation-aware between pages, like every walk
+    /// here; a cancelled scan returns what it had, and
+    /// the caller discards it by task identity.
+    func railScan(
+        filter: FilmLoadFilterV2,
+        perRailLimit: Int = TVFilmPaging.railLimit,
+        scanPageSize: Int = FilmCatalogConstants.scanPageSize
+    ) async -> FilmRailScanResultV2 {
+        probe.record()
+        let context = ModelContext(container)
+        var accumulator = FilmRailAccumulatorV2(perRailLimit: perRailLimit)
+        var hidden = 0
+        var offset = 0
+        while !Task.isCancelled {
+            let rows = rawPage(context: context, offset: offset, limit: scanPageSize)
+            if rows.isEmpty { break }
+            let visible = enabledFilmKeys(
+                forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
+                in: context)
+            for row in rows {
+                let hasSource = visible.contains(row.key)
+                if filter.passes(row, hasEnabledSource: hasSource) {
+                    accumulator.add(FilmRailScanRowV2(
+                        key: row.key, title: row.title,
+                        year: row.year, genreKeys: row.genreKeys))
+                } else if filter.isToggleHidden(row, hasEnabledSource: hasSource) {
+                    hidden += 1
+                }
+            }
+            offset += rows.count
+            if rows.count < scanPageSize { break }
+            await Task.yield()
+        }
+        var result = accumulator.finish()
+        result.toggleHiddenCount = hidden
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        return result
     }
 
     // MARK: - Materialisation
