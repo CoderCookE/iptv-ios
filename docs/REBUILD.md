@@ -803,7 +803,7 @@ Entry-point inventory (executor × probe test):
 | RelatedFilmsService.related | actor | RelatedProbeTests |
 | IngestService.refresh (per slug) | actor + single-flight | IngestProbeTests |
 | DedupeService.run | actor + single-flight | DedupeProbeTests |
-| SourceAdminService.purgePlaylist / purgeFilmSources (M6) | actor | SourceAdminProbeTests |
+| SourceAdminService.purgePlaylist / purgeFilmSources (M6) / channelCounts (M11a) | actor | SourceAdminProbeTests |
 | ArchiveSourceService.refresh (M6) | actor + single-flight per source | ArchiveProbeTests |
 | EpgIngestService.ingest | actor + single-flight | EpgProbeTests |
 | EnrichmentService.run | actor + single-flight | EnrichmentProbeTests |
@@ -1276,6 +1276,35 @@ test stops the line).
   focus engine is first-class — predictable tab focus,
   no focus traps, Menu/back and full-screen player
   presentation unchanged.
+  *M11a–M11b landed (Dec 10, 2026; not compiled on the
+  build machine — Eric's TV build is the check):* the
+  shell is `TVRootView` (Guide / Search / Settings,
+  launch once, `TVLoadSignals` wiring the runner
+  callbacks the TV never had, `TVPlaybackPresenter` as
+  the one live-play seam); Settings absorbed Sources /
+  Add source / samples with counted channel counts; the
+  Guide and Search read `TVChannelListModel` over
+  `GuideCatalogService` plus `GuideWindowStoreV2`, and
+  no catalog `@Query` remains anywhere in `iptv-tv/`.
+  Decisions the later slices inherit: one focusable row
+  per channel (blocks are never focus stops), hold
+  Select to favourite, three visible hours stepped by
+  header buttons inside the shared 12-hour fetch, a
+  filter with no TV control is not applied (country and
+  only-guide-data wait for M11d), and TV logic lives in
+  the shared sources so the iOS tests pin it. For M11c:
+  `FilmCatalogService`, `OnDemandViewLogicV2`,
+  `PlaybackService.filmPlayData` and the VLC film model
+  are already shared; `FilmPlayerModelV2` is iOS-gated
+  but UIKit-free (AVFoundation/Combine/Foundation, like
+  the already-shared live model), so the gate looks
+  like a one-line un-gate plus a TV player view, not a
+  port — verify on the first TV build rather than
+  assuming. `OnDemandServicesV2` is inside the iOS-gated
+  OnDemand view, so the TV tab builds its own holder
+  (the TVLoadSignals precedent), and the Archive sample
+  row joins Settings/On Demand with the surface that
+  can show it.
 
 ### Demo seed data *(recorded Dec 9, 2026, Eric's decision)*
 
