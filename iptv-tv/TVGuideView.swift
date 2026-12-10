@@ -1,478 +1,582 @@
 // TVGuideView.swift
 //
-// The Apple TV Guide — Checkpoint 8 (Apple TV), first slice;
-// moved onto the v2 layer at M10 (docs/REBUILD.md B.7).
+// The Apple TV Guide tab — Checkpoint 8's list, moved
+// onto the v2 layer at M10, rebuilt as the time-grid at
+// M11b (docs/REBUILD.md B.7, the M11 slice plan).
 //
-// A TV Guide navigable with the Siri Remote only: up / down in
-// the channel list, right onto Play, left back, Select to play.
-// No taps, no swipes, no long-press, no share sheet. The detail
-// pane on the right follows the focused channel; Select on a row
-// plays it straight away.
+// What M11b deleted: the @Query over ALL ChannelV2 and
+// ALL ProgrammeV2 this view carried since v1 — every
+// channel and programme in the store as live @Model
+// objects, filtered and grouped in computed properties
+// the body read. At sample scale (2,190 + 458 channels)
+// it merely felt slow; at a real panel's scale it was
+// the exact A.3 trace the rebuild exists to kill, and
+// B.3/B.4 have no TV exemption.
 //
-// What it shares with the iPhone Guide: the same SwiftData rows
-// (ChannelV2 / ProgrammeV2 / PlaylistV2), the same load path
-// (GuideLoadRunner over IngestService + EpgIngestService), the
-// same local proxy + player models (LivePlayerModelV2 /
-// VlcLivePlayerModelV2, fed play data resolved by
-// PlaybackService), the same profile source toggles, the same
-// favourites, the same VPN-only lock. What it does not have
-// yet: On Demand, Settings, search, the time-grid, and
-// sign-in for a playlist — those stay iPhone / iPad-only for
-// now and the UI says so where it matters (the sorted TV UI
-// is M11's).
+// What it reads now is what the iPhone Guide reads:
+// TVChannelListModel over GuideCatalogService (stage-1
+// scan with counts as byproducts, stage-2 pages over
+// the key list), programmes from GuideWindowStoreV2's
+// one 12-hour window fetch keyed by the stored tvg key,
+// load state from GuideLoadCenter's published progress
+// and the runner, rebuilds keyed by the derivation's
+// true inputs plus TVLoadSignals. The @Query here are
+// user-scale only: playlists, profiles, favourites.
 //
-// Adding a source: Apple TV ships empty, like the iPhone app —
-// no playlists are bundled. But the TV keeps its own store (the
-// iPhone's playlists do not sync to it), so the Guide has a
-// minimal Add source form of its own (name + URL + type; no
-// sign-in yet) and a Sources list to remove one again. Without
-// that, the first TV build could never show a channel at all.
+// The surface: header (count, load state, category menu
+// with scan counts, favourites, hour steps, Now,
+// Refresh), a now/next detail strip following the last
+// focused channel, and TVGuideGridView's three visible
+// hours, one focusable row per channel. Select plays
+// through the root's presenter; hold Select favourites.
+// No "Show everything" reset (Eric's Guide rule, B.4):
+// the header stays on screen above an empty result, so
+// the filter that emptied it is the control that
+// un-empties it, and the empty state names the active
+// filters in the shared wording.
 //
-// Demo stopgap (Dec 9, 2026): the empty state also offers a
-// "Load sample sources" button — the same Free-TV sample the
-// iPhone app seeds — because typing a playlist URL with the
-// Siri Remote (and no paste in the TV simulator) leaves the
-// TV stuck on this empty state. One tap inserts the sample
-// as an ordinary PlaylistV2 in the TV's own store and loads
-// it through the runner exactly like an added source. The
-// sorted TV source UI is M11's; this is the escape hatch
-// ahead of it. Dec 10, 2026: the button became the live
-// sample LIST (Free-TV / Pluto, one focusable button each,
-// shared SampleSeedService rows), and Sources carries the
-// same rows so a later sample is reachable once sources
-// already exist.
+// Deliberately not here: country and only-guide-data
+// filters (no TV control until M11d — see
+// TVGuideFilterLogic), programme descriptions (the
+// shared window fetch carries title/start/end only, by
+// design; a description would be a per-focus fetch or a
+// much heavier window, and neither belongs in a grid
+// slice), and search (its own tab, TVSearchView).
 //
-// M11a: this view is the Guide TAB under TVRootView —
-// the launch sequence, player presentation, Sources and
-// Add source moved out (TVRootView / TVSettingsView);
-// the empty state still opens the Add source form
-// directly, because a first launch should not require
-// finding another tab. The whole-catalog @Query below
-// is M11b's to delete, next slice.
-//
-// Not compiled here (no Xcode); Swift verified by inspection only.
+// Not compiled here (no Xcode); Swift verified by
+// inspection only.
 
 #if os(tvOS)
 import SwiftUI
 import SwiftData
 
-/// Which element the Siri Remote is focused on. The focus engine
-/// moves between them spatially (up / down in the channel list,
-/// right onto Play, left back); this only tracks it so the detail
-/// pane follows the focused channel.
-private enum TVGuideFocus: Hashable {
+/// Which element the Siri Remote is focused on. The
+/// focus engine moves between them spatially; this only
+/// tracks it so the detail strip follows the focused
+/// channel and initial focus can be claimed honestly.
+enum TVGuideFocus: Hashable {
     case channel(String)
-    case play
+    case category
     case favorites
+    case earlier
+    case now
+    case later
     case refresh
+    case loadAction
+}
+
+/// The inputs both channel tabs (Guide, Search) derive
+/// the same way, in one place so they cannot drift:
+/// which playlists are on, and the signature a rebuild
+/// keys on.
+enum TVChannelSurface {
+    /// Playlists feeding the Guide for the active
+    /// profile: profiles share the playlists — a profile
+    /// only decides which of them are switched on for it.
+    static func livePlaylists(
+        playlists: [PlaylistV2], profiles: [ViewingProfileV2]
+    ) -> [PlaylistV2] {
+        let profile = ProfileStoreV2.activeProfile(profiles: profiles)
+        return playlists.filter {
+            ProfileStoreV2.isPlaylistEnabled($0, profile: profile) && $0.kind.isLive
+        }
+    }
+
+    /// What a derived list is built from. Cheap to
+    /// compute; the expensive rebuild runs only when it
+    /// changes, via .task(id:). Outputs of the rebuild
+    /// are deliberately NOT in this key (A.3). Every real
+    /// store change moves it through its own signal: the
+    /// slug list, the favourites count, a load finishing,
+    /// a playlist landing mid-load, a finished programme
+    /// search (Search's epoch).
+    static func derivedKey(
+        signals: TVLoadSignals,
+        searchProgrammesEpoch: Int = 0,
+        category: String? = nil,
+        searchText: String = "",
+        favoritesOnly: Bool = false,
+        adultVisible: Bool,
+        favoritesCount: Int,
+        slugs: [String]
+    ) -> String {
+        let signature = GuideFilterSignatureV2.build(
+            country: nil, category: category, searchText: searchText,
+            favoritesOnly: favoritesOnly, onlyGuideData: false,
+            adultVisible: adultVisible, hideUnplayable: true)
+        return "\(signals.refreshEpoch)|\(signals.loadProgressTick)"
+            + "|\(searchProgrammesEpoch)|\(signature)"
+            + "|\(favoritesCount)|\(slugs.joined(separator: ","))"
+    }
+
+    /// Star or unstar one channel — the iPhone Guide's
+    /// toggle, over the same FavoriteV2 rows. User-scale
+    /// write on the view's context (B.3.3).
+    static func toggleFavorite(
+        _ row: ChannelRow, favorites: [FavoriteV2], context: ModelContext
+    ) {
+        if let existing = favorites.first(where: { $0.key == row.key }) {
+            context.delete(existing)
+        } else {
+            context.insert(FavoriteV2(
+                key: row.key,
+                name: row.name,
+                tvgId: row.tvgId,
+                streamURL: row.primaryStreamURL))
+        }
+        try? context.save()
+    }
 }
 
 struct TVGuideView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
-    @Query(sort: \ChannelV2.name) private var channels: [ChannelV2]
-    @Query(sort: \ProgrammeV2.start) private var programmes: [ProgrammeV2]
     @Query private var profiles: [ViewingProfileV2]
     @Query private var favorites: [FavoriteV2]
-
-    /// The Guide's load runner (TVApp owns it): missing
-    /// loads, refresh, and the guide phase all run through
-    /// it, and its published state drives this view's
-    /// loading and error lines.
     @EnvironmentObject private var runner: GuideLoadRunner
-
-    /// The root's player presentation (M11a): Select hands
-    /// it a channel key and TVRootView presents the
-    /// full-screen player over whichever tab is showing.
+    @EnvironmentObject private var center: GuideLoadCenter
+    @EnvironmentObject private var signals: TVLoadSignals
     @EnvironmentObject private var presenter: TVPlaybackPresenter
+
+    /// The TV store, handed down by the root: services
+    /// are built on it, never on the view's context.
+    let container: ModelContainer
+
+    @StateObject private var model: TVChannelListModel
+    @StateObject private var windowStore = GuideWindowStoreV2()
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
 
-    /// The TV store, handed down by TVApp: the services
-    /// (setup copy, playback, source admin) are built on
-    /// it, never on the view's context.
-    let container: ModelContainer
-
+    @State private var selectedCategory: String?
+    @State private var hourOffset = TVGuideGridMath.defaultHourOffset
     @FocusState private var focus: TVGuideFocus?
-    /// Key of the channel the detail pane is showing. It follows
-    /// the focused row — but it must NOT follow focus onto the
-    /// Play button or the header buttons, or the pane would jump
-    /// back to the first channel the moment the user moves right
-    /// to press Play. It only changes when a channel row itself
-    /// gains focus.
+    /// Key of the channel the detail strip shows. It
+    /// follows the focused ROW only — focus on a header
+    /// button must not move the strip (see
+    /// TVGuideSelectionLogic).
     @State private var detailChannelKey: String?
     @State private var showingAddSource = false
     @State private var now = Date()
 
     init(container: ModelContainer) {
         self.container = container
+        _model = StateObject(wrappedValue: TVChannelListModel(container: container))
     }
 
-    private static let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mm a"
-        return formatter
-    }()
+    // MARK: - Inputs as values
+
+    private var livePlaylists: [PlaylistV2] {
+        TVChannelSurface.livePlaylists(playlists: playlists, profiles: profiles)
+    }
+
+    private var favoriteKeys: Set<String> { Set(favorites.map(\.key)) }
+
+    private var derivedKey: String {
+        TVChannelSurface.derivedKey(
+            signals: signals,
+            category: selectedCategory,
+            favoritesOnly: favoritesOnly,
+            adultVisible: adultVisible,
+            favoritesCount: favorites.count,
+            slugs: livePlaylists.map(\.slug))
+    }
+
+    private var loadInFlight: Bool {
+        runner.isLoading || runner.isLoadingMissing
+            || !center.progressBySlug.isEmpty
+    }
+
+    /// Slugs whose guide is downloading right now, from
+    /// the centre's published progress — the grid's
+    /// Loading… rows and the window signature read this,
+    /// so a guide load finishing refetches the window
+    /// once and the programmes appear. (M10 could only
+    /// say "a load is running somewhere"; the centre is
+    /// injected since M11a.)
+    private var epgLoadingSlugs: Set<String> {
+        Set(center.progressBySlug.compactMap { slug, progress in
+            progress.stage == .loadingGuide ? slug : nil
+        })
+    }
+
+    /// VPN-only playlists with no VPN detected. On tvOS
+    /// the stub VpnMonitor never detects one (see
+    /// VpnMonitor.swift), so VPN-only sources stay locked
+    /// on TV — the row and the strip say so instead of
+    /// failing silently in the player.
+    private var vpnLockedSlugs: Set<String> {
+        guard !VpnMonitor.shared.isVpnDetected else { return [] }
+        return Set(playlists.filter { $0.vpnOnly }.map(\.slug))
+    }
+
+    /// The aggregate load state over the enabled sources,
+    /// in the shared wording.
+    private var loadAggregate: SourceLoadAggregateV2 {
+        SourceLoadAggregateBuilderV2.build(livePlaylists.map { playlist in
+            (name: playlist.name,
+             snapshot: SourceLoadStateV2.snapshot(
+                facts: SourceLoadFactsV2(playlist),
+                progress: center.progress(for: playlist.slug)))
+        })
+    }
+
+    private var windowStart: Date { GuideWindowMath.windowStart(for: now) }
+
+    /// The window fetch's identity as scalars: the catalog
+    /// version (which moves exactly when the rows do), the
+    /// window, and the EPG-loading set. The full signature
+    /// — with every loaded row's tvg key — is built inside
+    /// the task, once per change, never in a body that
+    /// re-runs on every focus move.
+    private var windowKey: String {
+        "\(model.channelsVersion)|\(Int(windowStart.timeIntervalSince1970))"
+            + "|\(epgLoadingSlugs.sorted().joined(separator: ","))"
+    }
+
+    // MARK: - Body
 
     var body: some View {
         Group {
             if livePlaylists.isEmpty {
                 TVEmptySourcesView(
                     onAddSource: { showingAddSource = true },
-                    onLoadSample: { loadLiveSample($0) }
-                )
-            } else if visibleChannels.isEmpty {
-                ContentUnavailableView {
-                    Label("No channels to show", systemImage: "tv.slash")
-                } description: {
-                    if let loadError = runner.loadError {
-                        Text(loadError)
-                    } else if favoritesOnly {
-                        Text("Favorites only is on and none of the loaded channels is a favorite. Turn it off, or star a channel first.")
-                    } else {
-                        Text("The sources are added but no channels loaded yet.")
-                    }
-                } actions: {
-                    Button("Refresh") { refreshAll() }
-                        .buttonStyle(.borderedProminent)
-                    Button("Add source") { showingAddSource = true }
-                }
+                    onLoadSample: { loadLiveSample($0) })
             } else {
-                guideBody
+                VStack(alignment: .leading, spacing: 8) {
+                    header
+                    if !model.hasLoadedOnce {
+                        loadingState
+                    } else if model.rows.isEmpty {
+                        emptyState
+                    } else {
+                        detailStrip
+                        TVGuideGridView(
+                            rows: model.rows,
+                            windowStore: windowStore,
+                            windowStart: windowStart,
+                            hourOffset: hourOffset,
+                            now: now,
+                            epgLoadingSlugs: epgLoadingSlugs,
+                            vpnLockedSlugs: vpnLockedSlugs,
+                            favoriteKeys: favoriteKeys,
+                            focus: $focus,
+                            onPlay: { presenter.play(channelKey: $0.key) },
+                            onToggleFavorite: { toggleFavorite($0) },
+                            onRowAppeared: { model.rowAppeared($0) })
+                        footer
+                    }
+                }
+                .padding(.horizontal, 48)
             }
         }
-        .task {
-            // The launch sequence (setup copy, profile,
-            // sync, gated missing load) lives in
-            // TVRootView since M11a, once for the app —
-            // a tab's appearance must never re-run it.
-            // This tab only claims initial focus.
+        .task(id: derivedKey) {
+            // No sources, no scan: the empty state above
+            // needs nothing from the catalog.
+            guard !livePlaylists.isEmpty else { return }
+            await model.rebuild(
+                key: derivedKey,
+                filter: TVGuideFilterLogic.filter(
+                    slugs: livePlaylists.map(\.slug),
+                    category: selectedCategory,
+                    favoritesOnly: favoritesOnly,
+                    favoriteKeys: Array(favoriteKeys),
+                    adultVisible: adultVisible),
+                refreshEpoch: signals.refreshEpoch,
+                loadProgressTick: signals.loadProgressTick,
+                loadInFlight: loadInFlight)
             ensureFocus()
         }
+        .task(id: windowKey) {
+            guard !model.rows.isEmpty else { return }
+            await windowStore.loadIfNeeded(
+                GuideWindowSignatureV2(
+                    channelIds: model.rows.map(\.tvgKey),
+                    windowStart: windowStart,
+                    hoursShown: TVGuideGridMath.fetchedHours,
+                    epgLoadingSlugs: epgLoadingSlugs,
+                    channelsVersion: model.channelsVersion),
+                service: model.catalog)
+        }
         .task {
-            // Re-render now / next about once a minute. A 60-second
-            // tick is all the progress bars and minutes-left need.
+            // Re-render now/next and the now line about
+            // once a minute; the window rolls with the hour
+            // through windowKey.
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
                 now = Date()
             }
         }
-        .onChange(of: channels.count) { _, _ in ensureFocus() }
         .onChange(of: focus) { _, newFocus in
             if case .channel(let key) = newFocus {
                 detailChannelKey = key
             }
         }
+        .onChange(of: model.channelsVersion) { _, _ in ensureFocus() }
         .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
     }
 
-    // MARK: - Layout
-
-    private var guideBody: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            HStack(alignment: .top, spacing: 48) {
-                channelList
-                    .frame(width: 560)
-                detailPane
-            }
-            .padding(.horizontal, 48)
-            footer
-        }
-    }
+    // MARK: - Header
 
     private var header: some View {
-        HStack(spacing: 24) {
-            Text("Guide")
-                .font(.largeTitle)
-                .bold()
-            Text("\(visibleChannels.count) channels · \(livePlaylists.count) sources")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-            Spacer()
-            Button {
-                favoritesOnly.toggle()
-            } label: {
-                Label(favoritesOnly ? "Favorites only: On" : "Favorites only: Off",
-                      systemImage: favoritesOnly ? "star.fill" : "star")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 24) {
+                Text("Guide")
+                    .font(.largeTitle)
+                    .bold()
+                Text("\(model.matchingCount) channels · \(livePlaylists.count) sources")
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let loading = loadAggregate.loadingText {
+                    HStack(spacing: 12) {
+                        ProgressView()
+                        Text(loading)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                } else if !loadAggregate.allUpToDate {
+                    Text(loadAggregate.offerText)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Button(loadAggregate.failedCount > 0 ? "Retry" : "Load") {
+                        runner.startLoad(
+                            for: livePlaylists,
+                            guideIsEmpty: model.total == 0)
+                    }
+                    .focused($focus, equals: .loadAction)
+                }
             }
-            .focused($focus, equals: .favorites)
-            Button("Refresh") { refreshAll() }
-                .disabled(runner.isLoading || runner.isLoadingMissing)
-                .focused($focus, equals: .refresh)
+            HStack(spacing: 20) {
+                categoryMenu
+                Button {
+                    favoritesOnly.toggle()
+                } label: {
+                    Label(favoritesOnly ? "Favorites only: On" : "Favorites only: Off",
+                          systemImage: favoritesOnly ? "star.fill" : "star")
+                }
+                .focused($focus, equals: .favorites)
+                Spacer()
+                Button {
+                    hourOffset = TVGuideGridMath.clampedHourOffset(hourOffset - 1)
+                } label: {
+                    Label("Earlier", systemImage: "chevron.left")
+                }
+                .disabled(!TVGuideGridMath.canStepEarlier(hourOffset))
+                .focused($focus, equals: .earlier)
+                Button("Now") {
+                    now = Date()
+                    hourOffset = TVGuideGridMath.defaultHourOffset
+                }
+                .focused($focus, equals: .now)
+                Button {
+                    hourOffset = TVGuideGridMath.clampedHourOffset(hourOffset + 1)
+                } label: {
+                    Label("Later", systemImage: "chevron.right")
+                }
+                .disabled(!TVGuideGridMath.canStepLater(hourOffset))
+                .focused($focus, equals: .later)
+                Button("Refresh") { runner.refreshAll(targets: livePlaylists) }
+                    .disabled(runner.isLoading || runner.isLoadingMissing)
+                    .focused($focus, equals: .refresh)
+            }
+            .focusSection()
         }
-        .padding(.horizontal, 48)
-        .padding(.vertical, 16)
+        .padding(.top, 8)
+    }
+
+    /// Categories with the scan's counts — the iPhone
+    /// drawer's contents in the shape a remote can walk.
+    private var categoryMenu: some View {
+        Menu {
+            Button("All categories") { selectedCategory = nil }
+            ForEach(model.categories, id: \.name) { category in
+                Button("\(category.name) (\(category.count))") {
+                    selectedCategory = category.name
+                }
+            }
+        } label: {
+            Label(selectedCategory ?? "Categories",
+                  systemImage: "line.3.horizontal.decrease")
+        }
+        .focused($focus, equals: .category)
     }
 
     private var footer: some View {
-        Text("Sources and samples are in the Settings tab. On Demand and playlist sign-in are iPhone / iPad-only for now.")
+        Text("Select plays · hold Select to favorite · Earlier/Later steps the grid an hour. Sources are in Settings.")
             .font(.footnote)
             .foregroundStyle(.secondary)
-            .padding(.horizontal, 48)
-            .padding(.vertical, 12)
-    }
-
-    private var channelList: some View {
-        ScrollView {
-            LazyVStack(spacing: 12) {
-                ForEach(visibleChannels) { channel in
-                    Button {
-                        selectForPlay(channel)
-                    } label: {
-                        TVChannelRow(
-                            channel: channel,
-                            nowProgramme: currentProgramme(for: channel, now: now),
-                            isLocked: isVpnLocked(channel),
-                            isFavorite: favoriteKeys.contains(channel.key),
-                            isLoadingGuide: isLoadingGuide(channel),
-                            now: now
-                        )
-                    }
-                    .buttonStyle(TVChannelRowButtonStyle())
-                    .focused($focus, equals: .channel(channel.key))
-                }
-            }
             .padding(.vertical, 8)
-        }
     }
 
-    /// The detail pane follows the last focused channel, falling
-    /// back to the first channel when nothing has been focused
-    /// yet (focus on a header button must not move the pane).
-    private var detailPane: some View {
+    // MARK: - Detail strip
+
+    /// Now/next for the last focused channel. Fixed
+    /// height whether or not the channel has a guide, so
+    /// the grid never jumps as focus walks it.
+    private var detailStrip: some View {
         Group {
-            if let channel = detailChannel ?? visibleChannels.first {
-                VStack(alignment: .leading, spacing: 20) {
-                    HStack(spacing: 20) {
-                        CachedPosterImage(
-                            urlString: channel.logoURL,
-                            width: 160, height: 120,
-                            placeholderSystemImage: "tv"
-                        )
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(channel.name)
-                                .font(.largeTitle)
+            if let row = TVGuideSelectionLogic.detailRow(
+                rows: model.rows, detailKey: detailChannelKey) {
+                let programmes = windowStore.programmes(for: row.tvgKey)
+                let nowNext = TVNowNextLogic.nowNext(programmes: programmes, now: now)
+                HStack(alignment: .top, spacing: 24) {
+                    CachedPosterImage(
+                        urlString: row.logoURL,
+                        width: 160, height: 120,
+                        placeholderSystemImage: "tv")
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 12) {
+                            Text(row.name)
+                                .font(.title)
                                 .bold()
-                                .lineLimit(2)
-                            if let playlist = playlists.first(where: { $0.slug == channel.playlistSlug }) {
-                                Text(playlist.name)
-                                    .font(.title3)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if favoriteKeys.contains(channel.key) {
-                                Label("Favorite", systemImage: "star.fill")
-                                    .font(.callout)
+                                .lineLimit(1)
+                            if favoriteKeys.contains(row.key) {
+                                Image(systemName: "star.fill")
                                     .foregroundStyle(.yellow)
                             }
-                        }
-                    }
-                    if isVpnLocked(channel) {
-                        Label(VpnMonitor.vpnRestrictedMessage, systemImage: "lock.fill")
-                            .font(.title3)
-                            .foregroundStyle(.red)
-                    }
-                    if let current = currentProgramme(for: channel, now: now) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("Now")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
-                            Text(current.title)
-                                .font(.title2)
-                                .bold()
-                            Text("\(Self.timeFormatter.string(from: current.start)) – \(Self.timeFormatter.string(from: current.end)) · \(programmeMinutesLeft(current, from: now)) min left")
-                                .font(.title3)
-                                .foregroundStyle(.secondary)
-                            ProgressView(value: programmeProgress(current, at: now))
-                                .tint(.white)
-                            if !current.desc.isEmpty {
-                                Text(current.desc)
-                                    .font(.body)
+                            if let playlist = playlists.first(
+                                where: { $0.slug == row.playlistSlug }) {
+                                Text(playlist.name)
+                                    .font(.callout)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(4)
                             }
                         }
-                    } else if channel.hasGuideData {
-                        Text("Nothing listed right now.")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(isLoadingGuide(channel) ? "Guide data is loading…" : "No guide data for this channel.")
-                            .font(.title3)
-                            .foregroundStyle(.secondary)
-                    }
-                    if let next = nextProgramme(for: channel, now: now) {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Next")
-                                .font(.headline)
-                                .foregroundStyle(.secondary)
-                            Text("\(next.title) · \(Self.timeFormatter.string(from: next.start))")
+                        if vpnLockedSlugs.contains(row.playlistSlug) {
+                            Label(VpnMonitor.vpnRestrictedMessage,
+                                  systemImage: "lock.fill")
+                                .font(.callout)
+                                .foregroundStyle(.red)
+                        }
+                        if let current = nowNext.current {
+                            Text("Now: \(current.title)")
                                 .font(.title3)
+                                .lineLimit(1)
+                            HStack(spacing: 16) {
+                                Text("\(TVTimeFormat.time.string(from: current.start)) – \(TVTimeFormat.time.string(from: current.end)) · \(current.minutesLeft(from: now)) min left")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                ProgressView(value: current.progress(at: now))
+                                    .frame(width: 320)
+                            }
+                        } else if programmes.isEmpty {
+                            Text(epgLoadingSlugs.contains(row.playlistSlug)
+                                ? "Guide data is loading…"
+                                : "No guide data for this channel.")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Nothing listed right now.")
+                                .font(.title3)
+                                .foregroundStyle(.secondary)
+                        }
+                        if let next = nowNext.next {
+                            Text("Next: \(next.title) · \(TVTimeFormat.time.string(from: next.start))")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
-                    HStack(spacing: 20) {
-                        Button("Play") { selectForPlay(channel) }
-                            .buttonStyle(.borderedProminent)
-                            .focused($focus, equals: .play)
-                            .disabled(isVpnLocked(channel) || channel.primaryStreamURL.isEmpty)
-                        Button(favoriteKeys.contains(channel.key) ? "Remove favorite" : "Add favorite") {
-                            toggleFavorite(channel)
-                        }
-                    }
-                    if channel.primaryStreamURL.isEmpty {
-                        Text("This channel has no stream address saved.")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                Text("Select a channel to see what's on.")
-                    .font(.title3)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
+        .frame(height: 132, alignment: .topLeading)
     }
 
-    // MARK: - Data
+    // MARK: - States
 
-    private var livePlaylists: [PlaylistV2] {
-        // Profiles share the playlists: a profile only decides
-        // which of them are switched on for it — same as the
-        // iPhone Guide.
-        let profile = ProfileStoreV2.activeProfile(profiles: profiles)
-        return playlists.filter { ProfileStoreV2.isPlaylistEnabled($0, profile: profile) && $0.kind.isLive }
-    }
-
-    private var favoriteKeys: Set<String> {
-        Set(favorites.map(\.key))
-    }
-
-    private var liveChannels: [ChannelV2] {
-        let slugs = Set(livePlaylists.map(\.slug))
-        return channels.filter { slugs.contains($0.playlistSlug) }
-    }
-
-    private var visibleChannels: [ChannelV2] {
-        liveChannels.filter { channel in
-            if !adultVisible, channel.categoryKeys.contains(";Adult;") { return false }
-            if favoritesOnly, !favoriteKeys.contains(channel.key) { return false }
-            if channel.primaryStreamURL.isEmpty { return false }
-            return true
+    private var loadingState: some View {
+        VStack(spacing: 20) {
+            Spacer()
+            ProgressView()
+            Text(loadAggregate.loadingText ?? "Loading channels…")
+                .font(.title3)
+                .foregroundStyle(.secondary)
+            Spacer()
         }
+        .frame(maxWidth: .infinity)
     }
 
-    private var programmesByChannel: [String: [ProgrammeV2]] {
-        Dictionary(grouping: programmes, by: \.channelId)
+    private var emptyState: some View {
+        ContentUnavailableView {
+            Label("No channels to show", systemImage: "tv.slash")
+        } description: {
+            Text(emptyReason)
+        } actions: {
+            Button("Refresh") { runner.refreshAll(targets: livePlaylists) }
+                .buttonStyle(.borderedProminent)
+                .disabled(runner.isLoading || runner.isLoadingMissing)
+            Button("Add source") { showingAddSource = true }
+        }
+        .frame(maxHeight: .infinity)
     }
 
-    private func programmes(for channel: ChannelV2) -> [ProgrammeV2] {
-        // ProgrammeV2.channelId is stored normalised, in the
-        // same spelling as the channel's tvgKey — the join
-        // needs no further normalisation (M8's unification).
-        programmesByChannel[channel.tvgKey] ?? []
+    /// Why the grid is empty, plainly: a load error, a
+    /// load still running, nothing stored yet, or the
+    /// active filters by name (the shared wording). The
+    /// header above holds the controls that change it.
+    private var emptyReason: String {
+        if let loadError = runner.loadError { return loadError }
+        if loadInFlight {
+            return loadAggregate.loadingText ?? "Sources are loading…"
+        }
+        if model.total == 0 {
+            return "The sources are added but no channels loaded yet."
+        }
+        let filters = GuideActiveFilterText.descriptions(
+            searchText: "",
+            country: nil,
+            category: selectedCategory,
+            favoritesOnly: favoritesOnly,
+            onlyGuideData: false,
+            adultVisible: adultVisible,
+            hasAdultChannels: model.hasAdultChannels,
+            hideUnplayable: true,
+            hasUnplayableChannels: model.hasUnplayableChannels)
+        if filters.isEmpty {
+            return "\(model.total) channels are loaded, but none can be shown."
+        }
+        return "No channel matches \(filters.joined(separator: ", ")). "
+            + "The controls above change that."
     }
 
-    private func currentProgramme(for channel: ChannelV2, now: Date) -> ProgrammeV2? {
-        programmes(for: channel).first { $0.start <= now && now < $0.end }
-    }
+    // MARK: - Actions
 
-    private func nextProgramme(for channel: ChannelV2, now: Date) -> ProgrammeV2? {
-        programmes(for: channel).first { $0.start >= now }
-    }
-
-    /// v1's EpgProgramme helpers, over v2 values (the v2
-    /// programme row is a plain record; the two formulas are
-    /// v1's, unchanged).
-    private func programmeMinutesLeft(_ programme: ProgrammeV2, from now: Date) -> Int {
-        max(0, Int(ceil(programme.end.timeIntervalSince(now) / 60)))
-    }
-
-    private func programmeProgress(_ programme: ProgrammeV2, at now: Date) -> Double {
-        let total = programme.end.timeIntervalSince(programme.start)
-        guard total > 0 else { return 0 }
-        return min(1, max(0, now.timeIntervalSince(programme.start) / total))
-    }
-
-    /// True when this channel's playlist is VPN-only and no VPN
-    /// is detected right now. On tvOS the stub VpnMonitor never
-    /// detects one (see VpnMonitor.swift), so VPN-only sources
-    /// stay locked on TV — the row and the Play button say so
-    /// instead of failing silently in the player.
-    private func isVpnLocked(_ channel: ChannelV2) -> Bool {
-        guard let playlist = playlists.first(where: { $0.slug == channel.playlistSlug }) else { return false }
-        return playlist.vpnOnly && !VpnMonitor.shared.isVpnDetected
-    }
-
-    /// True while a load flow that includes the guide phase
-    /// is running and this channel has no guide coverage
-    /// marked yet, so a row can say "Loading…" instead of
-    /// "Unknown". (v1 tracked this per playlist from its
-    /// stamps; the runner's flows are the v2 source of the
-    /// state, and M11 can refine it per source.)
-    private func isLoadingGuide(_ channel: ChannelV2) -> Bool {
-        (runner.isLoading || runner.isLoadingMissing) && !channel.hasGuideData
-    }
-
-    private var detailChannel: ChannelV2? {
-        guard let key = detailChannelKey else { return nil }
-        return visibleChannels.first { $0.key == key }
-    }
-
-    /// Put focus on the first channel when nothing has it yet
-    /// (first launch, or the list filling in after a load).
+    /// Claim focus for the first row when nothing holds
+    /// it, or when the focused row left the list (a
+    /// filter change from the menu keeps focus in the
+    /// header, and that focus is the user's — only a lost
+    /// or absent focus is repaired).
     private func ensureFocus() {
-        guard focus == nil, let first = visibleChannels.first else { return }
-        focus = .channel(first.key)
-        detailChannelKey = first.key
-    }
-
-    private func toggleFavorite(_ channel: ChannelV2) {
-        if let existing = favorites.first(where: { $0.key == channel.key }) {
-            modelContext.delete(existing)
-        } else {
-            modelContext.insert(FavoriteV2(
-                key: channel.key,
-                name: channel.name,
-                tvgId: channel.tvgId,
-                streamURL: channel.primaryStreamURL
-            ))
+        if TVGuideSelectionLogic.shouldClaimInitialFocus(
+            focusIsNil: focus == nil, rowsEmpty: model.rows.isEmpty),
+           let first = model.rows.first {
+            focus = .channel(first.key)
+            detailChannelKey = first.key
+            return
         }
-        try? modelContext.save()
+        if case .channel(let key) = focus,
+           !model.rows.contains(where: { $0.key == key }),
+           let first = model.rows.first {
+            focus = .channel(first.key)
+            detailChannelKey = first.key
+        }
     }
 
-    // MARK: - Playback
-
-    /// Hand the key to the root's presenter: it resolves
-    /// the play data (one indexed origins fetch in the
-    /// PlaybackService, auth resolved at play time) and
-    /// presents the player the routing rule picks.
-    private func selectForPlay(_ channel: ChannelV2) {
-        presenter.play(channelKey: channel.key)
+    private func toggleFavorite(_ row: ChannelRow) {
+        TVChannelSurface.toggleFavorite(
+            row, favorites: favorites, context: modelContext)
     }
 
-    // MARK: - Loading
-
-    /// The Refresh button: a full refresh of every enabled
-    /// live source through the runner (channels + forced
-    /// guide phase), as v1's Refresh did through the loaders.
-    private func refreshAll() {
-        runner.refreshAll(targets: livePlaylists)
-    }
-
-    /// One live sample row's button (the empty state and,
-    /// in its own copy, Sources): insert that sample
+    /// One live sample row's button: insert that sample
     /// through the shared SampleSeedService — same slugs
     /// and rows as the iPhone, Free-TV or Pluto — then
     /// load it through the runner exactly like an added
     /// source, no typing a URL with the remote. Live
-    /// samples only: the Archive sample is On Demand,
-    /// which the TV does not have yet (M11). Idempotent
-    /// in the service; an already-present sample just
-    /// loads again.
+    /// samples only: the Archive sample is On Demand
+    /// (M11c). Idempotent in the service.
     private func loadLiveSample(_ sample: SampleSourceV2) {
         let container = container
         Task {
@@ -482,114 +586,19 @@ struct TVGuideView: View {
                       predicate: #Predicate { $0.slug == slug })))?.first
             else { return }
             ICloudSettingsSync.shared.pushSoon()
-            runner.startLoad(for: [playlist], guideIsEmpty: programmes.isEmpty)
+            // There were no live sources a moment ago, so
+            // the full-screen loading state is the honest
+            // one while this lands.
+            runner.startLoad(for: [playlist], guideIsEmpty: true)
         }
     }
 }
 
-// MARK: - Channel row
-
-/// One channel row: logo, name, what's on now with progress, and
-/// the lock / favorite marks. The focused row is the only one
-/// that looks raised — the focus engine, not a tap, is how the
-/// user moves here.
-private struct TVChannelRow: View {
-    let channel: ChannelV2
-    let nowProgramme: ProgrammeV2?
-    let isLocked: Bool
-    let isFavorite: Bool
-    let isLoadingGuide: Bool
-    let now: Date
-
-    var body: some View {
-        HStack(spacing: 16) {
-            CachedPosterImage(
-                urlString: channel.logoURL,
-                width: 72, height: 54,
-                placeholderSystemImage: "tv"
-            )
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(channel.name)
-                        .font(.title3)
-                        .bold()
-                        .lineLimit(1)
-                    if isFavorite {
-                        Image(systemName: "star.fill")
-                            .foregroundStyle(.yellow)
-                    }
-                    if isLocked {
-                        Image(systemName: "lock.fill")
-                            .foregroundStyle(.red)
-                    }
-                }
-                if let current = nowProgramme {
-                    Text(current.title)
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    ProgressView(value: progress(of: current, at: now))
-                        .tint(.white)
-                } else if channel.hasGuideData {
-                    Text("Nothing listed right now")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text(isLoadingGuide ? "Loading…" : "Unknown")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(16)
-    }
-
-    /// v1's EpgProgramme.progress formula, over the v2 value.
-    private func progress(of programme: ProgrammeV2, at now: Date) -> Double {
-        let total = programme.end.timeIntervalSince(programme.start)
-        guard total > 0 else { return 0 }
-        return min(1, max(0, now.timeIntervalSince(programme.start) / total))
-    }
-}
-
-/// Focused rows lift and tint; unfocused rows stay flat. The
-/// focus ring itself is the system's — this only makes the
-/// focused row unmistakable at TV distance.
-///
-/// The chrome lives in a wrapper view rather than directly
-/// in the style: `ButtonStyleConfiguration` has no focus
-/// member (only `label` and `isPressed` — reading
-/// `configuration.isFocused` was a compile error). On tvOS
-/// the focus state reaches a button's content through the
-/// `\.isFocused` environment value, which only a `View` can
-/// read, so the style hands its label to `TVChannelRowBody`
-/// and the body reads the environment.
-private struct TVChannelRowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        TVChannelRowBody(label: configuration.label)
-    }
-}
-
-private struct TVChannelRowBody<Label: View>: View {
-    @Environment(\.isFocused) private var isFocused
-    let label: Label
-
-    var body: some View {
-        label
-            .background(isFocused ? Color.accentColor.opacity(0.3) : Color.secondary.opacity(0.12))
-            .clipShape(RoundedRectangle(cornerRadius: 12))
-            .scaleEffect(isFocused ? 1.02 : 1.0)
-    }
-}
-
-// MARK: - Empty state
+// MARK: - Empty state (no sources)
 
 /// The TV empty state: add a source, or load one of the
 /// live samples by name (the sample list, TV-shaped —
-/// big focusable buttons, one sample each; Sources
+/// big focusable buttons, one sample each; Settings
 /// carries the same rows once sources exist).
 private struct TVEmptySourcesView: View {
     let onAddSource: () -> Void
@@ -614,5 +623,4 @@ private struct TVEmptySourcesView: View {
         }
     }
 }
-
 #endif // os(tvOS)
