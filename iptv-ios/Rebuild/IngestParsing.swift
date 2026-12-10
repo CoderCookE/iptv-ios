@@ -1301,23 +1301,50 @@ nonisolated enum FilmParserV2 {
 /// the top leaves of Eric's Dec 10 trace (8.3 s
 /// _CFStringCheckAndGetCharacterAtIndex, 5.4 s
 /// characterAtIndex, in one 90-second chunk parse).
-/// Splitting the native string and trimming spaces,
-/// tabs and the CR of a CRLF file by hand keeps every
-/// line native. A chunk is at most a few thousand
-/// entries, so its line substrings at once are nothing;
-/// the whole playlist is never split (the chunker cuts
-/// it first, in bytes). A CR-only file splits on CR,
-/// as enumerateLines would have.
+/// Splitting the native string and trimming spaces and
+/// tabs by hand keeps every line native. A chunk is at
+/// most a few thousand entries, so its line substrings
+/// at once are nothing; the whole playlist is never
+/// split (the chunker cuts it first, in bytes).
+///
+/// THE SEPARATOR IS THE WHOLE STORY, learned the hard
+/// way Dec 10, 2026 (Eric: "The playlist held
+/// 1,215,512 entries but none could be read", and the
+/// Guide adding no channels either). In Swift a CRLF
+/// pair is ONE Character — a single extended grapheme
+/// cluster — so it equals neither "\n" nor "\r". The
+/// first version of this function split on the
+/// Character "\n" (or "\r" for a CR-only file), which
+/// means a CRLF playlist NEVER SPLIT AT ALL: each
+/// 5,000-entry chunk arrived at the parsers as one
+/// giant line, the #EXTINF at its head set a pending
+/// entry whose address line never came, and every
+/// chunk yielded zero channels and zero titles. The
+/// byte counter and byte chunker were fine (bytes have
+/// no graphemes), so the count was right and the parse
+/// was empty; NSString's enumerateLines, which this
+/// replaced, had handled CRLF all along. Xtream panels
+/// commonly serve CRLF — Riverman does — while LF
+/// sample playlists parsed, which is exactly the shape
+/// of the report. So the separator test names all
+/// three newline Characters explicitly, "\r\n"
+/// included, and mixed endings split too. Never
+/// "simplify" this back to one separator Character,
+/// and never trim a trailing "\r" expecting split to
+/// have left one: with CRLF named, there is none.
 nonisolated enum IngestTextV2 {
     static func enumerateLines(
         _ text: String, _ body: (String, inout Bool) -> Void
     ) {
-        let separator: Character = text.contains("\n") ? "\n" : "\r"
         var stop = false
-        for raw in text.split(separator: separator,
-                              omittingEmptySubsequences: false) {
+        for raw in text.split(
+            omittingEmptySubsequences: false,
+            whereSeparator: { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }) {
             var line = raw
-            while let first = line.first, first == " " || first == "\t" || first == "\r" {
+            // A byte-order mark can ride on the first line
+            // of a panel's file; it is not content.
+            while let first = line.first,
+                  first == " " || first == "\t" || first == "\u{FEFF}" {
                 line = line.dropFirst()
             }
             while let last = line.last, last == " " || last == "\t" || last == "\r" {
