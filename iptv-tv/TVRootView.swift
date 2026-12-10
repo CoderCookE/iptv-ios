@@ -119,24 +119,54 @@ final class TVLoadSignals: ObservableObject {
     }
 }
 
-/// A channel chosen for playback, with its play data
-/// already resolved: the full-screen cover's item, so
-/// the player views receive values and never touch the
-/// store. (The Guide's private selection until M11a.)
-struct TVPlaySelection: Identifiable {
-    let data: ChannelPlayDataV2
-    var id: String { data.channelKey }
+/// One film play, resolved: the play data, where to
+/// resume (nil = from the beginning), the source the
+/// user named if any, and the engine the session rule
+/// picked. The token makes each presentation its own
+/// cover item — Play, Menu, Resume on the same film
+/// must present again, not match the dismissed item.
+struct TVFilmPlay {
+    let data: FilmPlayDataV2
+    let resumeFrom: Double?
+    let preferredSourceURL: String?
+    let engine: PlaybackEngine
+    let token = UUID()
 }
 
-/// The one seam every tab plays a live channel through:
-/// hand it a key, it resolves the play data (one indexed
-/// origins fetch in PlaybackService, auth resolved at
-/// play time, header overrides honoured there) and
-/// publishes the selection the root's cover presents.
-/// A second play while one is resolving wins — the
-/// generation counter drops the superseded resolution,
-/// so a slow fetch can never present the channel the
-/// user already moved past.
+/// Something chosen for playback, with its play data
+/// already resolved: the full-screen cover's item, so
+/// the player views receive values and never touch the
+/// store. One cover for live and film (M11c) — two
+/// fullScreenCover modifiers on one TabView is a
+/// presentation fight nobody needs, and one seam is
+/// what keeps four player models from ever playing
+/// over each other.
+enum TVPlaySelection: Identifiable {
+    case live(ChannelPlayDataV2)
+    case film(TVFilmPlay)
+
+    var id: String {
+        switch self {
+        case .live(let data): return "live|\(data.channelKey)"
+        case .film(let play): return "film|\(play.token.uuidString)"
+        }
+    }
+}
+
+/// The one seam every tab plays through — a live
+/// channel (M11a) or a film (M11c): hand it a key, it
+/// resolves the play data (one indexed fetch in
+/// PlaybackService, auth resolved at play time, header
+/// overrides honoured there) and publishes the
+/// selection the root's cover presents. A second play
+/// while one is resolving wins, whichever kind it is —
+/// the generation counter drops the superseded
+/// resolution, so a slow fetch can never present what
+/// the user already moved past. Film routing is the
+/// shared session rule (TVFilmRoutingLogic); the
+/// iPhone's PlaybackCenterV2 is not dragged in — it
+/// carries sheets and a mini-player the TV does not
+/// have.
 @MainActor
 final class TVPlaybackPresenter: ObservableObject {
     @Published var selection: TVPlaySelection?
@@ -154,7 +184,38 @@ final class TVPlaybackPresenter: ObservableObject {
         Task {
             let data = await service.channelPlayData(channelKey: channelKey)
             guard mine == generation else { return }
-            selection = TVPlaySelection(data: data)
+            selection = .live(data)
+        }
+    }
+
+    /// Play a film: fetch its play data under the
+    /// caller's enabled set (the tab's filter set — the
+    /// same set the catalog was loaded with), route it,
+    /// present it. `resumeFrom` is the saved position
+    /// for a Resume selection, nil for Play;
+    /// `preferredSourceURL` names the source row the
+    /// user picked, if any.
+    func playFilm(
+        filmKey: String,
+        enabledSourceIds: Set<String>,
+        resumeFrom: Double?,
+        preferredSourceURL: String? = nil
+    ) {
+        generation += 1
+        let mine = generation
+        Task {
+            let data = await service.filmPlayData(
+                filmKey: filmKey,
+                enabledSourceIds: enabledSourceIds,
+                vpnDetected: VpnMonitor.shared.isVpnDetected)
+            guard mine == generation else { return }
+            selection = .film(TVFilmPlay(
+                data: data,
+                resumeFrom: resumeFrom,
+                preferredSourceURL: preferredSourceURL,
+                engine: TVFilmRoutingLogic.presentationEngine(
+                    sources: data.sources,
+                    preferredSourceURL: preferredSourceURL)))
         }
     }
 }
@@ -197,16 +258,26 @@ struct TVRootView: View {
             await launchOnce()
         }
         .fullScreenCover(item: $presenter.selection) { play in
-            // The engine picks the player — the same
-            // LivePlaybackRouting rule the iPhone applies:
-            // a channel whose first origin is a .ts stream
-            // plays in the VLC player (TVVLCKit), everything
-            // else in the AVPlayer player. Unchanged from
-            // the Guide's cover; only the presenter moved.
-            if LivePlaybackRouting.engine(forOrigins: play.data.origins) == .vlc {
-                TVVlcPlayerView(data: play.data)
-            } else {
-                TVPlayerView(data: play.data)
+            // The engine picks the player. Live: the same
+            // LivePlaybackRouting rule the iPhone applies
+            // (a first origin that is a .ts stream plays
+            // in VLC, everything else native) — unchanged
+            // from the Guide's cover. Film (M11c): the
+            // session engine the presenter resolved from
+            // the sources' stored routing verdicts.
+            switch play {
+            case .live(let data):
+                if LivePlaybackRouting.engine(forOrigins: data.origins) == .vlc {
+                    TVVlcPlayerView(data: data)
+                } else {
+                    TVPlayerView(data: data)
+                }
+            case .film(let film):
+                if film.engine == .vlc {
+                    TVVlcFilmPlayerView(play: film)
+                } else {
+                    TVFilmPlayerView(play: film)
+                }
             }
         }
     }

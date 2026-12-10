@@ -71,6 +71,13 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     /// libvlc reports a real time / length.
     @Published private(set) var positionSeconds: Double = 0
     @Published private(set) var durationSeconds: Double = 0
+    /// Watched to the end (M11c): the TV player shows a
+    /// finished screen with Play again / Back instead of
+    /// a loading spinner over a film that is over. The
+    /// status line still says "Finished." as it always
+    /// has; this is the state a view can branch on
+    /// without matching copy.
+    @Published private(set) var isFinished = false
     /// Plain-language status, e.g. "Playing from an alternate source (2 of 3)".
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
@@ -167,6 +174,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         triedOrigins = 0
         didSeekToResume = false
         isPaused = false
+        isFinished = false
         positionSeconds = 0
         durationSeconds = 0
         errorMessage = nil
@@ -505,6 +513,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
                 self.saveResume(force: true)
                 self.isPlaying = false
                 self.isLoading = false
+                self.isFinished = true
                 self.statusMessage = "Finished."
             case .error:
                 self.handleFailure()

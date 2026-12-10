@@ -57,6 +57,14 @@ struct IPTVTVApp: App {
     /// one ever plays.
     @StateObject private var vlcLivePlayer: VlcLivePlayerModelV2
 
+    /// The film players (M11c): native and VLC, owned
+    /// here beside the live pair for the same reason —
+    /// one model per engine for the whole app, each
+    /// player view stopping the other three when it
+    /// starts, so nothing ever plays over anything.
+    @StateObject private var filmPlayer: FilmPlayerModelV2
+    @StateObject private var vlcFilmPlayer: VlcFilmPlayerModelV2
+
     /// The Guide's load centre + runner on the TV store:
     /// the one load path (missing loads, refresh, the M8
     /// guide phase) for the whole TV app, owned here so
@@ -80,6 +88,8 @@ struct IPTVTVApp: App {
         let service = PlaybackService(container: container)
         _livePlayer = StateObject(wrappedValue: LivePlayerModelV2(service: service))
         _vlcLivePlayer = StateObject(wrappedValue: VlcLivePlayerModelV2(service: service))
+        _filmPlayer = StateObject(wrappedValue: FilmPlayerModelV2(service: service))
+        _vlcFilmPlayer = StateObject(wrappedValue: VlcFilmPlayerModelV2(service: service))
         let center = GuideLoadCenter()
         _loadCenter = StateObject(wrappedValue: center)
         let runner = GuideLoadRunner(container: container, center: center)
@@ -92,6 +102,8 @@ struct IPTVTVApp: App {
             TVRootView(container: sharedModelContainer)
                 .environmentObject(livePlayer)
                 .environmentObject(vlcLivePlayer)
+                .environmentObject(filmPlayer)
+                .environmentObject(vlcFilmPlayer)
                 .environmentObject(loadCenter)
                 .environmentObject(loadRunner)
                 .environmentObject(loadSignals)
