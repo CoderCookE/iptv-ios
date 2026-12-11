@@ -1,8 +1,13 @@
-# STAGED, NOT ACTIVE: the connected GitHub app cannot write
+# STAGED COPY: the connected GitHub app cannot write
 # .github/workflows/ (403, no workflows permission, Dec 11,
-# 2026). This becomes CI by moving it to .github/workflows/ci.yml
-# from a Mac or the GitHub UI, unchanged. See docs/REBUILD.md,
-# "The workflow rule".
+# 2026), so Atlas stages workflow changes here and Eric
+# copies this file over .github/workflows/ci.yml once.
+# This revision adds CI self-reporting into a rolling issue
+# (Eric, Dec 11, 2026 08:49 EST: "maybe we can have CI put
+# the files in an Issue where you can see them?") - all the
+# reporting logic lives in tools/ci-report.sh, which Atlas
+# CAN edit, so this file should not need touching again for
+# reporting. See docs/REBUILD.md, "CI reports itself".
 #
 # CI (Eric, Dec 11, 2026 07:59-08:00 EST: "anyway to add
 # the test suit to GitHub ci?" / "use the rebuild branch to
@@ -42,8 +47,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# issues: write is for tools/ci-report.sh only: Atlas has
+# no Actions access, so CI posts its own results to one
+# rolling "CI status" issue. Nothing here writes code.
 permissions:
   contents: read
+  issues: write
 
 jobs:
   static:
@@ -53,9 +62,31 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Explicit imports
-        run: python3 tools/check-imports.py
+        id: imports
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          python3 tools/check-imports.py 2>&1 | tee ci-logs/check-imports.log
       - name: SF Symbol allowlist
-        run: python3 tools/check-symbols.py
+        id: symbols
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          python3 tools/check-symbols.py 2>&1 | tee ci-logs/check-symbols.log
+      # Failure only: when static is green the Apple job runs
+      # and reports the whole run; when static is red the
+      # Apple job never starts, so this is the only report.
+      - name: Report to the CI status issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_REPORT_JOB: static
+          CI_JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            Explicit imports|${{ steps.imports.outcome }}|check-imports.log
+            SF Symbol allowlist|${{ steps.symbols.outcome }}|check-symbols.log
+        run: bash tools/ci-report.sh
 
   apple:
     name: Build and test (iOS + tvOS)
@@ -71,15 +102,20 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Xcode version
+        id: xcode
         run: |
-          ls /Applications | grep -i '^Xcode' || true
-          if [ -d /Applications/Xcode_26.6.app ]; then
-            sudo xcode-select -s /Applications/Xcode_26.6.app
-          else
-            echo "::warning::Xcode 26.6 not on this runner; using its default"
-          fi
-          xcodebuild -version
-          pod --version
+          mkdir -p ci-logs
+          set -o pipefail
+          {
+            ls /Applications | grep -i '^Xcode' || true
+            if [ -d /Applications/Xcode_26.6.app ]; then
+              sudo xcode-select -s /Applications/Xcode_26.6.app
+            else
+              echo "::warning::Xcode 26.6 not on this runner; using its default"
+            fi
+            xcodebuild -version
+            pod --version
+          } 2>&1 | tee ci-logs/xcode.log
 
       # Podfile.lock is deliberately not committed (see
       # Podfile), so the cache key is the Podfile itself.
@@ -96,12 +132,20 @@ jobs:
             pods-${{ runner.os }}-
 
       - name: Pod install
-        run: pod install
+        id: pods
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          pod install 2>&1 | tee ci-logs/pod-install.log
 
       - name: Schemes and simulators on this runner
+        id: schemes
         run: |
-          xcodebuild -workspace iptv-ios.xcworkspace -list
-          xcrun simctl list runtimes
+          mkdir -p ci-logs
+          set -o pipefail
+          { xcodebuild -workspace iptv-ios.xcworkspace -list
+            xcrun simctl list runtimes
+          } 2>&1 | tee ci-logs/schemes.log
 
       # No hard-coded UDID and no assumed OS version:
       # prefer an iPhone 17, else the newest iPhone the
@@ -109,7 +153,8 @@ jobs:
       - name: Pick an iPhone simulator
         id: sim
         run: |
-          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          mkdir -p ci-logs
+          UDID=$(xcrun simctl list devices available -j 2>ci-logs/simulator.log | python3 -c '
           import json, re, sys
           data = json.load(sys.stdin)
           candidates = []
@@ -129,7 +174,8 @@ jobs:
           pick = (preferred or newest)[-1]
           print(pick[2])
           print(f"picked {pick[1]} on iOS {pick[0][0]}.{pick[0][1]}", file=sys.stderr)
-          ')
+          ' 2>>ci-logs/simulator.log)
+          cat ci-logs/simulator.log
           echo "udid=$UDID" >> "$GITHUB_OUTPUT"
 
       # The CI scheme is its own shared scheme on purpose:
@@ -138,6 +184,7 @@ jobs:
       # (launch configuration included) on his Mac. Unit
       # tests only - the UI test target is not in it.
       - name: Test iOS
+        id: ios
         timeout-minutes: 35
         run: |
           set -o pipefail
@@ -148,12 +195,18 @@ jobs:
             -resultBundlePath TestResults.xcresult \
             -derivedDataPath DerivedData \
             $SIGNING \
-            2>&1 | tee xcodebuild-ios.log
+            2>&1 | tee ci-logs/xcodebuild-ios.log
 
       # Build only: there is no tvOS test target. This is
       # still the first compiler the TV code meets that is
       # not Eric's Mac, which is half the point.
+      # !cancelled(), not default: an iOS failure used to
+      # skip this, so one run could never answer "and the
+      # TV?" - two paid runs for one question. Now both
+      # verdicts land in the same report.
       - name: Build tvOS
+        id: tvos
+        if: ${{ !cancelled() && steps.pods.outcome == 'success' }}
         timeout-minutes: 20
         run: |
           set -o pipefail
@@ -163,7 +216,7 @@ jobs:
             -destination "generic/platform=tvOS Simulator" \
             -derivedDataPath DerivedData \
             $SIGNING \
-            2>&1 | tee xcodebuild-tvos.log
+            2>&1 | tee ci-logs/xcodebuild-tvos.log
 
       - name: Test summary
         if: always()
@@ -188,6 +241,31 @@ jobs:
             fi
           fi
 
+      # The whole point (Eric, Dec 11, 2026 08:49 EST):
+      # Atlas cannot read Actions, so the run writes its
+      # results - step outcomes, compile errors, test
+      # failures, failed-step log tails - into one rolling
+      # "CI status" issue. Success reports too ("green, N
+      # tests" is what makes a branch provably good);
+      # cancelled runs stay silent. All logic is in
+      # tools/ci-report.sh so Atlas can iterate without
+      # Eric touching this file again. The script never
+      # fails the job: the build is the gate.
+      - name: Report to the CI status issue
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_REPORT_JOB: apple
+          CI_JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            Xcode version|${{ steps.xcode.outcome }}|xcode.log
+            Pod install|${{ steps.pods.outcome }}|pod-install.log
+            Schemes and simulators|${{ steps.schemes.outcome }}|schemes.log
+            Pick an iPhone simulator|${{ steps.sim.outcome }}|simulator.log
+            Test iOS|${{ steps.ios.outcome }}|xcodebuild-ios.log
+            Build tvOS|${{ steps.tvos.outcome }}|xcodebuild-tvos.log
+        run: bash tools/ci-report.sh
+
       - name: Failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
@@ -195,8 +273,7 @@ jobs:
           name: ci-failure-${{ github.run_number }}
           path: |
             TestResults.xcresult
-            xcodebuild-ios.log
-            xcodebuild-tvos.log
+            ci-logs/
             test-summary.json
           if-no-files-found: ignore
           retention-days: 14
