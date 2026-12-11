@@ -153,7 +153,7 @@ struct ProfilePickerViewV2: View {
                 Button("Save") { ParentPinV2.set(parentPinEntry); parentPinEntry = "" }
                 Button("Later", role: .cancel) { parentPinEntry = "" }
             } message: {
-                Text("It gates leaving Kids on this device and can unlock any profile. It never syncs.")
+                Text("It gates leaving Kids and can unlock any profile. It syncs as a salted hash, never the PIN itself.")
             }
         }
     }

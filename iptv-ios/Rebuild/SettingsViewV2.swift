@@ -1483,7 +1483,7 @@ struct SettingsContentViewV2: View {
             }
             Button("Cancel", role: .cancel) { pinSetupEntry = "" }
         } message: {
-            Text("Asked when leaving a kids profile. Kept on this device only, as a salted hash in the Keychain - never synced. Set it on each device your kids use.")
+            Text("Asked when leaving a kids profile. It syncs between your devices as a salted hash, never the PIN itself, so one parent PIN works everywhere.")
         }
         .alert("Profile PIN", isPresented: $showingProfilePin) {
             if activeProfile?.settings.isPinLocked == true {

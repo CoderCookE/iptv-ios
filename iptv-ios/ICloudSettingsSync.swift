@@ -381,6 +381,7 @@ final class ICloudSettingsSync: ObservableObject {
         let fresh = ModelContext(context.container)
         ProfileStoreV2.saveCurrentSettings(context: fresh)
         let togglesChanged = reconcileToggles()
+        reconcileParentPin()
         let profiles = reconcileProfiles(context: fresh)
         SetupSyncEngineV2.synchronize(context: fresh)
         if let activeId = ProfileStoreV2.activeProfileId {
@@ -400,6 +401,30 @@ final class ICloudSettingsSync: ObservableObject {
         if togglesChanged > 0 { parts.append("\(togglesChanged) setting\(togglesChanged == 1 ? "" : "s") reconciled") }
         parts.append("sources, favorites and history merged")
         return "Synced: " + parts.joined(separator: ", ") + "."
+    }
+
+    /// Parent PIN hash (ParentPinSyncV2): Keychain local,
+    /// KVS carries stamp + salted hash only.
+    private func reconcileParentPin() {
+        let store = NSUbiquitousKeyValueStore.default
+        let defaults = UserDefaults.standard
+        var recorded: (stamp: Double, hash: String)?
+        if let raw = defaults.string(forKey: "sync.parentPin.v2"),
+           let cut = raw.firstIndex(of: "|"),
+           let stamp = Double(raw[..<cut]) {
+            recorded = (stamp, String(raw[raw.index(after: cut)...]))
+        }
+        guard let winner = ParentPinSyncV2.winner(
+            local: KeychainHelper.parentPinRecord, recorded: recorded,
+            remote: ParentPinSyncV2.decode(store.string(forKey: "parentPin.v2")),
+            now: Date().timeIntervalSince1970)
+        else { return }
+        if KeychainHelper.parentPinRecord != winner.record {
+            KeychainHelper.parentPinRecord = winner.record
+        }
+        store.set(ParentPinSyncV2.encode(winner), forKey: "parentPin.v2")
+        defaults.set("\(winner.stamp)|\(SyncMergeV2.hash(winner.record))",
+                     forKey: "sync.parentPin.v2")
     }
 
     private func reconcileProfiles(

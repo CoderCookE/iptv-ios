@@ -691,7 +691,7 @@ struct KidsParentApprovalGateV2: View {
                 Text(settingPin ? "Set a parent PIN" : "Parent PIN")
                     .font(.title).bold()
                 Text(settingPin
-                     ? "No parent PIN is set on this device yet. Choose at least 4 digits — it gates approving content and leaving a kids profile, stays on this device, and never syncs."
+                     ? "No parent PIN is set on this device yet. Choose at least 4 digits — it gates approving content and leaving a kids profile, and syncs as a salted hash, never the PIN itself."
                      : "Enter the parent PIN to approve content for \(profile.name). \(profile.name)'s profile stays approved-only the whole time.")
                     .font(.callout)
                     .foregroundStyle(.secondary)

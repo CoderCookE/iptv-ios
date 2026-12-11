@@ -126,3 +126,47 @@ nonisolated enum SyncMergeV2 {
         return remote
     }
 }
+
+/// The parent PIN, synced as its salted hash (Eric, Dec 10,
+/// 2026 23:45: two PINs stay separate, but the parent PIN
+/// should not drift per device). KVS carries only
+/// "stamp|salt|hash", never the PIN; the Keychain stays the
+/// local store. One household, simple rules: the first
+/// device to sync a PIN wins the migration (a different
+/// never-synced PIN on another device yields, plainly),
+/// and after that the newest deliberate change wins. A
+/// device with no PIN adopts the synced one.
+nonisolated enum ParentPinSyncV2 {
+    /// Winner record + stamp, or nil when nobody has a PIN.
+    /// `recordedHash` is the hash of the local record at its
+    /// last sync; nil means this device never synced one.
+    static func winner(
+        local: String?, recorded: (stamp: Double, hash: String)?,
+        remote: (record: String, stamp: Double)?, now: Double
+    ) -> (record: String, stamp: Double)? {
+        guard let local, !local.isEmpty else { return remote }
+        guard let remote else {
+            // First sync ever: this device's PIN is the PIN.
+            if let recorded, recorded.hash == SyncMergeV2.hash(local) {
+                return (local, recorded.stamp)
+            }
+            return (local, now)
+        }
+        if local == remote.record { return remote }
+        guard let recorded else { return remote }
+        if recorded.hash != SyncMergeV2.hash(local) {
+            return (local, now) // changed here since last sync
+        }
+        return remote.stamp >= recorded.stamp
+            ? remote : (local, recorded.stamp)
+    }
+    static func encode(_ winner: (record: String, stamp: Double)) -> String {
+        "\(winner.stamp)|\(winner.record)"
+    }
+    static func decode(_ raw: String?) -> (record: String, stamp: Double)? {
+        guard let raw, let cut = raw.firstIndex(of: "|"),
+              let stamp = Double(raw[..<cut]) else { return nil }
+        let record = String(raw[raw.index(after: cut)...])
+        return record.isEmpty ? nil : (record, stamp)
+    }
+}

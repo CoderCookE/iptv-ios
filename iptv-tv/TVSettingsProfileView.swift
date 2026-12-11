@@ -276,8 +276,8 @@ struct TVSettingsProfileView: View {
                             .font(.callout)
                     }
                     Text(ParentPinV2.isSet
-                         ? "Parent PIN is set on this TV. It gates leaving Kids and can unlock or reset any profile PIN. It never syncs."
-                         : "No parent PIN on this TV yet. It gates leaving Kids and can unlock or reset any profile PIN. It never syncs.")
+                         ? "Parent PIN is set. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device (synced as a salted hash)."
+                         : "No parent PIN yet. It gates leaving Kids and can unlock or reset any profile PIN, and syncs as a salted hash.")
                         .font(.callout).foregroundStyle(.secondary)
                     TextField("Parent PIN, 4 or more digits", text: $parentPinEntry)
                     Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
