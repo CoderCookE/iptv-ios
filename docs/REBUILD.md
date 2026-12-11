@@ -2675,3 +2675,11 @@ fresh-session AVPlayer retry, then VLC, then the plain error;
 `LiveFallbackV2`, previously only TVPlayerView listened). Film/VLC
 diagnostics still take the global log since start - same tagging is
 available when they need it.
+
+**Import guard (Dec 10, 2026, third bite).** `LaunchSafetyV2` used
+`@Published`/`ObservableObject` without `import Combine` - the same
+error as PlaybackCenter and SeriesGroupingV2 (`92f7e0e0`), each found
+by Eric's build. `tools/check-imports.py` now greps the whole tree for
+Combine/SwiftData/SwiftUI markers without their import (comments and
+strings stripped) and exits nonzero with file:line. **Run it before
+every push.** First run found exactly the one violation Eric hit.

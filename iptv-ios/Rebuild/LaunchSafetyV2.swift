@@ -73,6 +73,7 @@
 //
 // Not compiled here (no Xcode); inspection only.
 
+import Combine
 import Foundation
 import SwiftData
 import SwiftUI
