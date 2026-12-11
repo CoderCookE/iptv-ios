@@ -136,6 +136,34 @@ nonisolated enum KidsApprovalLogicV2 {
         return out
     }
 
+    /// Category snapshot (Eric, Dec 10, 2026 23:45 EST):
+    /// approve everything currently in a category as
+    /// individual approvals. New arrivals are NOT
+    /// included - that was the objection to category
+    /// grants - and each one is removable on its own.
+    /// The cap is the KVS guard: approvals ride the
+    /// profile record, and a giant category could blow
+    /// the 1 MB store, so a snapshot over the cap is
+    /// refused plainly instead of half-written.
+    static let snapshotCap = 1000
+    static func snapshotVerdict(
+        newCount: Int, existingCount: Int
+    ) -> String? {
+        if newCount == 0 { return "Everything in this category is already approved." }
+        if newCount > snapshotCap {
+            return "That is \(newCount) new channels - over the \(snapshotCap) one snapshot may add, because approvals sync through iCloud's small settings store. Pick a smaller category, or approve channels individually."
+        }
+        if existingCount + newCount > snapshotCap * 2 {
+            return "This list would hold \(existingCount + newCount) channels, more than the sync store can safely carry. Remove some first."
+        }
+        return nil
+    }
+    static func snapshotMerged(
+        existing: [String], categoryKeys: [String]
+    ) -> [String] {
+        merged(existing, adding: categoryKeys)
+    }
+
     static func emptyMessage(name: String) -> String {
         "Nothing approved for \(name) yet. A kids profile shows only what a parent approves, one channel or title at a time, and each kid has their own list. A parent can approve content from their own profile — Settings → Profile → \(name) → Approved content — or right here with the parent PIN."
     }
@@ -276,6 +304,9 @@ struct KidsApprovedContentViewV2: View {
     @State private var resultNote: String?
     @State private var guideService: GuideCatalogService?
     @State private var filmService: FilmCatalogService?
+    @State private var categoryCounts: [String: Int] = [:]
+    @State private var pendingSnapshot: (name: String, keys: [String])?
+    @State private var snapshotNote: String?
 
     private var settings: ProfileSettings { profile.settings }
     private var approvedChannelKeys: Set<String> { Set(settings.approvedChannelKeys) }
@@ -290,12 +321,91 @@ struct KidsApprovedContentViewV2: View {
             parentSection
             addSection
             resultsSection
+            if addKind == .channels { snapshotSection }
             approvedSection
             if !otherKids.isEmpty { copySection }
         }
         .navigationTitle("\(profile.name) — Approved content")
         .task(id: approvedIdentity) { await loadApproved() }
         .task { if !didSearch { await loadResults() } }
+        .confirmationDialog(
+            pendingSnapshot.map {
+                "Approve \($0.keys.count) channels in \($0.name)?"
+            } ?? "",
+            isPresented: Binding(
+                get: { pendingSnapshot != nil },
+                set: { if !$0 { pendingSnapshot = nil } }),
+            titleVisibility: .visible
+        ) {
+            if let pending = pendingSnapshot {
+                Button("Approve \(pending.keys.count) channels") {
+                    applySnapshot(pending)
+                }
+            }
+            Button("Cancel", role: .cancel) { pendingSnapshot = nil }
+        } message: {
+            Text("A snapshot of the category right now, written as individual approvals you can remove one by one. Channels that arrive in this category later are not included.")
+        }
+    }
+
+    private var snapshotSection: some View {
+        Section("Approve a whole category") {
+            if categoryCounts.isEmpty {
+                Text("Categories appear once the channels above have loaded.")
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(categoryCounts.keys.sorted(), id: \.self) { name in
+                Button {
+                    Task { await prepareSnapshot(name) }
+                } label: {
+                    Label("\(name) — \(categoryCounts[name] ?? 0) channels",
+                          systemImage: "folder.badge.plus")
+                }
+            }
+            if let snapshotNote {
+                Text(snapshotNote).font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            Text("A snapshot, not a standing grant: what is in the category now, individually approved and individually removable. New arrivals stay unapproved until you say so.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func prepareSnapshot(_ name: String) async {
+        snapshotNote = nil
+        let (guide, _) = services()
+        var filter = GuideFilterV2()
+        filter.slugs = playlists
+            .filter { $0.kind.isLive && ProfileStoreV2.isPlaylistEnabled($0, profile: profile) }
+            .map(\.slug)
+        filter.adultVisible = false
+        filter.hideUnplayable = settings.hideUnplayable
+        filter.category = name
+        filter.hiddenCategories = HiddenCategoriesV2.names(
+            settings.hiddenCategories, kind: .live)
+        filter.kidsRestriction = KidsRestrictionV2()
+        let keys = await guide.scan(filter).keys
+        let fresh = keys.filter { !approvedChannelKeys.contains($0) }
+        if let refusal = KidsApprovalLogicV2.snapshotVerdict(
+            newCount: fresh.count,
+            existingCount: settings.approvedChannelKeys.count) {
+            snapshotNote = refusal
+            return
+        }
+        pendingSnapshot = (name, fresh)
+    }
+
+    private func applySnapshot(_ pending: (name: String, keys: [String])) {
+        var updated = profile.settings
+        updated.approvedChannelKeys = KidsApprovalLogicV2.snapshotMerged(
+            existing: updated.approvedChannelKeys,
+            categoryKeys: pending.keys)
+        KidsApprovalV2.save(updated, for: profile, context: modelContext)
+        for key in pending.keys.prefix(1) {
+            KidsApprovalV2.oweGuide(forChannelKey: key, context: modelContext)
+        }
+        snapshotNote = "\(pending.keys.count) channels from \(pending.name) approved for \(profile.name). Remove any of them below, one by one."
+        pendingSnapshot = nil
     }
 
     /// Reload the approved rows when the list itself
@@ -592,6 +702,7 @@ struct KidsApprovedContentViewV2: View {
                 settings.hiddenCategories, kind: .live)
             filter.kidsRestriction = KidsRestrictionV2()
             let scan = await guide.scan(filter)
+            if query.isEmpty { categoryCounts = scan.categoryCounts }
             channelResults = await guide.page(
                 keys: scan.keys, offset: 0, limit: 80).rows
             resultNote = scan.keys.count > channelResults.count
