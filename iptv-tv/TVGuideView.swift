@@ -141,6 +141,7 @@ struct TVGuideView: View {
     @State private var recentlyViewedOnly = false
     @State private var sourcePickerData: ChannelPlayDataV2?
     @State private var showingSourcePicker = false
+    @State private var sourcePickerName = ""
     @EnvironmentObject private var runner: GuideLoadRunner
     @EnvironmentObject private var center: GuideLoadCenter
     @EnvironmentObject private var signals: TVLoadSignals
@@ -388,9 +389,11 @@ struct TVGuideView: View {
             onPlay: { presenter.play(channelKey: $0.key) },
             onToggleFavorite: { toggleFavorite($0) },
             onPlayFrom: { row in
+                sourcePickerData = nil
+                sourcePickerName = row.name
+                showingSourcePicker = true
                 Task {
                     sourcePickerData = await presenter.playData(channelKey: row.key)
-                    showingSourcePicker = true
                 }
             },
             onRowAppeared: { model.rowAppeared($0) })
@@ -400,13 +403,10 @@ struct TVGuideView: View {
 
     var body: some View {
         Group { guideContent }
-        .sheet(isPresented: $showingSourcePicker) {
-            if let sourcePickerData {
-                NavigationStack {
-                    OriginPickerV2(data: sourcePickerData) { chosen in
-                        presenter.play(data: chosen)
-                    }
-                }
+        .fullScreenCover(isPresented: $showingSourcePicker) {
+            OriginPickerV2(data: sourcePickerData,
+                           channelName: sourcePickerName) { chosen in
+                presenter.play(data: chosen)
             }
         }
         .task(id: owedGuideKey) { await runner.fetchOwedGuides() }

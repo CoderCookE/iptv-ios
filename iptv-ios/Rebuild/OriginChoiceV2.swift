@@ -86,39 +86,135 @@ nonisolated enum OriginChoiceV2 {
 /// Play from... / Try another source, shared. Tried
 /// origins this opening say how they ended, from the
 /// diagnostic record, so the choice is informed.
+///
+/// TV shape (Eric, Dec 10, 2026 23:57 EST: "the play from
+/// just gives me a black box" - then "o wait, it popped
+/// in"): an iOS List in a sheet, presented only after an
+/// actor fetch that can queue behind a busy store on the
+/// A8, painting black first and rows whenever. Now the
+/// TV screen paints at once - channel name, honest loading
+/// line if origins are still coming, big focusable rows
+/// when they land, focus re-landing on the first origin
+/// without hunting, Menu back to where he was.
 struct OriginPickerV2: View {
     @Environment(\.dismiss) private var dismiss
-    let data: ChannelPlayDataV2
+    let data: ChannelPlayDataV2?
+    var channelName: String = ""
     var diagnostic: PlayDiagnostic? = nil
     let onChoose: (ChannelPlayDataV2) -> Void
+    @FocusState private var focusedIndex: Int?
+
+    private var title: String {
+        let name = data?.channelName ?? channelName
+        return name.isEmpty ? "Play from…" : "Play \(name) from…"
+    }
 
     var body: some View {
+        #if os(tvOS)
+        tvBody
+        #else
+        listBody
+        #endif
+    }
+
+    #if os(tvOS)
+    private var tvBody: some View {
+        ZStack {
+            Color(white: 0.08).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 28) {
+                Text(title).font(.largeTitle.bold()).foregroundStyle(.white)
+                Text("Play always starts with the source that last worked on this TV. Pick a different one here; the rest stay behind it if it fails.")
+                    .font(.title3).foregroundStyle(.white.opacity(0.75))
+                if let data {
+                    if data.origins.isEmpty {
+                        Text("No sources are saved for this channel.")
+                            .font(.title3).foregroundStyle(.white)
+                        Button("Back") { dismiss() }
+                            .focused($focusedIndex, equals: 0)
+                    } else {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 18) {
+                                ForEach(Array(data.origins.enumerated()), id: \.offset) { index, origin in
+                                    Button {
+                                        dismiss()
+                                        onChoose(OriginChoiceV2.choosing(data, origin: origin))
+                                    } label: {
+                                        VStack(alignment: .leading, spacing: 6) {
+                                            Text(OriginChoiceV2.line(index: index, origin: origin))
+                                                .font(.title3.bold())
+                                            if index == 0 {
+                                                Text("Last worked on this TV - Play starts here")
+                                                    .font(.callout).opacity(0.75)
+                                            }
+                                            if let tried = diagnostic?.originAttempts
+                                                .last(where: { $0.host == origin.host }) {
+                                                Text("This time: \(tried.result)")
+                                                    .font(.callout).opacity(0.75).lineLimit(3)
+                                            }
+                                        }
+                                        .frame(maxWidth: 1200, alignment: .leading)
+                                        .padding(12)
+                                    }
+                                    .focused($focusedIndex, equals: index)
+                                }
+                            }
+                            .padding(8)
+                        }
+                        .focusSection()
+                    }
+                } else {
+                    HStack(spacing: 20) {
+                        ProgressView()
+                        Text("Loading sources…").font(.title3).foregroundStyle(.white)
+                    }
+                    Button("Back") { dismiss() }
+                        .focused($focusedIndex, equals: 0)
+                }
+            }
+            .padding(80)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+        .onAppear { focusedIndex = 0 }
+        .onChange(of: data?.origins.count) { _, _ in
+            // Rows landed late: focus goes to the first
+            // origin, not wherever the loading state left it.
+            focusedIndex = 0
+        }
+        .onExitCommand { dismiss() }
+    }
+    #endif
+
+    private var listBody: some View {
         List {
             Section {
                 Text("One press on Play always starts with the source that last worked on this device. Pick here to start with a different one; the rest stay behind it if it fails, and a pick that plays is remembered.")
                     .font(.callout).foregroundStyle(.secondary)
             }
-            Section("Sources (\(data.origins.count))") {
-                ForEach(Array(data.origins.enumerated()), id: \.offset) { index, origin in
-                    Button {
-                        dismiss()
-                        onChoose(OriginChoiceV2.choosing(data, origin: origin))
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(OriginChoiceV2.line(index: index, origin: origin))
-                            if let tried = diagnostic?.originAttempts
-                                .last(where: { $0.host == origin.host }) {
-                                Text("This time: \(tried.result)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                                    .lineLimit(3)
-                            }
-                            if index == 0 {
-                                Text("Starts first now")
-                                    .font(.caption).foregroundStyle(.secondary)
+            if let data {
+                Section("Sources (\(data.origins.count))") {
+                    ForEach(Array(data.origins.enumerated()), id: \.offset) { index, origin in
+                        Button {
+                            dismiss()
+                            onChoose(OriginChoiceV2.choosing(data, origin: origin))
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(OriginChoiceV2.line(index: index, origin: origin))
+                                if let tried = diagnostic?.originAttempts
+                                    .last(where: { $0.host == origin.host }) {
+                                    Text("This time: \(tried.result)")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                        .lineLimit(3)
+                                }
+                                if index == 0 {
+                                    Text("Starts first now")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
                 }
+            } else {
+                Section { ProgressView("Loading sources…") }
             }
         }
         .navigationTitle("Play from…")

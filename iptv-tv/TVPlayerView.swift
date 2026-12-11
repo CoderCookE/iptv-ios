@@ -194,8 +194,7 @@ struct TVPlayerView: View {
             Button("Back") { dismiss() }
         }
         .foregroundStyle(.white)
-        .sheet(isPresented: $showingSources) {
-            NavigationStack {
+        .fullScreenCover(isPresented: $showingSources) {
                 OriginPickerV2(data: activeData, diagnostic: viewModel.diagnostic) { chosen in
                     overrideData = chosen
                     failureBaseline = viewModel.terminalStreamFailures
@@ -206,7 +205,6 @@ struct TVPlayerView: View {
                             vpnDetected: VpnMonitor.shared.isVpnDetected)
                     }
                 }
-            }
         }
         .sheet(isPresented: $showDetails) {
             NavigationStack {
