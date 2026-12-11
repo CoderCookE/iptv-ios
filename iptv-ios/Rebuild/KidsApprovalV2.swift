@@ -147,11 +147,11 @@ nonisolated enum KidsApprovalLogicV2 {
     /// refused plainly instead of half-written.
     static let snapshotCap = 1000
     static func snapshotVerdict(
-        newCount: Int, existingCount: Int
+        newCount: Int, existingCount: Int, noun: String = "channels"
     ) -> String? {
         if newCount == 0 { return "Everything in this category is already approved." }
         if newCount > snapshotCap {
-            return "That is \(newCount) new channels - over the \(snapshotCap) one snapshot may add, because approvals sync through iCloud's small settings store. Pick a smaller category, or approve channels individually."
+            return "That is \(newCount) new \(noun) - over the \(snapshotCap) one snapshot may add, because approvals sync through iCloud's small settings store. Pick a smaller category, or approve them individually."
         }
         if existingCount + newCount > snapshotCap * 2 {
             return "This list would hold \(existingCount + newCount) channels, more than the sync store can safely carry. Remove some first."
@@ -305,7 +305,9 @@ struct KidsApprovedContentViewV2: View {
     @State private var guideService: GuideCatalogService?
     @State private var filmService: FilmCatalogService?
     @State private var categoryCounts: [String: Int] = [:]
-    @State private var pendingSnapshot: (name: String, keys: [String])?
+    @State private var pendingSnapshot: (name: String, keys: [String], isFilm: Bool, noun: String)?
+    @State private var filmCategoryCounts: [String: [String: Int]] = [:]
+    @State private var loadingFilmCategories = false
     @State private var snapshotNote: String?
 
     private var settings: ProfileSettings { profile.settings }
@@ -321,7 +323,7 @@ struct KidsApprovedContentViewV2: View {
             parentSection
             addSection
             resultsSection
-            if addKind == .channels { snapshotSection }
+            if addKind == .channels { snapshotSection } else { filmSnapshotSection }
             approvedSection
             if !otherKids.isEmpty { copySection }
         }
@@ -330,7 +332,7 @@ struct KidsApprovedContentViewV2: View {
         .task { if !didSearch { await loadResults() } }
         .confirmationDialog(
             pendingSnapshot.map {
-                "Approve \($0.keys.count) channels in \($0.name)?"
+                "Approve \($0.keys.count) \($0.noun) in \($0.name)?"
             } ?? "",
             isPresented: Binding(
                 get: { pendingSnapshot != nil },
@@ -338,13 +340,13 @@ struct KidsApprovedContentViewV2: View {
             titleVisibility: .visible
         ) {
             if let pending = pendingSnapshot {
-                Button("Approve \(pending.keys.count) channels") {
+                Button("Approve \(pending.keys.count) \(pending.noun)") {
                     applySnapshot(pending)
                 }
             }
             Button("Cancel", role: .cancel) { pendingSnapshot = nil }
         } message: {
-            Text("A snapshot of the category right now, written as individual approvals you can remove one by one. Channels that arrive in this category later are not included.")
+            Text("A snapshot of the category right now, written as individual approvals you can remove one by one. Anything that arrives in this category later is not included.")
         }
     }
 
@@ -392,20 +394,117 @@ struct KidsApprovedContentViewV2: View {
             snapshotNote = refusal
             return
         }
-        pendingSnapshot = (name, fresh)
+        pendingSnapshot = (name, fresh, false, "channels")
     }
 
-    private func applySnapshot(_ pending: (name: String, keys: [String])) {
+    private func applySnapshot(
+        _ pending: (name: String, keys: [String], isFilm: Bool, noun: String)
+    ) {
         var updated = profile.settings
-        updated.approvedChannelKeys = KidsApprovalLogicV2.snapshotMerged(
-            existing: updated.approvedChannelKeys,
-            categoryKeys: pending.keys)
-        KidsApprovalV2.save(updated, for: profile, context: modelContext)
-        for key in pending.keys.prefix(1) {
-            KidsApprovalV2.oweGuide(forChannelKey: key, context: modelContext)
+        if pending.isFilm {
+            updated.approvedFilmKeys = KidsApprovalLogicV2.snapshotMerged(
+                existing: updated.approvedFilmKeys, categoryKeys: pending.keys)
+        } else {
+            updated.approvedChannelKeys = KidsApprovalLogicV2.snapshotMerged(
+                existing: updated.approvedChannelKeys, categoryKeys: pending.keys)
         }
-        snapshotNote = "\(pending.keys.count) channels from \(pending.name) approved for \(profile.name). Remove any of them below, one by one."
+        KidsApprovalV2.save(updated, for: profile, context: modelContext)
+        if !pending.isFilm {
+            for key in pending.keys.prefix(1) {
+                KidsApprovalV2.oweGuide(forChannelKey: key, context: modelContext)
+            }
+        }
+        snapshotNote = "\(pending.keys.count) \(pending.noun) from \(pending.name) approved for \(profile.name). Remove any of them below, one by one."
         pendingSnapshot = nil
+    }
+
+    // Movies and episodes, the channels shape exactly
+    // (Dec 11, 2026): counts first, individual approvals,
+    // new arrivals excluded, same KVS guards. Categories
+    // load only when asked - counting a million episodes
+    // is a bounded walk, but it is still a walk, and it
+    // never stands in front of search.
+    private var filmMode: String { addKind == .episodes ? "tv" : "movies" }
+    private var filmNoun: String { addKind == .episodes ? "episodes" : "movies" }
+
+    private func kidsFilmFilter() -> FilmLoadFilterV2 {
+        var sourceIds = Set(playlists
+            .filter { $0.kind.isVod && ProfileStoreV2.isPlaylistEnabled($0, profile: profile) }
+            .map(\.slug))
+        for source in archiveSources
+        where ProfileStoreV2.isSourceEnabled(source, profile: profile) {
+            sourceIds.insert(source.id)
+        }
+        var filter = FilmLoadFilterV2(
+            sourceIds: sourceIds, mode: filmMode,
+            localOnly: settings.localOnly,
+            hideWebmOnly: settings.hideWebmOnly,
+            hideUnplayable: settings.hideUnplayable,
+            adultVisible: false,
+            hiddenCategories: HiddenCategoriesV2.names(
+                settings.hiddenCategories, kind: .vod))
+        filter.kidsRestriction = KidsRestrictionV2()
+        filter.seriesGrouped = false
+        return filter
+    }
+
+    private var filmSnapshotSection: some View {
+        Section("Approve a whole category") {
+            if let counts = filmCategoryCounts[filmMode] {
+                if counts.isEmpty {
+                    Text("No categories in this kid's sources yet.")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(counts.keys.sorted(), id: \.self) { name in
+                    Button {
+                        Task { await prepareFilmSnapshot(name) }
+                    } label: {
+                        Label("\(name) — \(counts[name] ?? 0) \(filmNoun)",
+                              systemImage: "folder.badge.plus")
+                    }
+                }
+            } else if loadingFilmCategories {
+                HStack { ProgressView(); Text("Counting categories\u{2026}") }
+            } else {
+                Button("Load \(filmNoun) categories") {
+                    Task { await loadFilmCategories() }
+                }
+            }
+            if let snapshotNote {
+                Text(snapshotNote).font(.callout).foregroundStyle(.secondary)
+            }
+            Text("A snapshot, not a standing grant: what is in the category now, individually approved and individually removable. New arrivals stay unapproved until you say so.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadFilmCategories() async {
+        loadingFilmCategories = true
+        let mode = filmMode
+        let counts = await services().1.categorySnapshot(
+            filter: kidsFilmFilter()).counts
+        filmCategoryCounts[mode] = counts
+        loadingFilmCategories = false
+    }
+
+    private func prepareFilmSnapshot(_ name: String) async {
+        snapshotNote = nil
+        let found = await services().1.categorySnapshot(
+            filter: kidsFilmFilter(), group: name)
+        let fresh = found.keys.filter { !approvedFilmKeys.contains($0) }
+        // The walk caps held keys past the guard; the true
+        // total decides refusal, so a giant category is
+        // refused by its real size, never half-approved.
+        let newTotal = max(fresh.count, found.total
+            - (found.keys.count - fresh.count))
+        if let refusal = KidsApprovalLogicV2.snapshotVerdict(
+            newCount: found.total > found.keys.count ? newTotal : fresh.count,
+            existingCount: settings.approvedFilmKeys.count,
+            noun: filmNoun) {
+            snapshotNote = refusal
+            return
+        }
+        pendingSnapshot = (name, fresh, true, filmNoun)
     }
 
     /// Reload the approved rows when the list itself

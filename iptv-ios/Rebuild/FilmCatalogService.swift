@@ -187,6 +187,12 @@ extension FilmLoadFilterV2 {
 /// passing films' keys (title order), how many
 /// toggle-hidden films the slice passed over, and where
 /// the scan resumes.
+struct FilmCategorySnapshotV2: Equatable, Sendable {
+    var counts: [String: Int] = [:]
+    var keys: [String] = []
+    var total: Int = 0
+}
+
 struct FilmSliceValuesV2: Equatable, Sendable {
     var keys: [String] = []
     var toggleHiddenCount: Int = 0
@@ -661,6 +667,51 @@ actor FilmCatalogService {
         var result = accumulator.finish()
         result.toggleHiddenCount = hidden
         result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        return result
+    }
+
+    // MARK: - Category snapshot (kids approvals)
+
+    /// One bounded walk for the kids category snapshot
+    /// (Dec 11, 2026): counts by stored group when
+    /// `group` is nil, else that group's keys. Memory is
+    /// one raw page plus the counts (or keys capped just
+    /// past the approval guard, so a giant category is
+    /// counted truly but never held whole) - the rail
+    /// scan's shape, never the catalog. The filter is the
+    /// caller's: kid's sources, adult off, ungrouped, so
+    /// episodes are individual titles.
+    func categorySnapshot(
+        filter: FilmLoadFilterV2, group: String? = nil,
+        keyCap: Int = 2001,
+        scanPageSize: Int = FilmCatalogConstants.scanPageSize
+    ) async -> FilmCategorySnapshotV2 {
+        probe.record()
+        let context = ModelContext(container)
+        var result = FilmCategorySnapshotV2()
+        var offset = 0
+        while !Task.isCancelled {
+            let rows = rawPage(context: context, offset: offset, limit: scanPageSize, kind: filter.mode, filter: filter)
+            if rows.isEmpty { break }
+            let visible = enabledSlugsByKey(
+                forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
+                in: context)
+            for row in rows where filter.passes(
+                row, enabledSlugs: visible[row.key] ?? [], browse: false) {
+                let name = row.group.isEmpty ? "Uncategorized" : row.group
+                if let group {
+                    if name == group {
+                        result.total += 1
+                        if result.keys.count < keyCap { result.keys.append(row.key) }
+                    }
+                } else {
+                    result.counts[name, default: 0] += 1
+                }
+            }
+            offset += rows.count
+            if rows.count < scanPageSize { break }
+            await Task.yield()
+        }
         return result
     }
 
