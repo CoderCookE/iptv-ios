@@ -239,12 +239,20 @@ final class ProxyLog: ObservableObject {
         snapshot().filter { $0.time >= date }
     }
 
-    /// One opening's lines only: its sessions' tags,
-    /// nothing a retired session or another channel
-    /// fetched beside it.
+    /// One opening's lines: its sessions' tags, nothing
+    /// a retired session fetched beside it - and every
+    /// UNTAGGED line, marked by having no tag (Dec 10,
+    /// 2026, Web Young: a session created and then an
+    /// empty log). The tag is set inside the proxy
+    /// handler after the session lookup, so a 410, a
+    /// listener problem or any line logged outside that
+    /// scope was being filtered out of the very
+    /// diagnostics meant to explain a no-start.
+    /// Diagnostics fail open, never vanish.
     func entries(since date: Date, sessionTags: Set<String>) -> [ProxyLogEntry] {
         snapshot().filter {
-            $0.time >= date && sessionTags.contains($0.sessionTag)
+            $0.time >= date
+                && ($0.sessionTag.isEmpty || sessionTags.contains($0.sessionTag))
         }
     }
 

@@ -519,7 +519,16 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
             case .error:
                 self.handleFailure()
             case .opening, .buffering:
-                self.isLoading = true
+                // Only before first playback (Dec 10, 2026,
+                // Eric: a "starting film" spinner over the
+                // playing movie). VLC buffers again after the
+                // resume seek and mid-film, and does not
+                // promise another .playing to clear this -
+                // so buffering after hasPlayed re-armed the
+                // starting overlay over real video, forever.
+                // A mid-film buffering indicator is its own
+                // honest state, queued; it is not this one.
+                if !self.hasPlayed { self.isLoading = true }
             case .stopped:
                 if VlcStartupPolicy.isStartupFailure(stateClass, hasPlayed: self.hasPlayed) {
                     self.handleFailure()
@@ -534,6 +543,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
 
     nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
         Task { @MainActor in
+            if self.isLoading { self.isLoading = false }
             self.saveResume()
             self.seekToResumeIfNeeded()
             self.publishPlayhead()
@@ -912,7 +922,16 @@ extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
             case .error:
                 self.handleFailure()
             case .opening, .buffering:
-                self.isLoading = true
+                // Only before first playback (Dec 10, 2026,
+                // Eric: a "starting film" spinner over the
+                // playing movie). VLC buffers again after the
+                // resume seek and mid-film, and does not
+                // promise another .playing to clear this -
+                // so buffering after hasPlayed re-armed the
+                // starting overlay over real video, forever.
+                // A mid-film buffering indicator is its own
+                // honest state, queued; it is not this one.
+                if !self.hasPlayed { self.isLoading = true }
             case .stopped, .ended:
                 if VlcStartupPolicy.isStartupFailure(stateClass, hasPlayed: self.hasPlayed) {
                     self.handleFailure()
@@ -925,7 +944,13 @@ extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
         }
     }
 
-    nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {}
+    nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
+        Task { @MainActor in
+            // Time advancing is playback, whatever the
+            // state machine last said.
+            if self.isLoading { self.isLoading = false }
+        }
+    }
 }
 
 // MARK: - VLCMediaDelegate (live)
