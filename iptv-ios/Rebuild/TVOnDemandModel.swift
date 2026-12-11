@@ -66,6 +66,16 @@ final class TVOnDemandModel: ObservableObject {
     /// The grid pages fetched so far, in title order.
     @Published private(set) var gridRows: [FilmRow] = []
     @Published private(set) var gridHasMore = false
+    /// Bounded window (OnDemandWindowV2): focus paging
+    /// used to append without a ceiling. At the TV
+    /// ceiling an explicit, focusable Continue replaces
+    /// the window; Back returns to the earlier stretch.
+    @Published private(set) var gridCanGoBack = false
+    var gridAtWindowCap: Bool {
+        OnDemandWindowV2.atCap(
+            heldCount: gridRows.count, hasMore: gridHasMore,
+            maxHeld: OnDemandWindowV2.tvMaxHeld)
+    }
     /// False until the first rebuild lands, so the tab
     /// can say "loading" instead of flashing an empty
     /// state it has not earned.
@@ -92,6 +102,8 @@ final class TVOnDemandModel: ObservableObject {
     private var gridFilter: FilmLoadFilterV2?
     private var gridGenre: String?
     private var gridOffset = 0
+    private var gridWindowStart = 0
+    private var gridPreviousStarts: [Int] = []
     private var isPaging = false
     private var generation = 0
     /// Rail scans by catalog key (Dec 10 mode swap):
@@ -300,6 +312,9 @@ final class TVOnDemandModel: ObservableObject {
         let rows = await catalog.byKeys(slice.keys)
         guard !Task.isCancelled else { return }
         generation += 1
+        gridWindowStart = 0
+        gridPreviousStarts = []
+        gridCanGoBack = false
         gridFilter = filter
         gridGenre = genre
         gridOffset = slice.nextOffset
@@ -325,7 +340,14 @@ final class TVOnDemandModel: ObservableObject {
     /// flight at a time; a page from a superseded grid
     /// (filter or genre changed under it) is dropped.
     func loadMoreGrid() {
-        guard gridHasMore, !isPaging, let filter = gridFilter else { return }
+        guard !isPaging, let filter = gridFilter,
+              OnDemandWindowV2.canAppend(
+                heldCount: gridRows.count, hasMore: gridHasMore,
+                maxHeld: OnDemandWindowV2.tvMaxHeld) else { return }
+        let limit = OnDemandWindowV2.appendLimit(
+            heldCount: gridRows.count, pageSize: gridPageSize,
+            maxHeld: OnDemandWindowV2.tvMaxHeld)
+        guard limit > 0 else { return }
         let genre = gridGenre
         let offset = gridOffset
         let mine = generation
@@ -333,7 +355,7 @@ final class TVOnDemandModel: ObservableObject {
         Task {
             let slice = await catalog.page(
                 filter: filter, offset: offset,
-                limit: gridPageSize, genre: genre)
+                limit: limit, genre: genre)
             let rows = await catalog.byKeys(slice.keys)
             isPaging = false
             guard mine == generation else { return }
@@ -344,6 +366,42 @@ final class TVOnDemandModel: ObservableObject {
             // repeat keeps ForEach identity honest.
             let held = Set(gridRows.map(\.key))
             gridRows.append(contentsOf: rows.rows.filter { !held.contains($0.key) })
+        }
+    }
+
+    /// At the ceiling: replace the window with the next
+    /// stretch, on an explicit focusable button — never
+    /// under focus on its own.
+    func continueGridWindow() {
+        guard !isPaging, gridHasMore else { return }
+        gridPreviousStarts.append(gridWindowStart)
+        gridCanGoBack = true
+        replaceGridWindow(start: gridOffset)
+    }
+
+    func previousGridWindow() {
+        guard !isPaging, let start = gridPreviousStarts.popLast() else { return }
+        gridCanGoBack = !gridPreviousStarts.isEmpty
+        replaceGridWindow(start: start)
+    }
+
+    private func replaceGridWindow(start: Int) {
+        guard let filter = gridFilter else { return }
+        let genre = gridGenre
+        generation += 1
+        let mine = generation
+        isPaging = true
+        Task {
+            let slice = await catalog.page(
+                filter: filter, offset: start,
+                limit: gridPageSize * 4, genre: genre)
+            let rows = await catalog.byKeys(slice.keys)
+            isPaging = false
+            guard mine == generation, !rows.rows.isEmpty else { return }
+            gridWindowStart = start
+            gridOffset = slice.nextOffset
+            gridHasMore = !slice.isExhausted && !slice.keys.isEmpty
+            gridRows = rows.rows
         }
     }
 

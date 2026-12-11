@@ -281,6 +281,20 @@ struct OnDemandContentViewV2: View {
     /// still paging in (nil at rest) — browsable first,
     /// honest about the rest.
     @State private var catalogPagingCount: Int?
+    /// Bounded-window paging (OnDemandWindowV2): where
+    /// the held window starts in the service's raw
+    /// offsets, where the next page resumes, and the
+    /// starts Back can return to. Nothing here grows
+    /// with the catalog.
+    @State private var catalogFilter: FilmLoadFilterV2?
+    @State private var catalogWindowStart = 0
+    @State private var catalogNextOffset = 0
+    @State private var catalogHasMore = false
+    @State private var catalogIsPaging = false
+    @State private var catalogPreviousStarts: [Int] = []
+    @State private var catalogTotalCount: Int?
+    @State private var railScanInFlight = false
+    @State private var pendingRailScanFilter: FilmLoadFilterV2?
     /// The frozen rails (see the file header).
     @State private var railsFreeze = RailFreezeV2<OnDemandRailsV2>()
     /// The catalog key the last rebuild ran for. Only a
@@ -1169,6 +1183,11 @@ struct OnDemandContentViewV2: View {
             Text(moviesOrTV == "tv" && seriesGrouping.status.isGrouped ? "All shows" : "All titles")
                 .font(.headline)
                 .padding(.horizontal)
+            if !catalogPreviousStarts.isEmpty {
+                Button("Back to earlier titles") { previousCatalogWindow() }
+                    .font(.subheadline)
+                    .padding(.horizontal)
+            }
             if gridRows.isEmpty {
                 emptyGridState
             } else {
@@ -1186,6 +1205,29 @@ struct OnDemandContentViewV2: View {
                     }
                 }
                 .padding(.horizontal)
+                if let catalogTotalCount, catalogTotalCount > heldRows.count {
+                    Text("Showing \(heldRows.count.formatted()) of \(catalogTotalCount.formatted()) titles — scroll for more, or search to jump straight to one.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal)
+                }
+                if OnDemandWindowV2.canAppend(
+                    heldCount: heldRows.count, hasMore: catalogHasMore) {
+                    // The sentinel: reaching it asks for the
+                    // next page. Appending below the scroll
+                    // position moves nothing on screen.
+                    ProgressView()
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .onAppear { loadMoreCatalog() }
+                } else if OnDemandWindowV2.atCap(
+                    heldCount: heldRows.count, hasMore: catalogHasMore) {
+                    Button("Continue with the next titles") {
+                        continueCatalogWindow()
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                }
             }
             if toggleHiddenCount > 0 {
                 Text("\(toggleHiddenCount) titles hidden by your filters")
@@ -1469,24 +1511,50 @@ struct OnDemandContentViewV2: View {
         } else if !heldRows.isEmpty {
             catalogUpdating = true
         }
+        catalogFilter = filter
+        if !sameFilter {
+            catalogWindowStart = 0
+            catalogNextOffset = 0
+            catalogHasMore = false
+            catalogPreviousStarts = []
+            catalogTotalCount = nil
+        }
         var rows: [FilmRow] = []
-        var offset = 0
+        var offset = catalogWindowStart
         var hidden = 0
         var exhausted = false
+        var haveSlice = false
 
-        if let cached = firstPaintCache.paint(forKey: key) {
-            // An unchanged catalog seen before — the
-            // Movies/TV swap back. Paint the cached first
-            // slice and its rails NOW, resume paging
-            // where that slice stopped; no store read
-            // stands between the tap and the screen.
+        if sameFilter, !heldRows.isEmpty {
+            // A background tick re-reads only the window
+            // already on screen (bounded by the ceiling),
+            // and swaps it whole when the read lands: no
+            // shrink to a first slice, no scroll jump, and
+            // no walk of the rest of the mode.
+            let slice = await services.catalog.page(
+                filter: filter, offset: catalogWindowStart,
+                limit: heldRows.count)
+            guard !Task.isCancelled else { return }
+            hidden = slice.toggleHiddenCount
+            offset = slice.nextOffset
+            exhausted = slice.isExhausted
+            if !slice.keys.isEmpty {
+                rows = await services.catalog.byKeys(slice.keys).rows
+                guard !Task.isCancelled else { return }
+                if !rows.isEmpty { heldRows = rows }
+            } else {
+                rows = heldRows
+                exhausted = true
+            }
+            haveSlice = true
+        } else if let cached = firstPaintCache.paint(forKey: key) {
             rows = cached.rows
             offset = cached.nextOffset
             hidden = cached.toggleHiddenCount
             exhausted = cached.isComplete
-            publishCatalog(
-                rows: rows, hidden: hidden,
-                sameFilter: sameFilter, isComplete: exhausted)
+            heldRows = rows
+            toggleHiddenCount = hidden
+            haveSlice = true
             if let cachedRails = cached.rails, railsFreeze.current == nil {
                 railsFreeze.refresh { cachedRails }
             } else {
@@ -1494,85 +1562,46 @@ struct OnDemandContentViewV2: View {
                 guard !Task.isCancelled else { return }
             }
         } else if !didAdoptPreload, let preload = services.preload,
-           let taken = preload.takeFilmPreload(matching: filter.signature) {
+           let taken = preload.takeFilmPreload(matching: filter.signature),
+           !taken.rows.isEmpty {
             didAdoptPreload = true
             rows = taken.rows
             offset = taken.nextOffset
             hidden = taken.toggleHiddenCount
             exhausted = taken.isComplete
-            // PUBLISH THE ADOPTED SLICE NOW, before any
-            // further read (Dec 10, Eric: "Empty on cold
-            // launch, appears later"). The warmed rows
-            // used to sit in this local while the loop
-            // below awaited the NEXT page — a full
-            // 10,000-row page at a large offset, beside
-            // the post-entry dedupe walk — and heldRows
-            // was first assigned only when that page
-            // returned. The preload had done its work and
-            // the tab showed an empty catalog anyway;
-            // "appears later" was that second page landing.
-            // Stored rows render immediately; paging and
-            // refresh update in place behind them.
-            if !rows.isEmpty {
-                publishCatalog(
-                    rows: rows, hidden: hidden,
-                    sameFilter: sameFilter, isComplete: exhausted)
-                await freezeEarlyRailsIfNeeded(rows: rows)
-                guard !Task.isCancelled else { return }
-                firstPaintCache.store(
-                    OnDemandFirstPaintV2(
-                        rows: rows, nextOffset: offset,
-                        toggleHiddenCount: hidden,
-                        isComplete: exhausted,
-                        rails: railsFreeze.current),
-                    forKey: key)
-            }
-        }
-        while !exhausted {
-            if Task.isCancelled { return }
-            // A cold tab with no adopted slice reads the
-            // same bounded first slice the preload warms,
-            // not a full catalog page; every page after
-            // the first paint is pageSize.
-            let slice = await services.catalog.page(
-                filter: filter, offset: offset,
-                limit: rows.isEmpty && offset == 0
-                    ? FilmCatalogConstants.firstSliceSize
-                    : FilmCatalogConstants.pageSize)
-            guard !Task.isCancelled else { return }
-            // Each slice counts only what IT passed over;
-            // the note is the whole walk's count, adopted
-            // slice included.
-            hidden += slice.toggleHiddenCount
-            offset = slice.nextOffset
-            exhausted = slice.isExhausted
-            if !slice.keys.isEmpty {
-                let page = await services.catalog.byKeys(slice.keys)
-                guard !Task.isCancelled else { return }
-                rows.append(contentsOf: page.rows)
-            }
-            if slice.keys.isEmpty && !exhausted { break }
-            // Publish EVERY slice the rule allows (Dec 10,
-            // Riverman: 1,169,375 stored films and an empty
-            // tab, because heldRows was assigned only after
-            // the store was exhausted — at that scale,
-            // never). The grid is browsable from the first
-            // slice; rails freeze from the first slice too,
-            // then again at the end with the whole set. A
-            // same-filter re-read is the one exception, and
-            // only until it catches up: replacing the held
-            // catalog with its first 1,200 rows on every
-            // load tick was the jump to All titles.
-            publishCatalog(
-                rows: rows, hidden: hidden,
-                sameFilter: sameFilter, isComplete: exhausted)
+            heldRows = rows
+            toggleHiddenCount = hidden
+            haveSlice = true
             await freezeEarlyRailsIfNeeded(rows: rows)
             guard !Task.isCancelled else { return }
-            if firstPaintCache.paint(forKey: key) == nil {
-                // The first slice this key ever painted:
-                // cache it before the rest of the mode
-                // pages in, so a swap away and back is a
-                // paint, not a re-read.
+            firstPaintCache.store(
+                OnDemandFirstPaintV2(
+                    rows: rows, nextOffset: offset,
+                    toggleHiddenCount: hidden,
+                    isComplete: exhausted,
+                    rails: railsFreeze.current),
+                forKey: key)
+        }
+        if !haveSlice {
+            // One bounded first slice. The rest arrives
+            // only when Eric scrolls to it (loadMoreCatalog)
+            // — never automatically, however large the mode.
+            let slice = await services.catalog.page(
+                filter: filter, offset: 0,
+                limit: FilmCatalogConstants.firstSliceSize)
+            guard !Task.isCancelled else { return }
+            hidden = slice.toggleHiddenCount
+            offset = slice.nextOffset
+            exhausted = slice.isExhausted || slice.keys.isEmpty
+            if !slice.keys.isEmpty {
+                rows = await services.catalog.byKeys(slice.keys).rows
+                guard !Task.isCancelled else { return }
+            }
+            heldRows = rows
+            toggleHiddenCount = hidden
+            await freezeEarlyRailsIfNeeded(rows: rows)
+            guard !Task.isCancelled else { return }
+            if !rows.isEmpty {
                 firstPaintCache.store(
                     OnDemandFirstPaintV2(
                         rows: rows, nextOffset: offset,
@@ -1582,50 +1611,158 @@ struct OnDemandContentViewV2: View {
                     forKey: key)
             }
         }
-        publishCatalog(
-            rows: rows, hidden: hidden,
-            sameFilter: sameFilter, isComplete: true)
+        catalogNextOffset = offset
+        catalogHasMore = !exhausted && !heldRows.isEmpty
         catalogPagingCount = nil
-        // The store is exhausted for this key: from here
-        // an empty grid is a real answer, not a load
-        // still in flight. Recorded before the rails and
-        // the TMDB warm below — an empty catalog must not
-        // read as loading for as long as a warm takes.
+        // The first slice has answered: an empty grid is
+        // a real answer, not a load still in flight.
         loadedCatalogKey = key
-        // Off main, all of it (Dec 10 mode swap): the
-        // library index alone is a cleanTitle regex pass
-        // per held row and it ran HERE, on the main
-        // actor, at every boundary — a million rows
-        // between the tap and a responsive screen.
-        // Rails and index are one detached boundary
-        // computation over the same values.
-        let boundary = await Task.detached {
-            (rails: OnDemandRailBuilderV2.rails(rows: rows, perRailLimit: 80),
-             index: TmdbLibraryMatchV2.index(rows: rows))
-        }.value
-        guard !Task.isCancelled else { return }
-        libraryIndex = boundary.index
-        var rails = boundary.rails
-        if sameFilter, let previous = railsFreeze.current {
-            // For you / Highest rated carry over until the
-            // enrichment below replaces them in place:
-            // dropping two shelves and re-adding them
-            // minutes later moves everything under them.
+        // Shelves, true total and the hidden count come
+        // from the bounded rail scan the TV already uses
+        // (keys plus counts, one raw page at a time),
+        // behind the painted grid — not from holding the
+        // mode. The TMDB rails center is untouched.
+        requestRailScan(filter: filter)
+    }
+
+    /// Scroll reached the sentinel: append one page,
+    /// never past the ceiling. One page in flight; a
+    /// page for a filter no longer on screen is dropped.
+    private func loadMoreCatalog() {
+        guard !catalogIsPaging, let filter = catalogFilter,
+              OnDemandWindowV2.canAppend(
+                heldCount: heldRows.count, hasMore: catalogHasMore)
+        else { return }
+        let limit = OnDemandWindowV2.appendLimit(heldCount: heldRows.count)
+        guard limit > 0 else { return }
+        let offset = catalogNextOffset
+        catalogIsPaging = true
+        Task {
+            let slice = await services.catalog.page(
+                filter: filter, offset: offset, limit: limit)
+            let page = slice.keys.isEmpty
+                ? [] : (await services.catalog.byKeys(slice.keys)).rows
+            catalogIsPaging = false
+            guard heldFilterSignature == filter.signature,
+                  catalogNextOffset == offset else { return }
+            catalogNextOffset = slice.nextOffset
+            catalogHasMore = !slice.isExhausted && !slice.keys.isEmpty
+            let held = Set(heldRows.map(\.key))
+            heldRows.append(contentsOf: page.filter { !held.contains($0.key) })
+        }
+    }
+
+    /// At the ceiling, an explicit tap replaces the
+    /// window with the next stretch. Deliberate, so the
+    /// scroll reset is Eric's own move, never a tick's.
+    private func continueCatalogWindow() {
+        guard !catalogIsPaging, catalogHasMore, let filter = catalogFilter
+        else { return }
+        catalogPreviousStarts.append(catalogWindowStart)
+        replaceCatalogWindow(start: catalogNextOffset, filter: filter)
+    }
+
+    private func previousCatalogWindow() {
+        guard !catalogIsPaging, let filter = catalogFilter,
+              let start = catalogPreviousStarts.popLast() else { return }
+        replaceCatalogWindow(start: start, filter: filter)
+    }
+
+    private func replaceCatalogWindow(start: Int, filter: FilmLoadFilterV2) {
+        catalogIsPaging = true
+        Task {
+            let slice = await services.catalog.page(
+                filter: filter, offset: start,
+                limit: FilmCatalogConstants.firstSliceSize)
+            let page = slice.keys.isEmpty
+                ? [] : (await services.catalog.byKeys(slice.keys)).rows
+            catalogIsPaging = false
+            guard heldFilterSignature == filter.signature, !page.isEmpty
+            else { return }
+            catalogWindowStart = start
+            catalogNextOffset = slice.nextOffset
+            catalogHasMore = !slice.isExhausted
+            heldRows = page
+        }
+    }
+
+    /// One rail scan at a time; ticks that land during a
+    /// scan coalesce into one follow-up under the newest
+    /// filter, exactly like the rebuild coordinator.
+    private func requestRailScan(filter: FilmLoadFilterV2) {
+        if railScanInFlight {
+            pendingRailScanFilter = filter
+            return
+        }
+        railScanInFlight = true
+        Task {
+            var current = filter
+            while true {
+                let scan = await services.catalog.railScan(
+                    filter: current, perRailLimit: 80)
+                if heldFilterSignature == current.signature {
+                    await applyRailScan(scan, filter: current)
+                }
+                guard let next = pendingRailScanFilter else { break }
+                pendingRailScanFilter = nil
+                current = next
+            }
+            railScanInFlight = false
+        }
+    }
+
+    /// Install the scan's shelves whole (one byKeys over
+    /// the bounded union), keeping For you / Highest
+    /// rated until enrichment replaces them in place.
+    /// The library index is now this bounded union only:
+    /// the TMDB rails center's indexed match is the
+    /// primary answer, and a million-row index to catch
+    /// title variants was the memory problem itself.
+    private func applyRailScan(
+        _ scan: FilmRailScanResultV2, filter: FilmLoadFilterV2
+    ) async {
+        var union: [String] = []
+        var seen: Set<String> = []
+        for key in scan.genreRails.flatMap(\.keys)
+            + scan.decadeRails.flatMap(\.keys)
+            + scan.newlyAddedKeys
+        where seen.insert(key).inserted {
+            union.append(key)
+        }
+        let unionRows = union.isEmpty
+            ? [] : (await services.catalog.byKeys(union)).rows
+        guard heldFilterSignature == filter.signature else { return }
+        let byKey = Dictionary(
+            unionRows.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first })
+        func rail(_ keys: FilmRailKeysV2) -> FilmRailV2 {
+            FilmRailV2(
+                id: keys.id, title: keys.title,
+                rows: keys.keys.compactMap { byKey[$0] })
+        }
+        var rails = OnDemandRailsV2(
+            genreRails: scan.genreRails.map(rail).filter { !$0.rows.isEmpty },
+            decadeRails: scan.decadeRails.map(rail).filter { !$0.rows.isEmpty },
+            newlyAdded: scan.newlyAddedKeys.compactMap { byKey[$0] })
+        if let previous = railsFreeze.current {
             rails.suggestions = previous.suggestions
             rails.highestRated = previous.highestRated
             rails.ratingsByKey = previous.ratingsByKey
         }
         railsFreeze.refresh { rails }
-        guard hasTmdbKey, !rows.isEmpty else { return }
-        // The library TMDB rails, beside the rebuild and
-        // never in front of it (Dec 10, 2026): this read
-        // is over every held row, and while it sat inside
-        // the rebuild it held the rails, the coordinator
-        // and every tick's follow-up hostage at Riverman
-        // scale. It merges into the frozen set in place
-        // when it lands, if this is still the catalog on
-        // screen.
-        Task { await enrichLibraryRails(rows: rows, filter: filter) }
+        catalogTotalCount = scan.totalCount
+        toggleHiddenCount = scan.toggleHiddenCount
+        libraryIndex = await Task.detached {
+            TmdbLibraryMatchV2.index(rows: unionRows)
+        }.value
+        guard heldFilterSignature == filter.signature,
+              hasTmdbKey, !unionRows.isEmpty else { return }
+        // For you / Highest rated now score the bounded
+        // shelf union, not the mode: a real narrowing,
+        // named plainly — the alternative was holding
+        // and enriching a million rows to fill two
+        // shelves of twenty.
+        Task { await enrichLibraryRails(rows: unionRows, filter: filter) }
     }
 
     /// For you and Highest rated from the cached TMDB

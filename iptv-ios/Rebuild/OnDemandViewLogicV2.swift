@@ -780,6 +780,37 @@ nonisolated struct OnDemandHiddenSourceV2: Equatable, Sendable, Identifiable {
     }
 }
 
+// MARK: - Bounded browse window (Dec 10, 2026, late)
+
+/// On Demand browse is a window, never the mode. The
+/// iPhone used to page automatically until the store was
+/// exhausted and then build a whole-catalog library
+/// index: at Riverman scale that is the last named
+/// whole-catalog hold, however browsable the first slice
+/// was. Now the first slice paints, scrolling asks for
+/// more pages, and the held window has a hard ceiling.
+/// At the ceiling an explicit Continue replaces the
+/// window with the next stretch (and Back returns), so
+/// every title is reachable without ever holding the
+/// catalog. The TV already paged on focus; it gets the
+/// same ceiling, sized for the A8 / 2 GB floor device.
+nonisolated enum OnDemandWindowV2 {
+    nonisolated static let pageSize = 600
+    nonisolated static let maxHeld = 6000
+    nonisolated static let tvMaxHeld = 3000
+
+    static func canAppend(heldCount: Int, hasMore: Bool, maxHeld: Int = maxHeld) -> Bool {
+        hasMore && heldCount < maxHeld
+    }
+    static func atCap(heldCount: Int, hasMore: Bool, maxHeld: Int = maxHeld) -> Bool {
+        hasMore && heldCount >= maxHeld
+    }
+    /// The next append never crosses the ceiling.
+    static func appendLimit(heldCount: Int, pageSize: Int = pageSize, maxHeld: Int = maxHeld) -> Int {
+        max(0, min(pageSize, maxHeld - heldCount))
+    }
+}
+
 // MARK: - First paint, cached per catalog key
 
 /// One catalog key's first paint: the bounded first

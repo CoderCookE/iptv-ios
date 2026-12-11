@@ -733,6 +733,16 @@ struct TVOnDemandView: View {
                     }
                 }
                 .focusSection()
+                if model.gridAtWindowCap {
+                    Button("Continue with the next titles") {
+                        model.continueGridWindow()
+                    }
+                }
+            }
+            if model.gridCanGoBack {
+                Button("Back to earlier titles") {
+                    model.previousGridWindow()
+                }
             }
             if model.toggleHiddenCount > 0 && selectedGenre == nil {
                 Text("\(model.toggleHiddenCount) titles are hidden by the On Demand filters in Settings → Profile")

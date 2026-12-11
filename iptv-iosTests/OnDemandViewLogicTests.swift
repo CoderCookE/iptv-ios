@@ -170,4 +170,18 @@ struct OnDemandViewLogicTests {
             engineRaw: ""))
         #expect(FilmDetailLogicV2.sourceBadge(for: source) == "MKV")
     }
+
+    @Test func browseWindowNeverCrossesItsCeiling() {
+        #expect(OnDemandWindowV2.canAppend(heldCount: 1200, hasMore: true))
+        #expect(!OnDemandWindowV2.canAppend(heldCount: 6000, hasMore: true))
+        #expect(!OnDemandWindowV2.canAppend(heldCount: 10, hasMore: false))
+        #expect(OnDemandWindowV2.atCap(heldCount: 6000, hasMore: true))
+        #expect(!OnDemandWindowV2.atCap(heldCount: 6000, hasMore: false))
+        #expect(OnDemandWindowV2.appendLimit(heldCount: 1200) == 600)
+        #expect(OnDemandWindowV2.appendLimit(heldCount: 5800) == 200)
+        #expect(OnDemandWindowV2.appendLimit(heldCount: 6000) == 0)
+        #expect(OnDemandWindowV2.appendLimit(
+            heldCount: 2980, pageSize: 60,
+            maxHeld: OnDemandWindowV2.tvMaxHeld) == 20)
+    }
 }
