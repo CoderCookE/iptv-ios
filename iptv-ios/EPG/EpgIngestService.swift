@@ -922,8 +922,14 @@ actor EpgIngestService {
             let settings = profile.settings
             return EpgProfileWantV2(
                 isKids: settings.kind == .kids,
-                playlistEnabled: settings.sourceEnabled[slug]
-                    ?? row?.isEnabled ?? true,
+                // The same rule the Guides read: a source
+                // nobody switched on for this profile owes
+                // it no guide data either.
+                playlistEnabled: SourceEnablementV2.isEnabled(
+                    explicit: settings.sourceEnabled[slug],
+                    rowEnabled: row?.isEnabled ?? true,
+                    addedByProfileId: row?.addedByProfileId ?? "",
+                    profileId: profile.id),
                 adultVisible: ProfileKindV2.effectiveAdultVisible(
                     setting: settings.adultVisible,
                     kindRaw: settings.kindRaw),
