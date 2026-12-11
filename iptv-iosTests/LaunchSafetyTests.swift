@@ -157,4 +157,23 @@ struct LaunchSafetyTests {
         #expect(BulkJobBookkeepingV2.restSeconds(afterWorkSeconds: 60) <= 5)
         #expect(BulkJobBookkeepingV2.restSeconds(afterWorkSeconds: 0) > 0)
     }
+
+    @Test func proxyLogLinesCarryTheirSession() {
+        let entry = ProxyLogEntry(
+            time: Date(), method: "GET", host: "edge.test",
+            path: "/live/1.m3u8", status: 200, bytes: 10,
+            note: "", sessionTag: "ABCD1234")
+        #expect(entry.line.contains("[ABCD1234]"))
+        let untagged = ProxyLogEntry(
+            time: Date(), method: "GET", host: "edge.test",
+            path: "/live/1.m3u8", status: 200, bytes: 10, note: "")
+        #expect(!untagged.line.contains("["))
+    }
+
+    @Test func liveFallbackIsRetryThenOtherPlayerThenError() {
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 1) == .retrySamePlayer)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 2) == .otherPlayer)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 3) == .showError)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 0) == .showError)
+    }
 }

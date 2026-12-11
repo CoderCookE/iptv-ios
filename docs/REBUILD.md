@@ -2653,3 +2653,25 @@ the explicit next run, with #5 streaming parse after it. Expected
 after tonight: idle relaunch with grouping done = no bulk job at all;
 first pass after a load = one half-speed job at a time, footprint
 still array-bound during it.
+
+**iOS -12971 and the two-channel log (same night, 22:21 EST).**
+Contamination was cosmetic in serving, real in diagnostics: sessions,
+edge pins (`pinnedMedia[sessionId][requestedURL]`) and segment caches
+are all per-session, segment URLs carry the session id, and a retired
+session answers only its own requests for a 15s grace - but
+`ProxyLog` is process-wide and diagnostics took every line since the
+attempt started, so the previous channel's grace traffic read as
+cross-serving. Real secondary: retired sessions could still start
+prefetches beside the new channel (panel connection-limit risk), and
+prefetch could duplicate a segment the player was already fetching.
+-12971 best explanation: CoreMedia rejecting the media itself
+(undeclared CODECS, 2.8-6.9 MB segments, same sequence re-served;
+HEVC/AC3 or malformed TS AVPlayer will not decode), not the other
+channel - the player only ever got its own session's URLs. Fixes:
+session tag on every proxy log line via a task-local, live diagnostics
+filtered to the opening's sessions, no prefetch for retired sessions,
+relay in-flight dedupe, and iOS terminal fallback parity with TV (one
+fresh-session AVPlayer retry, then VLC, then the plain error;
+`LiveFallbackV2`, previously only TVPlayerView listened). Film/VLC
+diagnostics still take the global log since start - same tagging is
+available when they need it.

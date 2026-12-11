@@ -107,6 +107,10 @@ final class LivePlayerModelV2: ObservableObject {
     /// v1: bumped whenever an attempt is abandoned, so a
     /// late failure from a superseded item is ignored.
     private var attemptId = 0
+    /// Every proxy session this opening created (one per
+    /// origin tried), so its diagnostics carry its own
+    /// lines and no retired session's.
+    private var sessionTagsThisOpening: Set<String> = []
 
     /// The store seam for the Recently Watched write.
     private let service: PlaybackService
@@ -177,6 +181,7 @@ final class LivePlayerModelV2: ObservableObject {
             return
         }
         isLoading = true
+        sessionTagsThisOpening = []
         currentDiagnostic = PlayDiagnostic(
             channelName: data.channelName, sessionId: "", startedAt: Date())
         recordStep("Play started", "\(origins.count) origin\(origins.count == 1 ? "" : "s")")
@@ -248,6 +253,7 @@ final class LivePlayerModelV2: ObservableObject {
         sessionOrigins[0] = playable
         let session = proxy.createSession(origins: sessionOrigins)
         sessionId = session
+        sessionTagsThisOpening.insert(String(session.prefix(8)))
         currentDiagnostic?.sessionId = session
         recordStep("Trying origin \(index + 1) of \(origins.count)", "\(origin.host) — proxy session \(String(session.prefix(8)))")
         guard let url = proxy.playURL(sessionId: session) else {
@@ -373,7 +379,7 @@ final class LivePlayerModelV2: ObservableObject {
         // the 414 check below reads it, and the last step
         // recorded predates the fetch that failed.
         if let startedAt = currentDiagnostic?.startedAt {
-            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt)
+            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt, sessionTags: sessionTagsThisOpening)
         }
         var detail = PlaybackFailureTextV2.describe(error, subject: .live, failedHost: failedHost,
             upstreamVerdict: ProxyLog.shared.lastFailureNote())
@@ -457,7 +463,7 @@ final class LivePlayerModelV2: ObservableObject {
         // progress, and the log is what settles whether
         // the player ever asked.
         if let startedAt = currentDiagnostic?.startedAt {
-            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt)
+            currentDiagnostic?.proxyLog = ProxyLog.shared.entries(since: startedAt, sessionTags: sessionTagsThisOpening)
         }
         diagnostic = currentDiagnostic
     }
@@ -468,7 +474,7 @@ final class LivePlayerModelV2: ObservableObject {
         guard var record = currentDiagnostic else { return }
         record.errorChain = errorChain
         record.failingURL = failingURL
-        record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
+        record.proxyLog = ProxyLog.shared.entries(since: record.startedAt, sessionTags: sessionTagsThisOpening)
         currentDiagnostic = record
         diagnostic = record
     }

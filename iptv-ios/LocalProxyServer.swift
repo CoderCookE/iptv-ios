@@ -263,6 +263,11 @@ final class LocalProxyServer {
     /// newest only - never a parallel fan-out).
     private var segmentCaches: [String: SegmentCacheV2] = [:]
     private var prefetchInFlight: Set<String> = []
+    /// "session|url" the player is fetching right now,
+    /// so prefetch never asks a panel for a segment
+    /// already on its way (connection limits are 1-2
+    /// streams; a duplicate is a second stream).
+    private var relayInFlight: Set<String> = []
     /// How long an ended session still answers requests.
     static let sessionGraceSeconds: TimeInterval = 15
     private var startContinuations: [CheckedContinuation<URL?, Never>] = []
@@ -398,7 +403,8 @@ final class LocalProxyServer {
         }
         ProxyLog.shared.append(method: "SESSION", host: "local proxy",
                                path: "/play/\(String(id.prefix(8)))", status: nil, bytes: 0,
-                               note: "session created — \(origins.count) origin\(origins.count == 1 ? "" : "s"), first host \(origins.first?.host ?? "(none)")")
+                               note: "session created — \(origins.count) origin\(origins.count == 1 ? "" : "s"), first host \(origins.first?.host ?? "(none)")",
+                               sessionTag: String(id.prefix(8)))
         return id
     }
 
@@ -572,6 +578,8 @@ final class LocalProxyServer {
             return
         }
 
+        await ProxyLogContextV2.$sessionTag.withValue(
+            String(session.id.prefix(8))) {
         if kind == "play" {
             // Playlists are never fetched with the client's Range:
             // AVPlayer probes an extension-less playlist URL with
@@ -584,6 +592,7 @@ final class LocalProxyServer {
             await respondRelay(upstreamURL, origin: firstOrigin,
                                range: headers["range"], on: connection,
                                sessionId: session.id)
+        }
         }
     }
 
@@ -914,6 +923,11 @@ final class LocalProxyServer {
                     pathExtension: url.pathExtension, upstream: ""),
                  body: cached)
             return
+        }
+        let relayKey = sessionId.map { $0 + "|" + url.absoluteString }
+        if let relayKey { queue.sync { _ = relayInFlight.insert(relayKey) } }
+        defer {
+            if let relayKey { queue.sync { _ = relayInFlight.remove(relayKey) } }
         }
         do {
             var opened = try await openUpstreamStream(url, origin: origin, range: range)
@@ -1466,7 +1480,14 @@ final class LocalProxyServer {
     /// upstream as before) but named in the log.
     private func prefetchSegment(_ url: URL, session: ProxySession, origin: StreamOrigin) {
         let start: Bool = queue.sync {
-            guard !prefetchInFlight.contains(session.id),
+            // Live sessions only: a retired session's
+            // grace answers requests already made, it
+            // does not start new downloads beside the
+            // channel Eric actually switched to.
+            guard sessions[session.id] != nil,
+                  !prefetchInFlight.contains(session.id),
+                  !relayInFlight.contains(
+                    session.id + "|" + url.absoluteString),
                   segmentCaches[session.id]?.data(for: url) == nil else { return false }
             prefetchInFlight.insert(session.id)
             return true

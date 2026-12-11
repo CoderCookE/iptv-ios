@@ -83,6 +83,18 @@ final class PlaybackCenterV2: ObservableObject {
     /// The player sheet currently presented, if any.
     @Published var activeSheet: PlaybackSheetV2?
 
+    /// Bounded live fallback state (LiveFallbackV2), the
+    /// iPhone half TV already had: failures counted from
+    /// this opening's baseline, one fresh-session retry,
+    /// then VLC, never a loop. Eric, Dec 10, 2026: an
+    /// iOS channel died CoreMedia -12971 in 3 seconds
+    /// and dead-ended, because only TVPlayerView listened
+    /// for terminal failures and iOS had the audio-only
+    /// hand-off alone.
+    private var liveFailureBaseline: Int?
+    private var liveFallbackData: ChannelPlayDataV2?
+    private var cancellables: Set<AnyCancellable> = []
+
     init(container: ModelContainer) {
         let service = PlaybackService(container: container)
         self.service = service
@@ -99,6 +111,39 @@ final class PlaybackCenterV2: ObservableObject {
             self.activeSheet = .liveVLC(data)
             let vpnDetected = VpnMonitor.shared.isVpnDetected
             Task { await self.vlcLivePlayer.play(data: data, vpnDetected: vpnDetected) }
+        }
+        livePlayer.$terminalStreamFailures
+            .dropFirst()
+            .sink { [weak self] count in
+                Task { @MainActor in
+                    self?.liveTerminalFailure(count: count)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    /// One terminal AVPlayer failure for the channel this
+    /// opening is about. A failure for a channel Eric has
+    /// already left is not this opening's to act on.
+    private func liveTerminalFailure(count: Int) {
+        guard let baseline = liveFailureBaseline,
+              let data = liveFallbackData,
+              livePlayer.lastPlayData?.channelKey == data.channelKey
+        else { return }
+        switch LiveFallbackV2.step(
+            terminalFailuresThisOpening: count - baseline) {
+        case .retrySamePlayer:
+            let vpnDetected = VpnMonitor.shared.isVpnDetected
+            Task { await livePlayer.retry(vpnDetected: vpnDetected) }
+        case .otherPlayer:
+            liveFailureBaseline = nil
+            liveFallbackData = nil
+            livePlayer.stop()
+            activeSheet = .liveVLC(data)
+            let vpnDetected = VpnMonitor.shared.isVpnDetected
+            Task { await vlcLivePlayer.play(data: data, vpnDetected: vpnDetected) }
+        case .showError:
+            break
         }
     }
 
@@ -130,9 +175,13 @@ final class PlaybackCenterV2: ObservableObject {
         switch engine {
         case .avPlayer:
             vlcLivePlayer.stop()
+            liveFailureBaseline = livePlayer.terminalStreamFailures
+            liveFallbackData = data
             activeSheet = .liveAVPlayer(data)
             Task { await livePlayer.play(data: data, vpnDetected: vpnDetected) }
         case .vlc:
+            liveFailureBaseline = nil
+            liveFallbackData = nil
             livePlayer.stop()
             activeSheet = .liveVLC(data)
             Task { await vlcLivePlayer.play(data: data, vpnDetected: vpnDetected) }

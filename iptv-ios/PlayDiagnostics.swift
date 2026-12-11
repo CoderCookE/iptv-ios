@@ -112,6 +112,15 @@ struct ProxyLogEntry: Identifiable, Equatable {
     let status: Int?
     let bytes: Int
     let note: String
+    /// Which play session asked (first 8 of its id), or
+    /// "" outside one. The log is process-wide and a
+    /// retired session answers for a 15-second grace,
+    /// so without this a channel surf read as one
+    /// session serving two channels (Eric, Dec 10,
+    /// 2026: another channel's segments inside a failed
+    /// channel's diagnostics - cosmetic in the serving,
+    /// fatal to reading the log).
+    var sessionTag: String = ""
 
     var timeText: String {
         let formatter = DateFormatter()
@@ -126,7 +135,7 @@ struct ProxyLogEntry: Identifiable, Equatable {
 
     /// One plain-text line, for the copyable log.
     var line: String {
-        var parts = "\(timeText) \(method) \(host)\(path) → \(statusText)"
+        var parts = "\(timeText)\(sessionTag.isEmpty ? "" : " [\(sessionTag)]") \(method) \(host)\(path) → \(statusText)"
         if bytes > 0 { parts += " (\(bytes) bytes)" }
         if !note.isEmpty { parts += " — \(note)" }
         return parts
@@ -162,6 +171,14 @@ struct ProxyLogEntry: Identifiable, Equatable {
 /// 50-entry log before the diagnostic snapshot is taken, leaving
 /// the record without the very request that failed.
 /// Thread-safe: the proxy runs on its own queue, the UI reads on main.
+/// The session the current proxy request belongs to,
+/// carried by the task so every fetch, relay and
+/// prefetch it spawns is tagged without threading an id
+/// through a dozen signatures.
+nonisolated enum ProxyLogContextV2 {
+    @TaskLocal static var sessionTag: String?
+}
+
 final class ProxyLog: ObservableObject {
     static let shared = ProxyLog()
     static let maxEntries = 200
@@ -173,7 +190,8 @@ final class ProxyLog: ObservableObject {
     private init() {}
 
     func append(method: String, host: String, path: String,
-                status: Int?, bytes: Int, note: String = "") {
+                status: Int?, bytes: Int, note: String = "",
+                sessionTag: String? = nil) {
         // The boundary: whatever a caller hands in —
         // a path, an error's localizedDescription with
         // an address inside it — is redacted before it
@@ -184,7 +202,8 @@ final class ProxyLog: ObservableObject {
             host: DiagnosticsRedaction.redact(host),
             path: DiagnosticsRedaction.redact(path),
             status: status, bytes: bytes,
-            note: DiagnosticsRedaction.redact(note))
+            note: DiagnosticsRedaction.redact(note),
+            sessionTag: sessionTag ?? ProxyLogContextV2.sessionTag ?? "")
         lock.lock()
         stored.append(entry)
         if stored.count > Self.maxEntries {
@@ -218,6 +237,15 @@ final class ProxyLog: ObservableObject {
     /// Entries since a time (e.g. the start of one play attempt).
     func entries(since date: Date) -> [ProxyLogEntry] {
         snapshot().filter { $0.time >= date }
+    }
+
+    /// One opening's lines only: its sessions' tags,
+    /// nothing a retired session or another channel
+    /// fetched beside it.
+    func entries(since date: Date, sessionTags: Set<String>) -> [ProxyLogEntry] {
+        snapshot().filter {
+            $0.time >= date && sessionTags.contains($0.sessionTag)
+        }
     }
 
     /// The proxy's most recent 502 verdict (Dec 10):
