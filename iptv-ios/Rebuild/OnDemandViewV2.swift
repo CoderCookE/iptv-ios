@@ -1638,7 +1638,7 @@ struct OnDemandContentViewV2: View {
     ) async {
         let inputs = await Task.detached {
             rows.map {
-                TmdbFilmInputV2(key: $0.contentKey, title: $0.title, year: $0.year, kind: $0.kind)
+                TmdbFilmInputV2(key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
             }
         }.value
         guard heldFilterSignature == filter.signature else { return }
