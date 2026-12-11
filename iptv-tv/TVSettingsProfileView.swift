@@ -517,10 +517,51 @@ struct TVRecentlyWatchedView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse)
     private var rows: [RecentlyWatchedV2]
+    @Query(sort: \ResumePositionV2.updatedAt, order: .reverse)
+    private var resumeRows: [ResumePositionV2]
     @State private var showingClearConfirm = false
+    @State private var showingClearFilmsConfirm = false
 
     var body: some View {
         List {
+            // Continue Watching first (Dec 10, 2026): the
+            // film half had no list and no clear-all on
+            // either platform. Removing a title removes
+            // its saved place, and the deletion syncs as a
+            // tombstone (WatchHistoryV2).
+            if resumeRows.isEmpty {
+                Section("Continue Watching") {
+                    TVInfoRow(text: "Nothing in Continue Watching — films and shows you start will keep their place here.")
+                }
+            } else {
+                Section {
+                    ForEach(resumeRows) { row in
+                        HStack(spacing: 24) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(row.title.isEmpty ? "Untitled title" : row.title)
+                                    .font(.title3)
+                                Text(row.updatedAt.formatted(
+                                    date: .abbreviated, time: .shortened))
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Remove", role: .destructive) {
+                                WatchHistoryV2.removeFilm(
+                                    key: row.key, context: modelContext)
+                            }
+                        }
+                        .padding(.vertical, 6)
+                    }
+                    Button("Clear Continue Watching", role: .destructive) {
+                        showingClearFilmsConfirm = true
+                    }
+                } header: {
+                    Text("Continue Watching")
+                } footer: {
+                    Text("Removing a title also removes its saved place, here and on your other device. Watch history is shared by profiles; favourites and your library stay.")
+                }
+            }
             if rows.isEmpty {
                 Section {
                     TVInfoRow(text: "Nothing watched yet — channels you play will show up here, newest first.")
@@ -564,6 +605,15 @@ struct TVRecentlyWatchedView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("Removes every channel from Recently Watched. The channels, their playlists and your favourites stay.")
+        }
+        .confirmationDialog("Clear Continue Watching?",
+                            isPresented: $showingClearFilmsConfirm) {
+            Button("Clear all", role: .destructive) {
+                WatchHistoryV2.clearFilms(context: modelContext)
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Removes every title from Continue Watching, with its saved place, here and on your other device. Channels, favourites and your library stay.")
         }
     }
 }

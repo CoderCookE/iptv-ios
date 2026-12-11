@@ -151,6 +151,7 @@ struct SettingsContentViewV2: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var recentlyWatched: [RecentlyWatchedV2]
     @Query(sort: \ImportedVideoV2.importedAt) private var importedVideos: [ImportedVideoV2]
+    @Query(sort: \ResumePositionV2.updatedAt, order: .reverse) private var resumeRows: [ResumePositionV2]
 
     @ObservedObject var center: GuideLoadCenter
     @ObservedObject var runner: GuideLoadRunner
@@ -199,6 +200,7 @@ struct SettingsContentViewV2: View {
     @State private var sourceRemovalMessage: String?
     @State private var detailSourceId: String?
     @State private var showingClearRecentlyWatched = false
+    @State private var showingClearContinueWatching = false
     @State private var showingAddProfile = false
     @State private var newProfileName = ""
     @State private var showingRenameProfile = false
@@ -835,10 +837,13 @@ struct SettingsContentViewV2: View {
             }
             Section("History") {
                 subRow("Recently Watched",
-                       subtitle: recentlyWatched.isEmpty
+                       subtitle: recentlyWatched.isEmpty && resumeRows.isEmpty
                            ? "Nothing watched yet"
-                           : "\(recentlyWatched.count) channel\(recentlyWatched.count == 1 ? "" : "s")") {
-                    List { recentlyWatchedSection }
+                           : "\(recentlyWatched.count) channel\(recentlyWatched.count == 1 ? "" : "s"), \(resumeRows.count) in Continue Watching") {
+                    List {
+                        continueWatchingSection
+                        recentlyWatchedSection
+                    }
                         .navigationTitle("Recently Watched")
                 }
             }
@@ -1976,6 +1981,59 @@ struct SettingsContentViewV2: View {
                     Text(code.uppercased()).tag(code)
                 }
             }
+        }
+    }
+
+    /// Continue Watching's list (Dec 10, 2026, Eric:
+    /// "we also need the ability to delete recently
+    /// watched"): every resume entry, removable one by
+    /// one or all at once. The rail's long-press already
+    /// removed one; there was no list and no clear-all.
+    /// Removing a title removes its saved place — they
+    /// are the same record (WatchHistoryV2) — and the
+    /// deletion syncs as a tombstone, so it does not
+    /// come back from the TV.
+    private var continueWatchingSection: some View {
+        Section {
+            if resumeRows.isEmpty {
+                Text("Nothing in Continue Watching — films and shows you start will keep their place here.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(resumeRows) { row in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(row.title.isEmpty ? "Untitled title" : row.title)
+                        Text(row.updatedAt.formatted(date: .abbreviated, time: .shortened))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .contextMenu {
+                        Button("Remove", systemImage: "trash", role: .destructive) {
+                            WatchHistoryV2.removeFilm(key: row.key, context: modelContext)
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    for key in offsets.map({ resumeRows[$0].key }) {
+                        WatchHistoryV2.removeFilm(key: key, context: modelContext)
+                    }
+                }
+                Button("Clear Continue Watching", role: .destructive) {
+                    showingClearContinueWatching = true
+                }
+            }
+        } header: {
+            Text("Continue Watching")
+        } footer: {
+            Text("Swipe left to remove one title, or clear them all. Removing a title also removes its saved place, on this device and — through sync — the other one. Watch history is shared by profiles on this device; favourites and your library stay.")
+        }
+        .confirmationDialog("Clear Continue Watching?", isPresented: $showingClearContinueWatching) {
+            Button("Clear all", role: .destructive) {
+                WatchHistoryV2.clearFilms(context: modelContext)
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Removes every title from Continue Watching, with its saved place, here and on your other device. Channels, favourites and your library stay.")
         }
     }
 
