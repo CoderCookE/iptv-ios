@@ -578,15 +578,6 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     // MARK: Transport (M11c)
 
 
-    func trackSnapshot() -> VlcTrackSnapshotV2 { VlcTracksV2.snapshot(mediaPlayer) }
-    func selectAudioTrack(_ track: VlcTrackV2) {
-        mediaPlayer?.currentAudioTrackIndex = track.id
-        recordStep("Audio track", track.name)
-    }
-    func selectSubtitleTrack(_ track: VlcTrackV2) {
-        mediaPlayer?.currentVideoSubTitleIndex = track.id
-        recordStep("Subtitles", track.name)
-    }
 
     /// Play / pause for the remote's Play/Pause button —
     /// the live VLC model's implementation, which the
@@ -1012,6 +1003,22 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             pendingPlay = false
             Task { await tryOrigin(at: originIndex) }
         }
+    }
+
+    // MARK: Tracks
+
+    /// Live tracks: no per-channel memory (a channel's
+    /// tracks change with the program - see
+    /// VlcTrackMemoryV2), so a pick applies to this
+    /// opening only and the record names it.
+    func trackSnapshot() -> VlcTrackSnapshotV2 { VlcTracksV2.snapshot(mediaPlayer) }
+    func selectAudioTrack(_ track: VlcTrackV2) {
+        mediaPlayer?.currentAudioTrackIndex = track.id
+        recordStep("Audio track", track.name)
+    }
+    func selectSubtitleTrack(_ track: VlcTrackV2) {
+        mediaPlayer?.currentVideoSubTitleIndex = track.id
+        recordStep("Subtitles", track.name)
     }
 
     /// Start playing a channel's origins, in order — the
@@ -1912,5 +1919,45 @@ nonisolated enum VlcTrackMemoryV2 {
         (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?["\(kind)|\(filmKey)"]
     }
 }
+
+#if os(tvOS)
+/// The TV face of the track picker: the same solid
+/// panel every TV menu gets (TVMenuPanelV2), over the
+/// still-playing picture - never a sheet, never a stop.
+/// Menu closes the panel only (the player underneath
+/// also guards its own exit while this is up); Done is
+/// there for a remote that would rather press than
+/// back out. Focus lands on Done so the panel always
+/// owns the remote the moment it appears, even when
+/// the stream has nothing to choose and the picker is
+/// one honest sentence plus Check again.
+struct TVVlcTrackPanelV2: View {
+    let load: @MainActor () -> VlcTrackSnapshotV2
+    let selectAudio: @MainActor (VlcTrackV2) -> Void
+    let selectSubtitle: @MainActor (VlcTrackV2) -> Void
+    let onClose: () -> Void
+    @FocusState private var doneFocused: Bool
+
+    var body: some View {
+        TVMenuPanelV2(width: 960) {
+            VStack(alignment: .leading, spacing: 24) {
+                Text("Audio & subtitles")
+                    .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
+                VlcTrackPickerV2(
+                    load: load,
+                    selectAudio: selectAudio,
+                    selectSubtitle: selectSubtitle)
+                    .frame(height: 560)
+                    .focusSection()
+                Button("Done") { onClose() }
+                    .focused($doneFocused)
+            }
+        }
+        .onAppear { doneFocused = true }
+        .onExitCommand { onClose() }
+    }
+}
+#endif // os(tvOS)
 
 #endif // os(iOS) || os(tvOS)

@@ -129,13 +129,6 @@ struct TVFilmPlayerView: View {
                     .tint(.white)
                     .foregroundStyle(.white)
             }
-            if showingTracks {
-                TVVlcTrackPanelV2(
-                    load: { viewModel.trackSnapshot() },
-                    selectAudio: { viewModel.selectAudioTrack($0) },
-                    selectSubtitle: { viewModel.selectSubtitleTrack($0) },
-                    onClose: { showingTracks = false })
-            }
         }
         .task {
             // Every presentation is a fresh play (the
@@ -194,6 +187,13 @@ struct TVVlcFilmPlayerView: View {
                 ProgressView("Loading \(play.data.title)…")
                     .tint(.white)
                     .foregroundStyle(.white)
+            }
+            if showingTracks {
+                TVVlcTrackPanelV2(
+                    load: { viewModel.trackSnapshot() },
+                    selectAudio: { viewModel.selectAudioTrack($0) },
+                    selectSubtitle: { viewModel.selectSubtitleTrack($0) },
+                    onClose: { showingTracks = false })
             }
         }
         // The surface itself holds focus so the remote's
