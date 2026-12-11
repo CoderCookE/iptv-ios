@@ -137,13 +137,17 @@ final class ICloudSettingsSync: ObservableObject {
     private static let headerOverridesKey = "playlistHeaderOverrides"
 
     /// Bool toggle keys, with the app's own default for each.
+    /// Favorites-only is NOT here either (Dec 11, 2026):
+    /// it is where one screen is standing, not a setting,
+    /// and syncing it let one device's landing answer
+    /// another device's category pick. Old KVS values are
+    /// never read again.
     /// Rail switches are NOT here (Dec 10, 2026 late): they
     /// live in each profile's settings and sync under the
     /// profile record, so a global copy would overwrite
     /// whoever is active on the other device. Old values
     /// left in KVS are simply never read again.
     private static let boolToggles: [(key: String, default: Bool)] = [
-        (AppSettingsKey.favoritesOnly, false),
         (AppSettingsKey.onlyGuideData, false),
         (AppSettingsKey.adultVisible, false),
         (AppSettingsKey.hideUnplayable, true),

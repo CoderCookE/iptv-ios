@@ -156,7 +156,19 @@ struct TVGuideView: View {
     @StateObject private var model: TVChannelListModel
     @StateObject private var windowStore = GuideWindowStoreV2()
 
-    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
+    /// SESSION selection, not a synced default (Eric,
+    /// Dec 11, 2026 00:24 EST: "on the TV it looks like
+    /// I can't change away form favorites at all"). This
+    /// was @AppStorage on a key iCloud toggle sync also
+    /// reconciled every 90 seconds and on every defaults
+    /// change, with the phone landing on Favorites too -
+    /// a category pick was a write other machinery could
+    /// answer. Now the landing default is read once when
+    /// this view is made (after the gate chose) and once
+    /// per profile switch below; a manual pick is @State
+    /// nothing else can write, for the whole session.
+    @State private var favoritesOnly =
+        UserDefaults.standard.bool(forKey: AppSettingsKey.favoritesOnly)
     @AppStorage(AppSettingsKey.activeProfileId) private var activeProfileIdRaw: String = ""
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
@@ -422,6 +434,15 @@ struct TVGuideView: View {
             // default), never the last profile's Recently
             // Viewed session state.
             recentlyViewedOnly = false
+            favoritesOnly = UserDefaults.standard.bool(
+                forKey: AppSettingsKey.favoritesOnly)
+            if favoritesOnly { selectedCategory = nil }
+        }
+        .onChange(of: favoritesOnly) { _, value in
+            // Write-through for Search's context and the
+            // next preload only; the session state above
+            // is the truth, and sync no longer carries it.
+            UserDefaults.standard.set(value, forKey: AppSettingsKey.favoritesOnly)
         }
         .task(id: owedGuideKey) { await runner.fetchOwedGuides() }
         .task(id: derivedKey) { await rebuildGuide() }

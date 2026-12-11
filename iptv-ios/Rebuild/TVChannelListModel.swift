@@ -165,6 +165,14 @@ final class TVChannelListModel: ObservableObject {
                 rebuildGate.markLoaded(key)
                 return
             }
+        } else if !key.hasPrefix("preload|"), !preloadInFlight {
+            // A different filter than the window warmed -
+            // a manual category pick, above all - consumes
+            // the preload offer for good (Dec 11, 2026,
+            // stuck on Favorites): adoption can never
+            // resurrect the landing scan later in the
+            // session, whatever ticks arrive.
+            preloadedFilter = nil
         }
         guard rebuildGate.shouldLoad(forKey: key) else { return }
         if loadInFlight, lastAppliedFilter == filter {

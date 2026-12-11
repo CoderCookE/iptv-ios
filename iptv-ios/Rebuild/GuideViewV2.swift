@@ -215,7 +215,11 @@ struct GuideContentViewV2: View {
             container: services.container, guide: services.catalog))
     }
 
-    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
+    /// Session selection, the TV fix's twin (Dec 11,
+    /// 2026): read from the landing default once, then
+    /// @State no sync or defaults writer can answer.
+    @State private var favoritesOnly =
+        UserDefaults.standard.bool(forKey: AppSettingsKey.favoritesOnly)
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
@@ -1194,6 +1198,13 @@ struct GuideContentViewV2: View {
                 // its default); the last profile's Recently
                 // Viewed is session state, not a landing.
                 recentlyViewedOnly = false
+                favoritesOnly = UserDefaults.standard.bool(
+                    forKey: AppSettingsKey.favoritesOnly)
+                if favoritesOnly { selectedCategory = nil }
+            }
+            .onChange(of: favoritesOnly) { _, value in
+                UserDefaults.standard.set(
+                    value, forKey: AppSettingsKey.favoritesOnly)
             }
             .onChange(of: gridResetSignature) { _, _ in
                 gridResetRequest += 1
