@@ -338,7 +338,7 @@ nonisolated struct IngestCheckpointStoreV2: Sendable {
     private func markerURL(slug: String) -> URL {
         directory.appendingPathComponent(stem(slug: slug) + ".marker.json")
     }
-    private func payloadURL(slug: String) -> URL {
+    func payloadURL(slug: String) -> URL {
         directory.appendingPathComponent(stem(slug: slug) + ".payload")
     }
     private func seenURL(slug: String) -> URL {
@@ -487,6 +487,30 @@ nonisolated struct IngestCheckpointStoreV2: Sendable {
               let seen = seenKeys(slug: marker.slug, bytes: marker.seenBytes)
         else { return nil }
         return (text, seen.channels, seen.films)
+    }
+
+    /// A fresh download owes a fresh seen file.
+    func clearSeen(slug: String) {
+        ensureDirectory()
+        try? FileManager.default.removeItem(at: seenURL(slug: slug))
+    }
+
+    /// The resume inputs as a FILE (Dec 10, 2026 jetsam):
+    /// the payload validated by size and offset without
+    /// ever being read whole, plus the seen keys. Same
+    /// distrust as resumeInputs - any disagreement
+    /// restarts the load - minus the whole-file String
+    /// that used to be the price of resuming.
+    func resumeFile(for marker: IngestCheckpointV2)
+        -> (url: URL, channelKeys: Set<String>, filmKeys: Set<String>)? {
+        let url = payloadURL(slug: marker.slug)
+        guard marker.hasPayload,
+              PlaylistFileV2.byteCount(of: url) == marker.payloadBytes,
+              marker.byteOffset >= 0,
+              marker.byteOffset <= marker.payloadBytes,
+              let seen = seenKeys(slug: marker.slug, bytes: marker.seenBytes)
+        else { return nil }
+        return (url, seen.channels, seen.films)
     }
 
     // MARK: Seen keys

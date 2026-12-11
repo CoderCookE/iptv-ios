@@ -123,6 +123,15 @@ enum AuthenticatedFetch {
         try await session.data(for: request)
     }
 
+    /// Download to a temporary file through the same
+    /// redirect-preserving session (Dec 10, 2026 jetsam:
+    /// a playlist payload is a file, never whole Data
+    /// beside a whole String). The caller moves the file
+    /// before returning - URLSession deletes it after.
+    static func download(for request: URLRequest) async throws -> (URL, URLResponse) {
+        try await session.download(for: request)
+    }
+
     /// Fetch, retrying once when the answer is a Cloudflare block
     /// page. A Cloudflare 403 can be transient, and it can also be
     /// specific to this device/network — either way a single

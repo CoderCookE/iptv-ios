@@ -59,7 +59,14 @@ enum IngestConstants {
     /// Entries parsed + ingested per streaming chunk of a
     /// refresh. One chunk's parsed entries are the most the
     /// refresh ever holds at once.
-    nonisolated static let entriesPerChunk = 5_000
+    nonisolated static var entriesPerChunk: Int {
+        // Memory-scaled like the bulk jobs (Dec 10, 2026
+        // jetsam): a small-memory device holds half the
+        // parsed entries and models at once. The chunk was
+        // never the peak, but on a 2 GB box every bounded
+        // thing should be bounded smaller.
+        BulkMemoryGuardV2.isLowMemory() ? 2_500 : 5_000
+    }
     /// Rows applied per SwiftData save while diffing. One
     /// save of the whole playlist was v1's memory spike;
     /// 5,000 keeps each transaction bounded.
@@ -982,6 +989,39 @@ actor IngestService {
         checkpoint: IngestCheckpointPlanV2? = nil,
         progress: (@Sendable (IngestProgressV2) -> Void)? = nil
     ) async throws -> IngestReport {
+        try await refresh(
+            input: input, payload: .text(text),
+            checkpoint: checkpoint, progress: progress)
+    }
+
+    /// Refresh from the payload FILE - the production
+    /// path since the Dec 10, 2026 jetsam. The file is
+    /// the checkpoint's own payload; it is counted,
+    /// scanned and chunked in windows and never exists
+    /// whole in memory.
+    func refresh(
+        input: IngestPlaylistInput, fileURL: URL,
+        checkpoint: IngestCheckpointPlanV2? = nil,
+        progress: (@Sendable (IngestProgressV2) -> Void)? = nil
+    ) async throws -> IngestReport {
+        try await refresh(
+            input: input, payload: .file(fileURL),
+            checkpoint: checkpoint, progress: progress)
+    }
+
+    /// Text is the test seam (small fixtures, direct
+    /// service tests); file is production. One refresh
+    /// below either way, so the two cannot drift.
+    nonisolated enum PayloadV2: Sendable {
+        case text(String)
+        case file(URL)
+    }
+
+    private func refresh(
+        input: IngestPlaylistInput, payload: PayloadV2,
+        checkpoint: IngestCheckpointPlanV2? = nil,
+        progress: (@Sendable (IngestProgressV2) -> Void)? = nil
+    ) async throws -> IngestReport {
         if let running = inFlight[input.slug] {
             if !running.task.isCancelled {
                 // Joiner: wait for the owner's result. If
@@ -1021,7 +1061,7 @@ actor IngestService {
             }
             guard let self else { throw CancellationError() }
             return try await self.runRefresh(
-                input: input, text: text, container: container,
+                input: input, payload: payload, container: container,
                 checkpoint: checkpoint, progress: progress)
         }
         inFlight[input.slug] = (task: job, token: token)
@@ -1128,7 +1168,7 @@ actor IngestService {
 
     private func runRefresh(
         input: IngestPlaylistInput,
-        text: String,
+        payload: PayloadV2,
         container: ModelContainer,
         checkpoint: IngestCheckpointPlanV2? = nil,
         progress: (@Sendable (IngestProgressV2) -> Void)? = nil
@@ -1150,19 +1190,30 @@ actor IngestService {
         let markerTotal = plan?.marker.entriesTotal ?? 0
         let entriesTotal = resumed && markerTotal > 0
             ? markerTotal
-            : IngestProgressLogicV2.entryCount(in: text)
+            : payload.entryCount
         if var current = plan, !resumed {
             current.marker.entriesTotal = entriesTotal
             current.marker.entriesDone = 0
             current.marker.byteOffset = 0
             current.marker.seenBytes = 0
             current.marker.fetchedAt = Date()
-            current.marker.payloadBytes = text.utf8.count
+            current.marker.payloadBytes = payload.byteCount
             // A fresh payload owes a fresh favourites pass,
             // whatever an earlier life's marker claimed.
             current.marker.favoritesFirstDone = nil
-            current.marker.hasPayload = current.store.writePayload(
-                slug: input.slug, text: text)
+            // A file payload already IS the checkpoint file
+            // (downloaded there); only the text seam writes.
+            // The old 768 MB keep-cap is gone with the copy
+            // it protected: the file must exist to parse at
+            // all, and it is deleted when the load lands.
+            switch payload {
+            case .text(let text):
+                current.marker.hasPayload = current.store.writePayload(
+                    slug: input.slug, text: text)
+            case .file:
+                current.store.clearSeen(slug: input.slug)
+                current.marker.hasPayload = true
+            }
             current.marker.phase = "preparing"
             current.store.save(current.marker)
             plan = current
@@ -1243,9 +1294,8 @@ actor IngestService {
                     entriesTotal: entriesTotal,
                     storedChannelsAtStart: storedChannels,
                     storedFilmsAtStart: storedFilms))
-                let scan = try FavoritesFirstScanV2.scan(
-                    text: text, slug: input.slug,
-                    favorites: favorites, probe: probe)
+                let scan = try payload.favoritesScan(
+                    slug: input.slug, favorites: favorites, probe: probe)
                 var parsed: [ParsedChannelV2] = []
                 if !scan.text.isEmpty {
                     let wanted = Set(favorites.map(\.key))
@@ -1329,8 +1379,8 @@ actor IngestService {
         // types are nonisolated now, and the probe rides
         // into each parse so the probe tests would catch a
         // regression where it happens, not at the door.
-        var chunker = PlaylistChunkerV2(
-            text: text, maxEntries: entriesPerChunk,
+        let chunker = payload.chunkSource(
+            maxEntries: entriesPerChunk,
             startOffset: resumed ? (plan?.marker.byteOffset ?? 0) : 0)
         // Held only so an all-empty parse can name its
         // own shape (see IngestParseDiagnosticsV2): one
@@ -1437,6 +1487,19 @@ actor IngestService {
                 // cleanup, exactly as a kill between chunks.
                 throw CancellationError()
             }
+            // Pressure pacing (Dec 10, 2026 jetsam): the
+            // load is what Eric is waiting on, so no
+            // half-speed duty cycle here - but when the
+            // footprint is already high on a small-memory
+            // device, a beat between chunks lets caches and
+            // the store settle instead of the system
+            // deciding. Chunks, contexts and buffers are
+            // bounded either way; this is the margin.
+            if BulkMemoryGuardV2.isLowMemory(),
+               let resident = AppMemoryV2.residentBytes(),
+               resident > 600 * 1024 * 1024 {
+                try? await Task.sleep(for: .milliseconds(300))
+            }
             // No post-chunk report (Dec 10, 2026 — Eric:
             // "it flashes loading 5000 on and off"). The
             // old loop reported every chunk twice, in
@@ -1507,5 +1570,101 @@ actor IngestService {
             report.ranOnMainThread = report.ranOnMainThread || report.films.ranOnMainThread
         }
         return report
+    }
+}
+
+// MARK: - Payload, text or file, one refresh
+
+/// Chunks from either payload shape, one interface for
+/// the refresh loop: next chunk text, and the absolute
+/// byte offset a checkpoint resumes from.
+nonisolated final class PlaylistChunkSourceV2 {
+    private var textChunker: PlaylistChunkerV2?
+    private let fileChunker: FilePlaylistChunkerV2?
+
+    init(text: String, maxEntries: Int, startOffset: Int) {
+        textChunker = PlaylistChunkerV2(
+            text: text, maxEntries: maxEntries, startOffset: startOffset)
+        fileChunker = nil
+    }
+
+    init(fileURL: URL, maxEntries: Int, startOffset: Int) {
+        textChunker = nil
+        fileChunker = FilePlaylistChunkerV2(
+            url: fileURL, maxEntries: maxEntries, startOffset: startOffset)
+    }
+
+    var byteOffset: Int {
+        fileChunker?.byteOffset ?? textChunker?.byteOffset ?? 0
+    }
+
+    func next() -> String? {
+        if let fileChunker { return fileChunker.next() }
+        return textChunker?.next()
+    }
+}
+
+nonisolated extension IngestService.PayloadV2 {
+    var byteCount: Int {
+        switch self {
+        case .text(let text): return text.utf8.count
+        case .file(let url): return PlaylistFileV2.byteCount(of: url)
+        }
+    }
+
+    var entryCount: Int {
+        switch self {
+        case .text(let text):
+            return IngestProgressLogicV2.entryCount(in: text)
+        case .file(let url):
+            return PlaylistFileV2.entryCount(of: url)
+        }
+    }
+
+    func chunkSource(maxEntries: Int, startOffset: Int)
+        -> PlaylistChunkSourceV2 {
+        switch self {
+        case .text(let text):
+            return PlaylistChunkSourceV2(
+                text: text, maxEntries: maxEntries, startOffset: startOffset)
+        case .file(let url):
+            return PlaylistChunkSourceV2(
+                fileURL: url, maxEntries: maxEntries, startOffset: startOffset)
+        }
+    }
+
+    /// The favourites-first byte scan. Over a file it runs
+    /// chunk by chunk with the ordinary scan - a first
+    /// streaming pass over disk is cheap, the extracted
+    /// listings are user-scale, and the general pass still
+    /// applies every entry, so a needle cap met per chunk
+    /// rather than per file can only change order, never
+    /// the catalog.
+    func favoritesScan(
+        slug: String, favorites: [FavoriteChannelRefV2],
+        probe: ExecutorProbe?
+    ) throws -> FavoritesFirstScanV2.Result {
+        switch self {
+        case .text(let text):
+            return try FavoritesFirstScanV2.scan(
+                text: text, slug: slug, favorites: favorites, probe: probe)
+        case .file(let url):
+            var combined = FavoritesFirstScanV2.Result()
+            let chunker = FilePlaylistChunkerV2(
+                url: url, maxEntries: 20_000)
+            while let chunk = chunker.next() {
+                try Task.checkCancellation()
+                let scan = try FavoritesFirstScanV2.scan(
+                    text: chunk, slug: slug,
+                    favorites: favorites, probe: probe)
+                combined.text += scan.text
+                combined.entries += scan.entries
+                combined.matchedKeys.formUnion(scan.matchedKeys)
+                combined.needlesScanned =
+                    max(combined.needlesScanned, scan.needlesScanned)
+                combined.needlesAbandoned += scan.needlesAbandoned
+            }
+            return combined
+        }
     }
 }

@@ -134,7 +134,12 @@ final class GuideLoadRunner: ObservableObject {
     private let ingest: IngestService
     private let epg: EpgIngestService
     private let center: GuideLoadCenter
-    private let fetchText: GuideTextFetcher
+    /// Test seam only since the Dec 10, 2026 jetsam:
+    /// production downloads the payload to the
+    /// checkpoint file and never holds it; a stub's
+    /// fixture text is written to that same file, so
+    /// tests drive the real file path.
+    private let fetchText: GuideTextFetcher?
     /// The checkpoint directory (IngestCheckpointV2).
     /// Injectable so tests interrupt loads in a temp
     /// directory, never the app's.
@@ -190,9 +195,7 @@ final class GuideLoadRunner: ObservableObject {
 
     init(container: ModelContainer,
          center: GuideLoadCenter,
-         fetchText: @escaping GuideTextFetcher = { playlist in
-             try await GuidePlaylistFetch.fetchText(for: playlist)
-         },
+         fetchText: GuideTextFetcher? = nil,
          epgFetchData: EpgDataFetcher? = nil,
          checkpoints: IngestCheckpointStoreV2? = nil,
          entriesPerChunk: Int = IngestConstants.entriesPerChunk) {
@@ -460,7 +463,7 @@ final class GuideLoadRunner: ObservableObject {
         }
         do {
             var note: String? = nil
-            var text: String? = nil
+            var payloadURL: URL? = nil
             var plan: IngestCheckpointPlanV2? = nil
             if let marker = checkpoints.marker(slug: slug) {
                 if marker.work == .guide {
@@ -475,7 +478,7 @@ final class GuideLoadRunner: ObservableObject {
                     let store = checkpoints
                     let inputs = marker.hasPayload
                         ? await Task.detached(priority: .userInitiated) {
-                            store.resumeInputs(for: marker)
+                            store.resumeFile(for: marker)
                         }.value
                         : nil
                     switch IngestResumeDecisionV2.decide(
@@ -483,7 +486,7 @@ final class GuideLoadRunner: ObservableObject {
                         payloadUsable: inputs != nil, now: Date()) {
                     case .resume:
                         if let inputs {
-                            text = inputs.text
+                            payloadURL = inputs.url
                             plan = IngestCheckpointPlanV2(
                                 store: checkpoints, marker: marker,
                                 resumed: true,
@@ -515,7 +518,7 @@ final class GuideLoadRunner: ObservableObject {
                     }
                 }
             }
-            if text == nil {
+            if payloadURL == nil {
                 // The marker goes down BEFORE the download:
                 // a quit during the fetch itself is an
                 // interruption too, and must not read as
@@ -530,7 +533,20 @@ final class GuideLoadRunner: ObservableObject {
                         stage: .loadingChannels, phase: .downloading,
                         resumeText: note))
                 do {
-                    text = try await fetchText(playlist)
+                    let destination = checkpoints.payloadURL(slug: slug)
+                    checkpoints.clearSeen(slug: slug)
+                    if let fetchText {
+                        // The test seam: fixture text into the
+                        // same checkpoint file production
+                        // downloads to.
+                        let fixture = try await fetchText(playlist)
+                        _ = checkpoints.writePayload(
+                            slug: slug, text: fixture)
+                    } else {
+                        try await GuidePlaylistFetch.download(
+                            for: playlist, to: destination)
+                    }
+                    payloadURL = destination
                 } catch {
                     // A download that FAILED ended; it was not
                     // interrupted. The row's error (stamped
@@ -546,14 +562,15 @@ final class GuideLoadRunner: ObservableObject {
                     store: checkpoints, marker: marker)
             }
             try Task.checkCancellation()
-            guard let text else { return nil }
+            guard let payloadURL else { return nil }
             let resumeNote = note
             // The chunk counts ride the centre's publish
             // gate (at most one publish per 0.25s,
             // change-only, phase changes at once) — the
             // EPG progress idiom, hop included.
             let report = try await ingest.refresh(
-                input: IngestPlaylistInput(playlist: playlist), text: text,
+                input: IngestPlaylistInput(playlist: playlist),
+                fileURL: payloadURL,
                 checkpoint: plan,
                 progress: { [weak self, center] update in
                     Task { @MainActor in
@@ -1158,56 +1175,71 @@ final class LoadBackgroundTime {
 /// this request, never on a stored row.
 enum GuidePlaylistFetch {
 
-    static func fetchText(for playlist: PlaylistV2) async throws -> String {
+    static func download(for playlist: PlaylistV2, to destination: URL) async throws {
         let authorization = KeychainHelper.authorizationHeader(
             kind: playlist.authKind,
             username: playlist.authUsername,
             secret: KeychainHelper.playlistSecret(forSlug: playlist.slug))
-        return try await fetchText(
+        try await download(
             urlString: playlist.url, authorization: authorization,
-            overrides: playlist.headerOverrides)
+            overrides: playlist.headerOverrides, to: destination)
     }
 
-    static func fetchText(
+    /// The payload as a file, never memory (Dec 10, 2026,
+    /// 22:48 EST: Eric's 2 GB Apple TV jetsammed five
+    /// minutes into a load whose payload existed as whole
+    /// Data, a whole String and the chunker's whole Data
+    /// again). Same request, same redirect session, same
+    /// one Cloudflare retry, same errors with the same
+    /// advice - the body lands on disk through a download
+    /// task and is moved onto the checkpoint's payload
+    /// path. Validation reads the head only; invalid
+    /// UTF-8 in a title no longer refuses a whole playlist
+    /// (chunks decode with replacement).
+    static func download(
         urlString: String, authorization: String?,
-        overrides: PlaylistHeaderOverrides = .none
-    ) async throws -> String {
+        overrides: PlaylistHeaderOverrides = .none,
+        to destination: URL
+    ) async throws {
         guard var request = XtreamURL.request(urlString: urlString, authorization: authorization, timeout: 30),
               let url = request.url
         else {
             throw PlaylistValidationError.invalidURL
         }
-        // The manual overrides win over the request
-        // builder's default User-Agent (Xtream Safari /
-        // IPTV-iOS) exactly as they win at play time — a
-        // header-gated playlist host is the same problem as
-        // a header-gated stream. Empty fields touch nothing.
         overrides.apply(to: &request)
         if XtreamURL.isPlayerAPI(url) {
             throw PlaylistValidationError.notXtreamAPI
         }
         let step = "Refreshing this playlist"
         let host = XtreamURL.hostDescription(url)
-        // A bare Xtream server address with no usable
-        // Basic sign-in: do not fetch the bare domain.
         if XtreamURL.isBareServer(url) {
             throw PlaylistValidationError.bareXtreamServerNeedsSignIn(host: host, step: step)
         }
-        let (data, response): (Data, URLResponse)
-        do {
-            // AuthenticatedFetch, not URLSession.shared:
-            // its delegate re-adds Authorization on a
-            // same-host redirect, which URLSession.shared
-            // strips. dataWithCloudflareRetry: a
-            // Cloudflare block page gets one identical
-            // retry.
-            (data, response) = try await AuthenticatedFetch.dataWithCloudflareRetry(for: request)
-        } catch {
-            throw PlaylistValidationError.requestFailed(
-                underlying: error, host: host, step: step,
-                advice: XtreamURL.transportAdvice(for: error, url: url))
+        func attempt() async throws -> (URL, URLResponse) {
+            do {
+                return try await AuthenticatedFetch.download(for: request)
+            } catch {
+                throw PlaylistValidationError.requestFailed(
+                    underlying: error, host: host, step: step,
+                    advice: XtreamURL.transportAdvice(for: error, url: url))
+            }
+        }
+        var (tempURL, response) = try await attempt()
+        // One identical retry for a Cloudflare block page,
+        // exactly as the buffered fetch did; the block
+        // page is small and only its head is read.
+        if let http = response as? HTTPURLResponse, http.statusCode == 403,
+           XtreamURL.isCloudflareBlockPage(headData(of: tempURL)) {
+            ProxyLog.shared.appendUpstream(
+                url: url, status: 403,
+                bytes: PlaylistFileV2.byteCount(of: tempURL),
+                note: "Cloudflare block page (403) — retrying once")
+            try? FileManager.default.removeItem(at: tempURL)
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            (tempURL, response) = try await attempt()
         }
         guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: tempURL)
             throw PlaylistValidationError.requestFailed(
                 underlying: URLError(.badServerResponse), host: host, step: step,
                 advice: "The server at \(host) did not answer with a playlist.")
@@ -1215,27 +1247,31 @@ enum GuidePlaylistFetch {
         guard http.statusCode == 200 else {
             let redirectedTo = AuthenticatedFetch.redirectedCrossHost(request: request, response: response)
             let authSent = request.value(forHTTPHeaderField: "Authorization") != nil
-            // Whether the get.php URL being refreshed was
-            // built by the app from a bare server address +
-            // the saved sign-in: the user never typed that
-            // URL, so the 403 advice must not tell them to
-            // check credentials "in the playlist URL
-            // itself". A Cloudflare block page overrides
-            // both — Cloudflare answered before the panel
-            // saw anything.
             let constructedFromBareServer = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines))
                 .map(XtreamURL.isBareServer) ?? false
-            let advice = XtreamURL.cloudflareBlockDetail(host: host, data: data)
+            let advice = XtreamURL.cloudflareBlockDetail(host: host, data: headData(of: tempURL))
                 ?? XtreamURL.statusDetail(code: http.statusCode, url: url, authSent: authSent, redirectedTo: redirectedTo, constructedFromBareServer: constructedFromBareServer)
+            try? FileManager.default.removeItem(at: tempURL)
             throw PlaylistValidationError.badStatus(
                 code: http.statusCode, host: host, step: step,
                 advice: advice)
         }
-        guard let text = String(data: data, encoding: .utf8),
-              text.contains("#EXTM3U")
-        else {
+        guard PlaylistFileV2.looksLikePlaylist(tempURL) else {
+            try? FileManager.default.removeItem(at: tempURL)
             throw PlaylistValidationError.notAPlaylist
         }
-        return text
+        try? FileManager.default.createDirectory(
+            at: destination.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: destination)
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+    }
+
+    /// The first 256 KB, for error diagnosis only.
+    private static func headData(of url: URL) -> Data {
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return Data() }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 256 * 1024)) ?? Data()
     }
 }

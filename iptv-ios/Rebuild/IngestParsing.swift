@@ -1490,7 +1490,12 @@ nonisolated struct PlaylistChunkerV2: IteratorProtocol {
     private static let marker = Data("#EXTINF:".utf8)
 
     init(text: String, maxEntries: Int, startOffset: Int = 0) {
-        self.data = Data(text.utf8)
+        self.init(data: Data(text.utf8), maxEntries: maxEntries,
+                  startOffset: startOffset)
+    }
+
+    init(data: Data, maxEntries: Int, startOffset: Int = 0) {
+        self.data = data
         self.maxEntries = maxEntries
         // A resumed load starts where its checkpoint left
         // off (IngestCheckpointV2): an entry boundary a
@@ -1563,5 +1568,205 @@ nonisolated struct PlaylistChunkerV2: IteratorProtocol {
               data[body..<(body + group.count)] == group
         else { return nil }
         return start
+    }
+}
+
+// MARK: - The payload on disk (Dec 10, 2026 jetsam)
+//
+// 22:48 EST, Eric's AppleTV5,3, five minutes into a
+// Riverman load: "killed by the operating system because
+// it is using too much memory." The inventory, from the
+// code: the download was whole Data, then a whole String
+// beside it; entryCount made another whole Data copy,
+// the checkpoint write another, the favourites scan
+// another, and PlaylistChunkerV2 held Data(text.utf8)
+// for the load's whole life - so at steady state the
+// payload existed at least twice (a few hundred
+// megabytes each at 1.2M entries), beside the film
+// session's seen keys and stored keys. The 5,000-entry
+// chunks were never the problem; everything around them
+// was whole-file.
+//
+// Now the payload is a file and only a file: downloaded
+// to the checkpoint's own payload path, counted in
+// windows, and cut into chunks from a bounded buffer.
+// The chunk cutting itself is the existing
+// PlaylistChunkerV2 over that buffer - same entry
+// boundaries, same pending-group rule, same byte
+// offsets a checkpoint can resume from - so parser
+// semantics do not move at all. Byte-level throughout:
+// CRLF is two bytes here, never one Swift Character, a
+// BOM is three bytes the first chunk's parser already
+// tolerates as it did in text, the last line needs no
+// newline (EOF returns the rest), and invalid UTF-8 in
+// a title decodes with replacement characters per chunk
+// instead of refusing the whole playlist, which is what
+// String(data:encoding:) did with one Latin-1 byte in
+// 1.2 million entries.
+
+/// Windowed reads over a payload file. One load, one
+/// reader, used from the ingest actor only.
+nonisolated final class FilePlaylistChunkerV2 {
+    private let handle: FileHandle?
+    private let maxEntries: Int
+    private let windowBytes: Int
+    private var buffer = Data()
+    /// Absolute byte offset of buffer's first byte.
+    private var bufferOffset: Int
+    private var atEnd = false
+    /// A buffer this large without a chunk boundary is
+    /// not a playlist anyone wrote (no entry markers, or
+    /// entries of megabytes); cut it at a line boundary
+    /// rather than becoming the whole file again.
+    nonisolated static let bufferCapBytes = 24 * 1024 * 1024
+    private static let marker = Data("#EXTINF:".utf8)
+
+    init(url: URL, maxEntries: Int, startOffset: Int = 0,
+         windowBytes: Int = 2 * 1024 * 1024) {
+        self.maxEntries = max(1, maxEntries)
+        self.windowBytes = max(4096, windowBytes)
+        self.bufferOffset = max(0, startOffset)
+        let handle = try? FileHandle(forReadingFrom: url)
+        if let handle, startOffset > 0 {
+            try? handle.seek(toOffset: UInt64(startOffset))
+        }
+        self.handle = handle
+        if handle == nil { atEnd = true }
+    }
+
+    deinit { try? handle?.close() }
+
+    /// Absolute offset where the next chunk starts - the
+    /// checkpoint's resume point, same meaning as the
+    /// in-memory chunker's.
+    var byteOffset: Int { bufferOffset }
+
+    func next() -> String? {
+        while true {
+            let entries = Self.entryMarkers(in: buffer)
+            if entries > maxEntries || (atEnd && !buffer.isEmpty) {
+                var chunker = PlaylistChunkerV2(
+                    data: buffer, maxEntries: maxEntries)
+                guard let chunk = chunker.next(), chunker.byteOffset > 0
+                else { return nil }
+                consume(chunker.byteOffset)
+                return chunk
+            }
+            if atEnd { return nil }
+            if buffer.count >= Self.bufferCapBytes {
+                // No boundary in 24 MB: cut at the last line
+                // end in the buffer (or the cap itself) and
+                // let the parsers judge it, bounded.
+                let cut = buffer.lastIndex(of: 0x0A).map { $0 + 1 }
+                    ?? buffer.count
+                let chunk = String(decoding: buffer.prefix(cut), as: UTF8.self)
+                consume(cut)
+                return chunk
+            }
+            readWindow()
+        }
+    }
+
+    private func consume(_ bytes: Int) {
+        bufferOffset += bytes
+        // Rebased Data: slices keep their parent's indices,
+        // and every offset in this file is zero-based.
+        buffer = Data(buffer.dropFirst(bytes))
+    }
+
+    private func readWindow() {
+        guard let handle,
+              let window = try? handle.read(upToCount: windowBytes),
+              !window.isEmpty
+        else {
+            atEnd = true
+            return
+        }
+        buffer.append(window)
+        if window.count < windowBytes { atEnd = true }
+    }
+
+    /// Entry markers at line starts, exactly the
+    /// chunker's own test - an approximate count here
+    /// could cut a chunk mid-entry, so there is no
+    /// approximate count.
+    nonisolated static func entryMarkers(in data: Data) -> Int {
+        var count = 0
+        var searchFrom = 0
+        while searchFrom < data.count,
+              let found = data.range(of: marker,
+                                     in: searchFrom..<data.count) {
+            searchFrom = found.upperBound
+            var lineStart = found.lowerBound
+            while lineStart > 0,
+                  data[lineStart - 1] == 0x20 || data[lineStart - 1] == 0x09 {
+                lineStart -= 1
+            }
+            if lineStart == 0 || data[lineStart - 1] == 0x0A
+                || data[lineStart - 1] == 0x0D {
+                count += 1
+            }
+        }
+        return count
+    }
+}
+
+/// Whole-file questions, answered in windows.
+nonisolated enum PlaylistFileV2 {
+    nonisolated static func byteCount(of url: URL) -> Int {
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return values?.fileSize ?? 0
+    }
+
+    /// `#EXTINF:` occurrences, the same count
+    /// IngestProgressLogicV2.entryCount makes over text,
+    /// in 2 MB windows with a marker-length carry so a
+    /// marker straddling a window is counted once.
+    nonisolated static func entryCount(of url: URL) -> Int {
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return 0 }
+        defer { try? handle.close() }
+        let marker = Data("#EXTINF:".utf8)
+        var count = 0
+        var carry = Data()
+        while true {
+            let window = (try? handle.read(upToCount: 2 * 1024 * 1024)) ?? nil
+            guard let window, !window.isEmpty else {
+                // The carry is the file's last bytes; a
+                // marker wholly inside it still counts.
+                var from = 0
+                while from < carry.count,
+                      let found = carry.range(of: marker, in: from..<carry.count) {
+                    count += 1
+                    from = found.upperBound
+                }
+                return count
+            }
+            var data = carry
+            data.append(window)
+            // Markers starting in the last marker-length-1
+            // bytes may be incomplete; they ride the carry.
+            let searchable = max(0, data.count - (marker.count - 1))
+            var from = 0
+            while from < searchable,
+                  let found = data.range(of: marker, in: from..<data.count),
+                  found.lowerBound < searchable {
+                count += 1
+                from = found.upperBound
+            }
+            carry = Data(data.suffix(marker.count - 1))
+        }
+    }
+
+    /// Is this a playlist at all: #EXTM3U in the first
+    /// megabyte (it belongs at the top; a BOM or a
+    /// comment preamble does not move it further).
+    nonisolated static func looksLikePlaylist(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 1024 * 1024)
+        else { return false }
+        return head.range(of: Data("#EXTM3U".utf8)) != nil
     }
 }
