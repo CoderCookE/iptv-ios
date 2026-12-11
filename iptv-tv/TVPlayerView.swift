@@ -65,6 +65,9 @@ struct TVPlayerView: View {
     @State private var showDetails = false
     @State private var showingSources = false
     @State private var overrideData: ChannelPlayDataV2?
+    /// The Menu hint's four seconds (TransientOverlayV2).
+    @State private var hintShown = true
+    @State private var hintWake = 0
     private var activeData: ChannelPlayDataV2 { overrideData ?? data }
 
     var body: some View {
@@ -104,11 +107,29 @@ struct TVPlayerView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .padding(.bottom, 32)
                     } else {
+                        // A hint, not furniture: up when the
+                        // stream starts and when the player
+                        // changes state (play, pause,
+                        // buffering - the remote presses
+                        // AVKit lets us see; a swipe that
+                        // only summons AVKit's own chrome is
+                        // not observable, and stealing the
+                        // remote from the system transport to
+                        // catch it would break the transport),
+                        // gone after four seconds of picture.
                         Text("Press Menu to stop and go back")
                             .font(.callout)
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.bottom, 32)
+                            .transientOverlay(
+                                shown: $hintShown, wake: hintWake,
+                                pinned: viewModel.isLoading)
                     }
+                }
+                .allowsHitTesting(false)
+                .onReceive(player.publisher(
+                    for: \.timeControlStatus)) { _ in
+                    hintWake += 1
                 }
             } else {
                 ProgressView("Loading \(data.channelName)…")
@@ -135,6 +156,14 @@ struct TVPlayerView: View {
             case .showError:
                 fallbackNote = nil
             }
+        }
+        .onChange(of: viewModel.isPlaying) { _, playing in
+            // The fallback note named a retry; a stream
+            // playing again is that retry over. Nothing
+            // cleared it before, so "trying again" could
+            // sit over a healthy picture for the session.
+            if playing { fallbackNote = nil }
+            hintWake += 1
         }
         .onChange(of: viewModel.audioOnlyEvents) { _, _ in
             // Sound with no picture: VLC's job, on the box.

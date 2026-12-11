@@ -53,6 +53,8 @@ struct TVVlcPlayerView: View {
     /// the value).
     let data: ChannelPlayDataV2
     @State private var showDetails = false
+    @State private var hintShown = true
+    @State private var hintWake = 0
 
     var body: some View {
         ZStack {
@@ -83,17 +85,31 @@ struct TVVlcPlayerView: View {
                             .font(.callout)
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.bottom, 32)
+                            .transientOverlay(
+                                shown: $hintShown, wake: hintWake,
+                                pinned: viewModel.isLoading
+                                    || viewModel.isBuffering
+                                    || !viewModel.isPlaying)
                     }
                 }
+                .allowsHitTesting(false)
             } else {
                 ProgressView("Loading \(data.channelName)…")
                     .tint(.white)
                     .foregroundStyle(.white)
             }
         }
+        // The surface holds focus so the remote reaches
+        // these; every press also wakes the hint for its
+        // four seconds (TransientOverlayV2).
+        .focusable()
+        .onMoveCommand { _ in hintWake += 1 }
+        .onTapGesture { hintWake += 1 }
         .onPlayPauseCommand {
+            hintWake += 1
             viewModel.togglePlayPause()
         }
+        .onChange(of: viewModel.isPlaying) { _, _ in hintWake += 1 }
         .task {
             // Only start playback when this is not the channel
             // already playing: reopening the player for the same

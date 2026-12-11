@@ -164,6 +164,8 @@ struct TVVlcFilmPlayerView: View {
     @EnvironmentObject private var vlcLivePlayer: VlcLivePlayerModelV2
 
     let play: TVFilmPlay
+    @State private var transportShown = true
+    @State private var transportWake = 0
 
     var body: some View {
         ZStack {
@@ -193,6 +195,7 @@ struct TVVlcFilmPlayerView: View {
         // dismisses the cover, as it does everywhere.
         .focusable()
         .onMoveCommand { direction in
+            transportWake += 1
             switch direction {
             case .left:
                 viewModel.seek(bySeconds: -TVFilmTransportLogic.skipSeconds)
@@ -202,9 +205,12 @@ struct TVVlcFilmPlayerView: View {
                 break
             }
         }
+        .onTapGesture { transportWake += 1 }
         .onPlayPauseCommand {
+            transportWake += 1
             viewModel.togglePlayPause()
         }
+        .onChange(of: viewModel.isPlaying) { _, _ in transportWake += 1 }
         .task {
             filmPlayer.stop()
             livePlayer.stop()
@@ -220,9 +226,14 @@ struct TVVlcFilmPlayerView: View {
     }
 
     /// Title, playhead and the remote's contract, over
-    /// the picture's lower edge. Always up, unlike the
-    /// native player's: VLC has no system transport to
-    /// summon, so the line IS the transport's face.
+    /// the picture's lower edge. VLC has no system
+    /// transport to summon, so the line IS the
+    /// transport's face - but a face, not furniture
+    /// (Eric, Dec 11, 2026, the pinned-hint sweep): up
+    /// at the start, on every remote press, and while
+    /// paused, loading, buffering or carrying a status;
+    /// four seconds into clean playback the film gets
+    /// the whole screen, and any press brings it back.
     private var transportLine: some View {
         VStack {
             Spacer()
@@ -263,6 +274,11 @@ struct TVVlcFilmPlayerView: View {
             .padding(.horizontal, 48)
             .padding(.bottom, 36)
         }
+        .transientOverlay(
+            shown: $transportShown, wake: transportWake,
+            pinned: viewModel.isPaused || viewModel.isLoading
+                || viewModel.isBuffering
+                || viewModel.statusMessage != nil)
         .allowsHitTesting(false)
     }
 

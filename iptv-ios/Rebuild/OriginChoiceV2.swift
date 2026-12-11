@@ -94,6 +94,55 @@ nonisolated enum TransientNoticeV2 {
     static func shouldClear(current: String?, shown: String) -> Bool {
         current == shown
     }
+    /// An overlay is up while its four seconds run, or
+    /// while the state it names still holds (paused,
+    /// loading, a status worth reading). Nothing else
+    /// keeps a line over a playing picture.
+    static func isShown(timerShown: Bool, pinned: Bool) -> Bool {
+        timerShown || pinned
+    }
+}
+
+/// The toast's view half (Eric, Dec 11, 2026 00:08 EST:
+/// "we still have Press Menu to top and go Back also
+/// pinned to the bottom" - the hint was an else-branch,
+/// so a healthy stream with no status showed it forever,
+/// which is exactly when nobody needs it). Shown when
+/// playback starts and whenever `wake` moves (a remote
+/// press, a state change), faded after the same four
+/// seconds as the alternate-source notice, pinned only
+/// while `pinned` says the state still holds. The caller
+/// owns the state so it can also decide hit testing; a
+/// hidden overlay never takes a press.
+struct TransientOverlayV2: ViewModifier {
+    @Binding var shown: Bool
+    var wake: Int
+    var pinned: Bool
+
+    func body(content: Content) -> some View {
+        let up = TransientNoticeV2.isShown(
+            timerShown: shown, pinned: pinned)
+        return content
+            .opacity(up ? 1 : 0)
+            .allowsHitTesting(up)
+            .animation(.easeInOut(duration: 0.35), value: up)
+            .task(id: wake) {
+                shown = true
+                try? await Task.sleep(nanoseconds: UInt64(
+                    TransientNoticeV2.seconds * 1_000_000_000))
+                guard !Task.isCancelled else { return }
+                shown = false
+            }
+    }
+}
+
+extension View {
+    func transientOverlay(
+        shown: Binding<Bool>, wake: Int, pinned: Bool
+    ) -> some View {
+        modifier(TransientOverlayV2(
+            shown: shown, wake: wake, pinned: pinned))
+    }
 }
 
 /// Play from... / Try another source, shared. Tried
