@@ -55,7 +55,24 @@ struct TVPlayerView: View {
     /// the value).
     let data: ChannelPlayDataV2
 
+    /// Bounded fallback state for this opening
+    /// (LiveFallbackV2): failures counted from the
+    /// baseline at open, one fresh retry, then VLC on
+    /// the box, never a loop.
+    @State private var failureBaseline: Int?
+    @State private var handedToVlc = false
+    @State private var fallbackNote: String?
+    @State private var showDetails = false
+
     var body: some View {
+        if handedToVlc {
+            TVVlcPlayerView(data: data)
+        } else {
+            avBody
+        }
+    }
+
+    private var avBody: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             // A terminal error wins over any player object
@@ -75,7 +92,7 @@ struct TVPlayerView: View {
                 // no buttons over it — Menu goes back (and stops).
                 VStack {
                     Spacer()
-                    if let status = viewModel.statusMessage {
+                    if let status = fallbackNote ?? viewModel.statusMessage {
                         Text(status)
                             .font(.callout)
                             .foregroundStyle(.white)
@@ -96,7 +113,33 @@ struct TVPlayerView: View {
                     .foregroundStyle(.white)
             }
         }
+        .onChange(of: viewModel.terminalStreamFailures) { _, count in
+            guard let failureBaseline else { return }
+            switch LiveFallbackV2.step(
+                terminalFailuresThisOpening: count - failureBaseline) {
+            case .retrySamePlayer:
+                fallbackNote = "The stream sent something this player couldn't use — trying again with a fresh session…"
+                Task {
+                    await viewModel.retry(
+                        vpnDetected: VpnMonitor.shared.isVpnDetected)
+                }
+            case .otherPlayer:
+                fallbackNote = nil
+                viewModel.stop()
+                handedToVlc = true
+            case .showError:
+                fallbackNote = nil
+            }
+        }
+        .onChange(of: viewModel.audioOnlyEvents) { _, _ in
+            // Sound with no picture: VLC's job, on the box.
+            viewModel.stop()
+            handedToVlc = true
+        }
         .task {
+            if failureBaseline == nil {
+                failureBaseline = viewModel.terminalStreamFailures
+            }
             // Only start playback when this is not the channel
             // already playing: reopening the player for the same
             // channel must resume the same session, not restart
@@ -127,7 +170,7 @@ struct TVPlayerView: View {
                 // chain and the proxy's last lines go on
                 // the screen itself, so a photo of this
                 // screen is a complete failure report.
-                if let diagnostic = viewModel.diagnostic {
+                if showDetails, let diagnostic = viewModel.diagnostic {
                     Text(diagnostic.failureSummary)
                         .font(.caption.monospaced())
                         .foregroundStyle(.white.opacity(0.75))
@@ -143,6 +186,9 @@ struct TVPlayerView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            Button(showDetails ? "Hide details" : "Details") {
+                showDetails.toggle()
+            }
             Button("Back") { dismiss() }
         }
         .foregroundStyle(.white)

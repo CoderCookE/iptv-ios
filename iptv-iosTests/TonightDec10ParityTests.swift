@@ -263,3 +263,30 @@ struct EpgTierTests {
             profiles: [off], favoriteKeys: []) == nil)
     }
 }
+
+// MARK: - Real-TV -12312 (Dec 10, 2026)
+
+@Suite struct LiveFallbackTests {
+    @Test func boundedSteps() {
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 1) == .retrySamePlayer)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 2) == .otherPlayer)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 3) == .showError)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 9) == .showError)
+    }
+
+    @Test func segmentTypesShared() {
+        // One proxy, both platforms: .txt TS is MP2T,
+        // text/plain never relayed as media.
+        #expect(ProxySegmentContentType.served(
+            pathExtension: "txt", upstream: "text/plain") == "video/MP2T")
+        #expect(ProxySegmentContentType.served(
+            pathExtension: "", upstream: "text/plain") == "video/MP2T")
+    }
+
+    @Test func sequenceNote() {
+        let text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:61\n#EXTINF:10,\na.txt\n#EXTINF:10,\nb.txt\n"
+        #expect(LocalProxyServer.mediaSequenceNote(text) == "sequence 61, 2 segments")
+        #expect(LocalProxyServer.mediaSequenceNote("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n")
+            == "master or unsequenced")
+    }
+}

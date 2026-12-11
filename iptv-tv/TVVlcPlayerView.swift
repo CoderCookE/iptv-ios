@@ -52,6 +52,7 @@ struct TVVlcPlayerView: View {
     /// at play time, the playlist's VPN-only flag carried on
     /// the value).
     let data: ChannelPlayDataV2
+    @State private var showDetails = false
 
     var body: some View {
         ZStack {
@@ -120,7 +121,7 @@ struct TVVlcPlayerView: View {
         } description: {
             VStack(alignment: .leading, spacing: 16) {
                 Text(error)
-                if let diagnostic = viewModel.diagnostic {
+                if showDetails, let diagnostic = viewModel.diagnostic {
                     Text(diagnostic.failureSummary)
                         .font(.caption.monospaced())
                         .foregroundStyle(.white.opacity(0.75))
@@ -136,6 +137,7 @@ struct TVVlcPlayerView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            Button(showDetails ? "Hide details" : "Details") { showDetails.toggle() }
             Button("Back") { dismiss() }
         }
         .foregroundStyle(.white)

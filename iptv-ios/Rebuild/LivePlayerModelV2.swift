@@ -119,6 +119,18 @@ final class LivePlayerModelV2: ObservableObject {
     /// left alone rather than erroring a playing stream.
     var onAudioOnly: ((ChannelPlayDataV2) -> Void)?
 
+    /// Terminal stream failures, counted for the TV
+    /// fallback (Dec 10, 2026: a live channel played
+    /// ~30s on the real Apple TV, then CoreMedia
+    /// -12312 dead-ended it). Only real stream
+    /// failures count - a VPN refusal or a missing
+    /// address is not something another player fixes.
+    @Published private(set) var terminalStreamFailures = 0
+    /// Audio-only presentations, so a view that owns
+    /// both engines itself (TV) can hand off without
+    /// the centre callback.
+    @Published private(set) var audioOnlyEvents = 0
+
     init(service: PlaybackService) {
         self.service = service
     }
@@ -325,6 +337,7 @@ final class LivePlayerModelV2: ObservableObject {
                 "AVPlayer presented audio only",
                 "no playable video track, presentation size \(Int(size.width))x\(Int(size.height)) after \(Int(AudioOnlyDetectionV2.graceSeconds))s - handing the channel to VLC")
             self.finishDiagnostic(errorChain: "", failingURL: "")
+            self.audioOnlyEvents += 1
             if let onAudioOnly = self.onAudioOnly, let data = self.lastPlayData {
                 onAudioOnly(data)
             }
@@ -412,6 +425,7 @@ final class LivePlayerModelV2: ObservableObject {
             self.sessionId = nil
         }
         finishDiagnostic(errorChain: diagnosticChain, failingURL: failingURL)
+        terminalStreamFailures += 1
         if origins.count > 1 {
             errorMessage = "None of this channel's \(origins.count) sources played. Last error: \(detail)"
         } else if singleOriginPrefix {
@@ -501,3 +515,21 @@ final class LivePlayerModelV2: ObservableObject {
     }
 }
 #endif // os(iOS) || os(tvOS)
+
+/// The bounded live fallback (Dec 10, 2026): a stream
+/// AVPlayer dies on gets ONE fresh-session retry (a new
+/// edge assignment fixes a bad one), then the other
+/// player, then the plain error. Never a loop: the
+/// count is per opening of the player, and the third
+/// answer is final.
+nonisolated enum LiveFallbackV2 {
+    enum Step: Equatable { case retrySamePlayer, otherPlayer, showError }
+    static func step(terminalFailuresThisOpening failures: Int) -> Step {
+        switch failures {
+        case ..<1: return .showError
+        case 1: return .retrySamePlayer
+        case 2: return .otherPlayer
+        default: return .showError
+        }
+    }
+}

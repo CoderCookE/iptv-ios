@@ -25,6 +25,7 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 10, 2026 — evening", lines: [
+            "A live channel that starts then dies on the TV no longer dead-ends: the stream stays pinned to the server it started on instead of being re-assigned every refresh, one fresh retry happens by itself, and then the other player takes over. The error screen keeps its log behind Details.",
             "Apple TV samples work like the iPhone now: a fresh TV starts with Free-TV and the Internet Archive films already in Sources, the empty Guide and On Demand screens offer the same Load sample sources button, and the full 51-source sample list is in Settings → Sources → Sample sources on both.",
             "Search has a Programming section now: programmes from the guide matching by title or description, on now first, with the channel and times. Channels are just channels - a programme match no longer shows up as an unexplained channel.",
             "The guide no longer syncs categories no profile shows - faster guide loads and a smaller store, and the line above the guide says how many were skipped. Show a category again and its guide loads right away, favourites and your profile first.",

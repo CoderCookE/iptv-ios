@@ -239,6 +239,23 @@ final class LocalProxyServer {
     /// in flight for them don't 410. Without this grace period the
     /// player reads HTTP 410 Gone as "resource unavailable" (-1008).
     private var retiredSessions: [String: (session: ProxySession, retiredAt: Date)] = [:]
+    /// Session -> requested playlist URL -> the final media
+    /// playlist URL the first fetch landed on (Dec 10, 2026,
+    /// Eric's real Apple TV: Riverman HLS played, then
+    /// CoreMedia -12312 ~30s in; every refresh re-asked the
+    /// panel master and was redirected to a DIFFERENT
+    /// rotating edge subdomain). The no-audio master path
+    /// inlines the media playlist at the master's URL, so
+    /// AVPlayer's live refresh re-runs the whole assignment:
+    /// a new edge can serve a different sequence window,
+    /// different segment identity, or a sequence that goes
+    /// backwards - all things AVPlayer kills an item for,
+    /// with every fetch a 200 in the log. Pinning the
+    /// session to the first edge it landed on makes a
+    /// refresh what HLS intends: the same media playlist,
+    /// later. A pinned fetch that fails clears the pin and
+    /// asks the panel again, once.
+    private var pinnedMedia: [String: [String: URL]] = [:]
     /// How long an ended session still answers requests.
     static let sessionGraceSeconds: TimeInterval = 15
     private var startContinuations: [CheckedContinuation<URL?, Never>] = []
@@ -638,6 +655,11 @@ final class LocalProxyServer {
         _ url: URL, origin: StreamOrigin, range: String?
     ) -> (URLRequest, String) {
         var request = URLRequest(url: url, timeoutInterval: 30)
+        // Live playlists must never come from a cache, and a
+        // segment is asked for once: the default protocol
+        // policy could serve a stale playlist window under a
+        // live item (Dec 10, 2026 -12312 audit).
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         if !origin.referer.isEmpty {
             request.setValue(origin.referer, forHTTPHeaderField: "Referer")
         }
@@ -720,6 +742,36 @@ final class LocalProxyServer {
                                        note: note)
     }
 
+    /// The served playlist's sequence window, for the log:
+    /// the next -12312 photo should show whether the
+    /// sequence regressed, not leave it to theory.
+    nonisolated static func mediaSequenceNote(_ text: String) -> String {
+        var sequence: Int?
+        var segments = 0
+        for line in text.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
+                sequence = Int(trimmed.dropFirst("#EXT-X-MEDIA-SEQUENCE:".count))
+            } else if !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+                segments += 1
+            }
+        }
+        guard let sequence else { return "master or unsequenced" }
+        return "sequence \(sequence), \(segments) segments"
+    }
+
+    private func pinnedURL(sessionId: String, requested: URL) -> URL? {
+        queue.sync { pinnedMedia[sessionId]?[requested.absoluteString] }
+    }
+
+    private func pin(_ media: URL, sessionId: String, requested: URL) {
+        queue.sync { pinnedMedia[sessionId, default: [:]][requested.absoluteString] = media }
+    }
+
+    private func clearPin(sessionId: String, requested: URL) {
+        queue.sync { pinnedMedia[sessionId]?[requested.absoluteString] = nil }
+    }
+
     // MARK: - Playlist endpoint
 
     /// The /play endpoint: fetch an origin playlist whole and serve
@@ -744,7 +796,15 @@ final class LocalProxyServer {
         do {
             // Fetch whole, with no Range: a playlist must be
             // returned whole with 200, never as a truncated 206.
-            var fetched = try await fetchUpstream(url, origin: origin, range: nil)
+            let pinned = pinnedURL(sessionId: session.id, requested: url)
+            var fetched = try await fetchUpstream(
+                pinned ?? url, origin: origin, range: nil)
+            if pinned != nil, !(200..<300).contains(fetched.0) {
+                // The pinned edge is gone: clear it and let
+                // the panel assign a new one, once.
+                clearPin(sessionId: session.id, requested: url)
+                fetched = try await fetchUpstream(url, origin: origin, range: nil)
+            }
             if fetched.0 >= 500 {
                 // One retry (Dec 10): panels redirect to
                 // rotating hosts and a 5xx is often that
@@ -763,8 +823,13 @@ final class LocalProxyServer {
             let text = String(decoding: data, as: UTF8.self)
                 .replacingOccurrences(of: "\u{FEFF}", with: "")
             if text.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") {
+                if !text.contains("#EXT-X-STREAM-INF") {
+                    // A media playlist reached by redirect:
+                    // pin where it landed, same reason.
+                    pin(finalURL, sessionId: session.id, requested: url)
+                }
                 let rewritten = try await rewritePlaylist(text, baseURL: finalURL, session: session,
-                                                          origin: origin, depth: 0)
+                                                          origin: origin, depth: 0, pinFor: url)
                 // Diagnostic log: what the player was actually handed —
                 // the CODECS the rewritten playlist declares and
                 // whether its audio rendition was relayed. A missing
@@ -781,9 +846,10 @@ final class LocalProxyServer {
                 let (host, path) = ProxyLogEntry.hostAndPath(of: url)
                 ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
                                        bytes: rewritten.utf8.count,
-                                       note: "playlist served — CODECS=\(codecs.isEmpty ? "(none declared)" : codecs), audio rendition: \(hasAudio ? "yes" : "no")")
+                                       note: "playlist served — CODECS=\(codecs.isEmpty ? "(none declared)" : codecs), audio rendition: \(hasAudio ? "yes" : "no"), \(Self.mediaSequenceNote(rewritten))")
                 send(connection, status: 200, contentType: "application/vnd.apple.mpegurl",
-                     body: Data(rewritten.utf8))
+                     body: Data(rewritten.utf8),
+                     extraHeaders: ["Cache-Control": "no-store"])
             } else if url.pathExtension.lowercased() == "m3u8" {
                 throw LocalProxyError.notAPlaylist(host: url.host ?? url.absoluteString, contentType: contentType)
             } else {
@@ -976,20 +1042,22 @@ final class LocalProxyServer {
     /// keep their audio rendition (see the file header); media
     /// playlists are tail-trimmed when live.
     private func rewritePlaylist(_ text: String, baseURL: URL, session: ProxySession,
-                                 origin: StreamOrigin, depth: Int) async throws -> String {
+                                 origin: StreamOrigin, depth: Int,
+                                 pinFor: URL? = nil) async throws -> String {
         if depth > Self.maxPlaylistDepth { throw LocalProxyError.tooDeep }
         let lines = text.components(separatedBy: .newlines)
         let hasStreamInf = lines.contains { $0.hasPrefix("#EXT-X-STREAM-INF") }
 
         if hasStreamInf {
             return try await rewriteMaster(lines, baseURL: baseURL, session: session,
-                                           origin: origin, depth: depth)
+                                           origin: origin, depth: depth, pinFor: pinFor)
         }
         return rewriteMedia(lines, baseURL: baseURL, session: session)
     }
 
     private func rewriteMaster(_ lines: [String], baseURL: URL, session: ProxySession,
-                               origin: StreamOrigin, depth: Int) async throws -> String {
+                               origin: StreamOrigin, depth: Int,
+                               pinFor: URL? = nil) async throws -> String {
         // Best variant by BANDWIDTH, and the AUDIO group it names.
         var best: (bandwidth: Int, uri: String, tag: String)?
         var audioGroup = ""
@@ -1039,6 +1107,7 @@ final class LocalProxyServer {
             guard variantText.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("#EXTM3U") else {
                 throw LocalProxyError.notAPlaylist(host: variantURL.host ?? "", contentType: "")
             }
+            if let pinFor { pin(variantFinalURL, sessionId: session.id, requested: pinFor) }
             return try await rewritePlaylist(variantText, baseURL: variantFinalURL, session: session,
                                              origin: origin, depth: depth + 1)
         }
@@ -1067,6 +1136,7 @@ final class LocalProxyServer {
                                                      variantURL: variantFinalURL, origin: origin) {
                 if sniffed.hasAudio, sniffed.codecs != nil {
                     // Muxed variant: serve it directly, rewritten.
+                    if let pinFor { pin(variantFinalURL, sessionId: session.id, requested: pinFor) }
                     return try await rewritePlaylist(variantText, baseURL: variantFinalURL, session: session,
                                                      origin: origin, depth: depth + 1)
                 }
