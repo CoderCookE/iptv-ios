@@ -2091,3 +2091,26 @@ stale/never-loaded guides fetch on launch, owed rows say
 Loading…, and a matched-N-of-M verdict sits above the grid
 — a never-fetched EPG must never hide in Unknown rows
 again.
+
+**The centred overlay (Dec 10, 2026, evening — the red line
+at 11:30 PM):** `.offset` does not count toward a view's
+size, so an overlay ZStack of offset rectangles is as wide
+as its widest child (2pt), and `.frame(width:)` centres by
+default. The Guide's now line started at the middle of the
+screen and then took its full correct offset — half a screen
+of error, worse the wider the device, with every number in
+the math right. A report earlier that day claimed the math
+"cannot draw that by construction"; it couldn't, and the
+layout did. Rule: any stack positioned by offsets pins
+`alignment: .topLeading` on every frame around it, and a
+screenshot that contradicts the arithmetic is evidence about
+LAYOUT, not a misreading. Same pass: content drawn at
+`-offset` means the scroll offset moves opposite the finger.
+EPG matching is three conservative stages now (exact,
+unambiguous id variant with country kept, unambiguous
+display name) and the verdict reports what the guides list
+and how many channels carry no id — a low match rate on a
+panel is usually the panel's ceiling, and the screen must
+say which. A Settings toggle applies to every surface that
+shows the thing it names, TMDB rails included; "wired into
+the grid filter" is not "works".
