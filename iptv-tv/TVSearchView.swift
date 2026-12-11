@@ -298,7 +298,7 @@ struct TVSearchView: View {
     private func sectionView(_ section: GlobalSearchSectionV2) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 16) {
-                Text(section.title)
+                Text(section == .live ? "Channels" : section.title)
                     .font(.system(size: 34, weight: .bold))
                     .lineLimit(1)
                 Text(countLine(section))
@@ -310,7 +310,9 @@ struct TVSearchView: View {
                 }
             }
             switch section {
-            case .live: liveSection
+            case .live:
+                liveSection
+                programmingSection
             case .movies:
                 filmSection(
                     rows: results.movieRows, shown: results.moviesShown,
@@ -345,7 +347,7 @@ struct TVSearchView: View {
     private var liveSection: some View {
         if results.liveRows.isEmpty {
             if results.liveStatus == .done {
-                emptyLine("No channels or programmes match.")
+                emptyLine("No channels match.")
             }
         } else {
             LazyVStack(spacing: 8) {
@@ -360,6 +362,84 @@ struct TVSearchView: View {
                 }
             }
         }
+    }
+
+    /// Programming, under Channels (Dec 10, 2026), in
+    /// its own focus section: on now first, then soonest.
+    /// Select plays the channel - the TV search's one
+    /// channel idiom, for an upcoming programme too (the
+    /// row says when it starts; there is no reminder
+    /// system to hand it to, and inventing one here would
+    /// be scope nobody asked for).
+    @ViewBuilder
+    private var programmingSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 16) {
+                Text("Programming")
+                    .font(.system(size: 34, weight: .bold))
+                    .lineLimit(1)
+                Text(ProgrammingTextV2.countLine(
+                    results.programming,
+                    searching: results.liveStatus != .done))
+                    .font(.system(size: 24))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if results.liveStatus == .checkingProgrammes {
+                    ProgressView()
+                }
+            }
+            if results.programming.rows.isEmpty {
+                if results.liveStatus == .done {
+                    emptyLine(ProgrammingTextV2.emptyLine(results.programming))
+                }
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(results.programming.rows.prefix(
+                        results.programmingShown)) { row in
+                        programmeRow(row)
+                    }
+                }
+                .focusSection()
+                if results.programmingShown < results.programming.rows.count {
+                    Button("Show more programmes (\(results.programmingShown) of \(results.programming.rows.count)\(results.programming.capped ? "+" : ""))") {
+                        model.showMoreProgramming()
+                    }
+                }
+            }
+        }
+        .padding(.top, 24)
+    }
+
+    private func programmeRow(_ row: ProgrammingRowV2) -> some View {
+        let locked = vpnLockedSlugs.contains(row.channel.playlistSlug)
+        return Button {
+            if !locked { presenter.play(channelKey: row.channel.key) }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(row.title)
+                        .font(.system(size: 27, weight: .semibold))
+                        .lineLimit(1)
+                    if locked {
+                        Image(systemName: "lock.fill")
+                            .foregroundStyle(.red)
+                    }
+                }
+                Text(locked ? VpnMonitor.vpnRestrictedMessage
+                     : ProgrammingTextV2.timeLine(row, now: now)
+                        + (row.desc.isEmpty ? "" : " · \(row.desc)"))
+                    .font(.system(size: 21))
+                    .foregroundStyle(locked ? Color.red
+                        : row.isOnNow(at: now) ? Color.accentColor
+                        : Color.secondary)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 84)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+        }
+        .buttonStyle(TVRowButtonStyle())
     }
 
     @ViewBuilder

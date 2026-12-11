@@ -416,3 +416,42 @@ final class GlobalSearchModelV2: ObservableObject {
         results.showMoreFilms(section)
     }
 }
+
+/// Programming rows' shared wording, both platforms:
+/// "On now · 8:00-9:00 PM · WABC" or "9:00-10:00 PM ·
+/// WABC" (with the weekday when it is not today - the
+/// stored guide reaches ~12 hours, so late-evening
+/// searches cross midnight), and the section's honest
+/// empty/count lines.
+nonisolated enum ProgrammingTextV2 {
+    nonisolated static func timeLine(
+        _ row: ProgrammingRowV2, now: Date = Date()
+    ) -> String {
+        let time = "\(row.start.formatted(date: .omitted, time: .shortened))–\(row.end.formatted(date: .omitted, time: .shortened))"
+        let day = Calendar.current.isDate(row.start, inSameDayAs: now)
+            ? "" : row.start.formatted(.dateTime.weekday(.abbreviated)) + " "
+        let when = row.isOnNow(at: now) ? "On now · \(time)" : "\(day)\(time)"
+        return "\(when) · \(row.channel.name)"
+    }
+
+    nonisolated static func countLine(
+        _ result: ProgrammingSearchResultV2, searching: Bool
+    ) -> String {
+        if searching { return "Checking the guide…" }
+        if !result.hasGuideData { return "No guide data yet" }
+        let through = result.guideThrough.map {
+            " · guide through \($0.formatted(date: .omitted, time: .shortened))"
+        } ?? ""
+        return result.capped
+            ? "first \(result.rows.count) — add a word to narrow\(through)"
+            : "\(result.matchedCount) programme\(result.matchedCount == 1 ? "" : "s")\(through)"
+    }
+
+    nonisolated static func emptyLine(
+        _ result: ProgrammingSearchResultV2
+    ) -> String {
+        result.hasGuideData
+            ? "No programmes match in the guide data we hold."
+            : "No guide data yet — load a playlist's guide and programmes will search here."
+    }
+}

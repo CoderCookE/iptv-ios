@@ -77,7 +77,7 @@ struct GlobalSearchViewV2: View {
     private func sectionView(_ section: GlobalSearchSectionV2) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Text(section.title)
+                Text(section == .live ? "Channels" : section.title)
                     .font(.headline)
                 Text(countLine(section))
                     .font(.subheadline)
@@ -89,7 +89,9 @@ struct GlobalSearchViewV2: View {
             }
             .padding(.horizontal)
             switch section {
-            case .live: liveRows
+            case .live:
+                liveRows
+                programmingSection
             case .movies:
                 filmGrid(
                     rows: results.movieRows, shown: results.moviesShown,
@@ -124,7 +126,7 @@ struct GlobalSearchViewV2: View {
     private var liveRows: some View {
         if results.liveRows.isEmpty {
             if results.liveStatus == .done {
-                emptyLine("No channels or programmes match.")
+                emptyLine("No channels match.")
             }
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -143,6 +145,72 @@ struct GlobalSearchViewV2: View {
                 .padding(.horizontal)
             }
         }
+    }
+
+    /// Programming, under Channels (Dec 10, 2026): the
+    /// stored guide's matches, on now first. A tap opens
+    /// the channel detail exactly as a channel row does -
+    /// Play lives there, for an on-now programme and an
+    /// upcoming one alike; no second navigation shape.
+    @ViewBuilder
+    private var programmingSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text("Programming")
+                    .font(.headline)
+                Text(ProgrammingTextV2.countLine(
+                    results.programming,
+                    searching: results.liveStatus != .done))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if results.liveStatus == .checkingProgrammes {
+                    ProgressView().controlSize(.small)
+                }
+            }
+            .padding(.horizontal)
+            if results.programming.rows.isEmpty {
+                if results.liveStatus == .done {
+                    emptyLine(ProgrammingTextV2.emptyLine(results.programming))
+                }
+            } else {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(results.programming.rows.prefix(
+                        results.programmingShown)) { row in
+                        Button { onSelectChannel(row.channel) } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(row.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(ProgrammingTextV2.timeLine(row))
+                                    .font(.caption)
+                                    .foregroundStyle(row.isOnNow(at: Date())
+                                        ? Color.accentColor : Color.secondary)
+                                    .lineLimit(1)
+                                if !row.desc.isEmpty {
+                                    Text(row.desc)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        Divider().padding(.leading)
+                    }
+                }
+                if results.programmingShown < results.programming.rows.count {
+                    Button("Show more programmes (\(results.programmingShown) of \(results.programming.rows.count)\(results.programming.capped ? "+" : ""))") {
+                        model.showMoreProgramming()
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        }
+        .padding(.top, 14)
     }
 
     private func channelRow(_ row: ChannelRow, preferred: Bool) -> some View {
