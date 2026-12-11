@@ -2218,3 +2218,119 @@ generic-player shape, ATS justification, TMDB attribution,
 reviewer-with-no-sources) is listed at the end of
 `docs/TESTFLIGHT.md` and is a separate decision for a separate
 day.
+
+## Dec 10, 2026 evening — real Apple TV, parity, Programming, EPG tiers, sync truth, playback resilience
+
+**Proven on real tvOS hardware** (Eric, direct Xcode install,
+his words only): installs, launches, "looks great, works
+decently, takes even longer to load the playlists";
+settings/favourites arrived from his Mac simulator while the
+banner said iCloud sync not available; live Riverman HLS
+started, then CoreMedia -12312 about 30s in — **playback on
+hardware is NOT proven yet**. Unproven: codec/VLC specifics,
+focus feel, IA at scale on TV, kids PIN on TV, TestFlight
+archive, icon/Top Shelf (icons still not in repo at run start;
+question for Eric, not a claim).
+
+**Load speed:** shared engine proven — same 5,000 chunks,
+visibility gates (20k/10s/3s floor guide, 100k catalog),
+favourites-first; only tvOS difference is checkpoints in
+Caches. First suspect is Debug (Swift parse-heavy Debug is
+routinely 5–20× slower; TV silicon older than iPad). Ask:
+Riverman ~1,215,000 entries Debug vs Release, time to
+favourites usable, EPG time. Suspected costs: whole-text
+parse, SwiftData saves per 5,000, checkpoint seen-keys,
+dedupe ~1.17M light rows, XMLTV download + two parse passes.
+No optimization milestone until Release numbers.
+
+**Sample parity:** the 51-row catalogue/service was already
+shared; gaps were launch seed (TV had none), Guide/On Demand
+empty states (no Load-sample-sources pair), Sources inline
+button, catalogue single-flight. All fixed; no tvOS exception
+for IA's 30,758 (background/checkpointed, paged). Kids
+approved-only wins; samples sync as ordinary definitions,
+catalogs never do. Deleting every source can re-seed the pair
+at launch (pre-existing, honest).
+
+**Programming search:** Channels = name/category/guide-id;
+Programming = stored EPG title+description, all tokens,
+anchored store fetches (1,000/side), 100 rows, on-now first
+then soonest, guide-through named, no-guide vs no-matches
+distinct. Window is what ingest holds: 1h before to 12h after
+last guide load. Visibility by the one catalog filter (kids
+approved-only by construction). iPhone tap = channel detail;
+TV Select = play.
+
+**EPG wanted + tiers:** wanted = favourite, OR kids-approved,
+OR any standard profile has source on, hides none of its
+categories, adult visible if adult. Channels filtered
+pre-match (ambiguity over wanted set). Source wanted by
+nobody gets no fetch. XMLTV download unchanged (one file);
+savings are match/store/prune. Tiers: 1 favourites visible to
+current profile (favourites are global — data-model truth),
+2 current visible, 3 other favourites/kids-approved, 4 other
+visible, disabled skipped. Fetch order current-profile
+sources first; writes committed per tier (whole-file parse
+memory shape unchanged, no sort copy); cancel keeps committed
+tiers + yesterday's rest. Re-show/approve stamps refetch-owed,
+Loading… until landed; verdict denominator unchanged plus
+"N in categories no profile shows, guide skipped". Adult-toggle
+has no immediate owed trigger (next stale/forced). Playlist
+channel loads not reordered (resumes must all resume; named).
+
+**Sync — the banner lied:** availability tested
+`ubiquityIdentityToken` (container identity we don't use; both
+entitlements carry only the shared KVS identifier) and
+push/pull never gated on it. Simulator KVS riding the Mac's
+iCloud account + shared identifier moved settings to the real
+TV. Status now derived from KVS facts (data/external change =
+Working; synchronize result; usage ~X KB of 1 MB; last
+received/synced; refusal surfaced), re-evaluated on launch/
+foreground/identity/external change. Sync now never disabled.
+
+| Setting | Saved | Sync |
+|---|---|---|
+| Profile kind, kids approvals, source enablement, hidden categories, adult, Only guide, favourites-only, hide unplayable/WEBM, local only, TMDB/where/trending/suggestions, mode, default country/category | ProfileSettings JSON on profile row; toggles UserDefaults immediately, snapshotted before push/switch; hidden/approvals/source map direct row saves | `profiles`; external-change cloud wins whole JSON, launch keeps local; tolerant decoder |
+| Rail switches/hidden rails | UserDefaults | `settings.toggles` — global, NOT per-profile (limitation) |
+| Profiles create/rename, active profile | SwiftData/UserDefaults | syncs; deletions NOW tombstoned 180d (was broken: union resurrected) |
+| Playlist/On Demand definitions (sanitized), header overrides, VPN flag, provider prefs, sample loads | SwiftData immediate | `setup.v2` + legacy maps; per-item newest, tombstones 180d, first sync union |
+| Favourites (500), resume (200) | SwiftData immediate | `setup.v2`, tombstones; stream URLs never travel |
+| Passwords, TMDB key, parent PIN | Keychain per device | never, by design |
+| Catalog, EPG, TMDB cache, checkpoints, recently watched, imported videos, last tab, search/scroll/current category | local | device-local (recently watched/imported named, not fixed) |
+| Buffer sizes, VPN status | constants / runtime | not settings; nothing leaves device |
+
+Triggers: launch, foreground, UserDefaults debounce, profiles
+changed, KVS external, identity change, 90s periodic, Sync
+now. Concurrent profile edits are whole-JSON last-writer;
+an older build re-saving a profile can drop kind/approvals.
+
+**KVS 1 MB:** 7 keys. Measured DTO shapes: playlist ~566B
+(650 worst), favourite ~171B (200), resume ~303B (360),
+approval key ~38B, hidden category ~28B. Eric today ≈28 KB
+(range 15–50 KB; runtime line now shows actual). Worst
+realistic (60 playlists, 500 favourites, 200 resumes, 1,000
+tombstones, 5 profiles ×300 hidden, 6,000 approvals) ≈566 KB,
+~458 KB headroom. First to break: uncapped kids approvals —
+deliberately uncapped (silent truncation is a safety bug),
+guarded by usage line, >700 KB warning, synchronize refusal
+surfaced.
+
+**-12312 + buffering + VPN:** no-audio master inlined the
+media playlist at the master's URL, so every live refresh
+re-asked the panel and landed on a different rotating edge
+(sequence/identity jumps, all 200s). Sessions pin to the
+first media playlist; playlists never cached upstream or
+downstream; log carries sequence+segments. TV: one fresh
+AVPlayer retry → TVVLCKit → error (Details behind a button);
+audio-only hands to VLC too. Buffering (stalls, NOT sequence
+rejection): AVPlayer 20s live/30s VOD, VLC network-caching
+5s/8s, proxy prefetches newest segment one-at-a-time per
+session (full-URL key, 4 kept, 24 MB cap), one 5xx segment
+retry, never 403/429/509; VOD streamed relay untouched.
+VPN on tvOS was an empty stub; real getifaddrs detection now
+(tunnel IPv4 = active, tunnel without = cannot tell), status
+screen with Check again. Detection only, no evasion.
+
+**Compile fix:** TVGuideView body type-checker timeout
+(20:43) — owed key/rebuild/window/content/grid extracted
+typed, no behavior change; iOS Guide swept same class.
