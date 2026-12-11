@@ -415,6 +415,14 @@ struct TVGuideView: View {
                 selectedCategory = state.category
                 favoritesOnly = state.favoritesOnly
             }
+            if model.hasAdultChannels {
+                // The adult control where the category would
+                // be, not only in Settings (Dec 10, 2026).
+                Button(adultVisible
+                    ? "Hide adult categories" : "Show adult categories") {
+                    adultVisible.toggle()
+                }
+            }
             ForEach(model.categories, id: \.name) { category in
                 Button("\(category.name) (\(category.count))") {
                     pick(category: category.name)

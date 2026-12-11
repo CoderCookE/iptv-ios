@@ -230,7 +230,7 @@ struct TVGuideSettingsView: View {
             Section {
                 // No Favorites toggle (Dec 10): a Guide category now.
                 Toggle("Only guide data", isOn: $onlyGuideData)
-                Toggle("Show adult playlists", isOn: $adultVisible)
+                Toggle("Show adult categories", isOn: $adultVisible)
             } footer: {
                 Text("Only guide data hides channels with no programme listings. Channels with no playable address are always hidden on this TV — a row Select cannot play is a dead stop for the remote.")
             }

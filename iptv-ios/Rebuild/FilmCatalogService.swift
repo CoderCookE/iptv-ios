@@ -135,7 +135,7 @@ extension FilmLoadFilterV2 {
     fileprivate func passes(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
         guard categoryVisible(row, enabledSlugs: enabledSlugs) else { return false }
         guard row.kind == mode else { return false }
-        if !adultVisible, row.group == "Adult" { return false }
+        if !adultVisible, AdultCategoryV2.isAdult(row.group) { return false }
         return !isToggleHidden(row, enabledSlugs: enabledSlugs)
     }
 
@@ -148,7 +148,7 @@ extension FilmLoadFilterV2 {
     fileprivate func isToggleHidden(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
         guard categoryVisible(row, enabledSlugs: enabledSlugs) else { return false }
         guard row.kind == mode else { return false }
-        if !adultVisible, row.group == "Adult" { return false }
+        if !adultVisible, AdultCategoryV2.isAdult(row.group) { return false }
         if hideUnplayable, !row.isPlayable { return true }
         if hideWebmOnly, row.isWebmOnly { return true }
         if localOnly, !row.isPlayable { return true }

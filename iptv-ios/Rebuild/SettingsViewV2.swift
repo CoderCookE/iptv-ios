@@ -1968,7 +1968,7 @@ struct SettingsContentViewV2: View {
             // is a category in the Guide panel, and the
             // stored flag is simply that selection.
             Toggle("Only guide data", isOn: $onlyGuideData)
-            Toggle("Show adult playlists", isOn: $adultVisible)
+            Toggle("Show adult categories", isOn: $adultVisible)
             Picker("Country", selection: $defaultGuideCountry) {
                 Text("All countries").tag("")
                 Text("Unknown").tag("xx")

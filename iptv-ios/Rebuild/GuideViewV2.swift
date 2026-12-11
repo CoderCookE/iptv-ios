@@ -953,7 +953,7 @@ struct GuideContentViewV2: View {
                         // No Favorites toggle: Favorites is a
                         // category in the panel now (Dec 10).
                         Toggle("Only guide data", isOn: $onlyGuideData)
-                        Toggle("Show adult channels", isOn: $adultVisible)
+                        Toggle("Show adult categories", isOn: $adultVisible)
                         Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
                     } label: {
                         Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
@@ -1186,6 +1186,19 @@ struct GuideContentViewV2: View {
                 }
             }
             .listStyle(.plain)
+            if hasAdultChannels, !adultVisible {
+                // Said where the category would be (Dec 10,
+                // 2026), with the fix in place — never a
+                // silent permanent exclusion.
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Adult categories are hidden for this profile.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("Show adult categories") { adultVisible = true }
+                        .font(.footnote.weight(.semibold))
+                }
+                .padding(12)
+            }
             if derivedCategoriesHiddenByFilters > 0 {
                 Text("\(derivedCategoriesHiddenByFilters) live categor\(derivedCategoriesHiddenByFilters == 1 ? "y" : "ies") hidden by your filters (country, guide data, hidden categories, unplayable, search). Settings lists every category, On Demand included.")
                     .font(.footnote)

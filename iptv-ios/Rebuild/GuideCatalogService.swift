@@ -90,7 +90,7 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// search. The sidebar says this out loud instead of
     /// just being shorter than Settings.
     var categoriesHiddenByFilters: Int = 0
-    /// The base set contains at least one exact-"Adult"
+    /// The base set contains at least one adult
     /// channel / at least one unplayable channel (the
     /// empty-state copy names a toggle only when it actually
     /// hides something).
@@ -492,7 +492,7 @@ actor GuideCatalogService {
                    !favoriteKeys.contains(row.key) {
                     continue
                 }
-                let isAdult = cats.contains("Adult")
+                let isAdult = cats.contains(where: AdultCategoryV2.isAdult)
                 if isAdult { result.hasAdultChannels = true }
                 if !row.isPlayable { result.hasUnplayableChannels = true }
                 if row.hasGuideData { result.guideDataCount += 1 }
@@ -802,5 +802,57 @@ nonisolated enum GuideFavoritesCategoryV2 {
             return "No favorites yet. \(starHowTo) and it will live here, whatever category it belongs to."
         }
         return "None of your \(storedFavorites) favorite\(storedFavorites == 1 ? "" : "s") can show under the current filters — a switched-off source, the Settings country, Only guide data, the adult or playable switches. The stars themselves are untouched."
+    }
+}
+
+/// What counts as an adult category (Dec 10, 2026 —
+/// Eric: "the XXX Adult category never shows up in
+/// Live"). The old rule, audited: ingest normalised a
+/// group that was EXACTLY xxx/nsfw/adult/porn/erotic/18+/
+/// x-rated/adults only to "Adult", and the Guide and film
+/// filters hid exact-"Adult" unless the per-profile
+/// `adultVisible` flag (default off) was on. The control
+/// existed — the Guide options menu's "Show adult
+/// channels" — but Settings called the same flag "Show
+/// adult playlists", the sidebar never said an adult
+/// category was among the hidden ones, and a compound
+/// panel name ("XXX | Adult", "Adult XXX") was not
+/// recognised as adult at all, so it answered to no
+/// control and its absence had no name.
+///
+/// Now one definition, read by the Guide scan, the film
+/// filter and therefore every search: a category is
+/// adult when a strong marker is one of its words
+/// (xxx, nsfw, porn, erotic, 18+, x-rated…) or "adult"
+/// is, with Adult Swim the named exception it always
+/// was. The stored name is kept — "XXX | Adult" shows
+/// under its own name when the profile allows it. The
+/// flag stays per profile and default off: a fresh or
+/// kids profile hides adult categories until its owner
+/// says otherwise, Eric's profile is one toggle, and
+/// the surfaces say so where the category would be.
+/// Hidden-categories in Settings lists adult categories
+/// like any other and can hide one playlist's even while
+/// the profile shows adult generally. There is no PIN
+/// in the design today; that is an option, not a slice
+/// to improvise.
+nonisolated enum AdultCategoryV2 {
+    nonisolated static func isAdult(_ category: String) -> Bool {
+        if category == "Adult" { return true }
+        let lower = category.lowercased()
+        if lower.contains("18+") || lower.contains("x-rated")
+            || lower.contains("x rated") {
+            return true
+        }
+        let words = Set(GuideSearchLogicV2.tokens(category))
+        let strong: Set<String> = [
+            "xxx", "nsfw", "porn", "porno", "erotic", "erotica", "hentai",
+        ]
+        if !words.isDisjoint(with: strong) { return true }
+        guard words.contains("adult") || words.contains("adults")
+        else { return false }
+        // Adult Swim is a cartoon block, not a category
+        // this rule is about.
+        return !words.contains("swim")
     }
 }
