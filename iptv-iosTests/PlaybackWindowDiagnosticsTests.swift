@@ -32,3 +32,34 @@ import Testing
         #expect(capped.hasSuffix("Player error at bottom"))
     }
 }
+
+@Suite struct ShortFreezeLearningTests {
+    @Test func threeShortFreezesAreAStall() {
+        var detector = StallDetectorV2()
+        let base = Date(timeIntervalSince1970: 0)
+        var head = 0.0
+        var learned = false
+        // Advance, freeze 1.5s, repeat - Eric's ABC shape.
+        for cycle in 0..<4 {
+            for step in 0..<4 {
+                head += 0.5
+                _ = detector.sample(
+                    playhead: head, intendedPlaying: true,
+                    now: base.addingTimeInterval(Double(cycle * 10 + step) * 0.5))
+            }
+            for step in 0..<4 {
+                _ = detector.sample(
+                    playhead: head, intendedPlaying: true,
+                    now: base.addingTimeInterval(
+                        Double(cycle * 10 + 4 + step) * 0.5))
+            }
+            head += 0.5
+            learned = detector.sample(
+                playhead: head, intendedPlaying: true,
+                now: base.addingTimeInterval(Double(cycle * 10 + 8) * 0.5)) || learned
+        }
+        #expect(learned)
+        #expect(detector.stalls >= 1)
+        #expect(AdaptiveBufferPolicyV2.stepCooldownSeconds == 30)
+    }
+}

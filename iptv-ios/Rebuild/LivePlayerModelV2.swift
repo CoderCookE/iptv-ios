@@ -310,7 +310,15 @@ final class LivePlayerModelV2: ObservableObject {
                     seconds: seconds, sessionId: session)
                 self?.recordStep(
                     "Buffer raised",
-                    "the picture froze mid-stream, so this host now buffers \(Int(seconds))s ahead (40s is the cap, so live never drifts minutes behind)")
+                    "the picture froze mid-stream, so this host now buffers \(Int(seconds))s ahead, clamped to the published window (\(LiveWindowV2.note(durations: durations)))")
+                if let diagnostic = self?.diagnostic {
+                    LastDiagnosticsV2.publish(diagnostic)
+                }
+            },
+            onStall: { [weak self] stalls, minors in
+                self?.recordStep(
+                    "Stall",
+                    "stall \(stalls) this session (\(minors) short freezes counted) - buffer learning is watching this host")
             })
         player.play()
         startBoundedStart(item: item, attempt: attemptId)

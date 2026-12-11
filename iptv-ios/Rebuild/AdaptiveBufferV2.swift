@@ -59,7 +59,19 @@ nonisolated enum AdaptiveBufferPolicyV2 {
     nonisolated static let stallSeconds: Double = 2.5
     /// Steps are at least this far apart, so one bad
     /// minute cannot climb the whole ladder.
-    nonisolated static let stepCooldownSeconds: Double = 90
+    /// 30, not 90 (Eric, Dec 10, 2026 23:59 EST, ABC
+    /// freezing periodically): 90 seconds between raises
+    /// meant four and a half minutes of freezing to reach
+    /// the ceiling he needed in the first minute. Decay
+    /// stays slow; learning up should not be.
+    nonisolated static let stepCooldownSeconds: Double = 30
+    /// A freeze this long is a minor stall; three inside
+    /// two minutes are a stall for learning. The 2.5s
+    /// threshold alone never trips on the 1-2s periodic
+    /// freezes Eric actually saw.
+    nonisolated static let minorStallSeconds: Double = 1.0
+    nonisolated static let minorStallsPerStall = 3
+    nonisolated static let minorStallWindowSeconds: Double = 120
     /// A clean session at least this long gives one step
     /// back. Slow on purpose: re-earning a step costs a
     /// stall Eric sees; holding one costs a few seconds
@@ -141,6 +153,8 @@ nonisolated struct StallDetectorV2: Equatable, Sendable {
     private var lastTime: Double?
     private var frozenSince: Date?
     private var reportedThisEpisode = false
+    private var minorStalls: [Date] = []
+    private(set) var minorStallCount = 0
 
     mutating func sample(
         playhead: Double, intendedPlaying: Bool, now: Date
@@ -157,9 +171,26 @@ nonisolated struct StallDetectorV2: Equatable, Sendable {
         // window slide) is movement, not a stall.
         if abs(playhead - last) > 0.25 {
             if playhead > last { hasAdvanced = true }
+            // A short freeze that just ended counts too.
+            var learned = false
+            if let frozenSince, !reportedThisEpisode,
+               now.timeIntervalSince(frozenSince)
+                   >= AdaptiveBufferPolicyV2.minorStallSeconds {
+                minorStallCount += 1
+                minorStalls = minorStalls.filter {
+                    now.timeIntervalSince($0)
+                        < AdaptiveBufferPolicyV2.minorStallWindowSeconds
+                } + [now]
+                if minorStalls.count
+                    >= AdaptiveBufferPolicyV2.minorStallsPerStall {
+                    minorStalls = []
+                    stalls += 1
+                    learned = true
+                }
+            }
             frozenSince = nil
             reportedThisEpisode = false
-            return false
+            return learned
         }
         guard hasAdvanced else { return false }
         if frozenSince == nil { frozenSince = now }
@@ -297,12 +328,13 @@ final class AdaptiveBufferMonitorV2 {
     func start(
         playhead: @escaping @MainActor () -> Double?,
         intendedPlaying: @escaping @MainActor () -> Bool,
-        onStep: @escaping @MainActor (Double) -> Void
+        onStep: @escaping @MainActor (Double) -> Void,
+        onStall: @escaping @MainActor (Int, Int) -> Void = { _, _ in }
     ) {
         task?.cancel()
         task = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self, !Task.isCancelled else { return }
                 guard let head = playhead() else { continue }
                 let now = Date()
@@ -310,6 +342,7 @@ final class AdaptiveBufferMonitorV2 {
                     playhead: head,
                     intendedPlaying: intendedPlaying(), now: now)
                 else { continue }
+                onStall(self.detector.stalls, self.detector.minorStallCount)
                 if let seconds = AdaptiveBufferCenterV2.shared.noteStall(
                     key: self.key, live: self.live,
                     secondsSinceLastStep: self.lastStepAt.map {
