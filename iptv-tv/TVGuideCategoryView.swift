@@ -129,13 +129,24 @@ struct TVGuideCategoryView: View {
     }
 
     var body: some View {
+        // A panel over the dimmed Guide, not the whole
+        // screen (Eric, Dec 11, 2026 00:57 EST: "way to
+        // transparent and covers the entire screen" - this
+        // cover painted no background at all, so the Guide
+        // showed through 8%-tint rows stretched edge to
+        // edge; TVMenuPanelV2). 1080 wide holds a long
+        // panel category name and its count without the
+        // row becoming a 1080p banner. Everything below -
+        // focus, holds, Menu/back - is exactly as shipped.
+        TVMenuPanelV2(width: 1080) {
         VStack(alignment: .leading, spacing: 16) {
             Text("Categories")
                 .font(.system(size: 44, weight: .bold))
-            Text("Select picks a category. Hold Select on a category to hide it or share it to a kids profile; Recently Viewed can be cleared there too. Menu goes back without changing anything.")
+            Text("Select picks a category. Hold Select to hide or share one, or clear Recently Viewed. Menu goes back without changing anything.")
                 .font(.system(size: 23))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
+            Divider()
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -173,9 +184,7 @@ struct TVGuideCategoryView: View {
                 }
             }
         }
-        .padding(.horizontal, 80)
-        .padding(.vertical, 48)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
         .focusScope(categoryFocusScope)
         .onExitCommand { dismiss() }
         .confirmationDialog(

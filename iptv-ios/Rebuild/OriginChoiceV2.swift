@@ -181,10 +181,18 @@ struct OriginPickerV2: View {
 
     #if os(tvOS)
     private var tvBody: some View {
-        ZStack {
-            Color(white: 0.08).ignoresSafeArea()
+        // The same solid panel the Categories menu got
+        // (Dec 11, 2026 00:57 EST): this screen already
+        // painted its own dark after the black-box sheet,
+        // but a full-screen wash with 1200pt rows is the
+        // other half of that complaint. Wider than
+        // Categories - source lines carry host names.
+        // Focus, loading and empty states, Menu/back:
+        // unchanged.
+        TVMenuPanelV2(width: 1240) {
             VStack(alignment: .leading, spacing: 28) {
                 Text(title).font(.largeTitle.bold()).foregroundStyle(.white)
+                    .lineLimit(2)
                 Text("Play always starts with the source that last worked on this TV. Pick a different one here; the rest stay behind it if it fails.")
                     .font(.title3).foregroundStyle(.white.opacity(0.75))
                 if let data {
@@ -214,7 +222,7 @@ struct OriginPickerV2: View {
                                                     .font(.callout).opacity(0.75).lineLimit(3)
                                             }
                                         }
-                                        .frame(maxWidth: 1200, alignment: .leading)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
                                         .padding(12)
                                     }
                                     .focused($focusedIndex, equals: index)
@@ -233,8 +241,6 @@ struct OriginPickerV2: View {
                         .focused($focusedIndex, equals: 0)
                 }
             }
-            .padding(80)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .onAppear { focusedIndex = 0 }
         .onChange(of: data?.origins.count) { _, _ in

@@ -3203,3 +3203,31 @@ switch, adult/country/only-guide-data, preload signature. On Demand is
 deliberately not epoch-keyed - a recents clear must not rescan a million
 films; its key already carries hidden and kids. Tests written, not run;
 the hold itself and TV focus after a hide are device-only.
+
+**00:57, the transparent menu (Eric, Dec 11, 2026).** "That works but
+the menu looks terrible, it's way to transparent and covers the entire
+screen." Presentation lesson, now a rule: a tvOS fullScreenCover that
+paints no background is NOT opaque - the screen underneath shows
+through, and the Categories cover painted none, so 8%-tint rows
+stretched maxWidth .infinity sat directly on the still-visible Guide.
+The row style was tuned to sit on a solid screen, not to be one. TV
+menus get TVMenuPanelV2 and nothing else: the screen underneath dimmed
+hard (black 78%), a solid dark card centered at a fixed width picked
+for its content (Categories 1080, Play from... 1240 for host lines),
+880 height ceiling so dimmed screen always shows around it, dark forced
+so the TV's light appearance cannot wash it out, no material or blur
+(A8, and translucency was the complaint). Play from... had painted its
+own solid dark after the black-box sheet but was still a full-screen
+wash, so it moved into the same panel. Audited and deliberately left:
+sheets (Add source, playback Details, PIN doors - NavigationStack/Form
+in a system sheet, none a background-less cover), alerts/confirmation dialogs (system),
+players (full screen is the point), the hold-Select context menu
+(UNCHANGED and unobserved on a device from here - "the menu" could have
+meant it rather than the cover; the cover is the defect the code
+proves, and if Eric meant the hold menu this commit does not fix that
+surface and a custom focusable panel is the next step), and iPhone
+categories (already a 280pt solid systemBackground panel). Behavior untouched: focus scopes,
+landing, re-landing, holds, Menu/back all as shipped at 4e107d0d.
+Device-only: how the panel actually reads on his TV, focus inside it,
+and which surface he meant - retest asks him to open Categories and
+then hold a category, and say which one still looks wrong.
