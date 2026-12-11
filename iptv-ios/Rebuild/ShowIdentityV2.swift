@@ -153,19 +153,29 @@ nonisolated enum ShowIdentityV2 {
                         if episodeDigits >= 1,
                            let season = Int(lower[lower.index(after: i)..<j]),
                            let episode = Int(lower[lower.index(after: k)..<m]) {
-                            // Indices into the lowercased copy are
-                            // the original's too: lowercasing here
-                            // preserves the ASCII marker's shape,
-                            // and the prefix/suffix are cut from
-                            // the original by character offset.
-                            let start = title.index(
-                                title.startIndex,
-                                offsetBy: lower.distance(
-                                    from: lower.startIndex, to: i))
-                            let end = title.index(
-                                title.startIndex,
-                                offsetBy: lower.distance(
-                                    from: lower.startIndex, to: m))
+                            // The prefix/suffix are cut from the
+                            // original by character offset into
+                            // the lowercased copy. Lowercasing
+                            // almost always preserves the
+                            // character count - almost is not a
+                            // bounds check, and one exotic panel
+                            // title must not be able to crash a
+                            // million-row pass at the same page
+                            // every launch (Dec 10, 2026 crash
+                            // audit). Out of range = no marker,
+                            // the row stays its own card.
+                            guard let start = title.index(
+                                    title.startIndex,
+                                    offsetBy: lower.distance(
+                                        from: lower.startIndex, to: i),
+                                    limitedBy: title.endIndex),
+                                  let end = title.index(
+                                    title.startIndex,
+                                    offsetBy: lower.distance(
+                                        from: lower.startIndex, to: m),
+                                    limitedBy: title.endIndex),
+                                  start <= end
+                            else { return nil }
                             return (start..<end, season, episode)
                         }
                     }
