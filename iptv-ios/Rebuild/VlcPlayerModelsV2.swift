@@ -720,8 +720,8 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         isPlaying = false
         finishDiagnostic(errorChain: "VLC player error")
         errorMessage = origins.count > 1
-            ? "None of this title's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Playback → Proxy log say what the hosts answered."
-            : "This title couldn't play in the VLC player. The Details below and the proxy log in Settings → Playback → Proxy log say what the host answered."
+            ? "None of this title's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings (Diagnostics on the TV, Playback on iPhone) say what the hosts answered."
+            : "This title couldn't play in the VLC player. The Details below and the proxy log in Settings (Diagnostics on the TV, Playback on iPhone) say what the host answered."
     }
 }
 
@@ -1199,8 +1199,8 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
                 : detail
         } else {
             errorMessage = origins.count > 1
-                ? "None of this channel's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings → Playback → Proxy log say what the hosts answered."
-                : "This channel couldn't play in the VLC player. The Details below and the proxy log in Settings → Playback → Proxy log say what the host answered."
+                ? "None of this channel's \(origins.count) sources played in the VLC player. The Details below and the proxy log in Settings (Diagnostics on the TV, Playback on iPhone) say what the hosts answered."
+                : "This channel couldn't play in the VLC player. The Details below and the proxy log in Settings (Diagnostics on the TV, Playback on iPhone) say what the host answered."
         }
     }
 }

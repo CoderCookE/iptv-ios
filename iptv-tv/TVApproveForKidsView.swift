@@ -66,8 +66,8 @@ struct TVApproveForKidsView: View {
             .focusSection()
         } else if activeKind != ProfileKindV2.kids.rawValue {
             Text(profiles.contains(where: { $0.settings.kind == .kids })
-                     ? "No kids have this profile as their parent. Approval buttons appear in the parent's profile; another adult can manage a kid from Settings → Profile with the parent-control PIN."
-                     : "No kids profile yet. Add one in Settings → Profile — pick the parent first — and approval buttons will appear here, named for each kid.")
+                     ? "No kids have this profile as their parent. Approval buttons appear in the parent's profile; another adult can manage a kid from Settings → Profiles → Kids & parent PIN with the parent-control PIN."
+                     : "No kids profile yet. Add one in Settings → Profiles → Add profile — pick the parent first — and approval buttons will appear here, named for each kid.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

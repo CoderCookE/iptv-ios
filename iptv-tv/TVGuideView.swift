@@ -915,7 +915,7 @@ struct TVGuideView: View {
             return "\(model.total) channels are loaded, but none can be shown."
         }
         return "No channel matches \(filters.joined(separator: ", ")). "
-            + "The controls above and Settings → Profile → Guide change that."
+            + "The controls above and Settings → Guide & On Demand → Guide filters change that."
     }
 
     // MARK: - Actions

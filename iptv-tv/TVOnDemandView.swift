@@ -753,7 +753,7 @@ struct TVOnDemandView: View {
                 }
             }
             if model.toggleHiddenCount > 0 && selectedGenre == nil {
-                Text("\(model.toggleHiddenCount) titles are hidden by the On Demand filters in Settings → Profile")
+                Text("\(model.toggleHiddenCount) titles are hidden by the On Demand filters in Settings → Guide & On Demand")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

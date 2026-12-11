@@ -217,7 +217,7 @@ struct TVProfileGateView: View {
                         settingPin = true
                     }
                 }
-                Text("Switch any time in Settings → Profile.")
+                Text("Switch any time in Settings → Profiles.")
                     .font(.system(size: 22))
                     .foregroundStyle(.secondary)
             }

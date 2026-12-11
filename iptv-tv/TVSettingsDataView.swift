@@ -43,22 +43,29 @@ import SwiftData
 // MARK: - Playback
 
 struct TVSettingsPlaybackView: View {
-    @State private var proxyEntryCount = 0
-
     var body: some View {
         List {
             Section("Player") {
-                Text("The player is chosen automatically for each stream: the native player where it can play the format, VLC where it cannot, through the local proxy on this device either way. Buffering and VLC decoding below are the choices — a stream that fails says what the host answered, and the proxy log below has the requests.")
+                Text("The player is chosen automatically for each stream: the native player where it can play the format, VLC where it cannot, through the local proxy on this device either way. Buffering and VLC decoding below are the choices. When a stream fails, Settings → Diagnostics has the full record and the proxy log.")
                     .foregroundStyle(.secondary)
             }
             BufferSettingsSectionV2()
             DecodingSettingsSectionV2()
-            Section("Diagnostics") {
-                TVSettingsSubRow(
-                    title: "VPN",
-                    subtitle: VpnClassificationV2.statusLine(VpnMonitor.shared.vpnState)) {
-                    TVVpnStatusView()
-                }
+        }
+        .navigationTitle("Playback")
+    }
+}
+
+/// Diagnostics on its own root screen (Dec 11, 2026):
+/// reachable in one move when a stream just failed, never
+/// in the way of the two playback choices. Same screens,
+/// same records -- only the door moved.
+struct TVSettingsDiagnosticsView: View {
+    @State private var proxyEntryCount = 0
+
+    var body: some View {
+        List {
+            Section {
                 TVSettingsSubRow(
                     title: "Last playback",
                     subtitle: "The full record of the last attempt; also on your iPhone under Settings, Data, From Apple TV") {
@@ -71,9 +78,16 @@ struct TVSettingsPlaybackView: View {
                         : "The last \(proxyEntryCount) requests the local proxy made") {
                     ProxyLogViewV2()
                 }
+                TVSettingsSubRow(
+                    title: "VPN",
+                    subtitle: VpnClassificationV2.statusLine(VpnMonitor.shared.vpnState)) {
+                    TVVpnStatusView()
+                }
+            } footer: {
+                Text("A failed stream's own Details has the same record on the spot. Background jobs and series grouping report in Settings → Data, with the library they work on.")
             }
         }
-        .navigationTitle("Playback")
+        .navigationTitle("Diagnostics")
         .onAppear { proxyEntryCount = ProxyLog.shared.snapshot().count }
     }
 }
@@ -85,9 +99,46 @@ struct TVSettingsDataView: View {
     @StateObject private var icloudSync = ICloudSettingsSync.shared
     @State private var storageBytes: Int64?
     @State private var tmdbKeySaved = KeychainHelper.tmdbAPIKey != nil
+    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse)
+    private var allRecentlyWatched: [RecentlyWatchedV2]
+    @Query(sort: \ResumePositionV2.updatedAt, order: .reverse)
+    private var allResumeRows: [ResumePositionV2]
+
+    /// This profile's history at a glance. History lives
+    /// in Data at Eric's explicit call (Dec 11, 2026:
+    /// "the recently viewed stuff I think should be in
+    /// data"); the clears stay confirmed, on the history
+    /// screen itself, never beside an everyday toggle.
+    private var historyStatus: String {
+        let channels = allRecentlyWatched
+            .filter { $0.profileId == HistoryProfileV2.currentId() }.count
+        let titles = allResumeRows
+            .filter { $0.profileId == HistoryProfileV2.currentId() }.count
+        if channels == 0, titles == 0 { return "Nothing watched yet" }
+        return "\(channels) channel\(channels == 1 ? "" : "s") · \(titles) title\(titles == 1 ? "" : "s") in Continue Watching"
+    }
 
     var body: some View {
         List {
+            Section {
+                TVSettingsSubRow(
+                    title: "Recently Watched & Continue Watching",
+                    subtitle: historyStatus) {
+                    TVRecentlyWatchedView()
+                }
+            } header: {
+                Text("History")
+            } footer: {
+                Text("This profile's history only: remove one entry, or clear a list, inside. Favorites and your library are not touched.")
+            }
+            Section("Sync & setup") {
+                TVSettingsSubRow(
+                    title: "iCloud sync",
+                    subtitle: icloudSync.isICloudAvailable
+                        ? "Available" : "Not available") {
+                    TVICloudSyncView()
+                }
+            }
             Section("Config") {
                 TVSettingsSubRow(
                     title: "Import config",
@@ -98,13 +149,7 @@ struct TVSettingsDataView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            Section {
-                TVSettingsSubRow(
-                    title: "iCloud sync",
-                    subtitle: icloudSync.isICloudAvailable
-                        ? "Available" : "Not available") {
-                    TVICloudSyncView()
-                }
+            Section("Services") {
                 TVSettingsSubRow(
                     title: "TMDB",
                     subtitle: tmdbKeySaved ? "API key saved" : "No API key saved") {
@@ -377,7 +422,7 @@ struct TVSettingsAboutView: View {
             Section {
                 Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your setup syncs between your devices through iCloud; catalogs and passwords stay on each device.")
                     .foregroundStyle(.secondary)
-                Text("Sources, profiles, settings, favorites and resume positions sync with the iPhone through iCloud; passwords and the downloaded library stay per device. Diagnostics live in Playback: the proxy log has every request the local proxy made this session.")
+                Text("Sources, profiles, settings, favorites and resume positions sync with the iPhone through iCloud; passwords and the downloaded library stay per device. Diagnostics has its own screen in Settings: the last playback record, the proxy log, and VPN status.")
                     .foregroundStyle(.secondary)
             }
         }

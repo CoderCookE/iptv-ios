@@ -1,38 +1,67 @@
 // TVSettingsProfileView.swift
 //
-// Settings → Profile on the Apple TV — M11d of the
-// rebuild (docs/REBUILD.md B.7): who's watching, and
-// what that profile shows. This is the screen that
-// unlocks the filters M11b/c deliberately did not
-// apply ("a filter with no TV control is a filter the
-// user cannot undo from the couch"): Guide country and
-// only-guide-data, adult visibility, the film toggles
-// (hide unplayable, Hide WEBM-only, Local only), the
-// rail switches for the rails the TV actually draws,
-// film-detail toggles and watch providers. Each family
-// is its own sub-screen, so no screen is dozens of
-// unrelated focusable switches.
+// Settings -> Profiles and Settings -> Guide & On Demand
+// on the Apple TV. Reorganized Dec 11, 2026 (Eric: the
+// TV settings menus are "confusingly organized and hard
+// to use"; "the profile settings and the create profile
+// stuff is also awkwardly smashed together"; recently
+// viewed belongs in Data).
+//
+// The old Profile screen carried four unrelated jobs on
+// one scroll -- switch profile, kids approvals, every
+// what-shows filter, and history -- and its Manage
+// profiles sub-screen smashed the create form, the
+// parent PIN, rename, the profile PIN and delete into
+// one list (the create form's own message even rendered
+// inside the This profile section, far from the button
+// that set it). Now, one job per screen:
+//
+//   Profiles            who's watching (switch), plus
+//                       three doors, nothing else
+//   Add profile         the create flow alone, its own
+//                       screen, Menu or Cancel backs out
+//   This profile        rename, profile PIN, and delete
+//                       in its own separated section at
+//                       the bottom
+//   Kids & parent PIN   approved content per kid and the
+//                       parent PIN, together because they
+//                       are the same job
+//   Guide & On Demand   what the active profile shows:
+//                       Guide filters, On Demand filters,
+//                       rails, film details, providers
+//
+// History (Recently Watched / Continue Watching) moved
+// to Settings -> Data at Eric's explicit call; the view
+// itself still lives in this file, unchanged.
+//
+// Nothing about what any setting DOES changed in the
+// move: same stored keys, same stores, same sync, same
+// gates. Switching still routes a lock or the kids
+// boundary through the profile gate, adding profiles is
+// still locked inside a kids profile, the kids door is
+// still parent-PIN-gated, another adult still needs the
+// parent-control PIN, delete still asks the right PIN
+// before its confirmation, and the adult toggle is
+// still disabled in a kids profile. A kids profile
+// gains no access it did not have: every screen here was
+// reachable before, just buried.
+//
+// Stacked Lists in one NavigationStack, deliberately not
+// a split view: up/down, Select, Menu-back is the shape
+// already proven on Eric's TV, and split-view focus
+// (which side owns the remote, re-landing when the
+// detail changes) cannot be made correct blind. Every
+// screen has a focusable row in every state (TVInfoRow
+// where a screen is only words).
 //
 // Semantics are the iPhone's, exactly, because they are
 // the same stored keys: toggles are AppStorage over
-// AppSettingsKey (a profile switch rewrites them
-// through ProfileStoreV2, so every tab follows),
-// hidden rails are the same HiddenRailSet strings, the
-// country list comes from one GuideCatalogService
-// scan's byproducts held in state, providers are
-// SettingsViewLogicV2's groups over the TMDB directory
-// plus the recorded preferences. What is NOT here:
-// switches for the TMDB rails and the imported-video
-// rail — M11c cut those surfaces on TV deliberately,
-// and a switch for a rail the TV does not draw would
-// be a lie with a toggle on it.
-//
-// Profiles on TV are the TV store's own (the targets'
-// iCloud key-value stores are separate, so the
-// iPhone's profiles never arrive here). Switching,
-// adding, renaming and deleting all work; identity
-// sign-in is not a thing this app has — M11e is
-// PLAYLIST sign-in, not people.
+// AppSettingsKey (a profile switch rewrites them through
+// ProfileStoreV2), hidden rails are the same
+// HiddenRailSet strings, the country list comes from one
+// GuideCatalogService scan held in state, providers are
+// SettingsViewLogicV2's groups. No switches for rails
+// the TV does not draw.
 //
 // Not compiled here (no Xcode); Swift verified by
 // inspection only.
@@ -42,253 +71,269 @@ import Combine
 import SwiftUI
 import SwiftData
 
+// MARK: - Profiles
+
 struct TVSettingsProfileView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
-    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse)
-    private var allRecentlyWatched: [RecentlyWatchedV2]
-    private var recentlyWatched: [RecentlyWatchedV2] {
-        allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
-    }
 
-    let container: ModelContainer
-
-    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
-    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
-    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
-    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails = true
-    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails = true
-
-    @State private var newProfileName = ""
-    @State private var renameName = ""
-    @State private var showingDeleteConfirm = false
-    @State private var deletePinEntry = ""
-    @State private var deletePinAttempts = 0
-    @State private var deletePinPausedUntil: Date?
     @State private var message: String?
-    @State private var newKind: ProfileKindV2 = .standard
-    @State private var newPin = ""
-    @State private var currentPinEntry = ""
-    @State private var replacementPin = ""
-    @State private var parentPinEntry = ""
-    @State private var newParentId = ""
-    @State private var suggestedParentPin = ""
-    @State private var overrideKid: ViewingProfileV2?
-    @State private var approveNowKid: ViewingProfileV2?
 
     private var activeProfile: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
     }
 
-    private var guideStatus: String {
-        var parts: [String] = []
-        if favoritesOnly { parts.append("Favorites only") }
-        if onlyGuideData { parts.append("Only guide data") }
-        if !defaultGuideCountry.isEmpty {
-            parts.append(defaultGuideCountry == "xx"
-                ? "Unknown country" : defaultGuideCountry.uppercased())
+    private var kidsSubtitle: String {
+        if activeProfile?.settings.kind == .kids {
+            return "Approved content, behind the parent PIN"
         }
-        return parts.isEmpty ? "Everything shows" : parts.joined(separator: " · ")
+        let kids = profiles.filter { $0.settings.kind == .kids }.count
+        let who = kids == 0 ? "No kids profiles yet"
+            : "\(kids) kids profile\(kids == 1 ? "" : "s")"
+        return who + (ParentPinV2.isSet ? " · Parent PIN set" : " · No parent PIN yet")
     }
 
     var body: some View {
         List {
             Section("Who's watching") {
                 ForEach(profiles) { profile in
-                    Button {
-                        // A lock or the kids boundary is never
-                        // bypassed from Settings: the gate asks.
-                        if ProfilePinV2.requirement(
-                            fromKind: activeProfile?.settings.kind ?? .standard,
-                            toKind: profile.settings.kind,
-                            targetLocked: profile.settings.isPinLocked
-                                && profile.id != activeProfile?.id,
-                            parentPinSet: ParentPinV2.isSet) != .none {
-                            NotificationCenter.default.post(
-                                name: .iptvSwitchProfileRequested, object: nil)
-                            return
-                        }
-                        ProfileStoreV2.switchProfile(
-                            to: profile, profiles: profiles, context: modelContext)
-                        message = "Now watching as \(profile.name). The Guide and On Demand follow this profile's sources and filters."
-                    } label: {
-                        HStack(spacing: 24) {
-                            // A real avatar at TV distance
-                            // (Dec 10, 2026): 76pt initial
-                            // circle, the same mark as the
-                            // iPhone picker, checkmark kept.
-                            ZStack {
-                                Circle()
-                                    .fill(Color.accentColor.opacity(
-                                        profile.id == activeProfile?.id ? 0.9 : 0.35))
-                                    .frame(width: 76, height: 76)
-                                Text(String(profile.name.prefix(1)).uppercased())
-                                    .font(.system(size: 34, weight: .semibold))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                            }
-                            Image(systemName: profile.id == activeProfile?.id
-                                  ? "checkmark.circle.fill" : "circle")
-                            Text(profile.name)
-                                .font(.system(size: 30, weight: .semibold))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            if profile.settings.kind == .kids {
-                                Text("Kids").foregroundStyle(.secondary)
-                            }
-                            if profile.settings.isPinLocked {
-                                Image(systemName: "lock.fill")
-                            }
-                            Spacer()
-                            if profile.id == activeProfile?.id {
-                                Text("Watching").foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    profileRow(profile)
+                }
+                if profiles.isEmpty {
+                    TVInfoRow(text: "No profiles yet — Add profile below makes the first one.")
                 }
                 if let message {
                     Text(message)
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-                TVSettingsSubRow(title: "Manage profiles",
-                                 subtitle: "Add, rename or delete a profile") {
-                    manageProfiles
-                }
             }
-            if profiles.contains(where: { $0.settings.kind == .kids }) {
-                Section("Kids — approved content") {
-                    if activeProfile?.settings.kind == .kids {
-                        // Inside kids: the PIN-gated door, for
-                        // this kid's list only.
-                        KidsEmptyApprovalViewV2()
-                    } else {
-                        ForEach(profiles.filter { $0.settings.kind == .kids }) { kid in
-                            if KidsParentV2.canManage(
-                                active: activeProfile, kid: kid, in: profiles) {
-                                TVSettingsSubRow(
-                                    title: "\(kid.name) — Approved content",
-                                    subtitle: KidsParentV2.relationshipLine(kid: kid, in: profiles)
-                                        + " · " + KidsApprovalLogicV2.countsLine(
-                                            titles: kid.settings.approvedFilmKeys.count,
-                                            channels: kid.settings.approvedChannelKeys.count)) {
-                                    KidsApprovedContentViewV2(profile: kid)
-                                }
-                            } else {
-                                Button {
-                                    overrideKid = kid
-                                } label: {
-                                    Label("\(kid.name) — Approved content (parent-control PIN)",
-                                          systemImage: "lock")
-                                }
-                                Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
-                                     + ". The parent manages day to day; the parent-control PIN lets another adult step in.")
-                                    .font(.callout).foregroundStyle(.secondary)
-                            }
-                        }
-                        Text("Each kid has their own list and one parent. You can also approve from a title's screen, or the Approve for a kid menu in the Guide.")
-                            .font(.callout).foregroundStyle(.secondary)
+            Section("Profiles") {
+                TVSettingsSubRow(
+                    title: "Add profile",
+                    subtitle: activeProfile?.settings.kind == .kids
+                        ? "Locked in a kids profile"
+                        : "A standard or kids profile, start to finish") {
+                    TVCreateProfileView()
+                }
+                if let active = activeProfile {
+                    TVSettingsSubRow(
+                        title: "This profile · \(active.name)",
+                        subtitle: active.settings.isPinLocked
+                            ? "Name and PIN · PIN set"
+                            : "Name and PIN · No PIN") {
+                        TVThisProfileView()
                     }
                 }
-            }
-            Section("What shows") {
-                TVSettingsSubRow(title: "Guide", subtitle: guideStatus) {
-                    TVGuideSettingsView(container: container)
-                }
-                TVSettingsSubRow(title: "On Demand",
-                                 subtitle: "Title filters and the main rails") {
-                    TVOnDemandSettingsView()
-                }
-                TVSettingsSubRow(title: "Genre rails",
-                                 subtitle: showGenreRails ? "On" : "Off") {
-                    TVGenreRailsView()
-                }
-                TVSettingsSubRow(title: "Decade rails",
-                                 subtitle: showDecadeRails ? "On" : "Off") {
-                    TVDecadeRailsView(container: container)
-                }
-                TVSettingsSubRow(title: "Film details",
-                                 subtitle: "TMDB details and Where to watch") {
-                    TVFilmDetailSettingsView()
-                }
-                TVSettingsSubRow(title: "Watch providers",
-                                 subtitle: KeychainHelper.tmdbAPIKey == nil
-                                     ? "Needs a TMDB key"
-                                     : "Which services Where to watch may name") {
-                    TVWatchProvidersView(container: container)
+                TVSettingsSubRow(title: "Kids & parent PIN",
+                                 subtitle: kidsSubtitle) {
+                    TVKidsParentPinView()
                 }
             }
-            Section("History") {
-                TVSettingsSubRow(
-                    title: "Recently Watched",
-                    subtitle: recentlyWatched.isEmpty
-                        ? "Nothing watched yet"
-                        : "\(recentlyWatched.count) channel\(recentlyWatched.count == 1 ? "" : "s")") {
-                    TVRecentlyWatchedView()
+            Section {
+                Text("Profiles share this TV's playlists — a profile remembers which sources are shown, which filters are on, and its own favorites and history. What the active profile shows is in Settings → Guide & On Demand; history is in Settings → Data. Profiles sync with the iPhone through iCloud.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("Profiles")
+    }
+
+    private func profileRow(_ profile: ViewingProfileV2) -> some View {
+        Button {
+            // A lock or the kids boundary is never
+            // bypassed from Settings: the gate asks.
+            if ProfilePinV2.requirement(
+                fromKind: activeProfile?.settings.kind ?? .standard,
+                toKind: profile.settings.kind,
+                targetLocked: profile.settings.isPinLocked
+                    && profile.id != activeProfile?.id,
+                parentPinSet: ParentPinV2.isSet) != .none {
+                NotificationCenter.default.post(
+                    name: .iptvSwitchProfileRequested, object: nil)
+                return
+            }
+            ProfileStoreV2.switchProfile(
+                to: profile, profiles: profiles, context: modelContext)
+            message = "Now watching as \(profile.name). The Guide and On Demand follow this profile's sources and filters."
+        } label: {
+            HStack(spacing: 24) {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(
+                            profile.id == activeProfile?.id ? 0.9 : 0.35))
+                        .frame(width: 76, height: 76)
+                    Text(String(profile.name.prefix(1)).uppercased())
+                        .font(.system(size: 34, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+                Image(systemName: profile.id == activeProfile?.id
+                      ? "checkmark.circle.fill" : "circle")
+                Text(profile.name)
+                    .font(.system(size: 30, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                if profile.settings.kind == .kids {
+                    Text("Kids").foregroundStyle(.secondary)
+                }
+                if profile.settings.isPinLocked {
+                    Image(systemName: "lock.fill")
+                }
+                Spacer()
+                if profile.id == activeProfile?.id {
+                    Text("Watching").foregroundStyle(.secondary)
                 }
             }
         }
-        .navigationTitle("Profile")
-        .sheet(item: $overrideKid) { kid in
-            KidsParentApprovalGateV2(profile: kid, requiresPin: true)
+    }
+}
+
+// MARK: - Add profile (its own flow)
+
+/// Creating a profile, alone on its screen (Eric,
+/// Dec 11, 2026): name, kind, the parent pick and
+/// suggested PIN for a kid, an optional profile PIN, one
+/// Add button, and the answer right under it. Menu or
+/// Cancel backs out having changed nothing. The creation
+/// logic and gates are exactly the old inline form's.
+struct TVCreateProfileView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+
+    @State private var newProfileName = ""
+    @State private var newKind: ProfileKindV2 = .standard
+    @State private var newPin = ""
+    @State private var newParentId = ""
+    @State private var suggestedParentPin = ""
+    @State private var message: String?
+    @State private var approveNowKid: ViewingProfileV2?
+
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    var body: some View {
+        List {
+            if activeProfile?.settings.kind == .kids {
+                Section {
+                    TVInfoRow(text: "Adding profiles is locked in a kids profile. Switch out with the parent PIN first — Settings → Profiles, then pick a standard profile.")
+                }
+            } else {
+                Section("Name") {
+                    TextField("Profile name", text: $newProfileName)
+                }
+                Section("Kind") {
+                    HStack(spacing: 20) {
+                        Button { newKind = .standard } label: {
+                            Label("Standard", systemImage: newKind == .standard
+                                  ? "checkmark.circle.fill" : "person")
+                        }
+                        Button { newKind = .kids } label: {
+                            Label("Kids", systemImage: newKind == .kids
+                                  ? "checkmark.circle.fill" : "figure.child")
+                        }
+                    }
+                    Text(newKind == .kids
+                         ? "Kids sees only titles and channels a parent approves, one by one, and starts empty."
+                         : "Sources and filters copy the profile you are watching as; history, favorites and locks never do.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+                if newKind == .kids {
+                    Section("Parent") {
+                        KidsParentPickerV2(
+                            profiles: profiles, parentId: $newParentId,
+                            suggestedParentPin: $suggestedParentPin)
+                    }
+                }
+                Section {
+                    TextField("Optional 4-digit profile PIN", text: $newPin)
+                } header: {
+                    Text("Profile PIN (optional)")
+                } footer: {
+                    Text("A profile PIN locks this profile on every device. Leave it blank for no lock; the parent PIN can always unlock it later.")
+                }
+                Section {
+                    Button("Add profile") { addProfile() }
+                        .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty
+                                  || !(newPin.isEmpty || ProfilePinV2.isValidShape(newPin)))
+                    Button("Cancel") { dismiss() }
+                    if let message {
+                        Text(message)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Add profile")
+        .sheet(item: $approveNowKid) { kid in
+            KidsParentApprovalGateV2(
+                profile: kid, requiresPin: !ParentPinV2.isSet)
         }
     }
 
-    private var manageProfiles: some View {
+    private func addProfile() {
+        let name = newProfileName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        if newKind == .kids {
+            guard let parent = KidsParentV2.standards(profiles)
+                .first(where: { $0.id == newParentId })
+                ?? KidsParentV2.standards(profiles).first else {
+                message = "A kid needs a standard profile as their parent. Add one first."
+                return
+            }
+            let kid = KidsParentV2.createKid(
+                name: name, parent: parent, kidPin: newPin,
+                suggestedParentPin: suggestedParentPin, context: modelContext)
+            message = "\(name) added, parent: \(parent.name). Approve content now — their profile is empty until you do. Menu goes back when you are done."
+            newProfileName = ""; newPin = ""; newKind = .standard; suggestedParentPin = ""
+            approveNowKid = kid
+            return
+        }
+        let profile = ViewingProfileV2(name: name)
+        var settings = ProfileStoreV2.newProfileSettings(
+            kind: .standard, preserving: activeProfile)
+        settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
+        profile.settings = settings
+        modelContext.insert(profile)
+        try? modelContext.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        message = "\(name) added. Menu goes back to Profiles to switch to it, or add another here."
+        newProfileName = ""; newPin = ""; newKind = .standard
+    }
+}
+
+// MARK: - This profile
+
+/// The active profile's own housekeeping: name, PIN, and
+/// delete separated at the bottom so the destructive row
+/// is never beside an everyday one. Delete keeps its
+/// PIN check before the confirmation, exactly as before.
+struct TVThisProfileView: View {
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+
+    @State private var renameName = ""
+    @State private var currentPinEntry = ""
+    @State private var replacementPin = ""
+    @State private var deletePinEntry = ""
+    @State private var deletePinAttempts = 0
+    @State private var deletePinPausedUntil: Date?
+    @State private var showingDeleteConfirm = false
+    @State private var message: String?
+
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    var body: some View {
         List {
-            Section {
-                Text("Profiles share this TV's playlists — a profile only remembers which sources are shown and which filters are on. Profiles sync with the iPhone through iCloud.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Add a profile") {
-                TextField("Profile name", text: $newProfileName)
-                HStack(spacing: 20) {
-                    Button { newKind = .standard } label: {
-                        Label("Standard", systemImage: newKind == .standard
-                              ? "checkmark.circle.fill" : "person")
-                    }
-                    Button { newKind = .kids } label: {
-                        Label("Kids", systemImage: newKind == .kids
-                              ? "checkmark.circle.fill" : "figure.child")
-                    }
-                }
-                if newKind == .kids {
-                    KidsParentPickerV2(
-                        profiles: profiles, parentId: $newParentId,
-                        suggestedParentPin: $suggestedParentPin)
-                }
-                TextField("Optional 4-digit profile PIN", text: $newPin)
-                Button("Add profile") { addProfile() }
-                    .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty
-                              || !(newPin.isEmpty || ProfilePinV2.isValidShape(newPin))
-                              || activeProfile?.settings.kind == .kids)
-                Text(activeProfile?.settings.kind == .kids
-                     ? "Adding profiles is locked in a kids profile. Switch out with the parent PIN first."
-                     : "Kids sees only titles and channels a parent approves, one by one, and starts empty. Sources and filters copy this profile; history and locks never do. A profile PIN locks it on every device.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            if activeProfile?.settings.kind != .kids {
-                Section("Kids and PINs") {
-                    ForEach(profiles.filter { $0.settings.kind == .kids }) { kids in
-                        Text("\(kids.name) (Kids) · \(kids.settings.approvedFilmKeys.count) titles · \(kids.settings.approvedChannelKeys.count) channels approved. Manage it under Kids — approved content, above.")
-                            .font(.callout)
-                    }
-                    Text(ParentPinV2.isSet
-                         ? "Parent PIN is set. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device (synced as a salted hash)."
-                         : "No parent PIN yet. It gates leaving Kids and can unlock or reset any profile PIN, and syncs as a salted hash.")
-                        .font(.callout).foregroundStyle(.secondary)
-                    TextField("Parent PIN, 4 or more digits", text: $parentPinEntry)
-                    Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
-                        ParentPinV2.set(parentPinEntry); parentPinEntry = ""
-                        message = "Parent PIN saved on this TV."
-                    }
-                    .disabled(!ParentPinV2.isValidShape(parentPinEntry))
-                }
-            }
             if let active = activeProfile {
-                Section("This profile · \(active.name)") {
+                Section("Name") {
+                    TVSettingsFactRow(label: "Watching as", value: active.name)
                     TextField("New name", text: $renameName)
                     Button("Rename") {
                         let name = renameName.trimmingCharacters(in: .whitespaces)
@@ -298,8 +343,11 @@ struct TVSettingsProfileView: View {
                         renameName = ""
                         NotificationCenter.default.post(
                             name: .iptvProfilesChanged, object: nil)
+                        message = "Renamed to \(name)."
                     }
                     .disabled(renameName.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                Section("Profile PIN") {
                     Text(active.settings.isPinLocked
                          ? "This profile is locked with a 4-digit PIN on every device. Changing or removing it asks the current PIN or the parent PIN."
                          : "No profile PIN. Add a 4-digit PIN to lock this profile on every device; the parent PIN can always unlock it.")
@@ -315,39 +363,26 @@ struct TVSettingsProfileView: View {
                     if active.settings.isPinLocked {
                         Button("Remove profile PIN") { changeProfilePin(active, to: "") }
                     }
-                    if let message {
+                }
+                if let message {
+                    Section {
                         Text(message).font(.callout).foregroundStyle(.secondary)
                     }
-                    if let blocker = KidsParentV2.deletionBlocker(active, in: profiles) {
-                        Text(blocker).font(.callout).foregroundStyle(.secondary)
-                    } else if profiles.count > 1 {
-                        if ProfilePinV2.deleteOffered(
-                            kind: active.settings.kind,
-                            parentPinSet: ParentPinV2.isSet) {
-                            let requirement = ProfilePinV2.deleteRequirement(
-                                kind: active.settings.kind,
-                                targetLocked: active.settings.isPinLocked,
-                                parentPinSet: ParentPinV2.isSet)
-                            if requirement != .none {
-                                TextField(ProfilePinV2.deletePinPrompt(requirement)
-                                          + " to delete", text: $deletePinEntry)
-                            }
-                            Button("Delete this profile", role: .destructive) {
-                                confirmDelete(active, requirement: requirement)
-                            }
-                        } else {
-                            Text("Deleting a kids profile needs a parent PIN on this TV. Set one from a standard profile first.")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                    }
+                }
+                Section {
+                    deleteRows(active)
+                } header: {
+                    Text("Delete")
+                } footer: {
+                    Text("Deleting takes this profile's saved settings, history and favorites with it. Playlists and the library are shared and stay.")
+                }
+            } else {
+                Section {
+                    TVInfoRow(text: "No profile is active yet — Add profile, one screen back, makes the first one.")
                 }
             }
         }
-        .navigationTitle("Manage profiles")
-        .sheet(item: $approveNowKid) { kid in
-            KidsParentApprovalGateV2(
-                profile: kid, requiresPin: !ParentPinV2.isSet)
-        }
+        .navigationTitle("This profile")
         .confirmationDialog("Delete this profile?",
                             isPresented: $showingDeleteConfirm) {
             Button("Delete", role: .destructive) {
@@ -359,6 +394,32 @@ struct TVSettingsProfileView: View {
             Button("Cancel", role: .cancel) { }
         } message: {
             Text("The profile's saved settings, history and favorites go with it. Playlists and the library are shared and stay.")
+        }
+    }
+
+    @ViewBuilder
+    private func deleteRows(_ active: ViewingProfileV2) -> some View {
+        if let blocker = KidsParentV2.deletionBlocker(active, in: profiles) {
+            Text(blocker).font(.callout).foregroundStyle(.secondary)
+        } else if profiles.count <= 1 {
+            Text("The only profile cannot be deleted — add another one first.")
+                .font(.callout).foregroundStyle(.secondary)
+        } else if ProfilePinV2.deleteOffered(
+            kind: active.settings.kind, parentPinSet: ParentPinV2.isSet) {
+            let requirement = ProfilePinV2.deleteRequirement(
+                kind: active.settings.kind,
+                targetLocked: active.settings.isPinLocked,
+                parentPinSet: ParentPinV2.isSet)
+            if requirement != .none {
+                TextField(ProfilePinV2.deletePinPrompt(requirement)
+                          + " to delete", text: $deletePinEntry)
+            }
+            Button("Delete this profile", role: .destructive) {
+                confirmDelete(active, requirement: requirement)
+            }
+        } else {
+            Text("Deleting a kids profile needs a parent PIN on this TV. Set one from a standard profile first.")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -409,35 +470,186 @@ struct TVSettingsProfileView: View {
         currentPinEntry = ""; replacementPin = ""
         message = pin.isEmpty ? "Profile PIN removed." : "Profile PIN saved. It locks this profile on every device."
     }
+}
 
-    private func addProfile() {
-        let name = newProfileName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        if newKind == .kids {
-            guard let parent = KidsParentV2.standards(profiles)
-                .first(where: { $0.id == newParentId })
-                ?? KidsParentV2.standards(profiles).first else {
-                message = "A kid needs a standard profile as their parent. Add one first."
-                return
+// MARK: - Kids & parent PIN
+
+/// Approved content and the parent PIN, one screen,
+/// because they are one job. Inside a kids profile this
+/// is only the PIN-gated door for that kid -- the parent
+/// PIN form and every other kid stay out of reach, as
+/// before.
+struct TVKidsParentPinView: View {
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+
+    @State private var parentPinEntry = ""
+    @State private var message: String?
+    @State private var overrideKid: ViewingProfileV2?
+
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    private var kids: [ViewingProfileV2] {
+        profiles.filter { $0.settings.kind == .kids }
+    }
+
+    var body: some View {
+        List {
+            if activeProfile?.settings.kind == .kids {
+                Section("Approved content") {
+                    KidsEmptyApprovalViewV2()
+                }
+            } else {
+                Section("Approved content") {
+                    if kids.isEmpty {
+                        TVInfoRow(text: "No kids profiles yet. Settings → Profiles → Add profile makes one — pick the parent there, and the kid starts empty until content is approved here.")
+                    }
+                    ForEach(kids) { kid in
+                        kidRow(kid)
+                    }
+                    if !kids.isEmpty {
+                        Text("Each kid has their own list and one parent. You can also approve from a title's screen, hold a channel in the Guide, or hold a category to share it.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Parent PIN") {
+                    Text(ParentPinV2.isSet
+                         ? "Parent PIN is set. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device."
+                         : "No parent PIN yet. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    TextField("Parent PIN, 4 or more digits", text: $parentPinEntry)
+                    Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
+                        ParentPinV2.set(parentPinEntry); parentPinEntry = ""
+                        message = "Parent PIN saved on this TV."
+                    }
+                    .disabled(!ParentPinV2.isValidShape(parentPinEntry))
+                    if let message {
+                        Text(message).font(.callout).foregroundStyle(.secondary)
+                    }
+                }
             }
-            let kid = KidsParentV2.createKid(
-                name: name, parent: parent, kidPin: newPin,
-                suggestedParentPin: suggestedParentPin, context: modelContext)
-            message = "\(name) added, parent: \(parent.name). Approve content now — their profile is empty until you do."
-            newProfileName = ""; newPin = ""; newKind = .standard; suggestedParentPin = ""
-            approveNowKid = kid
-            return
         }
-        let profile = ViewingProfileV2(name: name)
-        var settings = ProfileStoreV2.newProfileSettings(
-            kind: .standard, preserving: activeProfile)
-        settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
-        profile.settings = settings
-        modelContext.insert(profile)
-        try? modelContext.save()
-        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
-        message = "\(name) added\(newKind == .kids ? " as a Kids profile. Next step: approve content for them under Kids — approved content on the Profile screen; their profile is empty until you do." : ".") Pick it above or on Who is watching."
-        newProfileName = ""; newPin = ""; newKind = .standard
+        .navigationTitle("Kids & parent PIN")
+        .sheet(item: $overrideKid) { kid in
+            KidsParentApprovalGateV2(profile: kid, requiresPin: true)
+        }
+    }
+
+    @ViewBuilder
+    private func kidRow(_ kid: ViewingProfileV2) -> some View {
+        if KidsParentV2.canManage(active: activeProfile, kid: kid, in: profiles) {
+            TVSettingsSubRow(
+                title: "\(kid.name) — Approved content",
+                subtitle: KidsParentV2.relationshipLine(kid: kid, in: profiles)
+                    + " · " + KidsApprovalLogicV2.countsLine(
+                        titles: kid.settings.approvedFilmKeys.count,
+                        channels: kid.settings.approvedChannelKeys.count)) {
+                KidsApprovedContentViewV2(profile: kid)
+            }
+        } else {
+            Button {
+                overrideKid = kid
+            } label: {
+                Label("\(kid.name) — Approved content (parent-control PIN)",
+                      systemImage: "lock")
+            }
+            Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
+                 + ". The parent manages day to day; the parent-control PIN lets another adult step in.")
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Guide & On Demand
+
+/// What the active profile shows, out of the Profile
+/// scroll and onto its own root screen: every row names
+/// its current value, so most checks never drill in.
+/// These are the active profile's settings -- switching
+/// profiles switches them.
+struct TVGuideOnDemandSettingsView: View {
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    let container: ModelContainer
+
+    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
+    @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
+    @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable = true
+    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly = false
+    @AppStorage(AppSettingsKey.localOnly) private var localOnly = false
+    @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails = true
+    @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails = true
+    @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails = true
+    @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch = true
+
+    private var activeProfile: ViewingProfileV2? {
+        ProfileStoreV2.activeProfile(profiles: profiles)
+    }
+
+    private var guideStatus: String {
+        var parts: [String] = []
+        if favoritesOnly { parts.append("Favorites only") }
+        if onlyGuideData { parts.append("Only guide data") }
+        if adultVisible, activeProfile?.settings.kind != .kids {
+            parts.append("Adult categories showing")
+        }
+        if !defaultGuideCountry.isEmpty {
+            parts.append(defaultGuideCountry == "xx"
+                ? "Unknown country" : defaultGuideCountry.uppercased())
+        }
+        return parts.isEmpty ? "Everything shows" : parts.joined(separator: " · ")
+    }
+
+    private var onDemandStatus: String {
+        var parts: [String] = []
+        if hideUnplayable { parts.append("Unplayable hidden") }
+        if hideWebmOnly { parts.append("WEBM-only hidden") }
+        if localOnly { parts.append("Local only") }
+        return parts.isEmpty ? "Every title shows" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        List {
+            Section {
+                TVSettingsSubRow(title: "Guide filters", subtitle: guideStatus) {
+                    TVGuideSettingsView(container: container)
+                }
+            } header: {
+                Text("Guide")
+            } footer: {
+                Text("Only guide data, adult categories and country, for \(activeProfile?.name ?? "the active profile"). Hidden categories live with each playlist: Settings → Sources, the playlist, Categories.")
+            }
+            Section("On Demand") {
+                TVSettingsSubRow(title: "Title filters & main rails",
+                                 subtitle: onDemandStatus) {
+                    TVOnDemandSettingsView()
+                }
+                TVSettingsSubRow(title: "Genre rails",
+                                 subtitle: showGenreRails ? "On" : "Off") {
+                    TVGenreRailsView()
+                }
+                TVSettingsSubRow(title: "Decade rails",
+                                 subtitle: showDecadeRails ? "On" : "Off") {
+                    TVDecadeRailsView(container: container)
+                }
+            }
+            Section("Film screens") {
+                TVSettingsSubRow(
+                    title: "Film details",
+                    subtitle: "TMDB details \(showTmdbDetails ? "on" : "off") · Where to watch \(showWhereToWatch ? "on" : "off")") {
+                    TVFilmDetailSettingsView()
+                }
+                TVSettingsSubRow(title: "Watch providers",
+                                 subtitle: KeychainHelper.tmdbAPIKey == nil
+                                     ? "Needs a TMDB key (Settings → Data → TMDB)"
+                                     : "Which services Where to watch may name") {
+                    TVWatchProvidersView(container: container)
+                }
+            }
+        }
+        .navigationTitle("Guide & On Demand")
     }
 }
 
@@ -524,7 +736,7 @@ struct TVOnDemandSettingsView: View {
             } header: {
                 Text("Rails")
             } footer: {
-                Text("Genre and decade rails have their own screens in Profile. The TMDB rails (Featured, Trending, For you, Highest rated, the curated lists) and the YouTube & Vimeo rail are iPhone surfaces for now, so there are no switches for them here.")
+                Text("Genre and decade rails have their own screens one level back, in Guide & On Demand. The TMDB rails (Featured, Trending, For you, Highest rated, the curated lists) and the YouTube & Vimeo rail are iPhone surfaces for now, so there are no switches for them here.")
             }
         }
         .navigationTitle("On Demand")
@@ -743,7 +955,8 @@ struct TVWatchProvidersView: View {
     }
 }
 
-// MARK: - Recently Watched
+// MARK: - Recently Watched (shown from Settings -> Data,
+// Eric Dec 11, 2026; the view itself is unchanged)
 
 struct TVRecentlyWatchedView: View {
     @Environment(\.modelContext) private var modelContext

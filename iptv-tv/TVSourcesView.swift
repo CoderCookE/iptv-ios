@@ -110,6 +110,26 @@ struct TVSourcesView: View {
                     }
                 }
             }
+            // Add/import first (Dec 11, 2026): buried under
+            // every source row, it was a long remote scroll
+            // to the thing people open Sources to do.
+            Section("Add sources") {
+                Button("Add source") { showingAddSource = true }
+                TVSettingsSubRow(title: "Sample sources",
+                                 subtitle: "Free playlists and the Internet Archive, one at a time") {
+                    TVSampleSourcesView(container: container)
+                }
+                if !missingKnown.isEmpty {
+                    TVSettingsSubRow(title: "Not imported yet",
+                                     subtitle: "\(missingKnown.count) On Demand sources from the web app") {
+                        TVNotImportedView()
+                    }
+                }
+                TVSettingsSubRow(title: "Import config",
+                                 subtitle: "Every playlist and source from one address — the fast way to set this TV up") {
+                    TVConfigImportView(container: container)
+                }
+            }
             Section("Live TV playlists") {
                 if livePlaylists.isEmpty {
                     Text("No live playlists yet. Add one below, load a sample, or import a config in Data.")
@@ -141,23 +161,6 @@ struct TVSourcesView: View {
                 }
                 ForEach(archiveSources) { source in
                     archiveRow(source)
-                }
-            }
-            Section("More sources") {
-                Button("Add source") { showingAddSource = true }
-                TVSettingsSubRow(title: "Sample sources",
-                                 subtitle: "Free playlists and the Internet Archive, one at a time") {
-                    TVSampleSourcesView(container: container)
-                }
-                if !missingKnown.isEmpty {
-                    TVSettingsSubRow(title: "Not imported yet",
-                                     subtitle: "\(missingKnown.count) On Demand sources from the web app") {
-                        TVNotImportedView()
-                    }
-                }
-                TVSettingsSubRow(title: "Import config",
-                                 subtitle: "Every playlist and source from one address — the fast way to set this TV up") {
-                    TVConfigImportView(container: container)
                 }
             }
         }
@@ -435,7 +438,7 @@ struct TVSampleGroupView: View {
                 }
             } footer: {
                 Text(group == .adult
-                     ? "Adult sources, opt-in only. The Guide's adult filter (Settings → Profile → Guide) still governs whether their channels show."
+                     ? "Adult sources, opt-in only. The Guide's adult filter (Settings → Guide & On Demand → Guide filters) still governs whether their channels show."
                      : "Loaded one at a time. A loaded row opens the source itself — switch it off, refresh it, or remove it there.")
             }
         }

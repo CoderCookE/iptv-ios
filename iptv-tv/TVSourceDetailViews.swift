@@ -204,9 +204,9 @@ struct TVPlaylistDetailView: View {
             } header: {
                 Text("VPN")
             } footer: {
-                Text("Detection looks for a VPN tunnel interface on this Apple TV (Settings → Playback → VPN shows what it sees). The flag syncs with the source through iCloud.")
+                Text("Detection looks for a VPN tunnel interface on this Apple TV (Settings → Diagnostics → VPN shows what it sees). The flag syncs with the source through iCloud.")
             }
-            Section {
+            Section("Remove") {
                 Button("Clear downloaded catalog", role: .destructive) {
                     showingClearConfirm = true
                 }
@@ -520,7 +520,7 @@ struct TVOnDemandSourceDetailView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            Section {
+            Section("Remove") {
                 Button("Remove source", role: .destructive) {
                     showingDeleteConfirm = true
                 }

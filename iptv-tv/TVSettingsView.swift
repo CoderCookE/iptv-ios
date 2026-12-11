@@ -47,6 +47,14 @@
 // (VPN, an empty log, no providers yet) carries them
 // in TVInfoRow. Only a true tab root may exit.
 //
+// Dec 11, 2026: the TV root is seven categories by job
+// -- Sources / Profiles / Guide & On Demand / Playback /
+// Data / Diagnostics / About (Eric: "confusingly
+// organized and hard to use"). Stacked lists kept over a
+// split view, whose focus cannot be made correct blind.
+// The iPhone keeps the shared five for now; the settings
+// themselves, their stores and gates are unchanged.
+//
 // Not compiled here (no Xcode); Swift verified by
 // inspection only.
 
@@ -68,6 +76,15 @@ struct TVSettingsView: View {
     /// TMDB key PRESENCE, re-read when this screen's
     /// task runs — never any part of the key.
     @State private var tmdbKeySaved = KeychainHelper.tmdbAPIKey != nil
+    @AppStorage(AppSettingsKey.bufferMode) private var bufferMode: String = "auto"
+    @AppStorage(AppSettingsKey.decodeMode) private var decodeMode: String = "auto"
+
+    /// Playback's current values, so the root answers
+    /// "what is it set to" without drilling in.
+    private var playbackStatus: String {
+        let buffer = bufferMode == "auto" ? "Buffer auto" : "Buffer \(bufferMode) seconds"
+        return buffer + " · VLC decoding \(decodeMode)"
+    }
 
     private var activeProfile: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
@@ -92,27 +109,56 @@ struct TVSettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                TVSettingsAreaRow(area: .sources, subtitle: sourcesStatus) {
+                // Seven categories by job, not by which run
+                // added what (Eric, Dec 11, 2026). Stacked
+                // lists, not a split view: this is the focus
+                // shape already proven on his TV.
+                TVSettingsRootRow(
+                    title: "Sources",
+                    systemImage: "antenna.radiowaves.left.and.right",
+                    subtitle: sourcesStatus) {
                     TVSourcesView(container: container)
                 }
-                TVSettingsAreaRow(area: .profile,
-                                  subtitle: SettingsStatusLogicV2.profileSubtitle(
-                                      activeName: activeProfile?.name,
-                                      profileCount: profiles.count)) {
-                    TVSettingsProfileView(container: container)
+                TVSettingsRootRow(
+                    title: "Profiles",
+                    systemImage: "person.crop.circle",
+                    subtitle: SettingsStatusLogicV2.profileSubtitle(
+                        activeName: activeProfile?.name,
+                        profileCount: profiles.count)) {
+                    TVSettingsProfileView()
                 }
-                TVSettingsAreaRow(area: .playback,
-                                  subtitle: SettingsStatusLogicV2.playbackSubtitle(
-                                      proxyEntries: proxyEntryCount)) {
+                TVSettingsRootRow(
+                    title: "Guide & On Demand",
+                    systemImage: "list.bullet.rectangle",
+                    subtitle: "Filters and rails for \(activeProfile?.name ?? "the active profile")") {
+                    TVGuideOnDemandSettingsView(container: container)
+                }
+                TVSettingsRootRow(
+                    title: "Playback",
+                    systemImage: "play.rectangle",
+                    subtitle: playbackStatus) {
                     TVSettingsPlaybackView()
                 }
-                TVSettingsAreaRow(area: .data,
-                                  subtitle: SettingsStatusLogicV2.dataSubtitle(
-                                      iCloudAvailable: icloudSync.isICloudAvailable,
-                                      tmdbKeySaved: tmdbKeySaved)) {
+                TVSettingsRootRow(
+                    title: "Data",
+                    systemImage: "externaldrive",
+                    subtitle: SettingsStatusLogicV2.dataSubtitle(
+                        iCloudAvailable: icloudSync.isICloudAvailable,
+                        tmdbKeySaved: tmdbKeySaved) + " · History") {
                     TVSettingsDataView(container: container)
                 }
-                TVSettingsAreaRow(area: .about, subtitle: RebuildInfo.versionLabel) {
+                TVSettingsRootRow(
+                    title: "Diagnostics",
+                    systemImage: "stethoscope",
+                    subtitle: proxyEntryCount == 0
+                        ? "VPN, last playback, proxy log"
+                        : "VPN, last playback, proxy log (\(proxyEntryCount) requests)") {
+                    TVSettingsDiagnosticsView()
+                }
+                TVSettingsRootRow(
+                    title: "About",
+                    systemImage: "info.circle",
+                    subtitle: RebuildInfo.versionLabel) {
                     TVSettingsAboutView()
                 }
             }
@@ -134,10 +180,14 @@ struct TVSettingsView: View {
 
 // MARK: - Shared row shapes
 
-/// One of the five sections, at ten feet: symbol, name,
-/// status. The same symbols and names as the iPhone.
-struct TVSettingsAreaRow<Destination: View>: View {
-    let area: SettingsAreaV2
+/// One root category, at ten feet: symbol, name, and
+/// its current status, so the root itself answers most
+/// "what is it set to" checks. The TV's seven categories
+/// are its own (Dec 11, 2026); the iPhone keeps the
+/// shared five for now, same settings either way.
+struct TVSettingsRootRow<Destination: View>: View {
+    let title: String
+    let systemImage: String
     let subtitle: String
     @ViewBuilder let destination: () -> Destination
 
@@ -146,11 +196,11 @@ struct TVSettingsAreaRow<Destination: View>: View {
             destination()
         } label: {
             HStack(spacing: 28) {
-                Image(systemName: area.systemImage)
+                Image(systemName: systemImage)
                     .font(.title2)
                     .frame(width: 56)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(area.title)
+                    Text(title)
                         .font(.title3)
                         .bold()
                     Text(subtitle)
