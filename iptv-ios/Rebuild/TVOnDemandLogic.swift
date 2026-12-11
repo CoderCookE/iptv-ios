@@ -267,11 +267,19 @@ enum TVContinueWatchingLogic {
     /// they are still there on the iPhone, and on TV
     /// if a later slice builds that player.
     nonisolated static func filmEntries(
-        _ snapshots: [ResumeSnapshotV2]
+        _ snapshots: [ResumeSnapshotV2], includeImported: Bool = false
     ) -> [ResumeSnapshotV2] {
+        // Imported rows joined Dec 11, 2026, once the TV
+        // imported player could resume them; kids never
+        // include them (the caller says so), approvals
+        // being films and channels only.
         ContinueWatchingBuilderV2.entries(snapshots.filter {
-            !$0.key.hasPrefix("yt|") && !$0.key.hasPrefix("vimeo|")
+            includeImported || !isImported($0.key)
         })
+    }
+
+    nonisolated static func isImported(_ key: String) -> Bool {
+        key.hasPrefix("yt|") || key.hasPrefix("vimeo|")
     }
 }
 

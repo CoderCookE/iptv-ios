@@ -117,3 +117,22 @@ enum ResumeWriteV2 {
         }
     }
 }
+
+/// Mid-play stall, as a decision: the playhead has not
+/// advanced for a full minute while the player says it
+/// is trying to play. Generous on purpose - a 2015 TV
+/// proxying a slow host buffers in long breaths, and
+/// killing a working buffer manufactures the failure.
+/// Paused is never a stall, and a seek (position jumps)
+/// resets the clock at the caller.
+nonisolated enum ImportedStallV2 {
+    static let seconds = 60.0
+    static func isStalled(
+        position: Double, lastPosition: Double,
+        secondsSinceProgress: Double, intendedPlaying: Bool
+    ) -> Bool {
+        intendedPlaying && position.isFinite
+            && abs(position - lastPosition) < 0.5
+            && secondsSinceProgress >= seconds
+    }
+}

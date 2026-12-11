@@ -189,6 +189,7 @@ struct TVOnDemandView: View {
 
     @State private var selectedGenre: String?
     @State private var selectedFilm: FilmRow?
+    @State private var playingImported: ImportedVideoValueV2?
     @State private var missingLoadDismissed = false
     @State private var archiveLoadInFlight = false
     @State private var loadMessage: String?
@@ -283,7 +284,7 @@ struct TVOnDemandView: View {
                 posterURL: $0.posterURL, group: $0.group,
                 positionSeconds: $0.positionSeconds,
                 durationSeconds: $0.durationSeconds, updatedAt: $0.updatedAt)
-        })
+        }, includeImported: !isKidsProfile)
     }
 
     // MARK: - Body
@@ -305,6 +306,9 @@ struct TVOnDemandView: View {
                     TVTmdbDetailView(title: title, mode: moviesOrTV, services: services)
                 }
                 .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
+                .fullScreenCover(item: $playingImported) { video in
+                    TVImportedPlayerView(video: video, playback: services.playback)
+                }
         }
         .task(id: catalogKey + "|genre:" + (selectedGenre ?? "")) {
             guard hasAnyFilmSource else { return }
@@ -515,7 +519,7 @@ struct TVOnDemandView: View {
             }
         }
         if showImportedVideos && !isKidsProfile {
-            TVImportedRailView()
+            TVImportedRailView(playback: services.playback)
         }
         if showNewlyAdded && !model.newlyAdded.isEmpty {
             railSection(title: "Newly added", rows: model.newlyAdded, total: nil)
@@ -901,6 +905,16 @@ struct TVOnDemandView: View {
     // MARK: - Continue Watching actions
 
     private func openContinueWatching(_ entry: ResumeSnapshotV2) {
+        if TVContinueWatchingLogic.isImported(entry.key) {
+            let key = entry.key
+            if let row = (try? modelContext.fetch(FetchDescriptor<ImportedVideoV2>(
+                predicate: #Predicate { $0.key == key })))?.first {
+                playingImported = ImportedVideoValueV2(row)
+            } else {
+                loadMessage = "\u{201C}\(entry.title)\u{201D} is no longer imported. Hold Select on it to remove the entry."
+            }
+            return
+        }
         Task {
             let rows = await model.catalog.byKeys([entry.key])
             if let film = rows.rows.first {

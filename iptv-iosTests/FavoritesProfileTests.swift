@@ -182,3 +182,26 @@ struct FavoritesProfileTests {
         #expect(!GuideLandingV2.favoritesOnly(hasFavorites: false))
     }
 }
+
+@Suite struct ImportedStallTests {
+    @Test func aMinuteWithoutProgressWhileTryingIsAStall() {
+        #expect(ImportedStallV2.isStalled(
+            position: 120, lastPosition: 120.2,
+            secondsSinceProgress: 61, intendedPlaying: true))
+        #expect(!ImportedStallV2.isStalled(
+            position: 120, lastPosition: 120.2,
+            secondsSinceProgress: 61, intendedPlaying: false))
+        #expect(!ImportedStallV2.isStalled(
+            position: 180, lastPosition: 120,
+            secondsSinceProgress: 61, intendedPlaying: true))
+        #expect(!ImportedStallV2.isStalled(
+            position: 120, lastPosition: 120,
+            secondsSinceProgress: 30, intendedPlaying: true))
+    }
+
+    @Test func importedRowsJoinContinueWatchingOnlyWhenAsked() {
+        #expect(TVContinueWatchingLogic.isImported("yt|abc"))
+        #expect(TVContinueWatchingLogic.isImported("vimeo|1"))
+        #expect(!TVContinueWatchingLogic.isImported("src|film"))
+    }
+}
