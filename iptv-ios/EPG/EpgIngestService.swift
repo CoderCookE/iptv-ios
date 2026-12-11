@@ -530,6 +530,14 @@ actor EpgIngestService {
             profiles: wants, hasFavorites: !favoriteKeys.isEmpty)
         else { return report }
         if !force, row?.epgRefetchOwed != true,
+           // A guide fetched against a partial catalog is
+           // not throttled once the channels finish
+           // (Dec 11, 2026): the stamp comparison is the
+           // debt, and 30 minutes of missing programmes
+           // for channels now stored helps nobody.
+           !EpgFetchEligibilityV2.guidePredatesChannels(
+            guideLoadedAt: row?.epgLastFetchedAt,
+            channelsLoadedAt: row?.lastFetchedAt),
            let last = row?.epgLastFetchedAt,
            Date().timeIntervalSince(last) < EpgIngestConstants.autoRefreshInterval {
             return report

@@ -3688,3 +3688,40 @@ visibility on every future branch and PR, not just rebuild.
 Limits, honest: a checkout or runner death before the script
 exists reports nothing; full logs stay in the run artifact;
 the issue will notify watchers per run.
+
+## Three Apple TV bugs *(Eric, Dec 11, 2026 09:20 EST, on fix/profile-sync-first-launch after a merge-update from rebuild)*
+
+1. **Freeze adding a source.** `M3UValidator.validate` was the one fetch
+   that never learned Dec 10's jetsam lesson: whole playlist into Data,
+   whole String beside it, `components(separatedBy:)` into every line,
+   all on the main actor (neither file nor forms' `Task` opted out of
+   the MainActor default), in front of the duty-cycled ingest. Now
+   `@concurrent`, download-to-file (Cloudflare one-retry kept, head-only
+   error reads), 256 KB chunks through `PlaylistValidationScanV2`, a pure
+   byte state machine pinned at every chunk size. Forms hold the task:
+   Cancel the check on TV, leaving either form cancels. Samples, config
+   import, counts and ingest were already actors/runner - audited, not
+   the freeze.
+2. **Zombie presentation.** Both presenters awaited `PlaybackService`
+   (new context, indexed fetches, Keychain - slow beside an ingest on
+   the A8) before presenting anything; TV's generation dropped only a
+   superseded play, the iPhone had none. `PlayRequestGateV2` is the
+   shared token (supersede/cancel/walk-away retire it), each platform
+   presents an opening shell in the tap's beat (row's own name, spinner,
+   focusable Cancel, Menu escape on TV), and a resolution presents only
+   if its token is current AND its shell still stands. TV shell and
+   player share one cover identity. Tab change and profile switch cancel
+   pending plays.
+3. **EPG always Loading.** Proven from code, several doors to the same
+   room: every guide flow required `lastFetchedAt`, so a channel load
+   cut off mid-file (channels committed, no stamp) could never fetch a
+   guide; the launch refresh read the row's `isEnabled` while Guides
+   read profile switches; a cancelled or no-profile-wants-it ingest
+   stamped nothing; and owed-and-not-failed meant Loading forever.
+   `EpgFetchEligibilityV2`: stored channels suffice, a guide predating
+   the channel stamp is owed again (throttle included), any-profile
+   enablement at launch, and the runner's ended-without-data ledger
+   stops Loading this session. TV source detail carries the EPG
+   diagnostics line and the Refresh guide button it never had. Which
+   door Eric's TV came through is device-only - the diagnostics line
+   now names it.

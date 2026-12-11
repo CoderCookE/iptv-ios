@@ -309,7 +309,8 @@ struct TVGuideView: View {
             },
             downloading: Set(center.progressBySlug.compactMap { slug, progress in
                 progress.stage == .loadingGuide ? slug : nil
-            }))
+            }),
+            endedWithoutData: runner.epgEndedWithoutDataSlugs)
     }
 
     /// VPN-only playlists with no VPN detected. On tvOS
@@ -426,7 +427,7 @@ struct TVGuideView: View {
             vpnLockedSlugs: vpnLockedSlugs,
             favoriteKeys: favoriteKeys,
             focus: $focus,
-            onPlay: { presenter.play(channelKey: $0.key) },
+            onPlay: { presenter.play(channelKey: $0.key, name: $0.name) },
             onToggleFavorite: { toggleFavorite($0) },
             onPlayFrom: { row in
                 sourcePickerData = nil
