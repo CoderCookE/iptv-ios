@@ -48,10 +48,11 @@ struct TVSettingsPlaybackView: View {
     var body: some View {
         List {
             Section("Player") {
-                Text("The player is chosen automatically for each stream: the native player where it can play the format, VLC where it cannot, through the local proxy on this device either way. Buffering below is the one choice — a stream that fails says what the host answered, and the proxy log below has the requests.")
+                Text("The player is chosen automatically for each stream: the native player where it can play the format, VLC where it cannot, through the local proxy on this device either way. Buffering and VLC decoding below are the choices — a stream that fails says what the host answered, and the proxy log below has the requests.")
                     .foregroundStyle(.secondary)
             }
             BufferSettingsSectionV2()
+            DecodingSettingsSectionV2()
             Section("Diagnostics") {
                 TVSettingsSubRow(
                     title: "VPN",

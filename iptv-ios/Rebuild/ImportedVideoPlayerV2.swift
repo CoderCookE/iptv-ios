@@ -579,6 +579,10 @@ final class ImportedPlayerModelV2: NSObject, ObservableObject {
         player.delegate = self
         player.drawable = drawableView
         let media = VLCMedia(url: playURL)
+        // The same decoding choice as live and films
+        // (Settings, Playback) - one switch, every VLC
+        // opening in the app.
+        recordStep("Decode", VlcDecodeV2.apply(media))
         media.delegate = self
         player.media = media
         vlcPlayer = player

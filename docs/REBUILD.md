@@ -3132,3 +3132,37 @@ watched bypasses narrowing, hold a row to remove it, hold the category
 to clear all (TV Menu-plus-context-menu unproven), Edit menu gone. Adult
 visibility is silent in the Guide by Eric's call twice - Settings toggle
 only, verified by grep; the 00:31 sighting was a pre-00.28.04 stamp.
+
+**00:40-00:42, Web Young and hardware decoding (Eric, Dec 11, 2026).**
+Fine on iPhone, frozen-jumpy on the TV if you wait. Evidence: the B1
+probe never routed anything (advisory, after playback starts); live
+routing took the FIRST origin's extension and films the first source's
+engine, and the bounded fallback hands AVPlayer failures to VLC. No
+option ever touched hardware decoding, and VLC 3 (MobileVLCKit /
+TVVLCKit 3.7) activates VideoToolbox by default - the videotoolbox
+module is "video decoder" capability 800, above avcodec. So the iPhone
+almost certainly hardware-decodes it. The AppleTV5,3's A8 has no HEVC
+hardware decoder at any resolution: IF Web Young is HEVC (codec not yet
+proven - the sniff only ran on prefetches), libvlc software-decodes on
+two 2015 cores beside our proxy in Debug, ten-second segments making
+every stall long, and that load is the likely fuel for the earlier exit
+wedge. Landed: native-first routing (live VLC only when every origin is
+raw .ts; films prefer a native source unless Eric named one in Play
+from; routing tests updated to match), codec sniff on the segment the
+player actually requested, low-memory skip/drop-late-frames with
+deinterlace off, and - Eric 00:42 "alright lets try it" - decoding
+stated explicitly with a Settings > Playback switch, Auto / Hardware /
+Software, device-local, from the next opening. Spelling verified from
+libvlc source, not guessed: add_bool("videotoolbox") in the module,
+VideoLAN's own "Use --no-videotoolbox to disable" - so :videotoolbox /
+:no-videotoolbox media options, NOT --avcodec-hw (desktop) and not a
+--codec list (steers audio too). :videotoolbox-hw-decoder-only is read
+from the module descriptor, unproven in the 3.7 binary; libvlc ignores
+an unknown option with a console warning, so worst case Hardware equals
+Auto. Every VLC opening (live, film, imported) applies it and the Decode
+diagnostics line names mode and exact options. Honest limit in the
+Settings copy itself: no setting gives an A8 HEVC hardware; if the next
+log says HEVC, the answer is a lower-bitrate or H.264 source and a plain
+in-player notice is the follow-up; if H.264, the HEVC theory falls and
+bitrate/profile/VideoToolbox fallback is the audit. A/B retest: Web
+Young TV Auto then Software, ABC regression, an MKV film.

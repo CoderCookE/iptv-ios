@@ -5,10 +5,12 @@
 // whose path ends in .ts routes to the VLC player — a raw
 // transport stream is the one common live format AVPlayer
 // refuses outright — and everything else routes to
-// AVPlayer. The channel-level decision reads the FIRST
-// origin (origins are best-first, and a session tries them
-// in order within the one engine), so the player a channel
-// opens is stable and testable without any view.
+// AVPlayer. The channel-level decision (Dec 11, 2026,
+// Web Young jumpy on the A8) is native-first: VLC only
+// when EVERY origin is raw .ts, because one HLS origin
+// anywhere means hardware decode should get the channel
+// first and the bounded fallback still hands a real
+// failure to VLC. Stable and testable without any view.
 
 import Testing
 @testable import iptv_ios
@@ -45,12 +47,17 @@ struct LivePlaybackRoutingTests {
         #expect(origin("https://cdn.example/x.m3u8").playbackEngine == .avPlayer)
     }
 
-    @Test func channelEngineReadsTheFirstOrigin() {
-        // Best-first: the first origin decides the session's
-        // engine; the rest are that engine's fall-through.
+    @Test func channelEngineIsNativeFirst() {
+        // One HLS origin anywhere, even behind a .ts first
+        // origin: the native player gets the channel first.
         #expect(LivePlaybackRouting.engine(forOrigins: [
             origin("http://panel.example/live/1.ts"),
             origin("https://cdn.example/backup.m3u8"),
+        ]) == .avPlayer)
+        // Every origin raw .ts is the one VLC-first channel.
+        #expect(LivePlaybackRouting.engine(forOrigins: [
+            origin("http://panel.example/live/1.ts"),
+            origin("http://other.example/live/9.ts"),
         ]) == .vlc)
         #expect(LivePlaybackRouting.engine(forOrigins: [
             origin("https://cdn.example/main.m3u8"),

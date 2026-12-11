@@ -57,6 +57,20 @@ struct PlaybackSessionV2Tests {
         // exists further down.
         #expect(PlaybackSessionV2.engine(
             sources: mixed, preferredSourceURL: "https://cdn.example/c.mkv") == .vlc)
+        // Native first (Dec 11, 2026): an unnamed film
+        // whose best-ranked source is VLC still opens the
+        // native player when any source routes there -
+        // hardware decode beats rank. Naming the MKV in
+        // Play from still decides for VLC.
+        let vlcFirst = [
+            source("https://cdn.example/a.mkv", .vlc),
+            source("https://cdn.example/b.mp4", .avPlayer),
+        ]
+        #expect(PlaybackSessionV2.engine(
+            sources: vlcFirst, preferredSourceURL: nil) == .avPlayer)
+        #expect(PlaybackSessionV2.engine(
+            sources: vlcFirst,
+            preferredSourceURL: "https://cdn.example/a.mkv") == .vlc)
     }
 
     @Test func vlcOnlyAndUnplayableFilms() {

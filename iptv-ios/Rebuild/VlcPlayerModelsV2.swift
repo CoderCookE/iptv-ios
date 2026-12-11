@@ -88,16 +88,105 @@ import UIKit
 /// makes software decode less bad, never smooth - the
 /// real fix is native-first routing, and for HEVC on an
 /// A8 there is no smooth player in this app.
+/// Eric, Dec 11, 2026 00:42 EST: "alright lets try it" -
+/// hardware decoding stated explicitly, with a Settings
+/// switch so Web Young can be A/B'd on the TV without a
+/// rebuild. Spelling, verified against libvlc source
+/// rather than guessed: the videotoolbox module in VLC 3
+/// (MobileVLCKit / TVVLCKit 3.7 in the Podfile) registers
+/// add_bool("videotoolbox", ...) "Enable hardware
+/// acceleration", and VideoLAN's own commit says "Use
+/// --no-videotoolbox to disable hardware-accelerated video
+/// decoding on macOS/iOS" - so :videotoolbox /
+/// :no-videotoolbox as media options are the real switch,
+/// not --avcodec-hw (a desktop avcodec option) and not a
+/// --codec list, which would also steer audio decoders.
+/// The module's capability is "video decoder" at 800,
+/// above avcodec, which is why hardware was already the
+/// default wherever the chip allows it; Auto now says so
+/// out loud instead of trusting a binary kit's defaults.
+/// Hardware adds :videotoolbox-hw-decoder-only ("Use
+/// Hardware decoders only" in the same module) - that
+/// exact name is read from the module descriptor, not
+/// proven in this 3.7 build, and an option libvlc does
+/// not know is a console warning it ignores, never a
+/// failed opening, so the worst case is Hardware behaving
+/// like Auto. None of this gives an A8 an HEVC decoder it
+/// does not have: if Web Young is HEVC, all three settings
+/// software-decode it on the AppleTV5,3, and the A/B
+/// proving that is itself the answer. If it is H.264 and
+/// Software is jumpy where Auto is smooth, hardware was
+/// the story. The codec line in the proxy log (sniffed on
+/// the segment the player actually requested) settles
+/// which. Media options, so the switch applies from the
+/// next opening - no relaunch.
 enum VlcDecodeV2 {
+    nonisolated static let modes = ["auto", "hardware", "software"]
+
+    nonisolated static func currentMode(
+        defaults: UserDefaults = .standard
+    ) -> String {
+        let raw = defaults.string(forKey: AppSettingsKey.decodeMode) ?? "auto"
+        return modes.contains(raw) ? raw : "auto"
+    }
+
+    /// The exact media options, pure so the tests pin the
+    /// spelling. Frame dropping stays on low-memory
+    /// devices in every mode - it is about surviving a
+    /// slow decode, not about which decoder runs.
+    nonisolated static func options(mode: String, lowMemory: Bool) -> [String] {
+        var options: [String]
+        switch mode {
+        case "software":
+            options = [":no-videotoolbox"]
+        case "hardware":
+            options = [":videotoolbox", ":videotoolbox-hw-decoder-only"]
+        default:
+            options = [":videotoolbox"]
+        }
+        if lowMemory {
+            options += [":skip-frames", ":drop-late-frames", ":deinterlace=0"]
+        }
+        return options
+    }
+
     @MainActor
     static func apply(_ media: VLCMedia) -> String {
-        guard BulkMemoryGuardV2.isLowMemory() else {
-            return "hardware decoding by VLC default (VideoToolbox), software only where the chip has none"
+        let mode = currentMode()
+        let lowMemory = BulkMemoryGuardV2.isLowMemory()
+        let applied = options(mode: mode, lowMemory: lowMemory)
+        for option in applied { media.addOption(option) }
+        let meaning: String
+        switch mode {
+        case "software":
+            meaning = "software decode forced (VideoToolbox off)"
+        case "hardware":
+            meaning = "VideoToolbox, hardware decoders only where the chip has one"
+        default:
+            meaning = "VideoToolbox where the chip allows (an A8 has no HEVC hardware), software otherwise"
         }
-        media.addOption(":skip-frames")
-        media.addOption(":drop-late-frames")
-        media.addOption(":deinterlace=0")
-        return "low-memory device: VideoToolbox where the chip allows (an A8 has no HEVC hardware), skip/drop late frames, deinterlace off"
+        return "VLC decoding \(mode): \(meaning)"
+            + (lowMemory ? "; low-memory device, skip/drop late frames, deinterlace off" : "")
+            + " - options " + applied.joined(separator: " ")
+    }
+}
+
+/// Settings, Playback, both platforms: the A/B switch
+/// beside Buffering. Device-local, never synced.
+struct DecodingSettingsSectionV2: View {
+    @AppStorage(AppSettingsKey.decodeMode) private var decodeMode: String = "auto"
+
+    var body: some View {
+        Section("Decoding") {
+            Picker("VLC decoding", selection: $decodeMode) {
+                Text("Auto").tag("auto")
+                Text("Hardware").tag("hardware")
+                Text("Software").tag("software")
+            }
+            Text("Auto and Hardware use the chip's own video decoder (VideoToolbox) where it has one; Software forces VLC to decode on the CPU. An older Apple TV's A8 chip has no HEVC hardware decoder at any resolution, so an HEVC stream software-decodes there under every setting and will look jumpy - a lower-bitrate or H.264 source is the real fix for those. The native player always hardware-decodes and is not affected. Applies from the next stream you open; the playback record names the setting and the exact options.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
