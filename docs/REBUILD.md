@@ -3104,3 +3104,31 @@ commits landed in ten minutes while Eric is live-testing, and an identity
 pass at 1.17M rows is not the seventh. It stays next after these build:
 hash-scan bounded pass in the dedupe style, Settings > Data kill switch,
 Play from as the variant surface, identity rules written here first.
+
+**00:18-00:39, and the dedupe decision (Eric, Dec 11, 2026).** "lets do
+that, the default to favorites, the kids snapshots. we can do the dedupe
+seperate since last time that was a major performance issues" - movie
+quality dedupe is its OWN focused run by Eric's explicit call, not a
+tail-end item: hash-scan bounded pass, Settings > Data kill switch, Play
+from as variant surface, identity rules here first, performance history
+(Dec 10 grouping/dedupe memory crashes) in front of whoever runs it.
+Not started this run.
+
+Landed after the note above: TV imported videos resume per profile with
+bounded start and a one-minute stall watchdog, Continue Watching
+included (kids never); kids category snapshots for movies and episodes,
+bounded walk, counts on request, same KVS guards. Two blockers Eric hit
+live: (1) TV stuck on Favorites - selection was @AppStorage on a synced
+toggle key; now session @State read once per launch/switch, favoritesOnly
+out of iCloud sync, preload offer consumed on any manual filter. Which
+writer bit first unproven; if a pick still does not move, the tvOS Menu
+itself is next. (2) VLC exit force-quit after a failed video - focusable
+surface eating remote moves over the error buttons, plus synchronous
+libvlc stop on main in onDisappear. Surfaces are focusable only while
+playing/loading, exit is explicit and cancellable of fallback, and
+VlcTeardownV2 detaches delegate/drawable on main and stops libvlc on a
+background queue everywhere. Recently Viewed: count predicts rows,
+watched bypasses narrowing, hold a row to remove it, hold the category
+to clear all (TV Menu-plus-context-menu unproven), Edit menu gone. Adult
+visibility is silent in the Guide by Eric's call twice - Settings toggle
+only, verified by grep; the 00:31 sighting was a pre-00.28.04 stamp.
