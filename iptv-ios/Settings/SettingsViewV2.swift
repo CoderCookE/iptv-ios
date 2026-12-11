@@ -1603,6 +1603,10 @@ struct SettingsContentViewV2: View {
                 Text(detail)
                     .font(.caption).foregroundStyle(.secondary)
             }
+            if let gate = icloudSync.gateSyncNote {
+                Text(gate)
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 
