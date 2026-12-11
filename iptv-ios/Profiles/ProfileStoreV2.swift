@@ -794,9 +794,10 @@ nonisolated enum PreloadBudgetV2 {
     @MainActor
     static func landWithin(
         seconds: Double, completion: PreloadCompletionV2,
-        coreSeconds: Double? = nil
+        coreSeconds: Double? = nil,
+        clock: PreloadWaitClockV2 = .live
     ) async {
-        let started = Date()
+        let started = clock.now()
         let deadline = started.addingTimeInterval(max(0, seconds))
         // The core's leash (Dec 10, 2026 23:04, Eric:
         // "make sure there is at least something
@@ -807,12 +808,48 @@ nonisolated enum PreloadBudgetV2 {
         let coreDeadline = started.addingTimeInterval(
             max(seconds, coreSeconds ?? seconds))
         while !completion.isDone, !completion.skipped {
-            let now = Date()
+            let now = clock.now()
             if now >= coreDeadline { break }
             if now >= deadline, completion.coreDone { break }
-            try? await Task.sleep(nanoseconds: 100_000_000)
+            await clock.sleep(0.1)
         }
     }
+}
+
+/// The budget wait's clock and sleep, as a seam (Dec 11,
+/// 2026, CI three rounds running: a 0.3s budget took
+/// 2.73s, then 17.18s, then 14.38s of wall clock under
+/// 783 parallel @MainActor suites, and every fix was a
+/// bigger allowance - a bound that measures the CI
+/// scheduler, not the budget). Production is the live
+/// clock and the same 100ms Task.sleep, unchanged; tests
+/// hand in a fake whose sleep advances its own time, so
+/// the cap, the core leash and Start now are proved by
+/// exact slice counts. A wait that ignored the cap or
+/// sat out the work fails by hundreds of slices, on any
+/// scheduler, in no time at all.
+@MainActor
+final class PreloadWaitClockV2 {
+    private let readNow: () -> Date
+    private let doSleep: (TimeInterval) async -> Void
+
+    init(now: @escaping () -> Date,
+         sleep: @escaping (TimeInterval) async -> Void) {
+        self.readNow = now
+        self.doSleep = sleep
+    }
+
+    static var live: PreloadWaitClockV2 {
+        PreloadWaitClockV2(
+            now: { Date() },
+            sleep: { seconds in
+                try? await Task.sleep(
+                    nanoseconds: UInt64(seconds * 1_000_000_000))
+            })
+    }
+
+    func now() -> Date { readNow() }
+    func sleep(_ seconds: TimeInterval) async { await doSleep(seconds) }
 }
 
 /// "The background work finished", as a flag - the only

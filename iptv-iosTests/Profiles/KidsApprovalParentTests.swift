@@ -174,59 +174,75 @@ struct KidsApprovalParentTests {
     }
 }
 
+/// A deterministic clock for the budget tests (Dec 11,
+/// 2026): sleep advances fake time by exactly the slice
+/// and counts it, and onSleep lets a test finish the
+/// work or press Start now at an exact slice. No wall
+/// clock anywhere - CI's scheduler starved a 0.3s budget
+/// to 17.18s and 14.38s, and raising allowances was
+/// measuring the runner, not the budget.
+@MainActor
+final class FakePreloadClock {
+    private(set) var current = Date(timeIntervalSince1970: 1_796_000_000)
+    private(set) var slices = 0
+    var onSleep: ((Int) -> Void)?
+    var clock: PreloadWaitClockV2 {
+        PreloadWaitClockV2(
+            now: { self.current },
+            sleep: { seconds in
+                self.slices += 1
+                self.current = self.current.addingTimeInterval(seconds)
+                self.onSleep?(self.slices)
+            })
+    }
+}
+
 /// The 21:44 loading-screen hang: the budget must land
-/// even when the work never finishes. The fake is
-/// cancellable and cancelled - no leaked never-ending
-/// task (the AppPreloadV2Tests lesson).
+/// even when the work never finishes - proved on the
+/// fake clock by exact slices, never elapsed time.
 @Suite(.serialized)
 @MainActor
 struct PreloadHardBudgetTests {
 
     @Test func neverFinishingWorkCannotExtendTheBudget() async {
         let completion = PreloadCompletionV2()
-        let work = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 60_000_000_000)
-            if !Task.isCancelled { completion.isDone = true }
+        let fake = FakePreloadClock()
+        // The work would finish at 60 fake seconds (600
+        // slices): a wait that awaited it, or ignored the
+        // cap, returns at 600 slices with isDone true and
+        // fails every expectation below - no hang, no
+        // scheduler in the verdict.
+        fake.onSleep = { slices in
+            if slices >= 600 { completion.isDone = true }
         }
-        let started = Date()
-        await PreloadBudgetV2.landWithin(seconds: 0.3, completion: completion)
-        let elapsed = Date().timeIntervalSince(started)
-        work.cancel()
-        // The claim is that the wait answers to the BUDGET,
-        // never to the work: it held for the whole 0.3s
-        // (the work never finished, so an early return
-        // would be the budget not holding at all), and it
-        // came back with the 60s work still unfinished.
-        // The upper bound is a scheduler allowance, not
-        // the budget restated: landWithin is @MainActor
-        // and re-queues on the main actor after every
-        // 100ms slice, so on the first CI run (Dec 11,
-        // 2026, 755 tests, parallel @MainActor suites
-        // saturating the main thread) three slices took
-        // 2.73s of wall clock. Nothing in the loop can
-        // overrun on its own — it breaks on the first
-        // reading past the deadline and never awaits the
-        // work — so the bound that separates "budget plus
-        // a starved main actor" from "awaited the work"
-        // sits far under the work's 60s, not at 2s.
-        #expect(elapsed >= 0.3)
-        #expect(elapsed < 10.0)
+        await PreloadBudgetV2.landWithin(
+            seconds: 0.3, completion: completion, clock: fake.clock)
+        // Held the whole budget (3 x 100ms, not an early
+        // return), ended by the cap, work still unfinished.
+        #expect(fake.slices == 3)
         #expect(!completion.isDone)
     }
 
     @Test func fastWorkLandsAtOnce() async {
         let completion = PreloadCompletionV2()
         completion.isDone = true
-        let started = Date()
-        await PreloadBudgetV2.landWithin(seconds: 30, completion: completion)
-        // Same scheduler allowance as the test above: the
-        // claim is that finished work is not held for the
-        // budget, so the bound sits far under the 30s a
-        // wait that ignored isDone would impose, not at a
-        // tight 1s a starved CI main actor can eat
-        // (Dec 11, 2026: a 0.35s leash took 2.33s of wall
-        // clock under 776 parallel tests).
-        #expect(Date().timeIntervalSince(started) < 10.0)
+        let fake = FakePreloadClock()
+        await PreloadBudgetV2.landWithin(
+            seconds: 30, completion: completion, clock: fake.clock)
+        // Finished work is held for zero slices; a wait
+        // that ignored isDone would take 300.
+        #expect(fake.slices == 0)
+    }
+
+    @Test func workFinishingMidWaitEndsItThere() async {
+        let completion = PreloadCompletionV2()
+        let fake = FakePreloadClock()
+        fake.onSleep = { slices in
+            if slices == 5 { completion.isDone = true }
+        }
+        await PreloadBudgetV2.landWithin(
+            seconds: 30, completion: completion, clock: fake.clock)
+        #expect(fake.slices == 5)
     }
 }
 
