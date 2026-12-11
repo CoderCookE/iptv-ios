@@ -1159,6 +1159,7 @@ struct SeriesGroupingSettingsSectionV2: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            BackgroundWorkDiagnosticsV2()
             if center.status.pausedAfterCrash, enabled {
                 Button("Resume grouping") {
                     center.resume(container: container)

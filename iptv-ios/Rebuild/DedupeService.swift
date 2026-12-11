@@ -287,6 +287,14 @@ actor DedupeService {
             return outcome
         }
         defer { BulkWorkGateV2.shared.release("dedupe") }
+        // Finite and proven (BulkJobBookkeepingV2): an
+        // unchanged catalog is not walked again, this
+        // launch or any other.
+        let fingerprintAtStart = BulkJobBookkeepingV2
+            .fingerprint(container: container)
+        guard BulkJobBookkeepingV2.shouldRun(
+            job: "dedupe", fingerprint: fingerprintAtStart)
+        else { return outcome }
         LaunchMarkerV2.noteBulkStarted()
         defer { LaunchMarkerV2.noteBulkFinished() }
 
@@ -308,6 +316,7 @@ actor DedupeService {
         var offset = 0
         while true {
             if Task.isCancelled { return outcome }
+            let pageStarted = Date()
             var descriptor = FetchDescriptor<FilmV2>()
             descriptor.propertiesToFetch = [\.key, \.title, \.year, \.kind]
             descriptor.fetchLimit = DedupeConstants.scanPageSize
@@ -335,12 +344,9 @@ actor DedupeService {
             }
             offset += rows.count
             if rows.count < DedupeConstants.scanPageSize { break }
-            if DedupeConstants.scanRestSeconds > 0 {
-                try? await Task.sleep(
-                    for: .seconds(DedupeConstants.scanRestSeconds))
-            } else {
-                await Task.yield()
-            }
+            try? await Task.sleep(for: .seconds(
+                BulkJobBookkeepingV2.restSeconds(
+                    afterWorkSeconds: Date().timeIntervalSince(pageStarted))))
         }
 
         // The apply phase's own context, made only now:
@@ -383,7 +389,13 @@ actor DedupeService {
         }
 
         let entries = FilmDedupeV2.canonicalEntries(for: identities)
-        guard !entries.isEmpty else { return outcome }
+        guard !entries.isEmpty else {
+            BulkJobBookkeepingV2.noteCompleted(
+                job: "dedupe",
+                fingerprint: BulkJobBookkeepingV2.fingerprint(
+                    container: container))
+            return outcome
+        }
 
         // BULK READS (B.8.6): every read the apply phase
         // needs happens ONCE, up front, in key chunks: all
@@ -446,6 +458,7 @@ actor DedupeService {
         // entry that changed anything; saves happen every
         // saveBatchSize entries and once at the end.
         var dirty = false
+        var saveFailed = false
         var entriesSinceSave = 0
         for entry in entries {
             if Task.isCancelled { break }
@@ -622,6 +635,7 @@ actor DedupeService {
                     // a store that just refused a commit. The
                     // next pass re-derives the remaining
                     // entries from the store.
+                    saveFailed = true
                     break
                 }
             }
@@ -633,7 +647,18 @@ actor DedupeService {
             } catch {
                 // As above: uncommitted merges are
                 // re-derived by the next pass.
+                saveFailed = true
             }
+        }
+        // Stamp what the pass left behind, not what it
+        // met: merges move the film count, and stamping
+        // the start would re-walk the catalog next launch
+        // to discover its own work.
+        if !saveFailed {
+            BulkJobBookkeepingV2.noteCompleted(
+                job: "dedupe",
+                fingerprint: BulkJobBookkeepingV2.fingerprint(
+                    container: container))
         }
         outcome.ranOnMainThread = probe.lastRunOnMainThread ?? true
         return outcome

@@ -2625,3 +2625,31 @@ migration, so his retest proves the fast path; the long path needs a
 schema bump or a seeded simulator store. Deferred item 1 (whole-
 catalog value arrays) and 5 (streaming parse) remain the TV memory
 risks; item 7 is done.
+
+**Sustained-load baselines and the finite-jobs fix (same night,
+22:19 EST).** Eric's Xcode navigator on iOS: **202% CPU, 1.84 GB,
+47.4 MB/s disk, zero network, sustained**; TV baseline **1.38 GB of
+2 GB, 67% CPU over 135s**. Judge every performance build against
+those two. Loop audit of current head: no infinite loop - grouping
+cursor sweep is finite and paced, catalog keys do not include
+grouping status, EPG owed/stale fetches are flag-gated and would show
+network, gate waiters sleep 2s, sync periodic is 90s user-scale
+(though grouping's per-page defaults save can debounce-trigger a
+user-scale push every few seconds - noted, small). The sustained
+load is finite passes restarted forever: dedupe and enrichment
+walked 1.17M films every launch and after every load finish,
+unconditionally, whole-catalog arrays, beside grouping (in the build
+Eric was likely running, still unpaced). Fixes: `BulkJobBookkeepingV2`
+completion stamps (film count + source load stamps, + TMDB cache
+count for enrichment; post-pass fingerprint; failed dedupe save never
+stamps), half-speed duty cycle on both scans, Settings -> Data names
+the running job and last completions beside memory and grouping rate.
+**Budget not met and not claimed:** a pass that does run still holds
+whole-catalog value arrays (identities + group keys + dictionary;
+films + genreless + claim sets), On Demand holds its mode, and EPG/
+playlist parses hold whole files. Deferred #1 - dedupe/enrichment
+without whole-catalog arrays, bookkeeping-driven candidate sets - is
+the explicit next run, with #5 streaming parse after it. Expected
+after tonight: idle relaunch with grouping done = no bulk job at all;
+first pass after a load = one half-speed job at a time, footprint
+still array-bound during it.

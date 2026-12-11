@@ -132,4 +132,29 @@ struct LaunchSafetyTests {
         #expect(LaunchSafetyCenterV2.surviveSeconds >= 10)
         #expect(SeriesGroupingPaceV2.standard.initialDelaySeconds >= 20)
     }
+
+    @Test func bulkJobsSkipUnchangedInputsAndRunOnChange() {
+        let defaults = freshDefaults()
+        #expect(BulkJobBookkeepingV2.shouldRun(
+            job: "dedupe", fingerprint: "films=10", defaults: defaults))
+        BulkJobBookkeepingV2.noteCompleted(
+            job: "dedupe", fingerprint: "films=10",
+            now: Date(timeIntervalSince1970: 5000), defaults: defaults)
+        #expect(!BulkJobBookkeepingV2.shouldRun(
+            job: "dedupe", fingerprint: "films=10", defaults: defaults))
+        #expect(BulkJobBookkeepingV2.shouldRun(
+            job: "dedupe", fingerprint: "films=11", defaults: defaults))
+        // Jobs do not stamp each other.
+        #expect(BulkJobBookkeepingV2.shouldRun(
+            job: "enrichment", fingerprint: "films=10", defaults: defaults))
+        #expect(BulkJobBookkeepingV2.lastCompleted(
+            job: "dedupe", defaults: defaults)?
+            .timeIntervalSince1970 == 5000)
+    }
+
+    @Test func bulkScansRestAtLeastTheirPageCostWithinCaps() {
+        #expect(BulkJobBookkeepingV2.restSeconds(afterWorkSeconds: 1) >= 1)
+        #expect(BulkJobBookkeepingV2.restSeconds(afterWorkSeconds: 60) <= 5)
+        #expect(BulkJobBookkeepingV2.restSeconds(afterWorkSeconds: 0) > 0)
+    }
 }

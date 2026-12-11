@@ -162,6 +162,11 @@ actor EnrichmentService {
             return outcome
         }
         defer { BulkWorkGateV2.shared.release("enrichment") }
+        let fingerprintAtStart = BulkJobBookkeepingV2.fingerprint(
+            container: container, includeTmdbCache: true)
+        guard BulkJobBookkeepingV2.shouldRun(
+            job: "enrichment", fingerprint: fingerprintAtStart)
+        else { return outcome }
         LaunchMarkerV2.noteBulkStarted()
         defer { LaunchMarkerV2.noteBulkFinished() }
 
@@ -174,6 +179,7 @@ actor EnrichmentService {
         var offset = 0
         while true {
             if Task.isCancelled { return outcome }
+            let pageStarted = Date()
             // No sort: sorted offset pages re-sort the
             // whole catalog per page (Dec 10 trace law).
             var descriptor = FetchDescriptor<FilmV2>()
@@ -198,12 +204,9 @@ actor EnrichmentService {
             }
             offset += page.count
             if page.count < Self.pageSize { break }
-            #if os(tvOS)
-            // The A8 gets the store back between pages.
-            try? await Task.sleep(for: .milliseconds(500))
-            #else
-            await Task.yield()
-            #endif
+            try? await Task.sleep(for: .seconds(
+                BulkJobBookkeepingV2.restSeconds(
+                    afterWorkSeconds: Date().timeIntervalSince(pageStarted))))
         }
         outcome.filmsScanned = films.count
         outcome.genrelessFilms = genreless.count
@@ -269,6 +272,10 @@ actor EnrichmentService {
                 await Task.yield()
             }
         }
+        BulkJobBookkeepingV2.noteCompleted(
+            job: "enrichment",
+            fingerprint: BulkJobBookkeepingV2.fingerprint(
+                container: container, includeTmdbCache: true))
         return outcome
     }
 

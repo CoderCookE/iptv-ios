@@ -525,3 +525,133 @@ struct SafeModeBannerV2: View {
         return lines.joined(separator: "\n")
     }
 }
+
+// MARK: - Bulk jobs finish, and prove it
+
+/// Completion bookkeeping for the whole-catalog passes
+/// (Dec 10, 2026, Eric's Xcode screenshot: 202% CPU,
+/// 1.84 GB, 47.4 MB/s disk, zero network, sustained -
+/// on top of the TV's 1.38 GB of 2 GB). Audit found no
+/// infinite loop in current head; what it found is
+/// worse in a quieter way: dedupe and enrichment each
+/// walked all 1.17M films EVERY launch and after every
+/// load finish, unconditionally, holding whole-catalog
+/// value arrays, beside a grouping backfill that in
+/// the build Eric was likely running was still the
+/// unpaced quadratic one. Finite passes, restarted
+/// forever, are a hot app with no loop to point at.
+///
+/// So each pass now stamps what it ran against: film
+/// count, every source's last load stamp, and (for
+/// enrichment) the TMDB cache count - all user-scale
+/// reads plus counts, no catalog walk to decide not to
+/// walk the catalog. Unchanged inputs, no pass. A load
+/// moves a stamp, so post-load passes still run exactly
+/// when there is new work; an idle relaunch runs none.
+nonisolated enum BulkJobBookkeepingV2 {
+    static func fingerprint(
+        container: ModelContainer, includeTmdbCache: Bool = false
+    ) -> String {
+        let context = ModelContext(container)
+        let films = (try? context.fetchCount(
+            FetchDescriptor<FilmV2>())) ?? -1
+        let playlists = ((try? context.fetch(
+            FetchDescriptor<PlaylistV2>())) ?? [])
+            .map { "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)" }
+            .sorted().joined(separator: ",")
+        let sources = ((try? context.fetch(
+            FetchDescriptor<OnDemandSourceV2>())) ?? [])
+            .map { "\($0.id)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)" }
+            .sorted().joined(separator: ",")
+        var value = "films=\(films)|\(playlists)|\(sources)"
+        if includeTmdbCache {
+            let cache = (try? context.fetchCount(
+                FetchDescriptor<TmdbCacheEntryV2>())) ?? -1
+            value += "|tmdb=\(cache)"
+        }
+        return value
+    }
+
+    static func shouldRun(
+        job: String, fingerprint: String,
+        defaults: UserDefaults = .standard
+    ) -> Bool {
+        defaults.string(forKey: "bulkJob.v1.\(job).fingerprint")
+            != fingerprint
+    }
+
+    static func noteCompleted(
+        job: String, fingerprint: String, now: Date = Date(),
+        defaults: UserDefaults = .standard
+    ) {
+        defaults.set(fingerprint,
+                     forKey: "bulkJob.v1.\(job).fingerprint")
+        defaults.set(now.timeIntervalSince1970,
+                     forKey: "bulkJob.v1.\(job).completedAt")
+    }
+
+    static func lastCompleted(
+        job: String, defaults: UserDefaults = .standard
+    ) -> Date? {
+        let value = defaults.double(
+            forKey: "bulkJob.v1.\(job).completedAt")
+        return value > 0 ? Date(timeIntervalSince1970: value) : nil
+    }
+
+    /// Half speed for every whole-catalog scan, not only
+    /// grouping: rest as long as the page took, floored
+    /// on TV, capped so one slow page does not stall the
+    /// pass for a minute.
+    static func restSeconds(afterWorkSeconds work: Double) -> Double {
+        #if os(tvOS)
+        return min(5, max(0.5, work))
+        #else
+        return min(3, max(0.1, work))
+        #endif
+    }
+}
+
+/// What is running right now, in Settings -> Data, so
+/// Eric never needs Xcode to know why the app is hot:
+/// the bulk job holding the gate, when each pass last
+/// finished, safe mode, and memory (the grouping
+/// section above carries grouping's own progress and
+/// rate). Refreshes while on screen; reads defaults
+/// and the gate only, never the catalog.
+struct BackgroundWorkDiagnosticsV2: View {
+    @State private var tick = Date()
+
+    var body: some View {
+        let _ = tick
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(runningLine)
+            Text(completedLine(job: "dedupe", name: "Duplicate cleanup"))
+            Text(completedLine(job: "enrichment", name: "TMDB enrichment"))
+            Text("Unchanged library, no pass: each job remembers what it ran against and skips until a load changes it.")
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                tick = Date()
+            }
+        }
+    }
+
+    private var runningLine: String {
+        if BulkWorkPauseV2.isPaused {
+            return "Background work: paused (safe mode)."
+        }
+        if let holder = BulkWorkGateV2.shared.currentHolder() {
+            return "Background work running now: \(holder), at half speed so the screen keeps the library."
+        }
+        return "Background work: nothing running."
+    }
+
+    private func completedLine(job: String, name: String) -> String {
+        guard let date = BulkJobBookkeepingV2.lastCompleted(job: job)
+        else { return "\(name): has not finished a pass yet." }
+        return "\(name): last finished \(date.formatted(date: .abbreviated, time: .shortened))."
+    }
+}
