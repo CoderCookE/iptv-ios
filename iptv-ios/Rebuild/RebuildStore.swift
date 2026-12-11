@@ -60,6 +60,7 @@ enum RebuildSchema {
         ChannelV2.self,
         ChannelOriginV2.self,
         FilmV2.self,
+        ShowV2.self,
         FilmSourceV2.self,
         ProgrammeV2.self,
         TmdbCacheEntryV2.self,

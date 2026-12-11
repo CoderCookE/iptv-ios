@@ -67,6 +67,12 @@ struct FilmLoadFilterV2: Equatable, Sendable {
     var hiddenCategories: [String: Set<String>] = [:]
     /// Captured at construction; see KidsRestrictionV2.
     var kidsRestriction: KidsRestrictionV2 = KidsRestrictionV2.current()
+    /// Series grouping finished its first pass on this
+    /// device (Dec 10, 2026), captured like the kids
+    /// restriction. False = TV stays episode cards whole;
+    /// true = browse pages one card per show. In the
+    /// signature, so the flip rebuilds every cache.
+    var seriesGrouped: Bool = SeriesGroupingStateV2.isReady()
 
     /// Stable identity of this filter state. A loaded
     /// catalog (or a warmed preload page) is valid only for
@@ -83,6 +89,7 @@ struct FilmLoadFilterV2: Equatable, Sendable {
             adultVisible ? "A1" : "A0",
             HiddenCategoriesV2.signature(hiddenCategories),
             kidsRestriction.signature,
+            seriesGrouped ? "shows1" : "shows0",
         ].joined(separator: "|")
     }
 }
@@ -101,6 +108,8 @@ private struct FilmLightRow {
     var nameSearch: String
     var isPlayable: Bool
     var isWebmOnly: Bool
+    var showKey: String
+    var isCatalogCard: Bool
 
     init(_ film: FilmV2) {
         key = film.key
@@ -112,6 +121,8 @@ private struct FilmLightRow {
         nameSearch = film.nameSearch
         isPlayable = film.isPlayable
         isWebmOnly = film.isWebmOnly
+        showKey = film.showKey
+        isCatalogCard = film.isCatalogCard
     }
 
     /// Whether the stored padded genreKeys
@@ -138,7 +149,7 @@ extension FilmLoadFilterV2 {
     fileprivate func passes(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
         // Kids first: approved titles only, in grid,
         // search, rails' match and related alike.
-        guard kidsRestriction.allowsFilm(row.key) else { return false }
+        guard kidsRestriction.allowsFilm(row.key, showKey: row.showKey) else { return false }
         guard categoryVisible(row, enabledSlugs: enabledSlugs) else { return false }
         guard row.kind == mode else { return false }
         if !adultVisible, AdultCategoryV2.isAdult(row.group) { return false }
@@ -206,8 +217,36 @@ struct FilmRow: Equatable, Hashable, Sendable, Identifiable {
     var primaryURL: String
     var primaryFormat: String
     var fetchedAt: Date
+    var showKey: String = ""
+    var showTitle: String = ""
+    var season: Int = 0
+    var episode: Int = 0
+    var episodeTitle: String = ""
+    var isCatalogCard: Bool = true
+    var showEpisodeCount: Int = 0
+    var showSeasonCount: Int = 0
 
     var id: String { key }
+
+    /// A grouped episode (grouping ready is the caller's
+    /// check where it matters; a stamped row during the
+    /// backfill still browses as itself).
+    var isEpisode: Bool { !showKey.isEmpty }
+    /// What a browse/search card is called: the show,
+    /// once grouped; the row itself before that.
+    var cardTitle: String {
+        isEpisode && SeriesGroupingStateV2.isReady() ? showTitle : title
+    }
+    var cardDetail: String? {
+        guard isEpisode, SeriesGroupingStateV2.isReady(),
+              showEpisodeCount > 0 else { return nil }
+        let seasons = showSeasonCount == 1 ? "1 season" : "\(showSeasonCount) seasons"
+        let episodes = showEpisodeCount == 1 ? "1 episode" : "\(showEpisodeCount) episodes"
+        return showSeasonCount > 0 ? "\(seasons) · \(episodes)" : episodes
+    }
+    var episodeLabel: String {
+        String(format: "S%02d E%02d", season, episode)
+    }
 
     init(_ film: FilmV2) {
         key = film.key
@@ -224,6 +263,14 @@ struct FilmRow: Equatable, Hashable, Sendable, Identifiable {
         primaryURL = film.primaryURL
         primaryFormat = film.primaryFormat
         fetchedAt = film.fetchedAt
+        showKey = film.showKey
+        showTitle = film.showTitle
+        season = film.season
+        episode = film.episode
+        episodeTitle = film.episodeTitle
+        isCatalogCard = film.isCatalogCard
+        showEpisodeCount = film.showEpisodeCount
+        showSeasonCount = film.showSeasonCount
     }
 }
 
@@ -487,7 +534,7 @@ actor FilmCatalogService {
         }
         descriptor.propertiesToFetch = [
             \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
-            \.nameSearch, \.isPlayable, \.isWebmOnly,
+            \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey, \.isCatalogCard,
         ]
         descriptor.fetchLimit = limit
         descriptor.fetchOffset = offset
@@ -688,7 +735,7 @@ actor FilmCatalogService {
             }
             descriptor.propertiesToFetch = [
                 \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
-                \.nameSearch, \.isPlayable, \.isWebmOnly,
+                \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey, \.isCatalogCard,
             ]
             descriptor.fetchLimit = scanPageSize
             descriptor.fetchOffset = offset

@@ -659,6 +659,7 @@ actor FilmIngestSession {
                     context.delete(row)
                 }
                 if remaining.isEmpty {
+                    SeriesGroupingStateV2.noteAffectedShows([film.showKey])
                     context.delete(film)
                     byKey[key] = nil
                     sourcesByKey[key] = nil
@@ -689,7 +690,7 @@ actor FilmIngestSession {
     private func makeFilm(_ entry: ParsedFilmV2) -> FilmV2 {
         let sources = entry.sources
         let best = sources.first
-        return FilmV2(
+        let film = FilmV2(
             key: entry.key,
             title: entry.title,
             year: entry.year,
@@ -705,6 +706,18 @@ actor FilmIngestSession {
             primaryURL: best?.url ?? "",
             primaryFormat: best?.format ?? ""
         )
+        // Series identity at ingest (Dec 10, 2026); the
+        // row stays seriesStamped == false so the boundary
+        // reconcile does the show bookkeeping and picks
+        // the card - ingest never guesses at other rows.
+        // Until that reconcile, a grouped episode is not
+        // a card of its own.
+        SeriesGroupingLogicV2.applyIdentity(to: film)
+        if film.isEpisodeRow, SeriesGroupingStateV2.isReady() {
+            film.isCatalogCard = false
+        }
+        film.seriesStamped = film.kind != "tv"
+        return film
     }
 
     /// Recompute a film's stored derived values from its
@@ -722,8 +735,20 @@ actor FilmIngestSession {
         film.primaryFormat = best?.format ?? ""
         film.isPlayable = IngestProjection.filmIsPlayable(engineRaws: sources.map(\.engineRaw))
         film.isWebmOnly = IngestProjection.filmIsWebmOnly(formats: sources.map(\.format))
+        let beforeKind = film.kind
+        let beforeShowKey = film.showKey
         film.kind = FilmKindV2.kind(title: film.title, group: film.group,
                                     sourceURLs: sources.map(\.url))
+        if film.kind != beforeKind {
+            // A reclassification re-stamps identity and owes
+            // bookkeeping; the show it left is recounted.
+            SeriesGroupingStateV2.noteAffectedShows([beforeShowKey])
+            SeriesGroupingLogicV2.applyIdentity(to: film)
+            if film.isEpisodeRow, SeriesGroupingStateV2.isReady() {
+                film.isCatalogCard = false
+            }
+            film.seriesStamped = film.kind != "tv"
+        }
         if let best, !best.posterURL.isEmpty {
             film.posterURL = best.posterURL
         }

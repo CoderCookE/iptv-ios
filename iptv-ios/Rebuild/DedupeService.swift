@@ -535,6 +535,7 @@ actor DedupeService {
                 // Object identity, not keys: the survivor's
                 // key may have just been rewritten.
                 for row in rows where row !== survivor {
+                    SeriesGroupingStateV2.noteAffectedShows([row.showKey])
                     context.delete(row)
                     holderKeys.remove(row.key)
                     outcome.rowsDeleted += 1

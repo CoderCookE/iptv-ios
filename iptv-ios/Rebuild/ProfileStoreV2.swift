@@ -128,6 +128,15 @@ nonisolated struct KidsRestrictionV2: Equatable, Sendable {
     func allowsFilm(_ key: String) -> Bool {
         !isKids || approvedFilmKeys.contains(key)
     }
+    /// Show-level approval (Dec 10, 2026): an approved
+    /// showKey ("show|...") in the same synced list covers
+    /// every episode; a legacy episode approval covers
+    /// only that episode. They coexist - nothing migrates
+    /// and no approval silently widens.
+    func allowsFilm(_ key: String, showKey: String) -> Bool {
+        !isKids || approvedFilmKeys.contains(key)
+            || (!showKey.isEmpty && approvedFilmKeys.contains(showKey))
+    }
     func allowsChannel(_ key: String) -> Bool {
         !isKids || approvedChannelKeys.contains(key)
     }

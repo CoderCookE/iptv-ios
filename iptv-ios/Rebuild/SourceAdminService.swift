@@ -200,6 +200,7 @@ actor SourceAdminService {
             let films = (try? context.fetch(FetchDescriptor<FilmV2>(
                 predicate: #Predicate { $0.key == key }))) ?? []
             for film in films {
+                SeriesGroupingStateV2.noteAffectedShows([film.showKey])
                 context.delete(film)
                 filmsRemoved += 1
             }

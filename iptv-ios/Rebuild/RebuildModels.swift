@@ -389,7 +389,8 @@ final class FilmV2 {
     // costume at 1.17M rows). Inferred lightweight migration
     // builds it in place on first launch; that launch pays
     // the index build once.
-    #Index<FilmV2>([\.title], [\.kind, \.title, \.key])
+    #Index<FilmV2>([\.title], [\.kind, \.title, \.key], [\.showKey],
+        [\.kind, \.isCatalogCard, \.title, \.key])
     @Attribute(.unique) var key: String
     var title: String
     var year: Int
@@ -410,6 +411,33 @@ final class FilmV2 {
     /// Denormalised from the best-ranked source at ingest.
     var primaryURL: String = ""
     var primaryFormat: String = ""
+    /// Series grouping (Dec 10, 2026). Defaulted for
+    /// lightweight migration: existing rows are ungrouped
+    /// cards until the resumable backfill stamps them, and
+    /// the grouped view flips only when that pass finishes
+    /// (SeriesGroupingV2.swift). "" showKey = a movie or a
+    /// TV row with no SxxExx marker, which stays its own
+    /// card, never guessed into a show.
+    var showKey: String = ""
+    var showTitle: String = ""
+    var showNameSearch: String = ""
+    var season: Int = 0
+    var episode: Int = 0
+    var episodeTitle: String = ""
+    /// The one row that carries this title in browse:
+    /// every movie/singleton, and exactly one episode per
+    /// show. Ignored until grouping is ready, so a half-
+    /// finished backfill can never half-group TV mode.
+    var isCatalogCard: Bool = true
+    /// False until grouping bookkeeping has seen this TV
+    /// row. The backfill/reconcile predicates on it, so a
+    /// kill, a crash or a concurrent load resumes by
+    /// construction instead of trusting an offset.
+    var seriesStamped: Bool = false
+    /// Denormalised onto the card row at bookkeeping
+    /// boundaries so cards never join. Zero on non-cards.
+    var showEpisodeCount: Int = 0
+    var showSeasonCount: Int = 0
     var fetchedAt: Date
 
     init(
@@ -442,6 +470,49 @@ final class FilmV2 {
         self.primaryURL = primaryURL
         self.primaryFormat = primaryFormat
         self.fetchedAt = fetchedAt
+    }
+}
+
+
+/// One show's bookkeeping (Dec 10, 2026 series grouping):
+/// counts and the card row, recounted for affected shows
+/// at load boundaries, never by read-time grouping over
+/// the episode catalog. Episodes stay FilmV2 rows (resume,
+/// history, sources and tombstones keep their keys); this
+/// record only says what the show adds up to. episodeCodes
+/// is the distinct season/episode set ("1001,1002") so
+/// quality variants of one episode count once and a
+/// resumed backfill can continue without re-reading the
+/// episodes it already stamped.
+@Model
+final class ShowV2 {
+    @Attribute(.unique) var key: String
+    var title: String
+    var year: Int
+    var posterURL: String = ""
+    var group: String = ""
+    var genreKeys: String = ""
+    var representativeFilmKey: String
+    var episodeCount: Int = 0
+    var seasonCount: Int = 0
+    var episodeRowCount: Int = 0
+    var episodeCodes: String = ""
+    /// Padded source slugs (";slug;"), as seen at the last
+    /// bookkeeping pass.
+    var sourceSlugs: String = ""
+    /// A matched TMDB id outranks the title key when
+    /// enrichment can prove one; 0 = not proven. Stored
+    /// now so that slice needs no second migration.
+    var tmdbId: Int = 0
+    var updatedAt: Date
+
+    init(key: String, title: String, year: Int,
+         representativeFilmKey: String, updatedAt: Date = Date()) {
+        self.key = key
+        self.title = title
+        self.year = year
+        self.representativeFilmKey = representativeFilmKey
+        self.updatedAt = updatedAt
     }
 }
 
