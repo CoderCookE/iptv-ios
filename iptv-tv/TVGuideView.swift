@@ -137,6 +137,8 @@ struct TVGuideView: View {
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query private var profiles: [ViewingProfileV2]
     @Query private var favorites: [FavoriteV2]
+    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
+    @State private var recentlyViewedOnly = false
     @EnvironmentObject private var runner: GuideLoadRunner
     @EnvironmentObject private var center: GuideLoadCenter
     @EnvironmentObject private var signals: TVLoadSignals
@@ -200,6 +202,22 @@ struct TVGuideView: View {
 
     private var favoriteKeys: Set<String> { Set(favorites.map(\.key)) }
 
+    private var recentRows: [RecentlyWatchedV2] {
+        allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
+    private var recentlyViewedKeys: [String] {
+        RecentlyViewedV2.orderedKeys(
+            recentRows.map { (key: $0.contentKey, watchedAt: $0.watchedAt) })
+    }
+    private func removeRecent(_ key: String) {
+        for row in recentRows where row.contentKey == key { modelContext.delete(row) }
+        try? modelContext.save()
+    }
+    private func clearRecents() {
+        for row in recentRows { modelContext.delete(row) }
+        try? modelContext.save()
+    }
+
     private var hiddenLiveCategories: [String: Set<String>] {
         HiddenCategoriesV2.names(
             ProfileStoreV2.activeProfile(profiles: profiles)?.settings.hiddenCategories ?? [:],
@@ -218,6 +236,7 @@ struct TVGuideView: View {
             slugs: livePlaylists.map(\.slug))
             + "|hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories)
             + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
+            + "|recents:\(recentlyViewedOnly):" + recentlyViewedKeys.joined(separator: ",")
     }
 
     private var loadInFlight: Bool {
@@ -299,13 +318,15 @@ struct TVGuideView: View {
         guard !livePlaylists.isEmpty else { return }
         let filter = TVGuideFilterLogic.filter(
             slugs: livePlaylists.map(\.slug),
-            category: favoritesOnly ? nil : selectedCategory,
-            favoritesOnly: favoritesOnly,
+            category: favoritesOnly || recentlyViewedOnly ? nil : selectedCategory,
+            favoritesOnly: favoritesOnly && !recentlyViewedOnly,
             favoriteKeys: Array(favoriteKeys),
             adultVisible: adultVisible,
             defaultCountry: defaultGuideCountry,
             onlyGuideData: onlyGuideData,
-            hiddenCategories: hiddenLiveCategories)
+            hiddenCategories: hiddenLiveCategories,
+            recentlyViewedOnly: recentlyViewedOnly,
+            recentlyViewedKeys: recentlyViewedKeys)
         let tick: Int = signals.loadProgressTick + signals.guideTick
         await model.rebuild(
             key: derivedKey, filter: filter,
@@ -509,6 +530,20 @@ struct TVGuideView: View {
                     pickingFavorites: true, category: nil)
                 selectedCategory = state.category
                 favoritesOnly = state.favoritesOnly
+                recentlyViewedOnly = false
+            }
+            Button("◷ Recently Viewed (\(model.recentlyViewedCount))") {
+                selectedCategory = nil
+                favoritesOnly = false
+                recentlyViewedOnly = true
+            }
+            if recentlyViewedOnly, !recentRows.isEmpty {
+                Menu("Edit Recently Viewed") {
+                    ForEach(recentRows.prefix(RecentlyViewedV2.cap)) { row in
+                        Button("Remove \(row.name)") { removeRecent(row.contentKey) }
+                    }
+                    Button("Clear all") { clearRecents() }
+                }
             }
             if model.hasAdultChannels, !isKidsProfile {
                 // The adult control where the category would
@@ -537,7 +572,7 @@ struct TVGuideView: View {
                 }
             }
         } label: {
-            Label(favoritesOnly ? "★ Favorites" : selectedCategory ?? "Categories",
+            Label(recentlyViewedOnly ? "◷ Recently Viewed" : favoritesOnly ? "★ Favorites" : selectedCategory ?? "Categories",
                   systemImage: "line.3.horizontal.decrease")
                 .lineLimit(1)
         }
@@ -550,6 +585,7 @@ struct TVGuideView: View {
             pickingFavorites: false, category: category)
         selectedCategory = state.category
         favoritesOnly = state.favoritesOnly
+        recentlyViewedOnly = false
     }
 
     private var footer: some View {
@@ -713,6 +749,7 @@ struct TVGuideView: View {
     /// active filters by name (the shared wording). The
     /// header above holds the controls that change it.
     private var emptyReason: String {
+        if recentlyViewedOnly { return RecentlyViewedV2.emptyMessage }
         if let favorites = GuideFavoritesCategoryV2.emptyMessage(
             favoritesSelected: favoritesOnly,
             storedFavorites: favorites.count,

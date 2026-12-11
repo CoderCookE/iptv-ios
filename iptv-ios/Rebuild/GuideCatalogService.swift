@@ -60,6 +60,11 @@ struct GuideFilterV2: Equatable, Sendable {
     var hiddenCategories: [String: Set<String>] = [:]
     /// Captured at construction; see KidsRestrictionV2.
     var kidsRestriction: KidsRestrictionV2 = KidsRestrictionV2.current()
+    /// Recently Viewed (Dec 10, 2026): channel keys most
+    /// recent first, and whether that pinned category is
+    /// selected. Order is meaning here, never sorted.
+    var recentlyViewedOnly: Bool = false
+    var recentlyViewedKeys: [String] = []
 }
 
 /// The result of one stage-1 scan: the filtered key list
@@ -173,6 +178,8 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// shows nor plays until its source is back on, and
     /// the star itself is untouched meanwhile.
     var favoritesCount: Int = 0
+    /// Recently Viewed rows that still exist and pass.
+    var recentlyViewedCount: Int = 0
     /// Under a search, how many of `keys` (from the
     /// front) are the searched-from context's own — the
     /// selected category's matches, or the favourites'
@@ -211,6 +218,8 @@ struct GuideScanCacheKeyV2: Equatable, Sendable {
     var category: String?
     var favoritesOnly: Bool
     var favoriteKeys: [String]
+    var recentlyViewedOnly: Bool
+    var recentlyViewedKeys: [String]
     var onlyGuideData: Bool
     var hideUnplayable: Bool
     var adultVisible: Bool
@@ -233,6 +242,8 @@ struct GuideScanCacheKeyV2: Equatable, Sendable {
         category = filter.category
         favoritesOnly = filter.favoritesOnly
         favoriteKeys = filter.favoriteKeys.sorted()
+        recentlyViewedOnly = filter.recentlyViewedOnly
+        recentlyViewedKeys = filter.recentlyViewedKeys
         onlyGuideData = filter.onlyGuideData
         hideUnplayable = filter.hideUnplayable
         adultVisible = filter.adultVisible
@@ -584,6 +595,9 @@ actor GuideCatalogService {
         // Filter values, precomputed once — the loop below
         // is plain Swift, clause for clause v1's filter.
         let favoriteKeys = Set(filter.favoriteKeys)
+        let recentOrder = Dictionary(
+            filter.recentlyViewedKeys.enumerated().map { ($0.element, $0.offset) },
+            uniquingKeysWith: { first, _ in first })
         let hasSearch = !filter.searchQuery.isEmpty
         let searchTokens = GuideSearchLogicV2.tokens(filter.searchQuery)
 
@@ -647,7 +661,8 @@ actor GuideCatalogService {
                 // unless the channel is a favourite.
                 if let hidden = filter.hiddenCategories[row.playlistSlug],
                    !hidden.isDisjoint(with: cats),
-                   !favoriteKeys.contains(row.key) {
+                   !favoriteKeys.contains(row.key),
+                   recentOrder[row.key] == nil {
                     for category in cats {
                         blockedByCategory[category, default: []]
                             .insert("hidden for this playlist in Settings")
@@ -689,8 +704,10 @@ actor GuideCatalogService {
                 // surfaces say the filters are paused.
                 let passesFavourites = hasSearch || !filter.favoritesOnly
                     || favoriteKeys.contains(row.key)
+                let passesRecent = hasSearch || !filter.recentlyViewedOnly
+                    || recentOrder[row.key] != nil
                 let passesPlayable = !filter.hideUnplayable || row.isPlayable
-                let passesCountry = hasSearch
+                let passesCountry = hasSearch || filter.recentlyViewedOnly
                     || (filter.country.map { row.country == $0 } ?? true)
                 let passesCategory = hasSearch || (filter.category.map {
                     IngestProjection.containsKey(row.categoryKeys, $0)
@@ -699,8 +716,8 @@ actor GuideCatalogService {
                     || GuideSearchLogicV2.matches(
                         tokens: searchTokens, haystack: row.haystack)
                     || filter.programmeTvgKeys.contains(row.tvgKey)
-                let passesGuide = hasSearch || !filter.onlyGuideData
-                    || row.hasGuideData
+                let passesGuide = hasSearch || filter.recentlyViewedOnly
+                    || !filter.onlyGuideData || row.hasGuideData
                 // Counts predict taps (the Dec 10 rule,
                 // extended to Favorites): a category count
                 // requires every clause except the
@@ -723,6 +740,9 @@ actor GuideCatalogService {
                     if favoriteKeys.contains(row.key) {
                         result.favoritesCount += 1
                     }
+                    if recentOrder[row.key] != nil {
+                        result.recentlyViewedCount += 1
+                    }
                 }
                 if !(base && passesCountry) {
                     // This row counted toward no category:
@@ -744,7 +764,8 @@ actor GuideCatalogService {
                         blockedByCategory[category, default: []].formUnion(reasons)
                     }
                 }
-                guard passesAdult, passesFavourites, passesPlayable,
+                guard passesAdult, passesFavourites, passesRecent,
+                      passesPlayable,
                       passesCountry, passesCategory, passesSearch else {
                     continue
                 }
@@ -793,6 +814,10 @@ actor GuideCatalogService {
         // paging — is deterministic even when two channels
         // share a name.
         matched.sort { a, b in
+            // Recently Viewed is recency, not the alphabet.
+            if filter.recentlyViewedOnly, !hasSearch {
+                return (recentOrder[a.key] ?? .max) < (recentOrder[b.key] ?? .max)
+            }
             if a.preferred != b.preferred { return a.preferred }
             if a.name != b.name { return a.name < b.name }
             return a.key < b.key

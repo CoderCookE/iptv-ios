@@ -183,6 +183,8 @@ struct GuideContentViewV2: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @Query(sort: \FavoriteV2.createdAt) private var favorites: [FavoriteV2]
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
+    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
+    @State private var recentlyViewedOnly = false
 
     @ObservedObject var services: GuideServicesV2
     @ObservedObject var runner: GuideLoadRunner
@@ -328,6 +330,7 @@ struct GuideContentViewV2: View {
     @State private var derivedCategoriesHiddenByReason: [String: Int] = [:]
     /// The Favorites category's count, from the scan.
     @State private var derivedFavoritesCount = 0
+    @State private var derivedRecentlyViewedCount = 0
     /// The stage-1 scan's key list for the current
     /// filter. The grid pages over THIS — visibleChannels
     /// holds only the pages fetched so far — so a rebuild
@@ -402,6 +405,23 @@ struct GuideContentViewV2: View {
         Set(favorites.map(\.key))
     }
 
+    /// This profile's recents, most recent first, capped.
+    private var recentRows: [RecentlyWatchedV2] {
+        allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
+    private var recentlyViewedKeys: [String] {
+        RecentlyViewedV2.orderedKeys(
+            recentRows.map { (key: $0.contentKey, watchedAt: $0.watchedAt) })
+    }
+    private func removeRecent(_ key: String) {
+        for row in recentRows where row.contentKey == key { modelContext.delete(row) }
+        try? modelContext.save()
+    }
+    private func clearRecents() {
+        for row in recentRows { modelContext.delete(row) }
+        try? modelContext.save()
+    }
+
     /// The Guide's country filter: the Settings-chosen
     /// country, mapped by GuideSettingsCountryV2. There
     /// is no country control in the Guide; changing the
@@ -419,8 +439,8 @@ struct GuideContentViewV2: View {
             country: settingsCountry,
             // Favorites IS a category: while it is selected
             // there is no named category beside it.
-            category: favoritesOnly ? nil : selectedCategory,
-            favoritesOnly: favoritesOnly,
+            category: favoritesOnly || recentlyViewedOnly ? nil : selectedCategory,
+            favoritesOnly: favoritesOnly && !recentlyViewedOnly,
             favoriteKeys: Array(favoriteKeys),
             onlyGuideData: onlyGuideData,
             hideUnplayable: hideUnplayable,
@@ -433,7 +453,9 @@ struct GuideContentViewV2: View {
             programmeTvgKeys: [],
             hiddenCategories: HiddenCategoriesV2.names(
                 GuideProfileSelection.settings(of: activeProfile).hiddenCategories,
-                kind: .live)
+                kind: .live),
+            recentlyViewedOnly: recentlyViewedOnly,
+            recentlyViewedKeys: recentlyViewedKeys
         )
     }
 
@@ -483,6 +505,7 @@ struct GuideContentViewV2: View {
             }.joined(separator: ",")
             + "|hidden:" + HiddenCategoriesV2.signature(guideFilter.hiddenCategories)
             + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
+            + "|recents:\(recentlyViewedOnly):" + recentlyViewedKeys.joined(separator: ",")
     }
 
     /// A load is in flight somewhere the Guide can see:
@@ -645,6 +668,7 @@ struct GuideContentViewV2: View {
         derivedAdultCategoryBlockers = result.adultCategoryBlockers
         derivedCategoriesHiddenByReason = result.categoriesHiddenByReason
         derivedFavoritesCount = result.favoritesCount
+        derivedRecentlyViewedCount = result.recentlyViewedCount
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
         derivedCountries = countryCounts.keys.sorted { a, b in
@@ -1049,7 +1073,7 @@ struct GuideContentViewV2: View {
                     Button {
                         showingCategoryDrawer.toggle()
                     } label: {
-                        Label(favoritesOnly ? "Favorites" : selectedCategory ?? "Categories", systemImage: "line.3.horizontal.decrease")
+                        Label(recentlyViewedOnly ? "Recently Viewed" : favoritesOnly ? "Favorites" : selectedCategory ?? "Categories", systemImage: "line.3.horizontal.decrease")
                             .labelStyle(.iconOnly)
                     }
                     .accessibilityLabel(
@@ -1180,6 +1204,7 @@ struct GuideContentViewV2: View {
     }
 
     private var emptyTitle: String {
+        if recentlyViewedOnly { return "Nothing watched yet" }
         if favoritesOnly, favorites.isEmpty { return "No favorites yet" }
         if runner.loadError != nil { return "Couldn't load channels" }
         if onlyGuideData, derivedGuideDataBlockedCount > 0 { return epgLoadingSlugs.isEmpty ? "No guide data to show" : "Guide data is loading" }
@@ -1189,6 +1214,7 @@ struct GuideContentViewV2: View {
     }
 
     private var emptyReason: String {
+        if recentlyViewedOnly { return RecentlyViewedV2.emptyMessage }
         if let favorites = GuideFavoritesCategoryV2.emptyMessage(
             favoritesSelected: favoritesOnly,
             storedFavorites: favorites.count,
@@ -1285,6 +1311,30 @@ struct GuideContentViewV2: View {
                         }
                     }
                 }
+                Button {
+                    selectRecentlyViewed()
+                } label: {
+                    HStack {
+                        Label("Recently Viewed", systemImage: "clock.arrow.circlepath")
+                        Spacer()
+                        Text("\(derivedRecentlyViewedCount)")
+                            .foregroundStyle(.secondary)
+                        if recentlyViewedOnly {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                if recentlyViewedOnly, !recentRows.isEmpty {
+                    Menu("Edit Recently Viewed") {
+                        ForEach(recentRows.prefix(RecentlyViewedV2.cap)) { row in
+                            Button("Remove \(row.name)", role: .destructive) {
+                                removeRecent(row.contentKey)
+                            }
+                        }
+                        Divider()
+                        Button("Clear all", role: .destructive) { clearRecents() }
+                    }
+                }
                 // A kids profile does not even learn the
                 // names: the accounting below is for adults
                 // wondering where a category went.
@@ -1376,6 +1426,14 @@ struct GuideContentViewV2: View {
             pickingFavorites: false, category: name)
         selectedCategory = state.category
         favoritesOnly = state.favoritesOnly
+        recentlyViewedOnly = false
+        showingCategoryDrawer = false
+    }
+
+    private func selectRecentlyViewed() {
+        selectedCategory = nil
+        favoritesOnly = false
+        recentlyViewedOnly = true
         showingCategoryDrawer = false
     }
 
@@ -1384,6 +1442,7 @@ struct GuideContentViewV2: View {
             pickingFavorites: true, category: nil)
         selectedCategory = state.category
         favoritesOnly = state.favoritesOnly
+        recentlyViewedOnly = false
         showingCategoryDrawer = false
     }
 

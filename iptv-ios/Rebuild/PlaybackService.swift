@@ -356,6 +356,19 @@ actor PlaybackService {
             context.insert(RecentlyWatchedV2(key: contentKey, name: name))
         }
         try? context.save()
+        // The 30-per-profile cap, trimmed at the write so
+        // no surface ever has to wonder (RecentlyViewedV2).
+        let profileId = HistoryProfileV2.currentId()
+        let mine = ((try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? [])
+            .filter { $0.profileId == profileId }
+        let trim = Set(RecentlyViewedV2.keysToTrim(
+            mine.map { (key: $0.contentKey, watchedAt: $0.watchedAt) }))
+        if !trim.isEmpty {
+            for row in mine where trim.contains(row.contentKey) {
+                context.delete(row)
+            }
+            try? context.save()
+        }
         return result
     }
 

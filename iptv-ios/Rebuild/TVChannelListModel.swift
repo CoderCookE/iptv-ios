@@ -90,6 +90,7 @@ final class TVChannelListModel: ObservableObject {
     @Published private(set) var categoriesHiddenByFilters = 0
     /// The Favorites category's count (Dec 10, 2026).
     @Published private(set) var favoritesCount = 0
+    @Published private(set) var recentlyViewedCount = 0
     @Published private(set) var hasMorePages = false
     /// False until the first rebuild lands, so a tab can
     /// say "loading" instead of flashing an empty state
@@ -227,6 +228,7 @@ final class TVChannelListModel: ObservableObject {
         categories = TVGuideFilterLogic.categories(from: result.categoryCounts)
         categoriesHiddenByFilters = result.categoriesHiddenByFilters
         favoritesCount = result.favoritesCount
+        recentlyViewedCount = result.recentlyViewedCount
         keys = result.keys
         keysLoaded = pageKeyCount
         rows = firstPage

@@ -1,0 +1,55 @@
+// RecentlyViewedV2.swift
+//
+// Recently Viewed channels (Eric, Dec 10, 2026 21:40,
+// "lets add it" 23:34 EST): a category pinned beside
+// Favorites in the Guide, both platforms, most recent
+// first, 30 per profile. The rows already existed
+// (RecentlyWatchedV2, per profile, written when a live
+// player actually reaches playing - AVPlayer readyToPlay
+// and VLC's playing state, never a detail open, never a
+// failed attempt; no extra watched-seconds threshold,
+// because Eric said playback start and channel surfing
+// IS the list's point). This file is the pure ordering
+// rule both Guides and the cap share.
+//
+// Identity is the channel key favorites use, so a
+// playlist reload keeps the list; a channel that no
+// longer exists simply matches nothing in the scan and
+// drops quietly. Kids see only approved channels
+// because the scan applies the kids restriction before
+// every clause - unapproving a channel removes it here
+// at once. Local first; sync later can ride the same
+// per-profile keys history already uses, with tombstones
+// added then (REBUILD.md).
+
+import Foundation
+
+nonisolated enum RecentlyViewedV2 {
+    nonisolated static let cap = 30
+    nonisolated static let categoryName = "Recently Viewed"
+    nonisolated static let emptyMessage =
+        "Channels you watch will show up here, most recent first."
+
+    /// Most recent first, deduped by channel (a re-watch
+    /// is the newest row, so it leads), capped.
+    static func orderedKeys(
+        _ rows: [(key: String, watchedAt: Date)], cap: Int = cap
+    ) -> [String] {
+        var seen: Set<String> = []
+        var keys: [String] = []
+        for row in rows.sorted(by: { $0.watchedAt > $1.watchedAt })
+        where seen.insert(row.key).inserted {
+            keys.append(row.key)
+            if keys.count >= cap { break }
+        }
+        return keys
+    }
+
+    /// Keys past the cap, for the write path's trim.
+    static func keysToTrim(
+        _ rows: [(key: String, watchedAt: Date)], cap: Int = cap
+    ) -> [String] {
+        let keep = Set(orderedKeys(rows, cap: cap))
+        return rows.map(\.key).filter { !keep.contains($0) }
+    }
+}
