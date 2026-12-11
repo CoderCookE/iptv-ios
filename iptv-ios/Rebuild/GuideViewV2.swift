@@ -181,7 +181,13 @@ struct GuideContentViewV2: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
-    @Query(sort: \FavoriteV2.createdAt) private var favorites: [FavoriteV2]
+    @Query(sort: \FavoriteV2.createdAt) private var allFavorites: [FavoriteV2]
+    /// This profile's stars (Dec 11, 2026): every read
+    /// below - category, counts, star marks, toggles -
+    /// is the current profile's list, never the table.
+    private var favorites: [FavoriteV2] {
+        allFavorites.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
@@ -402,7 +408,7 @@ struct GuideContentViewV2: View {
     }
 
     private var favoriteKeys: Set<String> {
-        Set(favorites.map(\.key))
+        Set(favorites.map(\.contentKey))
     }
 
     /// This profile's recents, most recent first, capped.
@@ -502,7 +508,7 @@ struct GuideContentViewV2: View {
         parts.append(String(services.loadProgressTick))
         parts.append(String(services.guideTick))
         parts.append(filterSignature)
-        parts.append(String(favorites.count))
+        parts.append("favs:" + FavoriteProfileV2.signature(favoriteKeys))
         // Slug AND load stamp: a load that landed
         // without this session's signals (another
         // surface, a relaunch race) must still rescan
@@ -832,7 +838,7 @@ struct GuideContentViewV2: View {
     /// sections read. User-scale strings only.
     private var searchKey: String {
         searchText + "|\(selectedCategory ?? "-")|\(favoritesOnly)"
-            + "|\(favorites.count)|\(services.refreshEpoch)"
+            + "|favs:\(FavoriteProfileV2.signature(favoriteKeys))|\(services.refreshEpoch)"
             + "|\(guideFilter.slugs.joined(separator: ","))"
             + "|\(searchFilmFilter.signature)"
             + "|\(adultVisible)|\(hideUnplayable)"
@@ -871,7 +877,7 @@ struct GuideContentViewV2: View {
     // MARK: Favourites
 
     private func toggleFavorite(_ channel: ChannelRow) {
-        if let existing = favorites.first(where: { $0.key == channel.key }) {
+        if let existing = favorites.first(where: { $0.contentKey == channel.key }) {
             modelContext.delete(existing)
         } else {
             modelContext.insert(FavoriteV2(

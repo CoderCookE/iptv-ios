@@ -49,7 +49,13 @@ struct TVSearchView: View {
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
     @Query private var profiles: [ViewingProfileV2]
-    @Query private var favorites: [FavoriteV2]
+    @Query private var allFavorites: [FavoriteV2]
+    /// This profile's stars (Dec 11, 2026): every read
+    /// below - category, counts, star marks, toggles -
+    /// is the current profile's list, never the table.
+    private var favorites: [FavoriteV2] {
+        allFavorites.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
     @EnvironmentObject private var center: GuideLoadCenter
     @EnvironmentObject private var signals: TVLoadSignals
     @EnvironmentObject private var presenter: TVPlaybackPresenter
@@ -120,7 +126,7 @@ struct TVSearchView: View {
             vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
     }
 
-    private var favoriteKeys: Set<String> { Set(favorites.map(\.key)) }
+    private var favoriteKeys: Set<String> { Set(favorites.map(\.contentKey)) }
     private var query: String { TVSearchLogic.query(searchText) }
     private var results: GlobalSearchResultsV2 { model.results }
 
@@ -169,7 +175,7 @@ struct TVSearchView: View {
 
     private var searchKey: String {
         query + "|\(originTab.rawValue)|\(guideCategory ?? "-")|\(favoritesOnly)"
-            + "|\(moviesOrTV)|\(favorites.count)|\(signals.refreshEpoch)"
+            + "|\(moviesOrTV)|favs:\(FavoriteProfileV2.signature(favoriteKeys))|\(signals.refreshEpoch)"
             + "|\(adultVisible)|\(livePlaylists.map(\.slug).joined(separator: ","))"
             + "|\(inputs.filmFilter.signature)"
             + "|hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories)

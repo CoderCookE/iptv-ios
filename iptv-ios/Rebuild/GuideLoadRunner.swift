@@ -343,16 +343,24 @@ final class GuideLoadRunner: ObservableObject {
         }
         return LoadOrderingV2.ordered(
             targets, isCurrentProfiles: mine,
-            favoriteSlugs: favoriteSlugs(), slug: { $0.slug })
+            favoriteSlugs: favoriteSlugs(), slug: { $0.slug },
+            currentFavoriteSlugs: favoriteSlugs(profileId: current.id))
     }
 
-    /// Slugs holding a star, read fresh per flow (the star
-    /// table is user-scale).
-    private func favoriteSlugs() -> Set<String> {
+    /// Slugs holding a star - one profile's, or every
+    /// profile's when none is named - read fresh per flow
+    /// (the star table is user-scale). Channel keys, never
+    /// the composite row keys: a slug read off
+    /// "fav|<profile>|<slug>|..." would be "fav".
+    private func favoriteSlugs(profileId: String? = nil) -> Set<String> {
         let context = ModelContext(container)
-        let refs = ((try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? [])
+        let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
+        let refs = rows
+            .filter { profileId == nil || $0.profileId == profileId }
             .map {
-                FavoriteChannelRefV2(key: $0.key, name: $0.name, tvgId: $0.tvgId)
+                FavoriteChannelRefV2(
+                    key: $0.contentKey.isEmpty ? $0.key : $0.contentKey,
+                    name: $0.name, tvgId: $0.tvgId)
             }
         return FavoritesScopeV2.slugsWithFavorites(refs)
     }

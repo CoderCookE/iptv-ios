@@ -1203,20 +1203,25 @@ actor IngestService {
         }
     }
 
-    /// This playlist's stars, as values (FavoritesFirstV2's
-    /// scope: the one global, user-scale star table, filtered
-    /// to the slug). Read on this actor at load time — the
-    /// stars as they stand when the payload lands, not as a
-    /// view remembered them.
+    /// This playlist's stars, as values. Every profile's
+    /// (Dec 11, 2026): the catalog is shared, and a
+    /// channel somebody starred should land early whoever
+    /// is watching - de-duplicated by channel, since two
+    /// profiles starring one channel is one needle, not
+    /// two. Read on this actor at load time, as the stars
+    /// stand when the payload lands.
     private func favoriteRefs(slug: String) -> [FavoriteChannelRefV2] {
         probe.record()
         let context = ModelContext(container)
         let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
-        return FavoritesScopeV2.favorites(
-            rows.map {
-                FavoriteChannelRefV2(key: $0.key, name: $0.name, tvgId: $0.tvgId)
-            },
-            forSlug: slug)
+        var seen = Set<String>()
+        let refs = rows.compactMap { row -> FavoriteChannelRefV2? in
+            let channel = row.contentKey.isEmpty ? row.key : row.contentKey
+            guard seen.insert(channel).inserted else { return nil }
+            return FavoriteChannelRefV2(
+                key: channel, name: row.name, tvgId: row.tvgId)
+        }
+        return FavoritesScopeV2.favorites(refs, forSlug: slug)
     }
 
     private func runRefresh(

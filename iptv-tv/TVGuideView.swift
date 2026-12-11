@@ -119,7 +119,7 @@ enum TVChannelSurface {
     static func toggleFavorite(
         _ row: ChannelRow, favorites: [FavoriteV2], context: ModelContext
     ) {
-        if let existing = favorites.first(where: { $0.key == row.key }) {
+        if let existing = favorites.first(where: { $0.contentKey == row.key }) {
             context.delete(existing)
         } else {
             context.insert(FavoriteV2(
@@ -136,7 +136,13 @@ struct TVGuideView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query private var profiles: [ViewingProfileV2]
-    @Query private var favorites: [FavoriteV2]
+    @Query private var allFavorites: [FavoriteV2]
+    /// This profile's stars (Dec 11, 2026): every read
+    /// below - category, counts, star marks, toggles -
+    /// is the current profile's list, never the table.
+    private var favorites: [FavoriteV2] {
+        allFavorites.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
     @State private var sourcePickerData: ChannelPlayDataV2?
@@ -203,7 +209,7 @@ struct TVGuideView: View {
         TVChannelSurface.livePlaylists(playlists: playlists, profiles: profiles)
     }
 
-    private var favoriteKeys: Set<String> { Set(favorites.map(\.key)) }
+    private var favoriteKeys: Set<String> { Set(favorites.map(\.contentKey)) }
 
     private var recentRows: [RecentlyWatchedV2] {
         allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
@@ -239,6 +245,7 @@ struct TVGuideView: View {
             favoritesCount: favorites.count,
             slugs: livePlaylists.map(\.slug))
         var parts: [String] = [base]
+        parts.append("favs:" + FavoriteProfileV2.signature(favoriteKeys))
         parts.append("hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories))
         parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw)
         parts.append("recents:" + String(recentlyViewedOnly) + ":"

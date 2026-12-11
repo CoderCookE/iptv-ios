@@ -15,13 +15,13 @@
 //
 // Scope, decided and stated: favourites are CHANNELS
 // (FavoriteV2 — films cannot be starred anywhere in the
-// app, iPhone or TV), and they are global, not
-// per-profile (profiles differ in visibility, the star
-// table is one). So "the favorites" of a playlist is
-// every star whose channel key belongs to its slug,
-// whichever profile is active — the catalog is shared,
-// and another profile's star is still somebody's
-// favourite. Film ingest and the TMDB warm have no
+// app, iPhone or TV). They are per profile since Dec 11,
+// 2026 (FavoritesProfileV2), and the scan still takes
+// every profile's stars for the slug, de-duplicated by
+// channel — the catalog is shared, and another profile's
+// star is still somebody's favourite. Which SOURCE loads
+// first is the current profile's call (LoadOrderingV2);
+// what lands early inside a source is everyone's. Film ingest and the TMDB warm have no
 // favourites to put first; inventing a proxy (resume
 // positions, say) would be a different feature wearing
 // this one's name.
@@ -165,12 +165,27 @@ nonisolated enum FavoritesScopeV2 {
 nonisolated enum LoadOrderingV2 {
     static func ordered<T>(
         _ items: [T], isCurrentProfiles: (T) -> Bool,
-        favoriteSlugs: Set<String>, slug: (T) -> String
+        favoriteSlugs: Set<String>, slug: (T) -> String,
+        currentFavoriteSlugs: Set<String>? = nil
     ) -> [T] {
+        // Per-profile stars (Dec 11, 2026): the first
+        // bucket is sources holding the CURRENT profile's
+        // favorites - a source only someone else starred
+        // on no longer jumps the current profile's queue
+        // just for being switched on. Everyone else's
+        // favorites still lead the rest: current first,
+        // never current only, nothing dropped. Nil keeps
+        // the old shared-table reading for callers with no
+        // profile to name.
+        let mine = currentFavoriteSlugs ?? favoriteSlugs
         var buckets: [[T]] = [[], [], [], []]
         for item in items {
-            let rank = (isCurrentProfiles(item) ? 0 : 2)
-                + (favoriteSlugs.contains(slug(item)) ? 0 : 1)
+            let rank: Int
+            if isCurrentProfiles(item) {
+                rank = mine.contains(slug(item)) ? 0 : 1
+            } else {
+                rank = favoriteSlugs.contains(slug(item)) ? 2 : 3
+            }
             buckets[rank].append(item)
         }
         return buckets.flatMap { $0 }

@@ -358,7 +358,7 @@ struct TVSettingsProfileView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The profile's saved settings go with it. Playlists, films and favorites are shared and stay.")
+            Text("The profile's saved settings, history and favorites go with it. Playlists and the library are shared and stay.")
         }
     }
 
@@ -797,7 +797,7 @@ struct TVRecentlyWatchedView: View {
                 } header: {
                     Text("Continue Watching")
                 } footer: {
-                    Text("Removing a title also removes its saved place, here and on your other device. This is this profile's history only; favorites are still shared, and your library stays.")
+                    Text("Removing a title also removes its saved place, here and on your other device. This is this profile's history only; favorites and your library stay.")
                 }
             }
             if rows.isEmpty {

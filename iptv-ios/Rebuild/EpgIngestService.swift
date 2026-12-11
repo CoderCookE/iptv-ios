@@ -329,6 +329,10 @@ nonisolated struct EpgProfileWantV2: Equatable, Sendable {
     var hiddenLiveCategories: Set<String>
     var approvedChannelKeys: Set<String>
     var isCurrent: Bool = false
+    /// This profile's own stars on the playlist (Dec 11,
+    /// 2026). Defaulted, so a want built without them
+    /// tiers exactly as the shared table did.
+    var favoriteChannelKeys: Set<String> = []
 }
 
 nonisolated enum EpgWantedLogicV2 {
@@ -363,19 +367,20 @@ nonisolated enum EpgWantedLogicV2 {
     }
 
     /// Priority tier, 1 first (Eric, Dec 10, 2026:
-    /// "prioritize guides in the current profile"):
-    /// 1 favourites the current profile can see,
+    /// "prioritize guides in the current profile"; stars
+    /// per profile Dec 11, 2026):
+    /// 1 the current profile's own favorites it can see,
     /// 2 the current profile's other visible channels,
-    /// 3 the remaining favourites and kids-approved
-    ///   channels (a kid switching in finds a guide),
+    /// 3 everyone else's favorites and kids-approved
+    ///   channels (a kid, or the other adult, switching
+    ///   in finds a guide),
     /// 4 other profiles' visible. Nil is unwanted.
-    /// Favourites are GLOBAL in the data model (FavoriteV2
-    /// has no profile), so tier 1 is honestly "favorites
-    /// visible to the current profile", not a per-profile
-    /// star list that does not exist. A favourite is exempt
-    /// from hidden categories (the scan's rule) but not
-    /// from the adult rule or a switched-off source; a
-    /// kids current profile sees only its approvals.
+    /// Current first, never current only: `favoriteKeys`
+    /// is every profile's stars, and a star exempts its
+    /// channel from ITS OWN profile's hidden categories,
+    /// not from the adult rule or a switched-off source.
+    /// A kids current profile sees only its approvals, so
+    /// a kid's star can only ever lead approved channels.
     nonisolated static func tier(
         channelKey: String, categories: [String],
         profiles: [EpgProfileWantV2], favoriteKeys: Set<String>
@@ -384,21 +389,21 @@ nonisolated enum EpgWantedLogicV2 {
                        profiles: profiles, favoriteKeys: favoriteKeys)
         else { return nil }
         let isAdult = categories.contains(where: AdultCategoryV2.isAdult)
-        let favorite = favoriteKeys.contains(channelKey)
-        func visible(_ profile: EpgProfileWantV2, favoriteExempt: Bool) -> Bool {
+        func visible(_ profile: EpgProfileWantV2) -> Bool {
             if profile.isKids {
                 return profile.approvedChannelKeys.contains(channelKey)
             }
             return profile.playlistEnabled
-                && (favoriteExempt && favorite
+                && (profile.favoriteChannelKeys.contains(channelKey)
                     || profile.hiddenLiveCategories.isDisjoint(with: categories))
                 && (!isAdult || profile.adultVisible)
         }
         if let current = profiles.first(where: \.isCurrent) {
-            if favorite, visible(current, favoriteExempt: true) { return 1 }
-            if visible(current, favoriteExempt: true) { return 2 }
+            if current.favoriteChannelKeys.contains(channelKey),
+               visible(current) { return 1 }
+            if visible(current) { return 2 }
         }
-        if favorite || profiles.contains(where: {
+        if favoriteKeys.contains(channelKey) || profiles.contains(where: {
             $0.isKids && $0.approvedChannelKeys.contains(channelKey)
         }) { return 3 }
         return 4
@@ -873,6 +878,15 @@ actor EpgIngestService {
     ) -> [EpgProfileWantV2] {
         let profiles = (try? context.fetch(
             FetchDescriptor<ViewingProfileV2>())) ?? []
+        // Every profile's stars on this playlist, one
+        // user-scale read, grouped once.
+        var starsByProfile: [String: Set<String>] = [:]
+        for row in (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? [] {
+            let channel = row.contentKey.isEmpty ? row.key : row.contentKey
+            if FavoritesScopeV2.slug(ofChannelKey: channel) == slug {
+                starsByProfile[row.profileId, default: []].insert(channel)
+            }
+        }
         return profiles.map { profile in
             let settings = profile.settings
             return EpgProfileWantV2(
@@ -886,7 +900,8 @@ actor EpgIngestService {
                     settings.hiddenCategories, kind: .live)[slug] ?? [],
                 approvedChannelKeys: Set(settings.approvedChannelKeys
                     .filter { FavoritesScopeV2.slug(ofChannelKey: $0) == slug }),
-                isCurrent: profile.id == ProfileStoreV2.activeProfileId)
+                isCurrent: profile.id == ProfileStoreV2.activeProfileId,
+                favoriteChannelKeys: starsByProfile[profile.id] ?? [])
         }
     }
 
@@ -897,9 +912,11 @@ actor EpgIngestService {
         slug: String, in context: ModelContext
     ) -> Set<String> {
         let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
-        return Set(rows.map(\.key).filter {
-            FavoritesScopeV2.slug(ofChannelKey: $0) == slug
-        })
+        // Channel keys, every profile's: the wanted rule
+        // is any-profile, and the composite row key would
+        // match no channel at all.
+        return Set(rows.map { $0.contentKey.isEmpty ? $0.key : $0.contentKey }
+            .filter { FavoritesScopeV2.slug(ofChannelKey: $0) == slug })
     }
 
     /// Insert programme entries in bounded batches, a save

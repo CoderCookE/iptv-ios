@@ -127,16 +127,21 @@ struct SetupSyncV2Tests {
     @Test("Activity caps and tombstone pruning keep KVS small")
     func caps() {
         var doc = SetupSyncDocumentV2()
+        // Composite ids across three profiles (Dec 11,
+        // 2026): 200 a profile, 500 across the house.
         for i in 0..<600 {
-            doc.favorites["k\(i)"] = SyncedFavoriteV2(
-                syncId: "k\(i)", updatedAt: day(Double(i)), name: "C\(i)",
+            let id = FavoriteProfileV2.key(
+                profileId: "p\(i % 3)", channelKey: "k\(i)")
+            doc.favorites[id] = SyncedFavoriteV2(
+                syncId: id, updatedAt: day(Double(i)), name: "C\(i)",
                 tvgId: "", createdAt: day(Double(i)))
         }
         doc.tombstones["favorite|ancient"] = day(0)
         let merged = SetupSyncLogicV2.merged(
             local: doc, cloud: SetupSyncDocumentV2(), now: day(600))
         #expect(merged.favorites.count == SetupSyncLogicV2.favoriteCap)
-        #expect(merged.favorites["k599"] != nil)
+        #expect(merged.favorites[FavoriteProfileV2.key(
+            profileId: "p2", channelKey: "k599")] != nil)
         #expect(merged.tombstones["favorite|ancient"] == nil)
     }
 

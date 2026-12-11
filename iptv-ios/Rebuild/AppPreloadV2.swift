@@ -156,7 +156,14 @@ enum V2PreloadBuilder {
                 forDefaultCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? ""),
             category: nil,
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, default: false),
-            favoriteKeys: favorites.map(\.key),
+            // This profile's stars (Dec 11, 2026): the
+            // core window loads the favorites of the
+            // person who just picked their card, and the
+            // signature the Guide computes for itself
+            // carries the same set, so adoption matches.
+            favoriteKeys: favorites
+                .filter { $0.profileId == profileId }
+                .map(\.contentKey),
             onlyGuideData: bool(AppSettingsKey.onlyGuideData, default: false),
             // The TV Guide has no hide-unplayable control
             // and always hides; the iPhone reads the

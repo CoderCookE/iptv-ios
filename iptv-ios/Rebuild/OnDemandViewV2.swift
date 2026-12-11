@@ -215,7 +215,13 @@ struct OnDemandContentViewV2: View {
     private var resumeRows: [ResumePositionV2]
     @Query(sort: \ImportedVideoV2.importedAt, order: .reverse)
     private var importedVideos: [ImportedVideoV2]
-    @Query(sort: \FavoriteV2.createdAt) private var favorites: [FavoriteV2]
+    @Query(sort: \FavoriteV2.createdAt) private var allFavorites: [FavoriteV2]
+    /// This profile's stars (Dec 11, 2026): every read
+    /// below - category, counts, star marks, toggles -
+    /// is the current profile's list, never the table.
+    private var favorites: [FavoriteV2] {
+        allFavorites.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
 
     @ObservedObject var services: OnDemandServicesV2
     @ObservedObject var runner: GuideLoadRunner
@@ -519,7 +525,7 @@ struct OnDemandContentViewV2: View {
                 GuideProfileSelection.isPlaylistEnabled($0, profile: profile)
                     && $0.kind.isLive
             }.map(\.slug),
-            favoriteKeys: favorites.map(\.key),
+            favoriteKeys: favorites.map(\.contentKey),
             hideUnplayable: hideUnplayable,
             adultVisible: adultVisible,
             hiddenCategories: HiddenCategoriesV2.names(
@@ -538,7 +544,7 @@ struct OnDemandContentViewV2: View {
     }
 
     private var searchKey: String {
-        searchText + "|\(moviesOrTV)|\(favorites.count)"
+        searchText + "|\(moviesOrTV)|favs:\(FavoriteProfileV2.signature(favorites.map(\.contentKey)))"
             + "|\(services.refreshEpoch)|\(filmFilter.signature)"
             + "|\(searchGuideFilter.slugs.joined(separator: ","))"
             + "|hidden:" + HiddenCategoriesV2.signature(
@@ -546,7 +552,7 @@ struct OnDemandContentViewV2: View {
     }
 
     private func toggleFavorite(_ channel: ChannelRow) {
-        if let existing = favorites.first(where: { $0.key == channel.key }) {
+        if let existing = favorites.first(where: { $0.contentKey == channel.key }) {
             modelContext.delete(existing)
         } else {
             modelContext.insert(FavoriteV2(
@@ -597,7 +603,7 @@ struct OnDemandContentViewV2: View {
                     GlobalSearchViewV2(
                         model: searchModel,
                         query: searchText.trimmingCharacters(in: .whitespaces),
-                        favoriteKeys: Set(favorites.map(\.key)),
+                        favoriteKeys: Set(favorites.map(\.contentKey)),
                         onSelectChannel: { selectedChannel = $0 },
                         onSelectFilm: { selectedFilm = $0 })
                 }
@@ -653,7 +659,7 @@ struct OnDemandContentViewV2: View {
             .sheet(item: $selectedChannel) { channel in
                 ChannelDetailViewV2(
                     channel: channel,
-                    isFavorite: favorites.contains { $0.key == channel.key },
+                    isFavorite: favorites.contains { $0.contentKey == channel.key },
                     vpnOnly: playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false,
                     service: searchModel.guide,
                     playback: services.playback

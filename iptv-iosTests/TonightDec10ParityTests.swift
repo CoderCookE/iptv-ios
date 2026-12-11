@@ -228,6 +228,9 @@ struct EpgTierTests {
             isKids: false, playlistEnabled: true, adultVisible: false,
             hiddenLiveCategories: ["Sports"], approvedChannelKeys: [])
         current.isCurrent = true
+        // The current profile's OWN star (Dec 11, 2026):
+        // tier one is no longer any star it can see.
+        current.favoriteChannelKeys = ["p|a"]
         let other = EpgProfileWantV2(
             isKids: false, playlistEnabled: true, adultVisible: false,
             hiddenLiveCategories: [], approvedChannelKeys: [])

@@ -1384,7 +1384,7 @@ struct SettingsContentViewV2: View {
                 }
             }
             .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
-            Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Switching applies that profile's settings; your playlists, films, and favorites stay the same.")
+            Text("Profiles share your playlists and library. Favorites, history, which sources are shown and which filters are on belong to the profile, and switching applies that profile's own.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let activeProfile {
@@ -1527,8 +1527,8 @@ struct SettingsContentViewV2: View {
             Button("Cancel", role: .cancel) { deletePinEntry = "" }
         } message: {
             Text(deleteRequirement == .none
-                 ? "The profile's saved settings and history go with it. Your playlists, films, and favorites are shared and stay. You will go back to Who is watching."
-                 : "Enter the PIN to delete this profile. Its saved settings and history go with it; playlists, films, and favorites are shared and stay. You will go back to Who is watching.")
+                 ? "The profile's saved settings, history and favorites go with it. Your playlists and library are shared and stay. You will go back to Who is watching."
+                 : "Enter the PIN to delete this profile. Its saved settings, history and favorites go with it; playlists and the library are shared and stay. You will go back to Who is watching.")
         }
     }
 
@@ -2216,7 +2216,7 @@ struct SettingsContentViewV2: View {
         } header: {
             Text("Continue Watching")
         } footer: {
-            Text("Swipe left to remove one title, or clear them all. Removing a title also removes its saved place, on this device and — through sync — the other one. This is this profile's history only; favorites are still shared, and your library stays.")
+            Text("Swipe left to remove one title, or clear them all. Removing a title also removes its saved place, on this device and — through sync — the other one. This is this profile's history only; favorites and your library stay.")
         }
         .confirmationDialog("Clear Continue Watching?", isPresented: $showingClearContinueWatching) {
             Button("Clear all", role: .destructive) {

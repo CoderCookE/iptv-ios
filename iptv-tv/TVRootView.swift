@@ -402,6 +402,7 @@ struct TVRootView: View {
         ProfileStoreV2.ensureDefaultProfile(context: modelContext)
         LaunchSafetyCenterV2.shared.runOrDefer {
             WatchHistoryV2.migrateSharedHistory(context: ModelContext(container))
+            FavoritesProfileV2.migrateSharedFavorites(context: ModelContext(container))
             KeychainHelper.migrateSecretsToICloud(playlistSlugs:
                 ((try? ModelContext(container).fetch(FetchDescriptor<PlaylistV2>())) ?? []).map(\.slug))
         }

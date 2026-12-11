@@ -494,7 +494,7 @@ struct TVProfileGateView: View {
         let kids = profile.settings.kind == .kids
         let ready = kids
             ? profile.settings.approvedChannelKeys.count
-            : favorites.count
+            : favorites.filter { $0.profileId == profile.id }.count
         loadingLine = PreloadBudgetV2.statusLine(
             favoritesReady: ready, kids: kids, guideLoading: true)
         // The window, actually used (Eric, Dec 10, 2026

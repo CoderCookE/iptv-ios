@@ -676,19 +676,37 @@ final class WatchProviderPrefV2 {
 // MARK: - User data (profiles carry over as setup data; favourites,
 // recent and resume start fresh — B.6)
 
-/// A channel the user starred. `key` is the merged channel
-/// key; name, tvg-id and a representative stream URL are
-/// kept so the favourite is identifiable on its own.
+/// A channel one profile starred (Dec 11, 2026 -
+/// FavoritesProfileV2). `key` is
+/// "fav|<profileId>|<channelKey>", history's composite
+/// shape, so two profiles can star one channel and sync
+/// ids are per profile by construction; `contentKey` is
+/// the merged channel key every catalog read wants.
+/// Legacy shared rows carry the bare channel key and an
+/// empty profile until the launch migration copies them
+/// to the standard profiles. The new fields are
+/// defaulted, so the store migrates lightweight - no
+/// row is rewritten by the schema change itself, on a
+/// store whose catalog is a million rows and whose star
+/// table is dozens. Name, tvg-id and a representative
+/// stream URL are kept so the favourite is identifiable
+/// on its own.
 @Model
 final class FavoriteV2 {
     @Attribute(.unique) var key: String
+    var profileId: String = ""
+    var contentKey: String = ""
     var name: String
     var tvgId: String
     var streamURL: String
     var createdAt: Date
 
-    init(key: String, name: String, tvgId: String = "", streamURL: String = "", createdAt: Date = Date()) {
-        self.key = key
+    init(key: String, name: String, tvgId: String = "", streamURL: String = "",
+         createdAt: Date = Date(),
+         profileId: String = HistoryProfileV2.currentId()) {
+        self.profileId = profileId
+        self.contentKey = key
+        self.key = FavoriteProfileV2.key(profileId: profileId, channelKey: key)
         self.name = name
         self.tvgId = tvgId
         self.streamURL = streamURL

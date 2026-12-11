@@ -95,10 +95,11 @@ enum WatchHistoryV2 {
 /// Who history belongs to (Eric, Dec 10, 2026: "shared
 /// history is definitely a problem"). Resume, Continue
 /// Watching and recently watched are per profile;
-/// favourites stay shared in this slice, deliberately -
-/// favourites-first loading and the EPG tiers are built
-/// on one favourite set, and splitting them deserves its
-/// own pass rather than riding along silently.
+/// favourites stayed shared in that slice, deliberately,
+/// and got their own pass Dec 11, 2026
+/// (FavoritesProfileV2) - same composite shape, copying
+/// to the standard profiles where history went to the
+/// oldest.
 ///
 /// Migration, least-surprising: legacy shared history goes
 /// to the OLDEST STANDARD profile (Eric's, in practice),

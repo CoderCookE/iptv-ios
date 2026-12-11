@@ -252,7 +252,17 @@ nonisolated struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
 // MARK: - Pure logic
 
 nonisolated enum SetupSyncLogicV2 {
+    /// Per-profile stars (Dec 11, 2026): 200 a profile,
+    /// 500 across all of them. A favorite is a couple of
+    /// hundred bytes of JSON, so a full house stays around
+    /// 100KB of the 1MB KVS budget (the whole document was
+    /// 69KB the night this landed), and one heavy starrer
+    /// cannot evict everyone else's list. A star past the
+    /// cap stays on its own device, as history past its
+    /// cap does - the cap bounds the document, never the
+    /// store.
     static let favoriteCap = 500
+    static let favoriteCapPerProfile = 200
     /// Per-profile history (Dec 10, 2026): 50 places a
     /// profile, 250 across all of them. A resume is a few
     /// hundred bytes of JSON, so the history half stays
@@ -385,12 +395,14 @@ nonisolated enum SetupSyncLogicV2 {
     /// Newest per profile first, then the total bound:
     /// one heavy watcher never evicts a child's places.
     static func cappedHistory<Item: SetupSyncItemV2>(
-        _ items: [String: Item], perProfile: Int, total: Int
+        _ items: [String: Item], perProfile: Int, total: Int,
+        profileId: (String) -> String = {
+            HistoryProfileV2.profileId(ofHistoryKey: $0)
+        }
     ) -> [String: Item] {
         var byProfile: [String: [Item]] = [:]
         for item in items.values {
-            byProfile[HistoryProfileV2.profileId(ofHistoryKey: item.syncId),
-                      default: []].append(item)
+            byProfile[profileId(item.syncId), default: []].append(item)
         }
         let kept = byProfile.values.flatMap {
             $0.sorted { $0.updatedAt > $1.updatedAt }.prefix(perProfile)
@@ -420,10 +432,11 @@ nonisolated enum SetupSyncLogicV2 {
                             kind: "source", tombstones: &tombstones)
         doc.providerPrefs = merge(local.providerPrefs, cloud.providerPrefs,
                                   kind: "provider", tombstones: &tombstones)
-        doc.favorites = capped(
+        doc.favorites = cappedHistory(
             merge(local.favorites, cloud.favorites,
                   kind: "favorite", tombstones: &tombstones),
-            cap: favoriteCap)
+            perProfile: favoriteCapPerProfile, total: favoriteCap,
+            profileId: { FavoriteProfileV2.profileId(ofFavoriteKey: $0) })
         doc.resumes = cappedHistory(
             merge(local.resumes, cloud.resumes,
                   kind: "resume", tombstones: &tombstones),
@@ -530,7 +543,11 @@ enum SetupSyncEngineV2 {
 
         let favorites = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
         var favoriteItems: [String: SyncedFavoriteV2] = [:]
-        for row in favorites {
+        // Assigned rows only, as history: a legacy shared
+        // row is the migration's, and syncing its bare id
+        // back out would resurrect the shared table on a
+        // device that already split it.
+        for row in favorites where !row.profileId.isEmpty {
             favoriteItems[row.key] = SyncedFavoriteV2(
                 syncId: row.key, updatedAt: row.createdAt, name: row.name,
                 tvgId: row.tvgId, createdAt: row.createdAt)
@@ -742,11 +759,18 @@ enum SetupSyncEngineV2 {
         let favoriteByKey = Dictionary(uniqueKeysWithValues: favorites.map { ($0.key, $0) })
         for (id, item) in doc.favorites where favoriteByKey[id] == nil {
             // No stream address: it never travelled (see
-            // the file header). The key finds the channel
-            // in this device's own catalog.
-            context.insert(FavoriteV2(key: id, name: item.name,
-                                      tvgId: item.tvgId,
-                                      createdAt: item.createdAt))
+            // the file header). The channel key finds the
+            // channel in this device's own catalog; the
+            // composite id says whose star it is. A legacy
+            // bare id (the other device had not updated
+            // yet) lands unassigned and the migration below
+            // copies it to the standard profiles - never
+            // the active one, who might be a child.
+            context.insert(FavoriteV2(
+                key: FavoriteProfileV2.channelKey(ofFavoriteKey: id),
+                name: item.name, tvgId: item.tvgId,
+                createdAt: item.createdAt,
+                profileId: FavoriteProfileV2.profileId(ofFavoriteKey: id)))
             changed = true
         }
         for (key, _) in doc.tombstones where key.hasPrefix("favorite|") {
@@ -834,5 +858,10 @@ enum SetupSyncEngineV2 {
         }
 
         if changed { try? context.save() }
+        // Legacy shared stars that just arrived split now,
+        // not at the next launch: the snapshot still holds
+        // the bare ids, so the next stamped sync tombstones
+        // them and the copies are the only truth left.
+        FavoritesProfileV2.migrateSharedFavorites(context: context)
     }
 }

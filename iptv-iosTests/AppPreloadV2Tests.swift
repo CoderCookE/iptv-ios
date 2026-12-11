@@ -115,7 +115,7 @@ struct AppPreloadV2Tests {
             id: "p1", name: "P1",
             settingsJSON: String(data: profileData, encoding: .utf8) ?? "")
         context.insert(profile)
-        context.insert(FavoriteV2(key: "chan-a", name: "Chan A"))
+        context.insert(FavoriteV2(key: "chan-a", name: "Chan A", profileId: "p1"))
         try context.save()
 
         let defaults = UserDefaults(suiteName: "AppPreloadV2Tests-\(UUID().uuidString)")!
