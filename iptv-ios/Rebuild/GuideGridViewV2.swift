@@ -160,7 +160,8 @@ struct GuideGridViewV2: View {
             hoursShown: hoursShown,
             epgLoadingSlugs: epgLoadingSlugs,
             channelsVersion: channelsVersion)
-        let nowX = CGFloat(now.timeIntervalSince(start)) / 3600 * hourWidth
+        let nowX = CGFloat(GuideWindowMath.x(
+            for: now, windowStart: start, hourWidth: Double(hourWidth)))
         let offset = effectiveHorizontalOffset
         let rowWidth = channelColumnWidth + dividerWidth + programmeVisibleWidth
         let nowLineVisible = nowX - offset >= 0 && nowX - offset <= programmeVisibleWidth
@@ -218,10 +219,31 @@ struct GuideGridViewV2: View {
                         .fill(Color.red)
                         .frame(width: 2)
                         .frame(maxHeight: .infinity)
-                        .offset(x: channelColumnWidth + dividerWidth + nowX - offset, y: rulerHeight)
+                        .offset(
+                            x: CGFloat(GuideWindowMath.nowLineXInRow(
+                                now: now, windowStart: start,
+                                hourWidth: Double(hourWidth),
+                                channelColumnWidth: Double(channelColumnWidth),
+                                dividerWidth: Double(dividerWidth),
+                                scrollOffset: Double(offset))),
+                            y: rulerHeight)
                         .opacity(nowLineVisible ? 1 : 0)
                 }
-                .frame(width: rowWidth)
+                // topLeading is load-bearing (Dec 10, 2026,
+                // Eric: "is the red line supposed to be the
+                // current time?" - it drew near 11:30 PM at
+                // 7:42 PM, corner clock correct). .offset does
+                // not count toward a view's size, so this stack
+                // is 2pt wide (its widest child), and
+                // .frame(width:) CENTRES by default: the line
+                // and the divider each started at the middle
+                // of the screen and then took their full offset
+                // on top - half a screen of error, worse the
+                // wider the device, which is why the arithmetic
+                // "could not draw that" and the screen did. The
+                // blocks, the ruler and the TV grid all pin
+                // top-leading; now the overlay does too.
+                .frame(width: rowWidth, alignment: .topLeading)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
             }
@@ -278,9 +300,12 @@ struct GuideGridViewV2: View {
             // ever looks hours from where the user is, this
             // is the fact that settles whose clock it is
             // (Dec 10: a screenshot read as a 10 PM line at
-            // 6:22 PM; the math below cannot draw that, and
-            // now the grid states its own time instead of
-            // leaving it to be argued from a picture).
+            // 6:22 PM. The arithmetic could not draw that -
+            // the layout could, and did: the overlay stack was
+            // centred before its offset applied. See the
+            // overlay's topLeading note. The clock stays: it
+            // is what proved the time was right and the
+            // drawing wrong.)
             Text(now.formatted(
                 .dateTime.weekday(.abbreviated).hour().minute()))
                 .font(.subheadline)
@@ -334,13 +359,20 @@ struct GuideGridViewV2: View {
                 // and it used to slide the grid sideways at
                 // the same time.
                 state = abs(value.translation.width) > abs(value.translation.height)
-                    ? value.translation.width : 0
+                    ? CGFloat(GuideWindowMath.offsetDelta(
+                        forDragTranslation: Double(value.translation.width))) : 0
             }
             .onEnded { value in
                 guard abs(value.translation.width) > abs(value.translation.height) else { return }
                 // Inertia: project from the release
                 // velocity, then settle.
-                let projected = horizontalOffset + value.translation.width + value.velocity.width * 0.15
+                // Same sign rule as the live drag, velocity
+                // included: a leftward flick keeps travelling
+                // into later hours.
+                let projected = horizontalOffset
+                    + CGFloat(GuideWindowMath.offsetDelta(
+                        forDragTranslation: Double(
+                            value.translation.width + value.velocity.width * 0.15)))
                 withAnimation(.easeOut(duration: 0.3)) {
                     horizontalOffset = clampHorizontalOffset(projected)
                 }
@@ -349,9 +381,13 @@ struct GuideGridViewV2: View {
 
     /// Jump so now sits one hour in from the left edge.
     private func scrollToNow() {
-        let nowX = CGFloat(Date().timeIntervalSince(GuideWindowMath.windowStart(for: Date()))) / 3600 * hourWidth
+        let instant = Date()
         withAnimation(.easeOut(duration: 0.3)) {
-            horizontalOffset = clampHorizontalOffset(nowX - hourWidth)
+            horizontalOffset = CGFloat(GuideWindowMath.scrollOffsetForNow(
+                now: instant,
+                windowStart: GuideWindowMath.windowStart(for: instant),
+                hourWidth: Double(hourWidth),
+                maxOffset: Double(maxHorizontalOffset)))
         }
     }
 
@@ -543,11 +579,15 @@ private struct ChannelProgrammeRowV2: View {
         } else {
             ZStack(alignment: .topLeading) {
                 ForEach(programmes) { programme in
-                    let x = max(0, CGFloat(programme.start.timeIntervalSince(windowStart)) / 3600 * hourWidth)
+                    let x = max(0, CGFloat(GuideWindowMath.x(
+                        for: programme.start, windowStart: windowStart,
+                        hourWidth: Double(hourWidth))))
                     let endX = min(
                         totalGridWidth,
-                        CGFloat(programme.end.timeIntervalSince(windowStart)) / 3600 * hourWidth
-                    )
+                        CGFloat(GuideWindowMath.x(
+                            for: programme.end, windowStart: windowStart,
+                            hourWidth: Double(hourWidth))))
+
                     programmeBlock(programme, width: max(36, endX - x))
                         .offset(x: x + 1)
                 }

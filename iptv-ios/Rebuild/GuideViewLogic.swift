@@ -342,6 +342,69 @@ enum GuideWindowMath {
         let hourStart = Calendar.current.dateInterval(of: .hour, for: now)?.start ?? now
         return Calendar.current.date(byAdding: .hour, value: -1, to: hourStart) ?? hourStart
     }
+
+    /// THE one time-to-points rule for the iPhone/iPad grid
+    /// (Dec 10, 2026): ruler hour starts, programme block
+    /// edges and the red now line are all this function of
+    /// the same window start and hour width, so they cannot
+    /// drift into different coordinate systems. Points from
+    /// the window's left edge, before the scroll offset and
+    /// before the channel column. Absolute time interval,
+    /// so a DST hour is as wide as it really is (the ruler
+    /// labels come from Calendar; positions from elapsed
+    /// time - a fall-back window's repeated hour occupies
+    /// its real two hours).
+    nonisolated static func x(
+        for date: Date, windowStart: Date, hourWidth: Double
+    ) -> Double {
+        date.timeIntervalSince(windowStart) / 3600 * hourWidth
+    }
+
+    /// The now line's x in ROW coordinates (channel column
+    /// included), given the grid's horizontal scroll offset:
+    /// column + divider + x(now) - offset. The arithmetic
+    /// was never the Dec 10 bug - the line was drawn in an
+    /// overlay ZStack that SwiftUI had centred (offsets do
+    /// not count toward a view's size, so the stack was 2pt
+    /// wide and .frame(width:) centres by default), which
+    /// added half the screen width on top of this number:
+    /// 7:42 PM drew at about 11:30 PM on a 1366pt iPad, and
+    /// further off the wider the screen. The view now pins
+    /// that overlay top-leading, as the blocks and the TV
+    /// grid always did; these functions plus their tests pin
+    /// the numbers so the next regression has nowhere to hide.
+    nonisolated static func nowLineXInRow(
+        now: Date, windowStart: Date, hourWidth: Double,
+        channelColumnWidth: Double, dividerWidth: Double,
+        scrollOffset: Double
+    ) -> Double {
+        channelColumnWidth + dividerWidth
+            + x(for: now, windowStart: windowStart, hourWidth: hourWidth)
+            - scrollOffset
+    }
+
+    /// The scroll offset the Now button settles on: now one
+    /// hour in from the programme area's left edge, clamped
+    /// to what the grid can actually scroll.
+    nonisolated static func scrollOffsetForNow(
+        now: Date, windowStart: Date, hourWidth: Double,
+        maxOffset: Double
+    ) -> Double {
+        min(max(x(for: now, windowStart: windowStart, hourWidth: hourWidth)
+                - hourWidth, 0), max(0, maxOffset))
+    }
+
+    /// A finger drag as a scroll-offset delta. Content is
+    /// drawn at -offset, so the content following the
+    /// finger means the offset moves OPPOSITE the drag:
+    /// drag left (negative translation), offset grows,
+    /// later hours arrive. This was spelled with the
+    /// translation added straight in, so the grid ran away
+    /// from the finger - found in the same Dec 10 pass as
+    /// the centred now line.
+    nonisolated static func offsetDelta(forDragTranslation translation: Double) -> Double {
+        -translation
+    }
 }
 
 /// The identity of one window fetch. The grid builds it

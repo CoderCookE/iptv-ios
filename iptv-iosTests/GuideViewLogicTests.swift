@@ -286,4 +286,102 @@ struct GuideViewLogicTests {
             byAdding: .hour, value: -1, to: hourStart ?? now))
         #expect(start <= now)
     }
+
+    // MARK: Now line geometry (Dec 10, 2026)
+
+    /// Eric's screenshot, as numbers: window 6 PM, now
+    /// 7:42 PM, 180pt hours, the grid resting one hour in
+    /// (7 PM at the programme area's left edge), a 300pt
+    /// iPad channel column. The line belongs 126pt into
+    /// the programme area - through the 7:30 show, not
+    /// near 11:30 PM. (The drawing bug itself was layout:
+    /// a centred 2pt overlay stack added half the screen.
+    /// No unit test renders SwiftUI here, so this pins the
+    /// number the view must draw, and the view's
+    /// topLeading note carries the rest.)
+    @Test func nowLineSitsAtNowInRowCoordinates() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let now = start.addingTimeInterval((1 * 3600) + (42 * 60))
+        let x = GuideWindowMath.nowLineXInRow(
+            now: now, windowStart: start, hourWidth: 180,
+            channelColumnWidth: 300, dividerWidth: 1,
+            scrollOffset: 180)
+        #expect(abs(x - (301 + 126)) < 0.001)
+        // Phone column, no scroll: 196 + 1 + 306.
+        let phone = GuideWindowMath.nowLineXInRow(
+            now: now, windowStart: start, hourWidth: 180,
+            channelColumnWidth: 196, dividerWidth: 1,
+            scrollOffset: 0)
+        #expect(abs(phone - 503) < 0.001)
+    }
+
+    /// One geometry: a programme starting exactly now, the
+    /// ruler's hour starts and the line all read the same
+    /// x(), so at any scroll offset the line is on that
+    /// programme's left edge - earlier and later alike.
+    @Test func lineRulerAndBlocksShareOneGeometry() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let now = start.addingTimeInterval(2.5 * 3600)
+        for offset in [0.0, 180, 540, 1_200] {
+            let line = GuideWindowMath.nowLineXInRow(
+                now: now, windowStart: start, hourWidth: 180,
+                channelColumnWidth: 300, dividerWidth: 1,
+                scrollOffset: offset)
+            let blockEdge = 301
+                + GuideWindowMath.x(for: now, windowStart: start, hourWidth: 180)
+                - offset
+            #expect(abs(line - blockEdge) < 0.001)
+        }
+        // Ruler hour h starts at h hour-widths, exactly.
+        for hour in 0..<12 {
+            let date = start.addingTimeInterval(Double(hour) * 3600)
+            #expect(GuideWindowMath.x(
+                for: date, windowStart: start, hourWidth: 180)
+                == Double(hour) * 180)
+        }
+    }
+
+    @Test func nowButtonPutsNowOneHourInAndClamps() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let now = start.addingTimeInterval((1 * 3600) + (42 * 60))
+        let offset = GuideWindowMath.scrollOffsetForNow(
+            now: now, windowStart: start, hourWidth: 180,
+            maxOffset: 1_500)
+        #expect(abs(offset - 126) < 0.001)
+        // The line is then one hour into the programme area.
+        let line = GuideWindowMath.nowLineXInRow(
+            now: now, windowStart: start, hourWidth: 180,
+            channelColumnWidth: 300, dividerWidth: 1,
+            scrollOffset: offset)
+        #expect(abs(line - (301 + 180)) < 0.001)
+        // A grid wider than its window cannot scroll at all.
+        #expect(GuideWindowMath.scrollOffsetForNow(
+            now: now, windowStart: start, hourWidth: 180,
+            maxOffset: 0) == 0)
+    }
+
+    /// Elapsed time, not wall-clock labels: two instants
+    /// two real hours apart are two hour-widths apart even
+    /// across a DST fall-back, where the wall clock repeats
+    /// an hour. (Instants are absolute; this is the cheap
+    /// half of DST. The ruler's labels are Calendar's.)
+    @Test func dstRepeatedHourKeepsItsRealWidth() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/New_York") ?? .current
+        // 2026 fall-back: Nov 1, 2 AM EDT becomes 1 AM EST.
+        let start = calendar.date(from: DateComponents(
+            year: 2026, month: 11, day: 1, hour: 0)) ?? Date()
+        let threeRealHoursLater = start.addingTimeInterval(3 * 3600)
+        #expect(GuideWindowMath.x(
+            for: threeRealHoursLater, windowStart: start,
+            hourWidth: 180) == 540)
+        // And the wall clock really did repeat: 3 real hours
+        // after midnight is 2 AM, not 3.
+        #expect(calendar.component(.hour, from: threeRealHoursLater) == 2)
+    }
+
+    @Test func dragLeftTravelsIntoLaterHours() {
+        #expect(GuideWindowMath.offsetDelta(forDragTranslation: -100) == 100)
+        #expect(GuideWindowMath.offsetDelta(forDragTranslation: 100) == -100)
+    }
 }

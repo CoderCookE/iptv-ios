@@ -25,6 +25,7 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 10, 2026 — evening", lines: [
+            "The red now line in the guide is at the current time now. It was being drawn half a screen too far right, and dragging the guide sideways went the wrong way; both fixed.",
             "TMDB rails are at the top of On Demand: Featured, Trending, Popular and the rest. They were never being fetched before.",
             "On Demand keeps your place while new titles load in the background, instead of jumping to All titles.",
             "The guide (EPG) actually fetches now: an Xtream playlist's guide address is worked out from its playlist address, guides refresh on launch when stale, rows say Loading… while guide data is on its way, and a line above the guide says how many channels matched.",
