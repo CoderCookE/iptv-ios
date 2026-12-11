@@ -339,7 +339,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
             guard let self, !Task.isCancelled, self.playGeneration == generation else { return }
             guard self.isLoading, !self.hasPlayed, self.mediaPlayer != nil else { return }
             self.recordStep("Startup timed out",
-                            "no playing state within \(Int(VlcStartupPolicy.timeoutSeconds))s — treating this source as failed")
+                            "stuck stage: \(BoundedStartV2.stage(entries: ProxyLog.shared.entries(since: self.currentDiagnostic?.startedAt ?? Date())).sentence), no playing state within \(Int(VlcStartupPolicy.timeoutSeconds))s — treating this source as failed")
             self.handleFailure()
         }
     }
@@ -874,7 +874,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             guard let self, !Task.isCancelled, self.playGeneration == generation else { return }
             guard self.isLoading, !self.hasPlayed, self.mediaPlayer != nil else { return }
             self.recordStep("Startup timed out",
-                            "no playing state within \(Int(VlcStartupPolicy.timeoutSeconds))s — treating this origin as failed")
+                            "stuck stage: \(BoundedStartV2.stage(entries: ProxyLog.shared.entries(since: self.currentDiagnostic?.startedAt ?? Date())).sentence), no playing state within \(Int(VlcStartupPolicy.timeoutSeconds))s — treating this origin as failed")
             self.handleFailure()
         }
     }

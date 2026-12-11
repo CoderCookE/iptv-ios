@@ -169,3 +169,30 @@ struct ProfilePreloadV2Tests {
         #expect(!summary.process)
     }
 }
+
+@Suite struct BoundedStartTests {
+    @Test func stagesReadOffTheLog() {
+        #expect(BoundedStartV2.stage(entries: []) == .playerNeverAsked)
+        #expect(BoundedStartV2.stage(entries: [
+            (method: "SESSION", bytes: 0, status: nil)]) == .playerNeverAsked)
+        #expect(BoundedStartV2.stage(entries: [
+            (method: "GET", bytes: 0, status: 502)]) == .noBytesArrived)
+        #expect(BoundedStartV2.stage(entries: [
+            (method: "GET", bytes: 4096, status: 200)]) == .bytesButNotReady)
+    }
+
+    @Test func checkpointsFailOnlyTheirStageUntilTheLast() {
+        let live = BoundedStartV2.deadlines(live: true)
+        #expect(live.count == 3)
+        #expect(BoundedStartV2.shouldFail(
+            stage: .playerNeverAsked, checkpoint: live[0], isLast: false))
+        #expect(!BoundedStartV2.shouldFail(
+            stage: .bytesButNotReady, checkpoint: live[0], isLast: false))
+        #expect(!BoundedStartV2.shouldFail(
+            stage: .bytesButNotReady, checkpoint: live[1], isLast: false))
+        #expect(BoundedStartV2.shouldFail(
+            stage: .bytesButNotReady, checkpoint: live[2], isLast: true))
+        #expect(BoundedStartV2.deadlines(live: false).last!.at
+            > live.last!.at)
+    }
+}

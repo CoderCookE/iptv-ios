@@ -83,6 +83,7 @@ final class FilmPlayerModelV2: ObservableObject {
     /// discipline is A.7's rule for the player layer,
     /// applied to both v2 AVPlayer models.
     private var attemptId = 0
+    private var boundedStartTask: Task<Void, Never>?
     /// A resume write is in flight to the service; the
     /// periodic observer skips a tick rather than
     /// piling writes up behind a slow store.
@@ -227,6 +228,43 @@ final class FilmPlayerModelV2: ObservableObject {
         self.player = player
         observe(item: item, player: player, attempt: attempt)
         player.play()
+        startBoundedStart(item: item, attempt: attemptId)
+    }
+
+
+    /// Bounded start (BoundedStartV2): checkpoints off
+    /// the proxy log, the stuck stage named in the
+    /// diagnostics, and a timeout that fails this origin
+    /// through handleFailure - the same path, fallback
+    /// included, as a terminal player error.
+    private func startBoundedStart(item: AVPlayerItem, attempt: Int) {
+        boundedStartTask?.cancel()
+        let startedAt = Date()
+        boundedStartTask = Task { @MainActor [weak self] in
+            let checkpoints = BoundedStartV2.deadlines(live: false)
+            for (index, checkpoint) in checkpoints.enumerated() {
+                let wait = checkpoint.at - Date().timeIntervalSince(startedAt)
+                if wait > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                }
+                guard let self, !Task.isCancelled, attempt == self.attemptId,
+                      self.player?.currentItem === item,
+                      item.status != .readyToPlay else { return }
+                let stage = BoundedStartV2.stage(entries: ProxyLog.shared.entries(since: startedAt, sessionTags: Set([self.sessionId.map { String($0.prefix(8)) }].compactMap { $0 })))
+                guard BoundedStartV2.shouldFail(
+                    stage: stage, checkpoint: checkpoint,
+                    isLast: index == checkpoints.count - 1) else { continue }
+                self.recordStep(
+                    "Startup timed out",
+                    "stuck stage: \(stage.sentence), \(Int(checkpoint.at))s after play - treating this source as failed")
+                self.handleFailure(
+                    NSError(domain: "BoundedStart", code: -1001, userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "The stream never started: \(stage.sentence)."]),
+                    attempt: attempt, item: item)
+                return
+            }
+        }
     }
 
     private func observe(item: AVPlayerItem, player: AVPlayer, attempt: Int) {
@@ -241,6 +279,7 @@ final class FilmPlayerModelV2: ObservableObject {
                 Task { @MainActor in
                     switch status {
                     case .readyToPlay:
+                        self.boundedStartTask?.cancel()
                         self.isLoading = false
                         self.isPlaying = true
                         self.recordStep("Player ready — playing", "source \(self.originIndex + 1) of \(self.origins.count)")

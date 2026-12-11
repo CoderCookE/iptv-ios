@@ -107,6 +107,7 @@ final class LivePlayerModelV2: ObservableObject {
     /// v1: bumped whenever an attempt is abandoned, so a
     /// late failure from a superseded item is ignored.
     private var attemptId = 0
+    private var boundedStartTask: Task<Void, Never>?
     /// Every proxy session this opening created (one per
     /// origin tried), so its diagnostics carry its own
     /// lines and no retired session's.
@@ -282,6 +283,43 @@ final class LivePlayerModelV2: ObservableObject {
         self.player = player
         observe(item: item, player: player)
         player.play()
+        startBoundedStart(item: item, attempt: attemptId)
+    }
+
+
+    /// Bounded start (BoundedStartV2): checkpoints off
+    /// the proxy log, the stuck stage named in the
+    /// diagnostics, and a timeout that fails this origin
+    /// through handleFailure - the same path, fallback
+    /// included, as a terminal player error.
+    private func startBoundedStart(item: AVPlayerItem, attempt: Int) {
+        boundedStartTask?.cancel()
+        let startedAt = Date()
+        boundedStartTask = Task { @MainActor [weak self] in
+            let checkpoints = BoundedStartV2.deadlines(live: true)
+            for (index, checkpoint) in checkpoints.enumerated() {
+                let wait = checkpoint.at - Date().timeIntervalSince(startedAt)
+                if wait > 0 {
+                    try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                }
+                guard let self, !Task.isCancelled, attempt == self.attemptId,
+                      self.player?.currentItem === item,
+                      item.status != .readyToPlay else { return }
+                let stage = BoundedStartV2.stage(entries: ProxyLog.shared.entries(since: startedAt, sessionTags: self.sessionTagsThisOpening))
+                guard BoundedStartV2.shouldFail(
+                    stage: stage, checkpoint: checkpoint,
+                    isLast: index == checkpoints.count - 1) else { continue }
+                self.recordStep(
+                    "Startup timed out",
+                    "stuck stage: \(stage.sentence), \(Int(checkpoint.at))s after play - treating this source as failed")
+                self.handleFailure(
+                    NSError(domain: "BoundedStart", code: -1001, userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "The stream never started: \(stage.sentence)."]),
+                    attempt: attempt, item: item)
+                return
+            }
+        }
     }
 
     private func observe(item: AVPlayerItem, player: AVPlayer) {
@@ -297,6 +335,7 @@ final class LivePlayerModelV2: ObservableObject {
                 Task { @MainActor in
                     switch status {
                     case .readyToPlay:
+                        self.boundedStartTask?.cancel()
                         self.isLoading = false
                         self.isPlaying = true
                         self.recordStep("Player ready — playing", "origin \(self.originIndex + 1) of \(self.origins.count)")
@@ -572,4 +611,76 @@ nonisolated enum PlaybackBufferV2 {
     /// many kept per session, none bigger than this.
     static let prefetchSegmentsPerSession = 4
     static let prefetchMaxSegmentBytes = 24 * 1024 * 1024
+}
+
+/// Bounded start (Dec 10, 2026, Web Young: session
+/// created, then silence - and AVPlayer had NO startup
+/// watchdog at all, so a hang with no failure event
+/// engaged none of the fallback machinery, forever).
+/// The stage is read off the proxy log, which is the
+/// one witness that cannot be fooled: the player never
+/// asked, it asked and no bytes came, or bytes came and
+/// the player never became ready. Deadlines per stage,
+/// then the timeout fails the origin EXACTLY as a
+/// terminal failure does - next origin, then the
+/// centre's fresh-session retry and other-engine
+/// handoff, then the plain error. VLC already had its
+/// 30 s watchdog; it now names the stage the same way.
+nonisolated enum BoundedStartV2 {
+    enum Stage: Equatable {
+        case playerNeverAsked
+        case noBytesArrived
+        case bytesButNotReady
+
+        var sentence: String {
+            switch self {
+            case .playerNeverAsked:
+                return "the player never asked the local proxy for the stream"
+            case .noBytesArrived:
+                return "the player asked, but no stream bytes arrived"
+            case .bytesButNotReady:
+                return "stream bytes arrived, but the player never became ready"
+            }
+        }
+    }
+
+    /// Checkpoints, seconds from play(): a player that
+    /// has not asked in 8 s is not going to; bytes get
+    /// longer (a slow panel); readiness longest (a big
+    /// film's first buffer). Live is tighter than film.
+    static func deadlines(live: Bool) -> [(at: Double, failIf: Stage)] {
+        live
+            ? [(8, .playerNeverAsked), (20, .noBytesArrived),
+               (35, .bytesButNotReady)]
+            : [(8, .playerNeverAsked), (25, .noBytesArrived),
+               (45, .bytesButNotReady)]
+    }
+
+    /// The stage, pure over log facts (tested). SESSION
+    /// lines are the proxy talking to itself, not the
+    /// player asking.
+    static func stage(
+        entries: [(method: String, bytes: Int, status: Int?)]
+    ) -> Stage {
+        let asks = entries.filter { $0.method != "SESSION" }
+        if asks.isEmpty { return .playerNeverAsked }
+        if asks.allSatisfy({ $0.bytes <= 0 }) { return .noBytesArrived }
+        return .bytesButNotReady
+    }
+
+    @MainActor static func stage(entries: [ProxyLogEntry]) -> Stage {
+        stage(entries: entries.map {
+            (method: $0.method, bytes: $0.bytes, status: $0.status)
+        })
+    }
+
+    /// Whether this checkpoint fails the attempt: the
+    /// last checkpoint fails whatever stage it finds.
+    static func shouldFail(
+        stage: Stage, checkpoint: (at: Double, failIf: Stage),
+        isLast: Bool
+    ) -> Bool {
+        isLast || stage == checkpoint.failIf
+            || (checkpoint.failIf == .noBytesArrived && stage == .playerNeverAsked)
+    }
 }
