@@ -114,6 +114,7 @@ final class ICloudSettingsSync: ObservableObject {
     private static let activeProfileKey = "activeProfileId"
     /// [profile id: ["name": String, "settings": String (JSON)]].
     private static let profilesKey = "profiles"
+    private static let profileTombstonesKey = "profileTombstones"
     /// [playlist slug: Bool] — the VPN-only flag only, never auth.
     private static let vpnOnlyKey = "playlistVpnOnly"
     /// [playlist slug: ["referer": String, "userAgent":
@@ -376,6 +377,20 @@ final class ICloudSettingsSync: ObservableObject {
 
     // MARK: - SwiftData (profiles, VPN-only, active profile)
 
+    /// Local + cloud profile tombstones, merged and
+    /// pruned, written back to both.
+    private func mergedProfileTombstones() -> [String: Double] {
+        let store = NSUbiquitousKeyValueStore.default
+        let local = UserDefaults.standard.dictionary(
+            forKey: ProfileTombstonesV2.localKey) as? [String: Double] ?? [:]
+        let cloud = store.dictionary(
+            forKey: Self.profileTombstonesKey) as? [String: Double] ?? [:]
+        let merged = ProfileTombstonesV2.merged(local, cloud)
+        UserDefaults.standard.set(merged, forKey: ProfileTombstonesV2.localKey)
+        store.set(merged, forKey: Self.profileTombstonesKey)
+        return merged
+    }
+
     private func pushSwiftData() {
         guard let context else { return }
         let store = NSUbiquitousKeyValueStore.default
@@ -392,7 +407,9 @@ final class ICloudSettingsSync: ObservableObject {
                     if let entry = entry as? [String: String] { dict[id] = entry }
                 }
             }
-            for profile in profiles {
+            let tombstones = mergedProfileTombstones()
+            for id in tombstones.keys { dict[id] = nil }
+            for profile in profiles where tombstones[profile.id] == nil {
                 dict[profile.id] = [
                     "name": profile.name,
                     "settings": profile.settingsJSON,
@@ -434,10 +451,29 @@ final class ICloudSettingsSync: ObservableObject {
         // doesn't. On an external change the cloud's settings also
         // win for profiles this device already has; on launch the
         // local profile is kept.
+        // Tombstones first: a profile deleted on another
+        // device leaves here too (never the last one).
+        let tombstones = mergedProfileTombstones()
+        if !tombstones.isEmpty {
+            let rows = (try? context.fetch(FetchDescriptor<ViewingProfileV2>())) ?? []
+            let doomed = Set(ProfileTombstonesV2.deletable(
+                localIds: rows.map(\.id), tombstones: tombstones))
+            if !doomed.isEmpty {
+                for row in rows where doomed.contains(row.id) {
+                    context.delete(row)
+                }
+                try? context.save()
+                if let active = ProfileStoreV2.activeProfileId,
+                   doomed.contains(active) {
+                    ProfileStoreV2.activeProfileId = rows
+                        .first { !doomed.contains($0.id) }?.id
+                }
+            }
+        }
         if let dict = store.dictionary(forKey: Self.profilesKey) {
             let local = (try? context.fetch(FetchDescriptor<ViewingProfileV2>())) ?? []
             var changed = false
-            for (id, entry) in dict {
+            for (id, entry) in dict where tombstones[id] == nil {
                 guard let entry = entry as? [String: String],
                       let name = entry["name"]
                 else { continue }
@@ -607,5 +643,41 @@ nonisolated enum KvsStatusV2: Equatable, Sendable {
             line += " Getting close — kids approvals and favourites are the big items; nothing is dropped silently, but iCloud will refuse writes past the limit."
         }
         return line
+    }
+}
+
+/// Profile deletions, tombstoned (Dec 10, 2026 sync
+/// audit: profiles pushed as a union, so a deleted
+/// profile resurrected from the other device forever -
+/// the one deletion in the app that did not travel).
+/// Same shape as SetupSyncV2's: id -> when, newest wins,
+/// pruned at 180 days, absence alone never deletes. A
+/// profile re-created under a tombstoned id cannot
+/// happen (ids are UUIDs), so no resurrection rule is
+/// needed. The last profile on a device is never
+/// deleted by a tombstone: a device with no profiles is
+/// worse than one stale row, and the Default ensure
+/// would only invent a new one.
+nonisolated enum ProfileTombstonesV2 {
+    nonisolated static let localKey = "sync.profileTombstones"
+    nonisolated static let days: Double = 180
+
+    nonisolated static func merged(
+        _ a: [String: Double], _ b: [String: Double], now: Date = Date()
+    ) -> [String: Double] {
+        var out = a
+        for (id, when) in b { out[id] = max(out[id] ?? 0, when) }
+        let cutoff = now.addingTimeInterval(-days * 86_400)
+            .timeIntervalSince1970
+        return out.filter { $0.value > cutoff }
+    }
+
+    /// Ids to delete locally: tombstoned, present, and
+    /// never the last profile standing.
+    nonisolated static func deletable(
+        localIds: [String], tombstones: [String: Double]
+    ) -> [String] {
+        let doomed = localIds.filter { tombstones[$0] != nil }
+        return doomed.count < localIds.count ? doomed : Array(doomed.dropLast())
     }
 }

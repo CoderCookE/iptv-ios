@@ -359,6 +359,13 @@ enum ProfileStoreV2 {
     static func deleteProfile(_ profile: ViewingProfileV2, profiles: [ViewingProfileV2], context: ModelContext) -> Bool {
         guard profiles.count > 1 else { return false }
         let wasActive = activeProfile(profiles: profiles)?.id == profile.id
+        // Tombstone it (ProfileTombstonesV2): without this
+        // the union push resurrected every deleted profile
+        // from the other device.
+        var tombstones = UserDefaults.standard.dictionary(
+            forKey: ProfileTombstonesV2.localKey) as? [String: Double] ?? [:]
+        tombstones[profile.id] = Date().timeIntervalSince1970
+        UserDefaults.standard.set(tombstones, forKey: ProfileTombstonesV2.localKey)
         context.delete(profile)
         try? context.save()
         let remaining = profiles.filter { $0.id != profile.id }
