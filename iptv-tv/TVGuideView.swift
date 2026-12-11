@@ -141,6 +141,7 @@ struct TVGuideView: View {
     }
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
+    @State private var confirmingClearRecents = false
     @State private var sourcePickerData: ChannelPlayDataV2?
     @State private var showingSourcePicker = false
     @State private var sourcePickerName = ""
@@ -605,14 +606,6 @@ struct TVGuideView: View {
                 favoritesOnly = false
                 recentlyViewedOnly = true
             }
-            if recentlyViewedOnly, !recentRows.isEmpty {
-                Menu("Edit Recently Viewed") {
-                    ForEach(recentRows.prefix(RecentlyViewedV2.cap)) { row in
-                        Button("Remove \(row.name)") { removeRecent(row.contentKey) }
-                    }
-                    Button("Clear all") { clearRecents() }
-                }
-            }
             ForEach(model.categories, id: \.name) { category in
                 Button("\(category.name) (\(category.count))") {
                     pick(category: category.name)
@@ -624,6 +617,34 @@ struct TVGuideView: View {
                 .lineLimit(1)
         }
         .focused($focus, equals: .category)
+        // Hold Select on the category control while
+        // Recently Viewed is standing (Eric, Dec 11,
+        // 2026): Clear all lives here, not in an Edit
+        // menu. Unproven on tvOS until Eric holds it -
+        // a Menu and a context menu on one control is
+        // exactly the kind of thing inspection cannot
+        // settle; the fallback if it does not fire is a
+        // Clear item inside the menu.
+        .contextMenu {
+            if recentlyViewedOnly, !recentRows.isEmpty {
+                Button("Clear all Recently Viewed", role: .destructive) {
+                    confirmingClearRecents = true
+                }
+            }
+        }
+        .confirmationDialog(
+            "Clear Recently Viewed?",
+            isPresented: $confirmingClearRecents,
+            titleVisibility: .visible
+        ) {
+            Button("Clear all", role: .destructive) {
+                clearRecents()
+                focus = .category
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This profile's recently viewed channels, on every device. Favorites and approvals are untouched.")
+        }
     }
 
     /// One category pick, one state (Favorites included).

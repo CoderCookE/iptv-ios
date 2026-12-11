@@ -191,6 +191,7 @@ struct GuideContentViewV2: View {
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
+    @State private var confirmingClearRecents = false
 
     @ObservedObject var services: GuideServicesV2
     @ObservedObject var runner: GuideLoadRunner
@@ -1364,16 +1365,22 @@ struct GuideContentViewV2: View {
                         }
                     }
                 }
-                if recentlyViewedOnly, !recentRows.isEmpty {
-                    Menu("Edit Recently Viewed") {
-                        ForEach(recentRows.prefix(RecentlyViewedV2.cap)) { row in
-                            Button("Remove \(row.name)", role: .destructive) {
-                                removeRecent(row.contentKey)
-                            }
+                .contextMenu {
+                    if !recentRows.isEmpty {
+                        Button("Clear all Recently Viewed", role: .destructive) {
+                            confirmingClearRecents = true
                         }
-                        Divider()
-                        Button("Clear all", role: .destructive) { clearRecents() }
                     }
+                }
+                .confirmationDialog(
+                    "Clear Recently Viewed?",
+                    isPresented: $confirmingClearRecents,
+                    titleVisibility: .visible
+                ) {
+                    Button("Clear all", role: .destructive) { clearRecents() }
+                    Button("Cancel", role: .cancel) {}
+                } message: {
+                    Text("This profile's recently viewed channels, on every device. Favorites and approvals are untouched.")
                 }
                 ForEach(availableCategories, id: \.name) { category in
                     Button {
