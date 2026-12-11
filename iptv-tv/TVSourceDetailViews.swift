@@ -206,13 +206,15 @@ struct TVPlaylistDetailView: View {
             } footer: {
                 Text("Detection looks for a VPN tunnel interface on this Apple TV (Settings → Diagnostics → VPN shows what it sees). The flag syncs with the source through iCloud.")
             }
-            Section("Remove") {
+            Section {
                 Button("Clear downloaded catalog", role: .destructive) {
                     showingClearConfirm = true
                 }
                 Button("Remove playlist", role: .destructive) {
                     showingDeleteConfirm = true
                 }
+            } header: {
+                Text("Remove")
             } footer: {
                 Text("Clearing keeps the playlist and its sign-in and deletes only what was downloaded — the known-state reset after a run of builds left a load half done. It does not sync; other devices keep their own catalogs.")
             }
