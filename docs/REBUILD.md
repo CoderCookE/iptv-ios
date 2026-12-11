@@ -3650,3 +3650,41 @@ audit the stored URL got), hash collisions (above),
 delete safety (slice 1, first), and SwiftData paged
 updates on the A8, which is why the hash index is flat
 and the chunk sizes stay the memory-scaled ones.
+
+## CI reports itself *(Eric, Dec 11, 2026 08:49 EST: "maybe we can have CI put the files in an Issue where you can see them?")*
+
+The first CI run failed in the Apple job and Atlas could not
+see why: the connected GitHub app has code, PR, and issue
+access, but no workflows or Actions permission — it can
+neither edit `.github/workflows/` nor read runs and logs.
+Eric's fix is the durable one: CI writes its own results
+somewhere Atlas can already read.
+
+`tools/ci-report.sh` (Atlas-editable, so reporting iterates
+without Eric touching the workflow again) posts one comment
+per run to one rolling **"CI status"** issue (label
+`ci-status`, reopened if closed, body always showing the
+latest run). Errors first: run URL, SHA, branch or PR, step
+outcomes, compile/tool errors mined from the logs
+(file:line error lines, linker, CocoaPods, signing), test
+counts and failures from the xcresult summary, then
+failed-step log tails, budgeted under GitHub's 65,536-char
+comment cap with cuts stated plainly. Log text is scrubbed
+(token shapes, credentialed URLs, key-shaped hex) even
+though no secrets belong on a runner. Success reports too —
+"green, N tests" is what makes a branch provably good;
+cancelled runs stay silent; the static job reports only on
+failure, since then the Apple job never starts. The script
+never fails the job: the build is the gate, not the
+messenger.
+
+The workflow half is deliberately tiny and staged at
+`docs/ci-workflow.yml` for Eric to copy over
+`.github/workflows/ci.yml` once: `issues: write`, every
+step teeing to `ci-logs/` with an id, a final report step
+passing outcomes, and tvOS building even when iOS failed so
+one paid run answers both questions. This gives Atlas CI
+visibility on every future branch and PR, not just rebuild.
+Limits, honest: a checkout or runner death before the script
+exists reports nothing; full logs stay in the run artifact;
+the issue will notify watchers per run.
