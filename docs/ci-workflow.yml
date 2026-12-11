@@ -1,13 +1,23 @@
 # STAGED COPY: the connected GitHub app cannot write
 # .github/workflows/ (403, no workflows permission, Dec 11,
 # 2026), so Atlas stages workflow changes here and Eric
-# copies this file over .github/workflows/ci.yml once.
-# This revision adds CI self-reporting into a rolling issue
-# (Eric, Dec 11, 2026 08:49 EST: "maybe we can have CI put
-# the files in an Issue where you can see them?") - all the
-# reporting logic lives in tools/ci-report.sh, which Atlas
-# CAN edit, so this file should not need touching again for
-# reporting. See docs/REBUILD.md, "CI reports itself".
+# copies this file over .github/workflows/ci.yml.
+# In sync with the live workflow as of Eric's 26f9f0b3
+# (Dec 11, 2026 09:08 EST) - he applied the trigger fix
+# and pull-requests: write himself, so this copy exists
+# for the NEXT workflow change, not a pending one. Only
+# comments differ from live.
+# The Dec 11, 2026 ~09:01 EST revision killed the double
+# run: the previous triggers fired BOTH a rebuild push run
+# and a PR #1 run for the same head (58d8eedf proved it -
+# two comments, and worse, two paid macOS jobs per push).
+# One trigger now covers each change once; see Triggers
+# below. The revision before it added CI self-reporting
+# into a rolling issue (Eric, Dec 11, 2026 08:49 EST:
+# "maybe we can have CI put the files in an Issue where you
+# can see them?") - all the reporting logic lives in
+# tools/ci-report.sh, which Atlas CAN edit. See
+# docs/REBUILD.md, "CI reports itself".
 #
 # CI (Eric, Dec 11, 2026 07:59-08:00 EST: "anyway to add
 # the test suit to GitHub ci?" / "use the rebuild branch to
@@ -20,16 +30,28 @@
 # gate instead - which is what "main is always good"
 # (docs/REBUILD.md) needs to be true rather than hoped.
 #
-# Triggers, for now: rebuild pushes (Eric asked to prove
-# the workflow here before the merge), PRs to main, pushes
-# to main, and by hand. AFTER rebuild merges into main,
-# delete the rebuild line: main is stable, work happens on
-# feature branches, and a PR is the gate. Cost is the
-# other half of that rule - this is a private repo and
-# macOS minutes bill at a large multiple of Linux, so the
-# static checks run on Linux first and the Mac job only
-# starts when they pass, and a newer push cancels the run
-# in flight instead of queueing behind it.
+# Triggers: every pull request, pushes to main, and by
+# hand - exactly one run per change. pull_request carries
+# NO branch filter on purpose: it covers PR #1 (rebuild
+# into main) today and any future PR into any base (a fix
+# PR into rebuild, a feature PR into main) without another
+# workflow edit Eric has to apply by hand. There is
+# deliberately NO push trigger for rebuild or any feature
+# branch: with a PR open, a branch push already fires the
+# PR run, so a push trigger only buys the same macOS job
+# twice (proven Dec 11, 2026, head 58d8eedf: one push run
+# plus one PR run, two issue comments). The one gap that
+# leaves: a branch with NO open PR gets no CI until a PR
+# opens or someone runs this by hand (workflow_dispatch) -
+# which is the right price, since opening the PR is the
+# gate anyway. Push to main stays so the merged result is
+# proven on main itself, not only as a PR merge commit.
+# This shape needs no change when rebuild merges.
+# Cost is the other half of the rule - this is a private
+# repo and macOS minutes bill at a large multiple of
+# Linux, so the static checks run on Linux first and the
+# Mac job only starts when they pass, and a newer push
+# cancels the run in flight instead of queueing behind it.
 #
 # No secrets: simulator builds, signing off, no TMDB key,
 # no playlist credentials anywhere near a runner.
@@ -37,22 +59,29 @@
 name: CI
 
 on:
+  # No branches filter: any PR, any base. No branch push
+  # trigger beside main - see Triggers above.
   pull_request:
-    branches: [main]
   push:
-    branches: [main, rebuild]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# issues: write is for tools/ci-report.sh only: Atlas has
-# no Actions access, so CI posts its own results to one
-# rolling "CI status" issue. Nothing here writes code.
+# The two write permissions are for tools/ci-report.sh
+# only: Atlas has no Actions access, so CI posts its own
+# results as one comment per run - on the PR itself for
+# PR runs (Eric, Dec 11, 2026 09:07 EST: "ok I like
+# comments on the PR itself"; he added pull-requests:
+# write live at 09:08), on the rolling "CI status" issue
+# for no-PR runs and as the fallback if a PR comment ever
+# fails. Nothing here writes code.
 permissions:
   contents: read
   issues: write
+  pull-requests: write
 
 jobs:
   static:

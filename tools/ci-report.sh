@@ -1,9 +1,17 @@
 #!/bin/bash
-# tools/ci-report.sh - CI writes its own results into one
-# rolling GitHub issue, because Atlas cannot see Actions.
+# tools/ci-report.sh - CI writes its own results onto the
+# pull request (or a rolling issue when there is no PR),
+# because Atlas cannot see Actions.
 #
 # Eric, Dec 11, 2026 08:49 EST: "maybe we can have CI put
-# the files in an Issue where you can see them?"
+# the files in an Issue where you can see them?" - then
+# 09:07, after the first reports landed: "ok I like
+# comments on the PR itself". So a PR run comments on its
+# own PR, where the code under discussion is; the rolling
+# "CI status" issue (#2) is the home for runs with no PR
+# (push to main, workflow_dispatch) AND the fallback when
+# a PR comment fails for any reason, so reporting can
+# never go dark over a permission.
 #
 # Why: the connected Muse GitHub app has code/PR/issue
 # access but NO workflows or Actions permission - it cannot
@@ -15,24 +23,33 @@
 # in a file Atlas can edit and push, so Eric touches the
 # workflow once and never again for reporting changes.
 #
-# Shape: ONE rolling issue titled "CI status" (label
-# ci-status), reopened if closed. Its body always shows the
-# latest run in one line; each run adds ONE comment with the
-# full report. Comment-per-run over body-per-run on purpose:
+# Shape: ONE comment per run, never an edited body:
 # history is the point ("did that fix the compile error or
 # move it?"), and a comment is immutable evidence of what a
-# given SHA did. The static job only reports on failure (the
+# given SHA did. pull_request runs comment on the PR from
+# the event payload. Everything else - and any PR run
+# whose comment is refused (403 until the workflow grants
+# pull-requests: write, a closed PR, an API hiccup) - goes
+# to ONE rolling issue titled "CI status" (label
+# ci-status, #2), reopened if closed, its body showing the
+# latest run that landed there in one line; a fallback
+# report says plainly at the top why it is on the issue and
+# not the PR. The static job only reports on failure (the
 # Apple job never starts then, so otherwise a static failure
 # would be invisible); the Apple job reports success too,
 # because "green, 1,204 tests" is information Atlas needs
 # before saying a branch is good. Cancelled runs report
-# nothing - cancel-in-progress would spam the issue.
+# nothing - cancel-in-progress would spam the PR.
 #
 # Report contents, errors first: run URL / SHA / branch or
 # PR / job / step outcomes, compile errors grepped from the
 # xcodebuild logs, test failures (xcresulttool summary when
 # the bundle exists, log lines as well), then log tails for
-# failed steps only. GitHub caps issue comments at 65,536
+# failed steps only, the tails collapsed in <details> so a
+# PR thread stays readable - errors and test failures are
+# visible without expanding anything, because they are the
+# reason anyone opened the comment. GitHub caps comments
+# at 65,536
 # characters; we budget to ~60,000, errors before tails, and
 # say plainly when something was cut. Full logs stay in the
 # run's failure artifact for a human with Actions access.
@@ -55,7 +72,10 @@
 #                   empty; outcome is success/failure/skipped)
 #   CI_LOG_DIR      default ci-logs
 #   GH_TOKEN        the job token; workflow grants
-#                   issues: write, contents: read
+#                   contents: read, issues: write and
+#                   pull-requests: write (without the last,
+#                   PR reports fall back to the issue and
+#                   say so - they do not vanish)
 #   CI_REPORT_DRY_RUN=1  print the comment body, touch no API
 # Plus the standard GITHUB_* variables Actions sets itself.
 #
@@ -209,11 +229,24 @@ def test_summary():
     return counts, failures
 
 # ---- assemble, errors first, budgeted --------------------------
-def section(title, lines, budget, lang=""):
+def section(title, lines, budget, lang="", collapsed=False):
     if not lines or budget <= 0:
         return "", 0
-    head = f"\n### {title}\n\n```{lang}\n"
-    foot = "\n```\n"
+    if collapsed:
+        # Log tails only (Eric, Dec 11, 2026: reports live
+        # on the PR now, so 120 lines of xcodebuild must not
+        # bury the conversation). Blank lines around the
+        # fence are load-bearing: GitHub only renders
+        # markdown inside <details> when they are there.
+        # The title is our own step label plus counts, never
+        # log text, so nothing here needs HTML escaping;
+        # log lines sit inside the fence, backticks already
+        # broken up by clean().
+        head = f"\n<details><summary>{title}</summary>\n\n```{lang}\n"
+        foot = "\n```\n\n</details>\n"
+    else:
+        head = f"\n### {title}\n\n```{lang}\n"
+        foot = "\n```\n"
     room = budget - len(head) - len(foot)
     kept, used = [], 0
     for line in lines:
@@ -240,10 +273,18 @@ def build_report():
     # PR runs: GITHUB_SHA is the merge commit and the ref is
     # N/merge; the event payload has what a reader wants.
     where = f"branch `{ref}`" if ref else "unknown ref"
+    pr_number = None
     try:
         payload = json.load(open(ENV["GITHUB_EVENT_PATH"]))
         pr = payload.get("pull_request")
         if pr:
+            # Only a pull_request event owns a PR thread.
+            # The payload check alone would do today, but a
+            # future event carrying a pull_request object
+            # (a review, a comment trigger) must not
+            # silently start posting CI reports there.
+            if event == "pull_request":
+                pr_number = pr["number"]
             where = (f"PR #{pr['number']} "
                      f"(`{pr['head']['ref']}` into `{pr['base']['ref']}`), "
                      f"head `{pr['head']['sha'][:8]}`")
@@ -290,7 +331,7 @@ def build_report():
         report += f"- Warnings in logs: {warnings} (counted, not quoted)\n"
     if status == "success" and not errors and not xc_failures:
         report += "\nAll steps green. No errors mined from the logs.\n"
-        return report, status, sha, run_url, where
+        return report, status, sha, run_url, where, pr_number
 
     # Budget: errors get the lion's share, then test failures,
     # then tails split what is left. Nothing here may push the
@@ -310,7 +351,7 @@ def build_report():
                            for l in test_lines)):
         add(f"Test failure lines from logs ({len(test_lines)} unique)",
             test_lines, 12000)
-    for name, lines in failed:
+    for index, (name, lines) in enumerate(failed):
         if not lines:
             report += (f"\n### {name}\n\nStep failed with no log file "
                        f"(it may have died before tee started - "
@@ -321,28 +362,41 @@ def build_report():
             report += f"\n(Log tail for {name} cut entirely for the size cap.)\n"
             continue
         tail = lines[-120:]
+        # Split what is left over the tails still to come,
+        # so two failed steps cannot each spend the whole
+        # room and push the comment into the blunt
+        # truncation below (which would also behead a
+        # <details> block).
+        share = room // max(1, len(failed) - index)
         text, _ = section(f"Log tail: {name} (last {len(tail)} of {len(lines)} lines)",
-                          tail, room // max(1, len(failed)) + 4000)
+                          tail, share, collapsed=True)
         # Tails are the one place keeping the END matters more
         # than the start; section() keeps the start, so if the
         # tail did not fit, rebuild from the last lines that do.
         if len(text) + len(report) > LIMIT or "more lines cut" in text:
-            budget = LIMIT - len(report)
+            budget = share
             kept, used = [], 0
             for line in reversed(tail):
                 if used + len(line) + 1 > budget - 400:
                     break
                 kept.append(line); used += len(line) + 1
             kept.reverse()
-            text = (f"\n### Log tail: {name} (last {len(kept)} of "
-                    f"{len(lines)} lines)\n\n```\n" + "\n".join(kept) + "\n```\n")
+            text = (f"\n<details><summary>Log tail: {name} "
+                    f"(last {len(kept)} of {len(lines)} lines)"
+                    f"</summary>\n\n```\n" + "\n".join(kept)
+                    + "\n```\n\n</details>\n")
         report += text
     if len(report) > LIMIT:
         report = report[:LIMIT - 120] + \
             "\n\n(Truncated at the issue size cap; full logs in the run artifact.)\n"
-    return report, status, sha, run_url, where
+    return report, status, sha, run_url, where, pr_number
 
-# ---- the rolling issue -----------------------------------------
+# ---- where the comment lands -----------------------------------
+# PR runs comment on the PR (Eric, Dec 11, 2026 09:07 EST);
+# the rolling issue takes no-PR runs and ANY PR run whose
+# comment fails. One comment per run either way - never
+# both, so nobody has to check two places for one verdict,
+# and a fallback report names the failure at the top.
 def gh(*args, stdin=None):
     out = subprocess.run(["gh", *args], input=stdin,
                          capture_output=True, text=True, timeout=120)
@@ -377,8 +431,35 @@ def find_or_create_issue(repo):
                          "-f", f"body={body}",
                          "-f", f"labels[]={ISSUE_LABEL}"))
 
+def post_comment(repo, number, report):
+    # The issues comments endpoint serves PRs too - a PR is
+    # an issue with code attached, as far as comments go.
+    # Body via stdin JSON: reports contain anything a
+    # compiler can print, and argv is no place for it.
+    gh("api", f"repos/{repo}/issues/{number}/comments",
+       "--input", "-", stdin=json.dumps({"body": report}))
+
+def post_to_issue(repo, report, status, sha, run_url, where):
+    issue = find_or_create_issue(repo)
+    n = issue["number"]
+    latest = (f"CI writes its results here when a run has no "
+              f"pull request, or when commenting on the PR "
+              f"failed - Atlas has no Actions access (Eric, "
+              f"Dec 11, 2026). PR runs normally comment on the "
+              f"PR itself. One comment per run, errors first. "
+              f"Script: `tools/ci-report.sh`.\n\n"
+              f"**Latest here: {status}** - {where}, SHA "
+              f"`{sha[:8]}`, [run]({run_url}). Full report in "
+              f"the newest comment.\n")
+    # PATCH also reopens: a closed CI issue that stays
+    # closed is a report nobody sees.
+    gh("api", f"repos/{repo}/issues/{n}", "-X", "PATCH",
+       "-f", "state=open", "-f", f"body={latest}")
+    post_comment(repo, n, report)
+    return n
+
 def main():
-    report, status, sha, run_url, where = build_report()
+    report, status, sha, run_url, where, pr_number = build_report()
     summary_path = ENV.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         try:
@@ -388,30 +469,42 @@ def main():
             pass
     if DRY:
         print(report)
-        print(f"\n[dry run: {len(report)} chars, no API touched]",
-              file=sys.stderr)
+        target = (f"PR #{pr_number}" if pr_number
+                  else "the rolling CI status issue")
+        print(f"\n[dry run: {len(report)} chars, would comment "
+              f"on {target}, no API touched]", file=sys.stderr)
         return 0
     repo = ENV.get("GITHUB_REPOSITORY", "")
     if not repo or not ENV.get("GH_TOKEN"):
         warn("no GITHUB_REPOSITORY or GH_TOKEN; report is in the step summary only")
         print(report)
         return 0
+    if pr_number:
+        try:
+            post_comment(repo, pr_number, report)
+            print(f"ci-report: posted to PR #{pr_number} "
+                  f"({len(report)} chars)")
+            return 0
+        except Exception as e:
+            # Never go dark over a permission: until the
+            # workflow grants pull-requests: write this is
+            # a 403 on every PR run, and the report still
+            # has to land somewhere Atlas can read. The
+            # note goes right under the heading, not at the
+            # end where a size cap could eat it; LIMIT keeps
+            # ~5,500 chars of headroom under GitHub's cap,
+            # so the note cannot push the comment over.
+            warn(f"PR #{pr_number} comment failed ({e}); "
+                 f"falling back to the CI status issue")
+            note = (f"\n> Note: this run belongs on PR "
+                    f"#{pr_number}, but commenting there failed "
+                    f"({scrub(str(e))[:300]}), so it fell back "
+                    f"to this issue. Likely the workflow still "
+                    f"needs `pull-requests: write`.\n")
+            heading, _, rest = report.partition("\n")
+            report = heading + "\n" + note + rest
     try:
-        issue = find_or_create_issue(repo)
-        n = issue["number"]
-        latest = (f"CI writes its results here because Atlas has no "
-                  f"Actions access (Eric, Dec 11, 2026). One comment "
-                  f"per run, errors first. Script: `tools/ci-report.sh`.\n\n"
-                  f"**Latest: {status}** - {where}, SHA `{sha[:8]}`, "
-                  f"[run]({run_url}). Full report in the newest comment.\n")
-        # PATCH also reopens: a closed CI issue that stays
-        # closed is a report nobody sees.
-        gh("api", f"repos/{repo}/issues/{n}", "-X", "PATCH",
-           "-f", "state=open", "-f", f"body={latest}")
-        # Body via stdin JSON: reports contain anything a
-        # compiler can print, and argv is no place for it.
-        gh("api", f"repos/{repo}/issues/{n}/comments",
-           "--input", "-", stdin=json.dumps({"body": report}))
+        n = post_to_issue(repo, report, status, sha, run_url, where)
         print(f"ci-report: posted to issue #{n} ({len(report)} chars)")
     except Exception as e:
         warn(f"could not post the issue comment ({e}); "

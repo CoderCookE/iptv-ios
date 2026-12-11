@@ -75,19 +75,26 @@ struct SearchAndResumeLoopTests {
                 channelsStored: done, entriesInFlight: inFlight,
                 channelsTotal: 1_215_873)
         }
-        #expect(gate.offer(reading(55_000), now: start) != nil)
+        // offer is mutating, so readings are hoisted out
+        // of #expect (CI, Dec 11, 2026).
+        var offered = gate.offer(reading(55_000), now: start)
+        #expect(offered != nil)
         // An out-of-order straggler behind the count is
         // dropped, never shown.
-        #expect(gate.offer(
-            reading(50_000), now: start.addingTimeInterval(10)) == nil)
-        #expect(gate.offer(
-            reading(0), now: start.addingTimeInterval(20)) == nil)
+        offered = gate.offer(
+            reading(50_000), now: start.addingTimeInterval(10))
+        #expect(offered == nil)
+        offered = gate.offer(
+            reading(0), now: start.addingTimeInterval(20))
+        #expect(offered == nil)
         // Forward still publishes.
-        #expect(gate.offer(
-            reading(60_000), now: start.addingTimeInterval(30)) != nil)
+        offered = gate.offer(
+            reading(60_000), now: start.addingTimeInterval(30))
+        #expect(offered != nil)
         // A new load starts from finish()'s reset.
         gate.reset()
-        #expect(gate.offer(reading(0), now: start) != nil)
+        offered = gate.offer(reading(0), now: start)
+        #expect(offered != nil)
     }
 
     @Test func searchLogicPinsEricsWords() {

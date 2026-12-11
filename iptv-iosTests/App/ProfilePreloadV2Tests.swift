@@ -138,8 +138,12 @@ struct ProfilePreloadV2Tests {
     @Test func floodCoalescesAndChangesLogAtOnce() {
         var coalescer = PlayerStateCoalescerV2()
         let start = Date(timeIntervalSince1970: 1_700_000_000)
-        #expect(coalescer.note("playing", now: start).process)
-        #expect(coalescer.note("buffering", now: start).lines == ["buffering"])
+        // Hoisted out of #expect: note is mutating and the
+        // macro captures immutably (CI, Dec 11, 2026).
+        let first = coalescer.note("playing", now: start)
+        #expect(first.process)
+        let second = coalescer.note("buffering", now: start)
+        #expect(second.lines == ["buffering"])
         // Dozens a second: nothing logs, nothing processes.
         for index in 0..<200 {
             let noted = coalescer.note(

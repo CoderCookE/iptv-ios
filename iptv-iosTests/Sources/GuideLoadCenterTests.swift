@@ -362,16 +362,22 @@ struct IngestChunkProgressTests {
         let start = Date()
         let downloading = SourceLoadProgressV2(
             stage: .loadingChannels, phase: .downloading)
-        #expect(gate.offer(downloading, now: start) == downloading)
+        // offer/flush/observe are mutating, so readings
+        // are hoisted out of #expect (CI, Dec 11, 2026).
+        var offered = gate.offer(downloading, now: start)
+        #expect(offered == downloading)
         // Same phase, inside the interval: pending, not published.
         var reading = SourceLoadProgressV2(
             stage: .loadingChannels, phase: .reading,
             channelsStored: 0, channelsTotal: 100)
         // The phase change itself is immediate…
-        #expect(gate.offer(reading, now: start.addingTimeInterval(0.01)) == reading)
+        offered = gate.offer(reading, now: start.addingTimeInterval(0.01))
+        #expect(offered == reading)
         reading.channelsStored = 10
-        #expect(gate.offer(reading, now: start.addingTimeInterval(0.02)) == nil)
-        #expect(gate.flush(now: start.addingTimeInterval(0.30)) == reading)
+        offered = gate.offer(reading, now: start.addingTimeInterval(0.02))
+        #expect(offered == nil)
+        let flushed = gate.flush(now: start.addingTimeInterval(0.30))
+        #expect(flushed == reading)
     }
 
     @Test("The aggregate carries the loading name and snapshot")
@@ -390,8 +396,10 @@ struct IngestChunkProgressTests {
     @Test func nothingShownUntilRealWorkIsSeen() {
         var t = LoadRateTrackerV2()
         let start = Date(timeIntervalSince1970: 0)
-        #expect(t.observe(key: "reading", count: 0, total: 100000, now: start).rate == nil)
-        #expect(t.observe(key: "reading", count: 5000, total: 100000, now: start.addingTimeInterval(1)).rate == nil)
+        var observed = t.observe(key: "reading", count: 0, total: 100000, now: start)
+        #expect(observed.rate == nil)
+        observed = t.observe(key: "reading", count: 5000, total: 100000, now: start.addingTimeInterval(1))
+        #expect(observed.rate == nil)
         let seen = t.observe(key: "reading", count: 20000, total: 100000, now: start.addingTimeInterval(4))
         #expect(seen.rate != nil)
         #expect(seen.eta != nil)
@@ -408,8 +416,10 @@ struct IngestChunkProgressTests {
         var t = LoadRateTrackerV2()
         let start = Date(timeIntervalSince1970: 0)
         _ = t.observe(key: "reading", count: 0, total: 100, now: start)
-        #expect(t.observe(key: "guide", count: 50, total: 0, now: start.addingTimeInterval(9)).rate == nil)
-        #expect(t.observe(key: "guide", count: 10, total: 0, now: start.addingTimeInterval(12)).rate == nil)
+        var observed = t.observe(key: "guide", count: 50, total: 0, now: start.addingTimeInterval(9))
+        #expect(observed.rate == nil)
+        observed = t.observe(key: "guide", count: 10, total: 0, now: start.addingTimeInterval(12))
+        #expect(observed.rate == nil)
     }
     @Test func etaIsARangeNeverFakePrecision() {
         #expect(LoadRateTrackerV2.etaText(seconds: 20) == "under a minute left")

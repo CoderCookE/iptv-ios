@@ -521,24 +521,37 @@ struct FavoritesFirstTests {
         var gate = LoadVisibilityGateV2.guide
         // A resume at 640,000: the starting count is a
         // baseline, never a boundary consumed.
-        #expect(!gate.observe(entriesDone: 640_000, now: start))
-        #expect(!gate.observe(entriesDone: 640_000, now: start.addingTimeInterval(30)))
+        // observe is mutating, so every reading is
+        // hoisted out of #expect (CI, Dec 11, 2026).
+        var ticked = gate.observe(entriesDone: 640_000, now: start)
+        #expect(!ticked)
+        ticked = gate.observe(entriesDone: 640_000, now: start.addingTimeInterval(30))
+        #expect(!ticked)
         // The first new chunk ticks at once.
-        #expect(gate.observe(entriesDone: 645_000, now: start.addingTimeInterval(31)))
+        ticked = gate.observe(entriesDone: 645_000, now: start.addingTimeInterval(31))
+        #expect(ticked)
         // The floor: ticks closer than the Guide's rebuild
         // debounce would cancel each other.
-        #expect(!gate.observe(entriesDone: 700_000, now: start.addingTimeInterval(32)))
+        ticked = gate.observe(entriesDone: 700_000, now: start.addingTimeInterval(32))
+        #expect(!ticked)
         // Entries enough, floor passed.
-        #expect(gate.observe(entriesDone: 700_000, now: start.addingTimeInterval(35)))
+        ticked = gate.observe(entriesDone: 700_000, now: start.addingTimeInterval(35))
+        #expect(ticked)
         // Or seconds with commits waiting, entries short.
-        #expect(!gate.observe(entriesDone: 705_000, now: start.addingTimeInterval(40)))
-        #expect(gate.observe(entriesDone: 705_000, now: start.addingTimeInterval(46)))
+        ticked = gate.observe(entriesDone: 705_000, now: start.addingTimeInterval(40))
+        #expect(!ticked)
+        ticked = gate.observe(entriesDone: 705_000, now: start.addingTimeInterval(46))
+        #expect(ticked)
         // The catalog gate keeps its 100,000, baseline-fixed.
         var catalog = LoadVisibilityGateV2.catalog
-        #expect(!catalog.observe(entriesDone: 640_000, now: start))
-        #expect(catalog.observe(entriesDone: 645_000, now: start.addingTimeInterval(5)))
-        #expect(!catalog.observe(entriesDone: 700_000, now: start.addingTimeInterval(600)))
-        #expect(catalog.observe(entriesDone: 750_000, now: start.addingTimeInterval(700)))
+        ticked = catalog.observe(entriesDone: 640_000, now: start)
+        #expect(!ticked)
+        ticked = catalog.observe(entriesDone: 645_000, now: start.addingTimeInterval(5))
+        #expect(ticked)
+        ticked = catalog.observe(entriesDone: 700_000, now: start.addingTimeInterval(600))
+        #expect(!ticked)
+        ticked = catalog.observe(entriesDone: 750_000, now: start.addingTimeInterval(700))
+        #expect(ticked)
     }
 
     @Test func aResumedLoadTicksTheGuideAndLandsItsLateCategory() async throws {

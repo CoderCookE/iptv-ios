@@ -38,18 +38,32 @@ import Testing
         var d = StallDetectorV2()
         let start = Date(timeIntervalSince1970: 0)
         // Startup: frozen at zero is not a stall.
-        #expect(!d.sample(playhead: 0, intendedPlaying: true, now: start))
-        #expect(!d.sample(playhead: 0, intendedPlaying: true, now: start.addingTimeInterval(10)))
-        #expect(!d.sample(playhead: 5, intendedPlaying: true, now: start.addingTimeInterval(11)))
-        #expect(!d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(12)))
+        // Mutating calls are hoisted out of #expect
+        // throughout: the macro captures its argument
+        // immutably, so a mutating member inside it does
+        // not compile (CI, Dec 11, 2026 - the suite's
+        // first real compiler).
+        var stalled = d.sample(playhead: 0, intendedPlaying: true, now: start)
+        #expect(!stalled)
+        stalled = d.sample(playhead: 0, intendedPlaying: true, now: start.addingTimeInterval(10))
+        #expect(!stalled)
+        stalled = d.sample(playhead: 5, intendedPlaying: true, now: start.addingTimeInterval(11))
+        #expect(!stalled)
+        stalled = d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(12))
+        #expect(!stalled)
         // Frozen: reported once, after 2.5s, not every poll.
-        #expect(!d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(13)))
-        #expect(d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(16)))
-        #expect(!d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(20)))
+        stalled = d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(13))
+        #expect(!stalled)
+        stalled = d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(16))
+        #expect(stalled)
+        stalled = d.sample(playhead: 6, intendedPlaying: true, now: start.addingTimeInterval(20))
+        #expect(!stalled)
         #expect(d.stalls == 1)
         // A pause is never a stall; a seek is movement.
-        #expect(!d.sample(playhead: 6, intendedPlaying: false, now: start.addingTimeInterval(60)))
-        #expect(!d.sample(playhead: 600, intendedPlaying: true, now: start.addingTimeInterval(61)))
+        stalled = d.sample(playhead: 6, intendedPlaying: false, now: start.addingTimeInterval(60))
+        #expect(!stalled)
+        stalled = d.sample(playhead: 600, intendedPlaying: true, now: start.addingTimeInterval(61))
+        #expect(!stalled)
     }
     @Test func vlcCacheMovesTheRightWayWithoutTheStartDelay() {
         #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 0, live: true) == 6000)
@@ -60,11 +74,15 @@ import Testing
     @Test func recoveryLadderIsBoundedAndResets() {
         var r = RecoveryIncidentV2()
         let t = Date(timeIntervalSince1970: 0)
-        #expect(r.next(now: t) == .freshSessionSameOrigin)
-        #expect(r.next(now: t.addingTimeInterval(30)) == .failOrigin)
-        #expect(r.next(now: t.addingTimeInterval(60)) == .failOrigin)
+        var step = r.next(now: t)
+        #expect(step == .freshSessionSameOrigin)
+        step = r.next(now: t.addingTimeInterval(30))
+        #expect(step == .failOrigin)
+        step = r.next(now: t.addingTimeInterval(60))
+        #expect(step == .failOrigin)
         // Three healthy minutes earn a fresh ladder.
-        #expect(r.next(now: t.addingTimeInterval(300)) == .freshSessionSameOrigin)
+        step = r.next(now: t.addingTimeInterval(300))
+        #expect(step == .freshSessionSameOrigin)
         #expect(RecoveryPolicyV2.hardStallSeconds(live: true) == 12)
         #expect(RecoveryPolicyV2.hardStallSeconds(live: false) == 15)
         #expect(RecoveryIncidentV2.filmResumePosition(playhead: 603) == 600)
