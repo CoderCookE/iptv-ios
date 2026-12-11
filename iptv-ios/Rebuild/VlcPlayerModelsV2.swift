@@ -336,6 +336,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     /// watchdog armed for an earlier origin can never
     /// fire against a later one.
     private var playGeneration = 0
+    private var recovery = RecoveryIncidentV2()
     private var startupTask: Task<Void, Never>?
     private var bufferMonitor: AdaptiveBufferMonitorV2?
 
@@ -535,6 +536,9 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
                 self?.recordStep(
                     "Buffer raised for next time",
                     "the picture froze mid-film; VLC's cache is a start-time option, so this host's bigger buffer (\(Int(seconds))s target) applies from the next opening")
+            },
+            onHardStall: { [weak self] frozen in
+                self?.recoverFromHardStall(frozenSeconds: frozen)
             })
         media.delegate = self
         player.media = media
@@ -756,6 +760,33 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         LastDiagnosticsV2.publish(record)
     }
 
+
+    /// Recovery (RecoveryPolicyV2): VLC's state may say
+    /// playing over a still picture, so the frozen
+    /// playhead decides. Fresh session same source at
+    /// the playhead minus 3s, then the failure path.
+    private func recoverFromHardStall(frozenSeconds: Double) {
+        guard mediaPlayer != nil, origins.indices.contains(originIndex) else { return }
+        let position = RecoveryIncidentV2.filmResumePosition(playhead: positionSeconds)
+        resumeFrom = position
+        didSeekToResume = false
+        switch recovery.next(now: Date()) {
+        case .freshSessionSameOrigin:
+            recordStep("Recovery", "playhead frozen \(Int(frozenSeconds))s while VLC said playing - reconnecting to the same source at \(Int(position))s")
+            statusMessage = "Reconnecting…"
+            let index = originIndex
+            VlcTeardownV2.stopOffMain(mediaPlayer)
+            mediaPlayer = nil
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.settleSeconds * 1_000_000_000))
+                await self?.tryOrigin(at: index)
+            }
+        case .failOrigin:
+            recordStep("Recovery", "frozen again after reconnecting - next source, same place")
+            handleFailure()
+        }
+    }
+
     private func handleFailure() {
         guard mediaPlayer != nil else { return }
         startupTask?.cancel()
@@ -938,6 +969,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     private var hasPlayed = false
     /// Bumped on every tryOrigin / stop (watchdog guard).
     private var playGeneration = 0
+    private var recovery = RecoveryIncidentV2()
     private var startupTask: Task<Void, Never>?
     private var bufferMonitor: AdaptiveBufferMonitorV2?
     /// Set by whoever owns the fallback (the iOS centre,
@@ -1151,6 +1183,9 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
                 self?.recordStep(
                     "Buffer raised for next time",
                     "the picture froze mid-stream; VLC's cache is a start-time option, so this host's bigger buffer (\(Int(seconds))s target, 45s cap) applies from the next opening")
+            },
+            onHardStall: { [weak self] frozen in
+                self?.recoverFromHardStall(frozenSeconds: frozen)
             })
         media.delegate = self
         player.media = media
@@ -1229,6 +1264,26 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         currentDiagnostic = record
         diagnostic = record
         LastDiagnosticsV2.publish(record)
+    }
+
+
+    private func recoverFromHardStall(frozenSeconds: Double) {
+        guard mediaPlayer != nil, origins.indices.contains(originIndex) else { return }
+        switch recovery.next(now: Date()) {
+        case .freshSessionSameOrigin:
+            recordStep("Recovery", "playhead frozen \(Int(frozenSeconds))s while VLC said playing - reconnecting to the same source with a fresh session")
+            statusMessage = "Reconnecting…"
+            let index = originIndex
+            VlcTeardownV2.stopOffMain(mediaPlayer)
+            mediaPlayer = nil
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.settleSeconds * 1_000_000_000))
+                await self?.tryOrigin(at: index)
+            }
+        case .failOrigin:
+            recordStep("Recovery", "frozen again after reconnecting - this source is done for this incident")
+            handleFailure()
+        }
     }
 
     private func handleFailure() {

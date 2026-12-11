@@ -107,6 +107,7 @@ final class LivePlayerModelV2: ObservableObject {
     /// v1: bumped whenever an attempt is abandoned, so a
     /// late failure from a superseded item is ignored.
     private var attemptId = 0
+    private var recovery = RecoveryIncidentV2()
     private var boundedStartTask: Task<Void, Never>?
     private var bufferMonitor: AdaptiveBufferMonitorV2?
     /// Every proxy session this opening created (one per
@@ -330,6 +331,9 @@ final class LivePlayerModelV2: ObservableObject {
                 self?.recordStep(
                     "Stall",
                     "stall \(stalls) this session (\(minors) short freezes counted) - buffer learning is watching this host")
+            },
+            onHardStall: { [weak self] frozen in
+                self?.recoverFromHardStall(frozenSeconds: frozen)
             })
         player.play()
         startBoundedStart(item: item, attempt: attemptId)
@@ -565,6 +569,35 @@ final class LivePlayerModelV2: ObservableObject {
     /// when a channel plays on the phone and not the TV.
     func noteFallback(_ detail: String) {
         recordStep("Fallback", detail)
+    }
+
+    /// Recovery rung 1/2 (RecoveryPolicyV2): fresh
+    /// session on the same origin first (tryOrigin ends
+    /// the old session before creating the new one and
+    /// re-resolves the original address, leaving a dead
+    /// pinned edge behind), then the failure path.
+    private func recoverFromHardStall(frozenSeconds: Double) {
+        guard player != nil, origins.indices.contains(originIndex) else { return }
+        attemptId += 1
+        let attempt = attemptId
+        let index = originIndex
+        switch recovery.next(now: Date()) {
+        case .freshSessionSameOrigin:
+            recordStep("Recovery", "playhead frozen \(Int(frozenSeconds))s while playing - reconnecting to the same source with a fresh session")
+            statusMessage = "Reconnecting…"
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.settleSeconds * 1_000_000_000))
+                guard let self, attempt == self.attemptId else { return }
+                await self.tryOrigin(at: index, attempt: attempt)
+            }
+        case .failOrigin:
+            recordStep("Recovery", "frozen again (\(Int(frozenSeconds))s) after reconnecting - this source is done for this incident")
+            failCurrentOrigin(
+                detail: "The stream froze and did not recover.",
+                diagnosticChain: "hard stall after recovery",
+                failingURL: "", singleOriginPrefix: true,
+                result: "hard stall after recovery")
+        }
     }
 
     // MARK: - Diagnostics

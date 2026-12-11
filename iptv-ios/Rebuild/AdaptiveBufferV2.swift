@@ -169,6 +169,14 @@ nonisolated struct StallDetectorV2: Equatable, Sendable {
     private var minorStalls: [Date] = []
     private(set) var minorStallCount = 0
 
+    /// How long the playhead has been frozen, nil when
+    /// it is moving (recovery's truth -- delegate state
+    /// says "playing" over frozen pictures).
+    func frozenDuration(now: Date) -> Double? {
+        guard hasAdvanced, let frozenSince else { return nil }
+        return now.timeIntervalSince(frozenSince)
+    }
+
     mutating func sample(
         playhead: Double, intendedPlaying: Bool, now: Date
     ) -> Bool {
@@ -337,6 +345,7 @@ final class AdaptiveBufferMonitorV2 {
     private var task: Task<Void, Never>?
     private let startedAt = Date()
     private var lastStepAt: Date?
+    private var hardStallReported = false
 
     init(urlString: String, live: Bool) {
         self.key = AdaptiveBufferPolicyV2.key(urlString: urlString, live: live)
@@ -347,7 +356,8 @@ final class AdaptiveBufferMonitorV2 {
         playhead: @escaping @MainActor () -> Double?,
         intendedPlaying: @escaping @MainActor () -> Bool,
         onStep: @escaping @MainActor (Double) -> Void,
-        onStall: @escaping @MainActor (Int, Int) -> Void = { _, _ in }
+        onStall: @escaping @MainActor (Int, Int) -> Void = { _, _ in },
+        onHardStall: @escaping @MainActor (Double) -> Void = { _ in }
     ) {
         task?.cancel()
         task = Task { @MainActor [weak self] in
@@ -356,6 +366,17 @@ final class AdaptiveBufferMonitorV2 {
                 guard let self, !Task.isCancelled else { return }
                 guard let head = playhead() else { continue }
                 let now = Date()
+                // Hard stall: frozen past the recovery
+                // threshold, once per frozen episode.
+                if let frozen = self.detector.frozenDuration(now: now) {
+                    if frozen >= RecoveryPolicyV2.hardStallSeconds(live: self.live),
+                       !self.hardStallReported {
+                        self.hardStallReported = true
+                        onHardStall(frozen)
+                    }
+                } else {
+                    self.hardStallReported = false
+                }
                 guard self.detector.sample(
                     playhead: head,
                     intendedPlaying: intendedPlaying(), now: now)
@@ -462,5 +483,61 @@ nonisolated enum LiveWindowV2 {
         guard let last, let index = segments.firstIndex(of: last),
               index + 1 < segments.count else { return nil }
         return segments[index + 1]
+    }
+}
+
+/// Mid-stream recovery (Eric, Dec 11, 2026 01:28 EST:
+/// "get the stream to play more reliably"). Before this,
+/// a stream that WAS playing and froze -- panel dropped
+/// the connection, edge token expired, VLC saying
+/// "playing" over a still picture -- stayed frozen: the
+/// stall detector only taught the buffer, and only a
+/// hard player ERROR cycled origins. Now the playhead is
+/// the truth: frozen 12s live / 15s film while intended
+/// to play (long enough that a slow A8 in Debug, or a
+/// stream about to heal itself, is not false-triggered;
+/// the 25-45s buffer is already exhausted by then)
+/// starts one bounded incident:
+///
+///   rung 1  fresh proxy session, same origin -- old
+///           session ended first (1-2 connection panels),
+///           1s settle, original URL re-resolved so a
+///           dead pinned edge or expired token is left
+///           behind; films carry the playhead minus 3s
+///   rung 2  the existing failure path: next origin
+///           (never back to the one that just died), then
+///           the bounded fresh-retry / other-engine
+///           fallback, then the honest error
+///
+/// An incident resets after 3 minutes without a hard
+/// stall, so a stream that healed earns a fresh ladder
+/// later instead of being one strike from error forever.
+/// Start-up watchdogs stay separate and earlier: they
+/// own "never started", this owns "was playing, died"
+/// (the detector requires real advancement first).
+nonisolated enum RecoveryPolicyV2 {
+    static func hardStallSeconds(live: Bool) -> Double { live ? 12 : 15 }
+    static let settleSeconds: Double = 1
+    static let incidentResetSeconds: Double = 180
+    static let filmRewindSeconds: Double = 3
+    enum Step: Equatable { case freshSessionSameOrigin, failOrigin }
+}
+
+nonisolated struct RecoveryIncidentV2: Equatable, Sendable {
+    private(set) var hardStalls = 0
+    private var lastHardStallAt: Date?
+
+    mutating func next(now: Date) -> RecoveryPolicyV2.Step {
+        if let last = lastHardStallAt,
+           now.timeIntervalSince(last) >= RecoveryPolicyV2.incidentResetSeconds {
+            hardStalls = 0
+        }
+        lastHardStallAt = now
+        hardStalls += 1
+        return hardStalls == 1 ? .freshSessionSameOrigin : .failOrigin
+    }
+
+    static func filmResumePosition(playhead: Double) -> Double {
+        max(0, playhead - RecoveryPolicyV2.filmRewindSeconds)
     }
 }

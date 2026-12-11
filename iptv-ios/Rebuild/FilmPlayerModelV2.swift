@@ -83,6 +83,7 @@ final class FilmPlayerModelV2: ObservableObject {
     /// discipline is A.7's rule for the player layer,
     /// applied to both v2 AVPlayer models.
     private var attemptId = 0
+    private var recovery = RecoveryIncidentV2()
     private var boundedStartTask: Task<Void, Never>?
     private var bufferMonitor: AdaptiveBufferMonitorV2?
     /// A resume write is in flight to the service; the
@@ -244,6 +245,9 @@ final class FilmPlayerModelV2: ObservableObject {
                 self?.recordStep(
                     "Buffer raised",
                     "the picture froze mid-film, so this host now buffers \(Int(seconds))s ahead")
+            },
+            onHardStall: { [weak self] frozen in
+                self?.recoverFromHardStall(frozenSeconds: frozen)
             })
         player.play()
         startBoundedStart(item: item, attempt: attemptId)
@@ -393,6 +397,33 @@ final class FilmPlayerModelV2: ObservableObject {
             errorMessage = "This title is only available as WEBM, which this device can't play natively — and this app doesn't convert it on-device. \(detail)"
         } else {
             errorMessage = "This title couldn't play. \(detail)"
+        }
+    }
+
+    /// Recovery (RecoveryPolicyV2), film: the playhead
+    /// minus 3s rides every rung, so recovery never
+    /// restarts the film or records position 0.
+    private func recoverFromHardStall(frozenSeconds: Double) {
+        guard let player, origins.indices.contains(originIndex) else { return }
+        let position = RecoveryIncidentV2.filmResumePosition(
+            playhead: player.currentTime().seconds)
+        resumeFrom = position
+        didSeekToResume = false
+        switch recovery.next(now: Date()) {
+        case .freshSessionSameOrigin:
+            attemptId += 1
+            let attempt = attemptId
+            let index = originIndex
+            recordStep("Recovery", "playhead frozen \(Int(frozenSeconds))s - reconnecting to the same source at \(Int(position))s")
+            statusMessage = "Reconnecting…"
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.settleSeconds * 1_000_000_000))
+                guard let self, attempt == self.attemptId else { return }
+                await self.tryOrigin(at: index, attempt: attempt)
+            }
+        case .failOrigin:
+            recordStep("Recovery", "frozen again after reconnecting - next source, same place (\(Int(position))s)")
+            handleFailure(nil, attempt: attemptId, item: player.currentItem)
         }
     }
 

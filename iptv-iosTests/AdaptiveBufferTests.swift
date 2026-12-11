@@ -56,4 +56,18 @@ import Testing
         #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 3, live: true) == 15000)
         #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 0, live: false) == 10000)
     }
+
+    @Test func recoveryLadderIsBoundedAndResets() {
+        var r = RecoveryIncidentV2()
+        let t = Date(timeIntervalSince1970: 0)
+        #expect(r.next(now: t) == .freshSessionSameOrigin)
+        #expect(r.next(now: t.addingTimeInterval(30)) == .failOrigin)
+        #expect(r.next(now: t.addingTimeInterval(60)) == .failOrigin)
+        // Three healthy minutes earn a fresh ladder.
+        #expect(r.next(now: t.addingTimeInterval(300)) == .freshSessionSameOrigin)
+        #expect(RecoveryPolicyV2.hardStallSeconds(live: true) == 12)
+        #expect(RecoveryPolicyV2.hardStallSeconds(live: false) == 15)
+        #expect(RecoveryIncidentV2.filmResumePosition(playhead: 603) == 600)
+        #expect(RecoveryIncidentV2.filmResumePosition(playhead: 2) == 0)
+    }
 }
