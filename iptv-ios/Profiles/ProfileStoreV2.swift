@@ -124,9 +124,33 @@ nonisolated struct KidsRestrictionV2: Equatable, Sendable {
     var isKids: Bool = false
     var approvedFilmKeys: Set<String> = []
     var approvedChannelKeys: Set<String> = []
+    var hiddenFilmKeys: Set<String> = []
+    var movieCeiling: String = ""
+    var tvCeiling: String = ""
 
     func allowsFilm(_ key: String) -> Bool {
-        !isKids || approvedFilmKeys.contains(key)
+        !isKids || (!hiddenFilmKeys.contains(key)
+            && approvedFilmKeys.contains(key))
+    }
+    /// The whole PRD #6 sentence: hidden beats the
+    /// ceiling, approval admits unrated and above-
+    /// ceiling, unrated is otherwise out. A show hide
+    /// (the showKey in the hidden set) hides its
+    /// episodes; episodes carry the show's stamped
+    /// certification, so the show's rating governs.
+    func allowsFilm(
+        _ key: String, showKey: String, kind: String,
+        certification: String
+    ) -> Bool {
+        guard isKids else { return true }
+        if hiddenFilmKeys.contains(key)
+            || (!showKey.isEmpty && hiddenFilmKeys.contains(showKey)) {
+            return false
+        }
+        if approvedFilmKeys.contains(key) { return true }
+        return RatingCeilingV2.admits(
+            kind: kind, certification: certification,
+            movieCeiling: movieCeiling, tvCeiling: tvCeiling)
     }
     /// Per-title approval, grouped or not (Eric, Dec 10,
     /// 2026: "nah we don't need show level approval").
@@ -134,7 +158,9 @@ nonisolated struct KidsRestrictionV2: Equatable, Sendable {
     /// sees a show only through episodes a parent approved
     /// one by one, and the episode list shows only those.
     func allowsFilm(_ key: String, showKey: String) -> Bool {
-        _ = showKey
+        if isKids, !showKey.isEmpty, hiddenFilmKeys.contains(showKey) {
+            return false
+        }
         return allowsFilm(key)
     }
     func allowsChannel(_ key: String) -> Bool {
@@ -142,7 +168,7 @@ nonisolated struct KidsRestrictionV2: Equatable, Sendable {
     }
     var signature: String {
         isKids
-            ? "kids|\(approvedFilmKeys.sorted().joined(separator: ","))|\(approvedChannelKeys.sorted().joined(separator: ","))"
+            ? "kids|\(approvedFilmKeys.sorted().joined(separator: ","))|\(approvedChannelKeys.sorted().joined(separator: ","))|h:\(hiddenFilmKeys.sorted().joined(separator: ","))|c:\(movieCeiling)/\(tvCeiling)"
             : "standard"
     }
 
@@ -158,7 +184,10 @@ nonisolated struct KidsRestrictionV2: Equatable, Sendable {
         return KidsRestrictionV2(
             isKids: true,
             approvedFilmKeys: keys(AppSettingsKey.kidsApprovedFilms),
-            approvedChannelKeys: keys(AppSettingsKey.kidsApprovedChannels))
+            approvedChannelKeys: keys(AppSettingsKey.kidsApprovedChannels),
+            hiddenFilmKeys: keys(AppSettingsKey.kidsHiddenFilms),
+            movieCeiling: defaults.string(forKey: AppSettingsKey.kidsMovieCeiling) ?? "",
+            tvCeiling: defaults.string(forKey: AppSettingsKey.kidsTVCeiling) ?? "")
     }
 }
 
@@ -253,6 +282,24 @@ struct ProfileSettings: Codable, Equatable {
     var moviesOrTV: String = "movies"
     var defaultGuideCountry: String = ""
     var defaultGuideCategory: String = ""
+    /// Per-kid, off by default (Eric, Dec 11, 2026:
+    /// a PIN to leave the kids profile "feels a little
+    /// unnecessary though we can have it as an option",
+    /// "at the discretion of the parent"). Off with no
+    /// PIN on the adult profile means a kid can switch
+    /// to that adult - the parent screen says so.
+    var requirePinToSwitchProfiles: Bool = false
+    /// Rating ceilings (PRD #6): "" = off. US
+    /// certification strings; see RatingCeilingV2.
+    var movieCeiling: String = ""
+    var tvCeiling: String = ""
+    /// Explicit per-kid hides, film keys and show keys.
+    /// One state per title: hiding removes an approval,
+    /// approving removes a hide (latest action wins).
+    var hiddenFilmKeys: [String] = []
+    /// Imported group switches: group key -> on.
+    /// Absent reads ImportedEnablementV2.
+    var importedGroupEnabled: [String: Bool] = [:]
 }
 
 extension ProfileSettings {
@@ -307,6 +354,11 @@ extension ProfileSettings {
         moviesOrTV = try c.decodeIfPresent(String.self, forKey: .moviesOrTV) ?? d.moviesOrTV
         defaultGuideCountry = try c.decodeIfPresent(String.self, forKey: .defaultGuideCountry) ?? d.defaultGuideCountry
         defaultGuideCategory = try c.decodeIfPresent(String.self, forKey: .defaultGuideCategory) ?? d.defaultGuideCategory
+        requirePinToSwitchProfiles = try c.decodeIfPresent(Bool.self, forKey: .requirePinToSwitchProfiles) ?? false
+        movieCeiling = try c.decodeIfPresent(String.self, forKey: .movieCeiling) ?? ""
+        tvCeiling = try c.decodeIfPresent(String.self, forKey: .tvCeiling) ?? ""
+        hiddenFilmKeys = try c.decodeIfPresent([String].self, forKey: .hiddenFilmKeys) ?? []
+        importedGroupEnabled = try c.decodeIfPresent([String: Bool].self, forKey: .importedGroupEnabled) ?? [:]
     }
 
     enum CodingKeys: String, CodingKey {
@@ -318,6 +370,7 @@ extension ProfileSettings {
         case defaultGuideCategory
         case showFeatured, showCuratedRails, showGenreRails, showDecadeRails, showContinueWatching, showImportedVideos, showNewlyAdded, showHighestRated
         case hiddenGenreRails, hiddenCuratedRails, hiddenDecadeRails
+        case requirePinToSwitchProfiles, movieCeiling, tvCeiling, hiddenFilmKeys, importedGroupEnabled
     }
 }
 
@@ -540,6 +593,11 @@ enum ProfileStoreV2 {
             defaultGuideCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? "",
             defaultGuideCategory: defaults.string(forKey: AppSettingsKey.defaultGuideCategory) ?? ""
         )
+        snapshot.requirePinToSwitchProfiles = profile?.settings.requirePinToSwitchProfiles ?? false
+        snapshot.movieCeiling = profile?.settings.movieCeiling ?? ""
+        snapshot.tvCeiling = profile?.settings.tvCeiling ?? ""
+        snapshot.hiddenFilmKeys = profile?.settings.hiddenFilmKeys ?? []
+        snapshot.importedGroupEnabled = profile?.settings.importedGroupEnabled ?? [:]
         if snapshot.kind == .kids { snapshot.adultVisible = false }
         return snapshot
     }
@@ -558,6 +616,10 @@ enum ProfileStoreV2 {
         settings.approvedChannelKeys = []
         settings.accessPinRecord = ""
         settings.parentProfileId = ""
+        settings.requirePinToSwitchProfiles = false
+        settings.movieCeiling = ""; settings.tvCeiling = ""
+        settings.hiddenFilmKeys = []
+        if kind == .kids { settings.importedGroupEnabled = [:] }
         if kind == .kids {
             settings.adultVisible = false
             // Kids start calm: TMDB-driven rails (which can
@@ -593,6 +655,11 @@ enum ProfileStoreV2 {
         }
         store(settings.approvedFilmKeys, AppSettingsKey.kidsApprovedFilms)
         store(settings.approvedChannelKeys, AppSettingsKey.kidsApprovedChannels)
+        store(settings.hiddenFilmKeys, AppSettingsKey.kidsHiddenFilms)
+        defaults.set(settings.movieCeiling, forKey: AppSettingsKey.kidsMovieCeiling)
+        defaults.set(settings.tvCeiling, forKey: AppSettingsKey.kidsTVCeiling)
+        defaults.set(settings.requirePinToSwitchProfiles,
+                     forKey: AppSettingsKey.kidsRequirePinToSwitch)
         defaults.set(
             ProfileKindV2.effectiveAdultVisible(
                 setting: settings.adultVisible, kindRaw: settings.kindRaw),
@@ -659,7 +726,39 @@ enum ProfileStoreV2 {
     /// Whether one Archive / API source is switched on for
     /// a profile.
     static func isSourceEnabled(_ source: OnDemandSourceV2, profile: ViewingProfileV2?) -> Bool {
-        isSourceEnabled(id: source.id, fallback: source.isEnabled, profile: profile)
+        SourceEnablementV2.isEnabled(
+            explicit: profile?.settings.sourceEnabled[source.id],
+            rowEnabled: source.isEnabled,
+            addedByProfileId: source.addedByProfileId,
+            profileId: profile?.id)
+    }
+
+    /// A new STANDARD profile copies the screen, switches
+    /// included - explicitly, row by row (Dec 11, 2026).
+    /// Copying only the map no longer copies the screen:
+    /// a source the creator added and never toggled has
+    /// no map entry, and under SourceEnablementV2 it is
+    /// the creator's alone until somebody switches it.
+    /// Stamping the creator's effective switches keeps
+    /// "sources copy the profile on screen" true for a
+    /// standard profile made on purpose. Kids never get
+    /// this: a kid starts empty, and approving content is
+    /// what switches a source on for them.
+    @MainActor
+    static func copyingSourceSwitches(
+        _ settings: ProfileSettings, from source: ViewingProfileV2?,
+        context: ModelContext
+    ) -> ProfileSettings {
+        guard let source else { return settings }
+        var out = settings
+        for playlist in (try? context.fetch(FetchDescriptor<PlaylistV2>())) ?? [] {
+            out.sourceEnabled[playlist.slug] =
+                isPlaylistEnabled(playlist, profile: source)
+        }
+        for row in (try? context.fetch(FetchDescriptor<OnDemandSourceV2>())) ?? [] {
+            out.sourceEnabled[row.id] = isSourceEnabled(row, profile: source)
+        }
+        return out
     }
 
     /// Set one source's switch for a profile. The playlist
@@ -712,7 +811,7 @@ enum ProfileStoreV2 {
 enum ParentPinV2 {
     static var isSet: Bool { KeychainHelper.parentPinRecord != nil }
 
-    static func isValidShape(_ pin: String) -> Bool {
+    nonisolated static func isValidShape(_ pin: String) -> Bool {
         pin.count >= 4 && pin.allSatisfy(\.isNumber)
     }
 
@@ -914,9 +1013,14 @@ nonisolated enum ProfilePinV2 {
 
     static func requirement(
         fromKind: ProfileKindV2, toKind: ProfileKindV2,
-        targetLocked: Bool, parentPinSet: Bool
+        targetLocked: Bool, parentPinSet: Bool,
+        requirePinToSwitch: Bool = false
     ) -> Requirement {
-        if parentPinSet, fromKind == .kids, toKind != .kids { return .parent }
+        // Leaving kids is gated only when that kid's
+        // parent opted in (Eric, Dec 11, 2026 - an
+        // option, off by default, parent's discretion).
+        // A locked target still asks its own PIN either way.
+        if requirePinToSwitch, parentPinSet, fromKind == .kids, toKind != .kids { return .parent }
         return targetLocked ? .profileOrParent : .none
     }
 
@@ -975,9 +1079,15 @@ enum KidsApprovalV2 {
     ) {
         var settings = profile.settings
         if isFilm {
-            settings.approvedFilmKeys = settings.approvedFilmKeys.contains(key)
-                ? settings.approvedFilmKeys.filter { $0 != key }
-                : settings.approvedFilmKeys + [key]
+            if settings.approvedFilmKeys.contains(key) {
+                settings.approvedFilmKeys = settings.approvedFilmKeys.filter { $0 != key }
+            } else {
+                let state = KidsTitleStateV2.approving(
+                    key, approved: settings.approvedFilmKeys,
+                    hidden: settings.hiddenFilmKeys)
+                settings.approvedFilmKeys = state.approved
+                settings.hiddenFilmKeys = state.hidden
+            }
         } else {
             settings.approvedChannelKeys = settings.approvedChannelKeys.contains(key)
                 ? settings.approvedChannelKeys.filter { $0 != key }
@@ -986,9 +1096,171 @@ enum KidsApprovalV2 {
         if !isFilm, settings.approvedChannelKeys.contains(key) {
             oweGuide(forChannelKey: key, context: context)
         }
+        // Approving switches the source on for this kid
+        // (KidsApprovalV2.switchingOnSources); a removal
+        // changes no switch.
+        let nowApproved = isFilm
+            ? settings.approvedFilmKeys.contains(key)
+            : settings.approvedChannelKeys.contains(key)
+        if nowApproved {
+            settings = switchingOnSources(
+                settings, keys: [key], isFilm: isFilm, context: context)
+        }
         // save() also rewrites the approved-key defaults
         // when this kid is the active profile (parent mode
         // inside a kids session, KidsApprovalV2.swift).
         save(settings, for: profile, context: context)
+    }
+
+    /// Hide / unhide one film or show key for one kid.
+    /// Latest explicit action wins (KidsTitleStateV2).
+    static func toggleHidden(
+        key: String, profile: ViewingProfileV2, context: ModelContext
+    ) {
+        var settings = profile.settings
+        if settings.hiddenFilmKeys.contains(key) {
+            settings.hiddenFilmKeys = KidsTitleStateV2.unhiding(
+                key, hidden: settings.hiddenFilmKeys)
+        } else {
+            let state = KidsTitleStateV2.hiding(
+                key, approved: settings.approvedFilmKeys,
+                hidden: settings.hiddenFilmKeys)
+            settings.approvedFilmKeys = state.approved
+            settings.hiddenFilmKeys = state.hidden
+        }
+        save(settings, for: profile, context: context)
+    }
+}
+
+/// Who a source is on for (Dec 11, 2026, Eric: "the
+/// parents control on the kid profile are a bit lax ...
+/// make sure that turning on a new profile doesn't
+/// automatically turn it on for everyone", clarified a
+/// minute later: "add a new source yea sorry").
+///
+/// The laxity was one fallback: a profile with no entry
+/// in its source map read the ROW's isEnabled, every add
+/// path inserts the row switched on, so a new source was
+/// on for every profile that had never touched it -
+/// kids included, on every device it synced to. Approved-
+/// only kept a kid from SEEING its titles, but the source
+/// was in their guide loads, their EPG wants and their
+/// Settings, and another adult got a catalog they never
+/// asked for.
+///
+/// The rule, pure and the only place it is decided:
+/// - an explicit per-profile switch always wins;
+/// - no profile at all reads the row (the no-profiles-yet
+///   seam, unchanged);
+/// - a legacy row (no adder recorded - everything added
+///   before this rule, and the one-time setup copy) reads
+///   the row, so nothing a household already watches
+///   turns off under them;
+/// - a row with an adder is on only for the profile that
+///   added it, and only while the row itself is on (a
+///   config import can land a source switched off).
+/// Kids are never the adder in practice - Settings is
+/// behind the parent PIN for them - and approving a
+/// title or channel writes the kid's explicit switch, so
+/// approved content always shows.
+nonisolated enum SourceEnablementV2 {
+    static func isEnabled(
+        explicit: Bool?, rowEnabled: Bool,
+        addedByProfileId: String, profileId: String?
+    ) -> Bool {
+        if let explicit { return explicit }
+        guard let profileId else { return rowEnabled }
+        if addedByProfileId.isEmpty { return rowEnabled }
+        return addedByProfileId == profileId && rowEnabled
+    }
+
+    /// The active profile's id, readable from the actors
+    /// that insert sources (samples) without a hop.
+    static func currentProfileId() -> String {
+        UserDefaults.standard.string(
+            forKey: AppSettingsKey.activeProfileId) ?? ""
+    }
+}
+
+/// The parent-control doors, pure (Dec 11, 2026). The
+/// audit behind these, plainly: the parent PIN was
+/// optional, and every gate read "only when a PIN
+/// exists", so no PIN meant no gates at all; Settings
+/// itself was never gated on either platform - a kid
+/// could add and remove sources, import or export the
+/// config, clear history and flip every rail, with only
+/// bits of the Profile section disabled; and the approval
+/// door inside a kids session, finding no PIN, offered
+/// to CREATE one, so the child holding the remote could
+/// set the parent PIN and approve anything.
+///
+/// The rules now:
+/// - a kids profile cannot be created without a parent
+///   PIN existing or being set in the same flow;
+/// - Settings in a kids profile is behind the parent
+///   PIN, whole, both platforms; with no PIN yet (kids
+///   made before this rule) it is simply locked - setup
+///   never happens inside a kids session, because the
+///   person holding it may be the kid;
+/// - a standard profile in a household with kids and no
+///   PIN is asked to set one before Settings opens, and
+///   at the profile gate before entering - the legacy
+///   household is closed at the first adult door, and a
+///   kid is never locked out of already-approved content
+///   while that waits;
+/// - the approval door verifies, sets up only outside a
+///   kids session, and is locked inside one with no PIN.
+/// Wrong tries keep the existing throttle: three, then
+/// 30 seconds (ProfilePinV2.pauseSeconds).
+nonisolated enum ParentControlsV2 {
+    enum Door: Equatable, Sendable {
+        /// No lock applies.
+        case open
+        /// Enter the parent PIN.
+        case needsPin
+        /// No PIN exists and this side of the door may
+        /// create one (a standard profile).
+        case needsSetup
+        /// No PIN exists and this side may not (a kids
+        /// session). A parent sets one from their own
+        /// profile.
+        case lockedNoPin
+    }
+
+    static func settingsDoor(
+        activeKind: ProfileKindV2, hasKids: Bool,
+        parentPinSet: Bool, unlocked: Bool
+    ) -> Door {
+        if activeKind == .kids {
+            if !parentPinSet { return .lockedNoPin }
+            return unlocked ? .open : .needsPin
+        }
+        return hasKids && !parentPinSet ? .needsSetup : .open
+    }
+
+    static func approvalDoor(
+        activeKind: ProfileKindV2, parentPinSet: Bool
+    ) -> Door {
+        if parentPinSet { return .needsPin }
+        return activeKind == .kids ? .lockedNoPin : .needsSetup
+    }
+
+    /// Creating a kid: a PIN already set, or a valid one
+    /// offered in the flow. Never skippable, never after.
+    static func kidCreationAllowed(
+        parentPinSet: Bool, offeredPin: String
+    ) -> Bool {
+        parentPinSet || ParentPinV2.isValidShape(offeredPin)
+    }
+
+    /// The legacy household at the gate: entering a
+    /// standard profile while kids exist and no parent
+    /// PIN does asks the adult to set one first. Entering
+    /// a kids profile never does - approved content stays
+    /// frictionless, and setup is not a kid's door.
+    static func adultEntryNeedsPinSetup(
+        targetKind: ProfileKindV2, hasKids: Bool, parentPinSet: Bool
+    ) -> Bool {
+        targetKind != .kids && hasKids && !parentPinSet
     }
 }

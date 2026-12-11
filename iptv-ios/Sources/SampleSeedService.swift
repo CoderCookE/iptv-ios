@@ -274,12 +274,18 @@ actor SampleSeedService {
                                sourceIds: []) {
                 return .alreadyPresent
             }
-            context.insert(PlaylistV2(
+            let row = PlaylistV2(
                 slug: entry.slug, name: entry.name, url: entry.url,
                 kind: PlaylistKind(rawValue: entry.kindRaw) ?? .live,
                 isEnabled: true, country: entry.country,
                 category: entry.category, epgURL: entry.epgURL,
-                epgLabel: entry.epgLabel))
+                epgLabel: entry.epgLabel)
+            // A sample is an add like any other: on for
+            // the profile that asked (SourceEnablementV2).
+            // The fresh-install seed's adder is the Default
+            // the gate just ensured.
+            row.addedByProfileId = SourceEnablementV2.currentProfileId()
+            context.insert(row)
         }
         do {
             try context.save()
@@ -309,7 +315,7 @@ actor SampleSeedService {
                     FetchDescriptor<PlaylistV2>(
                         predicate: #Predicate { $0.slug == slug }))) ?? 0
                 if count == 0 {
-                    context.insert(sample == .pluto
+                    let row = (sample == .pluto
                         ? PlaylistV2(
                             slug: SampleSeedV2.plutoPlaylistSlug,
                             name: SampleSeedV2.plutoPlaylistName,
@@ -325,6 +331,8 @@ actor SampleSeedService {
                             url: SampleSeedV2.livePlaylistURL,
                             kind: .live,
                             isEnabled: true))
+                    row.addedByProfileId = SourceEnablementV2.currentProfileId()
+                    context.insert(row)
                     outcomes[sample] = .inserted
                 } else {
                     outcomes[sample] = .alreadyPresent
@@ -335,7 +343,7 @@ actor SampleSeedService {
                     FetchDescriptor<OnDemandSourceV2>(
                         predicate: #Predicate { $0.id == archiveId }))) ?? 0
                 if count == 0 {
-                    context.insert(OnDemandSourceV2(
+                    let row = OnDemandSourceV2(
                         id: SampleSeedV2.archiveSourceId,
                         type: .archive_collection,
                         name: SampleSeedV2.archiveSourceName,
@@ -346,7 +354,9 @@ actor SampleSeedService {
                         notes: "",
                         collection: SampleSeedV2.archiveCollection,
                         kind: "feature",
-                        apiBaseUrl: nil))
+                        apiBaseUrl: nil)
+                    row.addedByProfileId = SourceEnablementV2.currentProfileId()
+                    context.insert(row)
                     outcomes[sample] = .inserted
                 } else {
                     outcomes[sample] = .alreadyPresent

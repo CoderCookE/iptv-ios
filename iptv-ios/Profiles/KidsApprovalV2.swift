@@ -236,6 +236,14 @@ extension KidsApprovalV2 {
         _ settings: ProfileSettings, for profile: ViewingProfileV2,
         context: ModelContext
     ) {
+        // One state per title, enforced at the one write:
+        // every approval path (detail, all-kids, copy,
+        // category snapshot) removes a hide; hiding
+        // already removed the approval before it got here.
+        var settings = settings
+        settings.hiddenFilmKeys = settings.hiddenFilmKeys.filter {
+            !settings.approvedFilmKeys.contains($0)
+        }
         profile.settings = settings
         if ProfileStoreV2.activeProfileId == profile.id {
             let defaults = UserDefaults.standard
@@ -246,6 +254,11 @@ extension KidsApprovalV2 {
             }
             store(settings.approvedFilmKeys, AppSettingsKey.kidsApprovedFilms)
             store(settings.approvedChannelKeys, AppSettingsKey.kidsApprovedChannels)
+            store(settings.hiddenFilmKeys, AppSettingsKey.kidsHiddenFilms)
+            defaults.set(settings.movieCeiling, forKey: AppSettingsKey.kidsMovieCeiling)
+            defaults.set(settings.tvCeiling, forKey: AppSettingsKey.kidsTVCeiling)
+            defaults.set(settings.requirePinToSwitchProfiles,
+                         forKey: AppSettingsKey.kidsRequirePinToSwitch)
         }
         try? context.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
@@ -279,7 +292,10 @@ extension KidsApprovalV2 {
                 settings.approvedChannelKeys = KidsApprovalLogicV2.setting(
                     settings.approvedChannelKeys, key: key, approved: approved)
             }
-            profile.settings = settings
+            profile.settings = approved
+                ? switchingOnSources(settings, keys: [key],
+                                     isFilm: isFilm, context: context)
+                : settings
         }
         if approved, !isFilm { oweGuide(forChannelKey: key, context: context) }
         // One save, and the active-profile defaults if a
@@ -310,6 +326,12 @@ extension KidsApprovalV2 {
         for key in theirs.approvedChannelKeys {
             oweGuide(forChannelKey: key, context: context)
         }
+        settings = switchingOnSources(
+            settings, keys: theirs.approvedChannelKeys,
+            isFilm: false, context: context)
+        settings = switchingOnSources(
+            settings, keys: theirs.approvedFilmKeys,
+            isFilm: true, context: context)
         save(settings, for: profile, context: context)
     }
 }
@@ -513,6 +535,7 @@ struct KidsApprovedContentViewV2: View {
         List {
             headerSection
             parentSection
+            ParentControlsKidSectionV2(profile: profile)
             addSection
             resultsSection
             if addKind == .channels { snapshotSection } else { filmSnapshotSection }
@@ -570,7 +593,7 @@ struct KidsApprovedContentViewV2: View {
         let (guide, _) = services()
         var filter = GuideFilterV2()
         filter.slugs = playlists
-            .filter { $0.kind.isLive && ProfileStoreV2.isPlaylistEnabled($0, profile: profile) }
+            .filter { $0.kind.isLive && KidsApprovalV2.sourceInApprovalScope($0, kid: profile, profiles: profiles) }
             .map(\.slug)
         filter.adultVisible = false
         filter.hideUnplayable = settings.hideUnplayable
@@ -600,6 +623,9 @@ struct KidsApprovedContentViewV2: View {
             updated.approvedChannelKeys = KidsApprovalLogicV2.snapshotMerged(
                 existing: updated.approvedChannelKeys, categoryKeys: pending.keys)
         }
+        updated = KidsApprovalV2.switchingOnSources(
+            updated, keys: pending.keys, isFilm: pending.isFilm,
+            context: modelContext)
         KidsApprovalV2.save(updated, for: profile, context: modelContext)
         if !pending.isFilm {
             for key in pending.keys.prefix(1) {
@@ -621,10 +647,10 @@ struct KidsApprovedContentViewV2: View {
 
     private func kidsFilmFilter() -> FilmLoadFilterV2 {
         var sourceIds = Set(playlists
-            .filter { $0.kind.isVod && ProfileStoreV2.isPlaylistEnabled($0, profile: profile) }
+            .filter { $0.kind.isVod && KidsApprovalV2.sourceInApprovalScope($0, kid: profile, profiles: profiles) }
             .map(\.slug))
         for source in archiveSources
-        where ProfileStoreV2.isSourceEnabled(source, profile: profile) {
+        where KidsApprovalV2.sourceInApprovalScope(source, kid: profile, profiles: profiles) {
             sourceIds.insert(source.id)
         }
         var filter = FilmLoadFilterV2(
@@ -984,7 +1010,7 @@ struct KidsApprovedContentViewV2: View {
             // a kids session may see the full catalog.
             var filter = GuideFilterV2()
             filter.slugs = playlists
-                .filter { $0.kind.isLive && ProfileStoreV2.isPlaylistEnabled($0, profile: profile) }
+                .filter { $0.kind.isLive && KidsApprovalV2.sourceInApprovalScope($0, kid: profile, profiles: profiles) }
                 .map(\.slug)
             filter.adultVisible = false
             filter.hideUnplayable = settings.hideUnplayable
@@ -1002,10 +1028,10 @@ struct KidsApprovedContentViewV2: View {
         } else {
             let mode = addKind == .episodes ? "tv" : "movies"
             var sourceIds = Set(playlists
-                .filter { $0.kind.isVod && ProfileStoreV2.isPlaylistEnabled($0, profile: profile) }
+                .filter { $0.kind.isVod && KidsApprovalV2.sourceInApprovalScope($0, kid: profile, profiles: profiles) }
                 .map(\.slug))
             for source in archiveSources
-            where ProfileStoreV2.isSourceEnabled(source, profile: profile) {
+            where KidsApprovalV2.sourceInApprovalScope(source, kid: profile, profiles: profiles) {
                 sourceIds.insert(source.id)
             }
             var filter = FilmLoadFilterV2(
@@ -1088,84 +1114,22 @@ struct KidsParentApprovalGateV2: View {
     }
 
     private var pinPad: some View {
-        ScrollView {
-            VStack(spacing: 20) {
-                Text(settingPin ? "Set a parent PIN" : "Parent PIN")
-                    .font(.title).bold()
-                Text(settingPin
-                     ? "No parent PIN is set on this device yet. Choose at least 4 digits — it gates approving content and leaving a kids profile, and syncs as a salted hash, never the PIN itself."
-                     : "Enter the parent PIN to approve content for \(profile.name). \(profile.name)'s profile stays approved-only the whole time.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                Text(pinEntry.isEmpty ? "—"
-                     : String(repeating: "•", count: pinEntry.count))
-                    .font(.title2.bold())
-                if let pinMessage {
-                    Text(pinMessage).font(.callout).foregroundStyle(.red)
-                }
-                VStack(spacing: 12) {
-                    ForEach([["1", "2", "3"], ["4", "5", "6"],
-                             ["7", "8", "9"]], id: \.self) { row in
-                        HStack(spacing: 12) {
-                            ForEach(row, id: \.self) { digit in
-                                Button(digit) {
-                                    if pinEntry.count < 12 { pinEntry += digit }
-                                }
-                                .focused($pinFocusedDigit, equals: digit)
-                                
-                            }
-                        }
-                    }
-                    HStack(spacing: 12) {
-                        Button("Delete") {
-                            if !pinEntry.isEmpty { pinEntry.removeLast() }
-                        }
-                        Button("0") {
-                            if pinEntry.count < 12 { pinEntry += "0" }
-                        }
-                        Button("Clear") { pinEntry = "" }
-                    }
-                }
-                Button {
-                    submit()
-                } label: {
-                    Label(settingPin ? "Save PIN and approve content"
-                          : "Unlock — approve content for \(profile.name)",
-                          systemImage: "lock.open")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(!ParentPinV2.isValidShape(pinEntry))
-            }
-            .padding()
-            .frame(maxWidth: .infinity)
+        // The shared door (Dec 11, 2026): throttled, and
+        // setup only outside a kids session - this pad
+        // used to offer to CREATE the parent PIN to
+        // whoever held a kids session with none set.
+        ParentPinDoorViewV2(
+            door: ParentControlsV2.approvalDoor(
+                activeKind: ProfileKindV2(
+                    rawValue: UserDefaults.standard.string(
+                        forKey: AppSettingsKey.activeProfileKind) ?? "")
+                    ?? .standard,
+                parentPinSet: ParentPinV2.isSet),
+            reason: "Enter the parent PIN to approve content for \(profile.name). \(profile.name)'s profile stays approved-only the whole time."
+        ) {
+            unlocked = true
         }
         .navigationTitle("Parent: approve content")
-        .task {
-            #if os(tvOS)
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            if pinFocusedDigit == nil { pinFocusedDigit = "1" }
-            #endif
-        }
-    }
-
-    private func submit() {
-        if settingPin {
-            guard ParentPinV2.isValidShape(pinEntry) else { return }
-            ParentPinV2.set(pinEntry)
-            pinEntry = ""
-            pinMessage = nil
-            unlocked = true
-            return
-        }
-        if ParentPinV2.verify(pinEntry) {
-            pinEntry = ""
-            pinMessage = nil
-            unlocked = true
-        } else {
-            pinEntry = ""
-            pinMessage = "That PIN didn't match. Try again."
-        }
     }
 }
 
@@ -1420,6 +1384,11 @@ struct AddProfileViewV2: View {
     @State private var suggestedParentPin = ""
     @State private var createdKid: ViewingProfileV2?
     @State private var createdNeedsPin = false
+    /// The household's first parent PIN, when none exists
+    /// yet: a kid cannot be created without one
+    /// (ParentControlsV2, Dec 11, 2026) - it used to be
+    /// offered after, skippable, and no PIN meant no gates.
+    @State private var newParentPin = ""
 
     private var parent: ViewingProfileV2? {
         KidsParentV2.standards(profiles).first { $0.id == parentId }
@@ -1431,6 +1400,8 @@ struct AddProfileViewV2: View {
             && (suggestedParentPin.isEmpty
                 || ProfilePinV2.isValidShape(suggestedParentPin))
             && (kind == .standard || parent != nil)
+            && (kind == .standard || ParentControlsV2.kidCreationAllowed(
+                parentPinSet: ParentPinV2.isSet, offeredPin: newParentPin))
     }
 
     var body: some View {
@@ -1463,6 +1434,13 @@ struct AddProfileViewV2: View {
                          : "Sources and filters copy the profile on screen now. History starts empty.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
+                if kind == .kids, !ParentPinV2.isSet {
+                    Section("Parent PIN (required)") {
+                        SecureField("At least 4 digits", text: $newParentPin)
+                        Text("A kids profile needs a parent PIN: it locks Settings and the way out of the kids profile, and gates approving content. One PIN for the household, synced as a salted hash, never the PIN itself.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
                 Section("Profile PIN (optional)") {
                     SecureField("4 digits", text: $kidPin)
                     Text("Locks entry to this profile on every device. The parent-control PIN is separate: it guards kids settings and leaving a kids profile, stays on this device, and can always unlock or reset a profile PIN.")
@@ -1489,6 +1467,7 @@ struct AddProfileViewV2: View {
         let trimmed = name.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         if kind == .kids, let parent {
+            if !ParentPinV2.isSet { ParentPinV2.set(newParentPin) }
             createdNeedsPin = !ParentPinV2.isSet
             createdKid = KidsParentV2.createKid(
                 name: trimmed, parent: parent, kidPin: kidPin,
@@ -1500,6 +1479,10 @@ struct AddProfileViewV2: View {
             kind: .standard,
             preserving: ProfileStoreV2.activeProfile(profiles: profiles))
         settings.accessPinRecord = ProfilePinV2.record(pin: kidPin)
+        settings = ProfileStoreV2.copyingSourceSwitches(
+            settings,
+            from: ProfileStoreV2.activeProfile(profiles: profiles),
+            context: modelContext)
         profile.settings = settings
         modelContext.insert(profile)
         try? modelContext.save()
@@ -1509,5 +1492,265 @@ struct AddProfileViewV2: View {
                 to: profile, profiles: profiles + [profile], context: modelContext)
         }
         dismiss()
+    }
+}
+
+// MARK: - Approval switches the source on (Dec 11, 2026)
+
+extension KidsApprovalV2 {
+    /// A new source is its adder's alone
+    /// (SourceEnablementV2), so approval has two halves
+    /// it did not need before. Scope: the parent-facing
+    /// screens search the kid's sources AND the parent's,
+    /// or content in a source the parent just added could
+    /// never be found to approve. Write: approving
+    /// anything switches its source on for that kid,
+    /// explicitly, or the approval would be a checkmark
+    /// over a source their screens never read. Removal
+    /// never switches a source off - other approvals may
+    /// live there, and approved-only is the boundary.
+    static func sourceInApprovalScope(
+        _ playlist: PlaylistV2, kid: ViewingProfileV2,
+        profiles: [ViewingProfileV2]
+    ) -> Bool {
+        ProfileStoreV2.isPlaylistEnabled(playlist, profile: kid)
+            || KidsParentV2.parent(of: kid, in: profiles).map {
+                ProfileStoreV2.isPlaylistEnabled(playlist, profile: $0)
+            } == true
+    }
+
+    static func sourceInApprovalScope(
+        _ source: OnDemandSourceV2, kid: ViewingProfileV2,
+        profiles: [ViewingProfileV2]
+    ) -> Bool {
+        ProfileStoreV2.isSourceEnabled(source, profile: kid)
+            || KidsParentV2.parent(of: kid, in: profiles).map {
+                ProfileStoreV2.isSourceEnabled(source, profile: $0)
+            } == true
+    }
+
+    /// The settings with every source holding these keys
+    /// switched on. Channel keys carry their slug; film
+    /// keys are title identity, so their sources are one
+    /// indexed read per chunk of keys (a category snapshot
+    /// can hold thousands; the predicate never does).
+    static func switchingOnSources(
+        _ settings: ProfileSettings, keys: [String],
+        isFilm: Bool, context: ModelContext
+    ) -> ProfileSettings {
+        guard !keys.isEmpty else { return settings }
+        var out = settings
+        var slugs: Set<String> = []
+        if isFilm {
+            for start in stride(from: 0, to: keys.count, by: 200) {
+                let chunk = Array(keys[start..<min(start + 200, keys.count)])
+                let rows = (try? context.fetch(FetchDescriptor<FilmSourceV2>(
+                    predicate: #Predicate { chunk.contains($0.filmKey) }))) ?? []
+                slugs.formUnion(rows.map(\.sourceSlug))
+            }
+        } else {
+            slugs = Set(keys.compactMap { FavoritesScopeV2.slug(ofChannelKey: $0) })
+        }
+        for slug in slugs where !slug.isEmpty {
+            out.sourceEnabled[slug] = true
+        }
+        return out
+    }
+}
+
+// MARK: - The parent PIN door (Dec 11, 2026)
+
+/// One PIN pad for every parent door - Settings in a
+/// kids profile, the approval door, the legacy household
+/// setting its first PIN - so the throttle and the words
+/// cannot drift per surface. Three wrong tries pause
+/// entry for 30 seconds (ProfilePinV2.pauseSeconds, the
+/// gate's own rule). The locked-no-PIN state offers no
+/// setup, on purpose: the person holding a kids session
+/// may be the kid, and the old approval door let them
+/// create the parent PIN and approve anything. Its one
+/// button goes to Who's watching, where an adult profile
+/// is asked to set the PIN before entering.
+struct ParentPinDoorViewV2: View {
+    let door: ParentControlsV2.Door
+    /// What is behind this door, in one sentence.
+    let reason: String
+    var onUnlock: () -> Void
+
+    @State private var pinEntry = ""
+    @State private var pinMessage: String?
+    @State private var wrongAttempts = 0
+    @State private var pausedUntil: Date?
+    @FocusState private var pinFocusedDigit: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                Image(systemName: "lock.fill")
+                    .font(.title)
+                    .foregroundStyle(.secondary)
+                Text(door == .needsSetup ? "Set a parent PIN"
+                     : door == .lockedNoPin ? "Locked" : "Parent PIN")
+                    .font(.title).bold()
+                Text(explanation)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                if door == .lockedNoPin {
+                    Button {
+                        NotificationCenter.default.post(
+                            name: .iptvSwitchProfileRequested, object: nil)
+                    } label: {
+                        Label("Who's watching", systemImage: "person.crop.circle")
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    pad
+                }
+            }
+            .padding()
+            .frame(maxWidth: .infinity)
+        }
+        .task {
+            #if os(tvOS)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if pinFocusedDigit == nil { pinFocusedDigit = "1" }
+            #endif
+        }
+    }
+
+    private var explanation: String {
+        switch door {
+        case .needsSetup:
+            return "This household has a kids profile and no parent PIN yet. Choose at least 4 digits - it locks Settings and the way out of a kids profile, gates approving content, and syncs as a salted hash, never the PIN itself. " + reason
+        case .lockedNoPin:
+            return "No parent PIN is set yet, so this stays locked in a kids profile. A parent sets one from their own profile - Who's watching asks before an adult profile opens. Approved shows and channels keep playing exactly as they are."
+        case .needsPin, .open:
+            return reason
+        }
+    }
+
+    private var pad: some View {
+        VStack(spacing: 20) {
+            Text(pinEntry.isEmpty ? "\u{2014}"
+                 : String(repeating: "\u{2022}", count: pinEntry.count))
+                .font(.title2.bold())
+            if let pinMessage {
+                Text(pinMessage).font(.callout).foregroundStyle(.red)
+            }
+            VStack(spacing: 12) {
+                ForEach([["1", "2", "3"], ["4", "5", "6"],
+                         ["7", "8", "9"]], id: \.self) { row in
+                    HStack(spacing: 12) {
+                        ForEach(row, id: \.self) { digit in
+                            Button(digit) {
+                                if pinEntry.count < 12 { pinEntry += digit }
+                            }
+                            .focused($pinFocusedDigit, equals: digit)
+                        }
+                    }
+                }
+                HStack(spacing: 12) {
+                    Button("Delete") {
+                        if !pinEntry.isEmpty { pinEntry.removeLast() }
+                    }
+                    Button("0") {
+                        if pinEntry.count < 12 { pinEntry += "0" }
+                    }
+                    Button("Clear") { pinEntry = "" }
+                }
+            }
+            Button {
+                submit()
+            } label: {
+                Label(door == .needsSetup ? "Save parent PIN" : "Unlock",
+                      systemImage: "lock.open")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!ParentPinV2.isValidShape(pinEntry))
+        }
+    }
+
+    private func submit() {
+        if let pausedUntil, pausedUntil > Date() {
+            pinMessage = "Too many wrong tries. Wait a few seconds."
+            pinEntry = ""
+            return
+        }
+        if door == .needsSetup {
+            guard ParentPinV2.isValidShape(pinEntry) else { return }
+            ParentPinV2.set(pinEntry)
+            pinEntry = ""
+            pinMessage = nil
+            onUnlock()
+            return
+        }
+        if ParentPinV2.isSet, ParentPinV2.verify(pinEntry) {
+            wrongAttempts = 0
+            pinEntry = ""
+            pinMessage = nil
+            onUnlock()
+        } else {
+            wrongAttempts += 1
+            let pause = ProfilePinV2.pauseSeconds(wrongAttempts: wrongAttempts)
+            if pause > 0 {
+                pausedUntil = Date().addingTimeInterval(Double(pause))
+                wrongAttempts = 0
+            }
+            pinEntry = ""
+            pinMessage = pause > 0
+                ? "That PIN didn't match. Entry is paused for 30 seconds."
+                : "That PIN didn't match. Try again."
+        }
+    }
+}
+
+/// Settings, whole, behind the parent PIN in a kids
+/// profile (Dec 11, 2026, Eric: "the settings need to be
+/// behind that pin"). Before this, neither platform
+/// gated Settings at all: sources could be added,
+/// removed and switched, the config imported or exported,
+/// history cleared, rails and filters flipped, the TMDB
+/// key and diagnostics opened - only bits of the Profile
+/// section were disabled. Gating the tab whole, in one
+/// shared wrapper, is what keeps a future Settings screen
+/// from being born ungated. The unlock lives in this
+/// view's state only: leaving the tab, backgrounding, or
+/// the profile changing re-locks it. A standard profile
+/// in a household with kids and no PIN sets one here
+/// first (ParentControlsV2); everyone else never sees it.
+struct ParentGatedSettingsV2<Content: View>: View {
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeKindRaw: String = "standard"
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var unlocked = false
+    @ViewBuilder let content: () -> Content
+
+    private var door: ParentControlsV2.Door {
+        ParentControlsV2.settingsDoor(
+            activeKind: ProfileKindV2(rawValue: activeKindRaw) ?? .standard,
+            hasKids: profiles.contains { $0.settings.kind == .kids },
+            parentPinSet: ParentPinV2.isSet,
+            unlocked: unlocked)
+    }
+
+    var body: some View {
+        Group {
+            if door == .open {
+                content()
+            } else {
+                ParentPinDoorViewV2(
+                    door: door,
+                    reason: "Settings in a kids profile - sources, profiles, filters, data, all of it - needs the parent PIN. It locks again when you leave Settings."
+                ) {
+                    unlocked = true
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { unlocked = false }
+        }
+        .onChange(of: activeKindRaw) { _, _ in unlocked = false }
+        .onDisappear { unlocked = false }
     }
 }

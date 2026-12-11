@@ -835,7 +835,7 @@ actor SeriesGroupingService {
             && UserDefaults.standard.bool(
                 forKey: AppSettingsKey.adultVisible)
         result.rows = rows.filter { film in
-            guard restriction.allowsFilm(film.key, showKey: film.showKey)
+            guard restriction.allowsFilm(film.key, showKey: film.showKey, kind: film.kind, certification: film.usCertification)
             else { return false }
             if !adultVisible, AdultCategoryV2.isAdult(film.group) {
                 return false

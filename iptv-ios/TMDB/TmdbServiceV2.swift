@@ -555,7 +555,8 @@ actor TmdbServiceV2 {
         guard hasKey else { return nil }
         let key = Self.cacheKey(title: title, year: year)
         if let cached: TmdbDetailsV2 = await store.read(
-            key: key, kind: "metadata", ttlDays: Self.metadataTTL) {
+            key: key, kind: "metadata", ttlDays: Self.metadataTTL),
+           cached.certificationFetched == true {
             return cached
         }
         do {
@@ -1078,8 +1079,12 @@ actor TmdbServiceV2 {
 
     private func fetchDetails(id: Int, mediaKind: String) async throws -> TmdbDetailsV2? {
         let path = mediaKind == "tv" ? "/tv/\(id)" : "/movie/\(id)"
-        let data = try await get(path: path, query: ["append_to_response": "credits"])
-        return try JSONDecoder().decode(TmdbDetailsV2.self, from: data)
+        let appends = mediaKind == "tv"
+            ? "credits,content_ratings" : "credits,release_dates"
+        let data = try await get(path: path, query: ["append_to_response": appends])
+        var details = try JSONDecoder().decode(TmdbDetailsV2.self, from: data)
+        details.certificationFetched = true
+        return details
     }
 
     private func fetchWatchProviders(id: Int, mediaKind: String) async throws -> TmdbWatchProvidersResponseV2? {

@@ -100,6 +100,17 @@ final class PlaylistV2 {
     /// the Guide triggers the fetch, and the ingest clears
     /// it - never Unknown forever.
     var epgRefetchOwed: Bool = false
+    /// The profile that added this source (Dec 11, 2026,
+    /// Eric: "make sure that turning on a new profile
+    /// doesn't automatically turn it on for everyone" -
+    /// clarified: adding a new SOURCE). "" on rows that
+    /// predate the rule (and the one-time setup copy),
+    /// which keep the old absent-entry behavior so nothing
+    /// a household already watches turns off. A row with
+    /// an adder is on, absent an explicit per-profile
+    /// switch, only for that profile - SourceEnablementV2.
+    /// Defaulted, lightweight migration as above.
+    var addedByProfileId: String = ""
 
     var kind: PlaylistKind {
         get { PlaylistKind(rawValue: kindRaw) ?? .live }
@@ -177,6 +188,11 @@ final class OnDemandSourceV2 {
     var createdAt: Date
     var lastFetchedAt: Date?
     var lastFetchError: String?
+    /// The profile that added this source; "" on legacy
+    /// rows. See PlaylistV2.addedByProfileId and
+    /// SourceEnablementV2. Defaulted, lightweight
+    /// migration.
+    var addedByProfileId: String = ""
 
     var type: OnDemandSourceType {
         get { OnDemandSourceType(rawValue: typeRaw) ?? .archive_collection }
@@ -438,6 +454,15 @@ final class FilmV2 {
     /// boundaries so cards never join. Zero on non-cards.
     var showEpisodeCount: Int = 0
     var showSeasonCount: Int = 0
+    /// US certification stamped from TMDB (PRD #6):
+    /// "PG", "TV-Y7", "" = unrated/unknown. Episodes
+    /// carry their show's. Defaulted, lightweight
+    /// migration; kid screens read this stamp only.
+    var usCertification: String = ""
+    /// The parent-started ratings pass has asked TMDB
+    /// about this title (matched or not), so a resumed
+    /// pass moves on instead of re-asking forever.
+    var certificationChecked: Bool = false
     var fetchedAt: Date
 
     init(
@@ -826,6 +851,9 @@ final class ImportedVideoV2 {
     /// member.
     var playlistTitle: String
     var importedAt: Date
+    /// Who imported it (PRD #6). "" = legacy: on for
+    /// standard profiles, off for kids. Defaulted.
+    var importedByProfileId: String = ""
 
     var platform: ImportedVideoPlatform {
         get { ImportedVideoPlatform(rawValue: platformRaw) ?? .youtube }

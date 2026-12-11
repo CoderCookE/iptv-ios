@@ -159,7 +159,17 @@ struct SeriesHistoryProfilesTests {
         // Leaving kids: parent, even for a locked target.
         #expect(ProfilePinV2.requirement(
             fromKind: .kids, toKind: .standard,
-            targetLocked: true, parentPinSet: true) == .parent)
+            targetLocked: true, parentPinSet: true,
+            requirePinToSwitch: true) == .parent)
+        // Off by default (Eric, Dec 11): no exit PIN
+        // unless the parent opted in; a locked adult
+        // still asks its own.
+        #expect(ProfilePinV2.requirement(
+            fromKind: .kids, toKind: .standard,
+            targetLocked: false, parentPinSet: true) == .none)
+        #expect(ProfilePinV2.requirement(
+            fromKind: .kids, toKind: .standard,
+            targetLocked: true, parentPinSet: true) == .profileOrParent)
         // Locked otherwise: its PIN or the parent master.
         #expect(ProfilePinV2.requirement(
             fromKind: .standard, toKind: .standard,

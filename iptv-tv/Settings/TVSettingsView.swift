@@ -107,6 +107,12 @@ struct TVSettingsView: View {
     }
 
     var body: some View {
+        // Whole tab behind the parent PIN in a kids
+        // profile (ParentGatedSettingsV2, Dec 11, 2026).
+        ParentGatedSettingsV2 { settingsList }
+    }
+
+    private var settingsList: some View {
         NavigationStack {
             List {
                 // Seven categories by job, not by which run
@@ -473,6 +479,9 @@ struct TVAddSourceView: View {
                 authUsername: decision.username,
                 vpnOnly: vpnOnly
             )
+            // On for the profile adding it, nobody else
+            // (SourceEnablementV2, Dec 11, 2026).
+            playlist.addedByProfileId = SourceEnablementV2.currentProfileId()
             modelContext.insert(playlist)
             do {
                 try modelContext.save()

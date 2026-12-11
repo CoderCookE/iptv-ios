@@ -110,6 +110,7 @@ private struct FilmLightRow {
     var isWebmOnly: Bool
     var showKey: String
     var isCatalogCard: Bool
+    var usCertification: String
 
     init(_ film: FilmV2) {
         key = film.key
@@ -123,6 +124,7 @@ private struct FilmLightRow {
         isWebmOnly = film.isWebmOnly
         showKey = film.showKey
         isCatalogCard = film.isCatalogCard
+        usCertification = film.usCertification
     }
 
     /// Whether the stored padded genreKeys
@@ -150,7 +152,10 @@ extension FilmLoadFilterV2 {
                             browse: Bool = true) -> Bool {
         // Kids first: approved titles only, in grid,
         // search, rails' match and related alike.
-        guard kidsRestriction.allowsFilm(row.key, showKey: row.showKey) else { return false }
+        if kidsRestriction.isKids, AdultCategoryV2.isAdult(row.group) { return false }
+        guard kidsRestriction.allowsFilm(
+            row.key, showKey: row.showKey, kind: row.kind,
+            certification: row.usCertification) else { return false }
         // Browse is one card per show once grouping is
         // ready. Kids is per-title (no show approval -
         // Eric, Dec 10, 2026): approved episodes pass
@@ -630,7 +635,7 @@ actor FilmCatalogService {
         }
         descriptor.propertiesToFetch = [
             \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
-            \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey, \.isCatalogCard,
+            \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey, \.isCatalogCard, \.usCertification,
         ]
         descriptor.fetchLimit = limit
         descriptor.fetchOffset = offset
@@ -881,7 +886,7 @@ actor FilmCatalogService {
             }
             descriptor.propertiesToFetch = [
                 \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
-                \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey, \.isCatalogCard,
+                \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey, \.isCatalogCard, \.usCertification,
             ]
             descriptor.fetchLimit = scanPageSize
             descriptor.fetchOffset = offset

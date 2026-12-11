@@ -667,7 +667,13 @@ enum GuideProfileSelection {
         _ playlist: PlaylistV2,
         profile: ViewingProfileV2?
     ) -> Bool {
-        guard let profile else { return playlist.isEnabled }
-        return settings(of: profile).sourceEnabled[playlist.slug] ?? playlist.isEnabled
+        // One rule for every read (SourceEnablementV2): an
+        // explicit switch wins, a legacy row reads the
+        // row, a new source is its adder's alone.
+        return SourceEnablementV2.isEnabled(
+            explicit: profile.map { settings(of: $0).sourceEnabled[playlist.slug] } ?? nil,
+            rowEnabled: playlist.isEnabled,
+            addedByProfileId: playlist.addedByProfileId,
+            profileId: profile?.id)
     }
 }

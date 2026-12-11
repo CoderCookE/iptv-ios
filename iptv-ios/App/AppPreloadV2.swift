@@ -206,7 +206,7 @@ enum V2PreloadBuilder {
             .filter { GuideProfileSelection.isPlaylistEnabled($0, profile: profile) && $0.kind.isVod }
             .map(\.slug))
         sourceIds.formUnion(archiveSources
-            .filter { profileSettings.sourceEnabled[$0.id] ?? $0.isEnabled }
+            .filter { ProfileStoreV2.isSourceEnabled($0, profile: profile) }
             .map(\.id))
 
         func bool(_ key: String, default defaultValue: Bool) -> Bool {
