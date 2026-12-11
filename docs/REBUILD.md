@@ -2902,3 +2902,29 @@ instant return, stale revalidate behind, preload warms the same center.
 Still queued, in order: entries/sec ETA; libvlc audio/subtitle tracks;
 recently-viewed and other features only when Eric lifts stability-first;
 remux bridge B2/B3 and the open decisions already recorded above.
+
+**Late run (Eric, Dec 10, 2026 23:24-23:29 EST: "great keep going"; dynamic
+buffering, then "a smaller range like 20-40 seconds").** Landed, none compiled
+here: (1) On Demand browse is a bounded window - iPhone first slice, scroll
+appends 600 to a 6,000 ceiling, explicit Continue/Back replaces the window,
+ticks re-read only the window, shelves/total from the bounded rail scan, the
+million-row library index gone (TMDB rails center's indexed match is primary;
+For you / Highest rated now score the shelf union, a named narrowing); TV
+ceiling 3,000 with focusable Continue/Back. This was the last named
+whole-catalog hold. (2) Entries/sec ETA: smoothed measured rate in the one load
+center, ranges never fake minutes, guide rate-only (no real total). (3)
+Adaptive buffer 20-40s: live 20/26/33/40, films 30/35/40, real playhead stalls
+only (never VLC delegate noise), per host+kind, host only, 90 s cooldown, 15
+clean minutes decays a step, AVPlayer mid-session, VLC next opening (said in
+diagnostics), proxy prefetch byte budgets (48 MB TV), Settings -> Playback Auto
+or fixed 20/26/33/40. (4) Memory pressure sheds posters, prefetch and held
+rails except most recent; never user state or playback. (5) Test readiness
+pass 2: 78 files, no missing V2 types, no duplicate suites, tonight's changed
+signatures checked by reference search (new fields defaulted, labels unchanged
+at nil rate); suites still written-not-run.
+
+Deferred plainly: **libvlc audio/subtitle tracks are next** - the MobileVLCKit
+track API spelling cannot be verified on this machine (no Pods, no Xcode), and
+guessing it late at night risks breaking the build Eric is stability-testing;
+land it when a build can check it, or from a header dump. Recently-viewed
+channels wait behind it; stability-first still stands.
