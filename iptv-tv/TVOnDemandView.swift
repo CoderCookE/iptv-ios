@@ -66,6 +66,7 @@ final class TVOnDemandServices {
     let dedupe: DedupeService
     let playback: PlaybackService
     let series: SeriesGroupingService
+    let catalog: FilmCatalogService
 
     init(container: ModelContainer) {
         related = RelatedFilmsService(container: container)
@@ -74,6 +75,7 @@ final class TVOnDemandServices {
         dedupe = DedupeService(container: container)
         playback = PlaybackService(container: container)
         series = SeriesGroupingService(container: container)
+        catalog = FilmCatalogService(container: container)
     }
 }
 
@@ -300,10 +302,17 @@ struct TVOnDemandView: View {
                         enabledSourceIds: sourceIds,
                         namesBySlug: TVFilmSurface.namesBySlug(
                             playlists: playlists,
-                            archiveSources: archiveSources))
+                            archiveSources: archiveSources),
+                        hiddenCategories: filter.hiddenCategories)
                 }
                 .navigationDestination(item: $selectedTmdb) { title in
-                    TVTmdbDetailView(title: title, mode: moviesOrTV, services: services)
+                    TVTmdbDetailView(
+                        title: title, mode: moviesOrTV, services: services,
+                        enabledSourceIds: sourceIds,
+                        hiddenCategories: filter.hiddenCategories,
+                        namesBySlug: TVFilmSurface.namesBySlug(
+                            playlists: playlists,
+                            archiveSources: archiveSources))
                 }
                 .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
                 .fullScreenCover(item: $playingImported) { video in

@@ -1220,6 +1220,7 @@ struct SeriesGroupingSettingsSectionV2: View {
     let container: ModelContainer
     @ObservedObject private var center = SeriesGroupingCenterV2.shared
     @State private var enabled = SeriesGroupingStateV2.isEnabled()
+    @State private var ungroupedCount: Int?
 
     var body: some View {
         Section("Series grouping") {
@@ -1242,6 +1243,11 @@ struct SeriesGroupingSettingsSectionV2: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            if let ungroupedCount {
+                Text("\(ungroupedCount.formatted()) TV titles have no season and episode a panel numbered - specials, loose listings, 24/7 rows - so each stays its own card and still plays.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             BackgroundWorkDiagnosticsV2(container: container)
             if center.status.pausedAfterCrash, enabled {
                 Button("Resume grouping") {
@@ -1252,6 +1258,12 @@ struct SeriesGroupingSettingsSectionV2: View {
         .onAppear {
             enabled = SeriesGroupingStateV2.isEnabled()
             center.refreshStatus()
+        }
+        .task {
+            // One fetchCount in the grouping actor, on
+            // this screen only - never a catalog walk.
+            ungroupedCount = await SeriesGroupingService(
+                container: container).ungroupedTVCount()
         }
     }
 
