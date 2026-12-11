@@ -330,6 +330,217 @@ nonisolated enum TmdbLibraryMatchV2 {
     }
 }
 
+// MARK: - The TMDB rails, independent of the catalog
+
+/// Featured / Trending / the curated lists and the
+/// honest state of getting them (Dec 10, 2026, Eric:
+/// "I don't see any of the TMDB rails at the top").
+/// They were absent for two stacked reasons, and this
+/// type is the shape that cannot repeat either:
+///
+///   - NOTHING EVER FETCHED THEM. The only caller that
+///     filled the rails was EnrichmentService.warm,
+///     which is cache-only by construction
+///     (cachedTrending / cachedCuratedList) — and the
+///     cache-first fetchers, TmdbServiceV2.trending and
+///     curatedList, had no callers at all in the tree.
+///     The cache they read was never populated, so the
+///     rails were empty on every device, however long
+///     anything ran. TmdbServiceV2.railLists is that
+///     missing caller now.
+///   - THEY SAT BEHIND THE WHOLE CATALOG. The warm ran
+///     at the END of rebuildCatalog — after paging
+///     every stored film (1.17M at Riverman scale), a
+///     whole-catalog rail build and library index, and
+///     an enrichment read over every held row — and any
+///     load tick cancelled the rebuild and restarted it
+///     from offset zero, so on a day of loads the end
+///     was never reached anyway.
+///
+/// The TMDB rails depend on the mode and the key, not
+/// on the catalog: five cache-first list reads (24h
+/// TTL, stale fallback, throttled in the service).
+/// The view loads them in their own task, renders them
+/// at the top, and matches them against the library
+/// with one indexed title fetch — never the held
+/// catalog, never enrichment. For you and Highest
+/// rated stay library rails in the frozen set; they
+/// genuinely are about the held rows.
+nonisolated struct OnDemandTmdbRailsV2: Equatable, Sendable {
+    nonisolated enum Status: Equatable, Sendable {
+        /// The task has not run yet.
+        case notStarted
+        /// No TMDB key in the Keychain.
+        case noKey
+        /// The list reads are in flight.
+        case loading
+        /// Lists are in hand (at least one non-empty).
+        case loaded
+        /// A key exists and every list came back empty:
+        /// TMDB unreachable with nothing cached, or a
+        /// key TMDB rejects. Said, never silent.
+        case unavailable
+    }
+
+    /// The mode these rails are for ("movies" / "tv");
+    /// a mode swap never renders the other mode's lists.
+    var mode: String = ""
+    var status: Status = .notStarted
+    var trending: [TmdbTitleV2] = []
+    var curated: [TmdbCuratedRailV2] = []
+
+    /// The hero: the first trending title, when there
+    /// is one.
+    var featured: TmdbTitleV2? { trending.first }
+
+    var hasRails: Bool { !trending.isEmpty || !curated.isEmpty }
+
+    /// Every title on the rails, for the one bounded
+    /// library-match fetch.
+    var allTitles: [TmdbTitleV2] {
+        trending + curated.flatMap(\.titles)
+    }
+
+    /// The finished read: rails when anything came
+    /// back, the named unavailable state when nothing
+    /// did — an empty result is an answer to show, not
+    /// a section to drop.
+    static func finished(
+        mode: String,
+        trending: [TmdbTitleV2],
+        curated: [TmdbCuratedRailV2]
+    ) -> OnDemandTmdbRailsV2 {
+        let rails = OnDemandTmdbRailsV2(
+            mode: mode, status: .loaded,
+            trending: trending, curated: curated)
+        guard rails.hasRails else {
+            return OnDemandTmdbRailsV2(mode: mode, status: .unavailable)
+        }
+        return rails
+    }
+
+    /// What the top of On Demand says when there are no
+    /// rails to show. Nil only when rails are on screen
+    /// (or the task has not had its first run, one
+    /// frame at most — the loading line follows it).
+    var statusMessage: String? {
+        switch status {
+        case .notStarted, .loaded:
+            return nil
+        case .noKey:
+            return "TMDB rails (Featured, Trending, Popular and the rest) need a TMDB API key — add one in Settings → Data → TMDB."
+        case .loading:
+            return "Loading TMDB rails…"
+        case .unavailable:
+            return "TMDB didn't answer and nothing is cached yet, so there are no TMDB rails right now. Your library below is unaffected; the rails retry next time this tab loads."
+        }
+    }
+}
+
+// MARK: - Background ticks must not move the screen
+
+/// One catalog rebuild at a time, ticks coalesced
+/// (Dec 10, 2026, Eric: "the on-[demand] keeps jumping
+/// to the all movies"). The rebuild keyed on the full
+/// catalog key — filter plus load tick, refresh epoch,
+/// dedupe passes and source stamps — through
+/// .task(id:), so every background tick CANCELLED the
+/// paging in flight, invalidated the frozen rails, and
+/// restarted from offset zero; the first 1,200-row
+/// slice then replaced a held catalog of hundreds of
+/// thousands. The content collapsed to a fraction of
+/// its height several times a load and the scroll
+/// clamped into All titles — and at Riverman scale the
+/// paging also never finished, which is half of why
+/// the TMDB rails never appeared.
+///
+/// The contract now: a tick under the same filter never
+/// cancels, invalidates or truncates anything. It is
+/// remembered, and ONE follow-up rebuild runs when the
+/// current one finishes, under the freshest key. Only
+/// a filter change (the Movies/TV swap, a toggle, a
+/// profile, a source set) cancels the work in flight —
+/// that is Eric asking for a different catalog, and
+/// the deliberate reset that goes with it.
+nonisolated struct OnDemandRebuildCoordinatorV2: Equatable, Sendable {
+    nonisolated enum Action: Equatable, Sendable {
+        /// Run a rebuild now. `cancelCurrent` when a
+        /// different filter's work is in flight.
+        case start(generation: Int, cancelCurrent: Bool)
+        /// A same-filter rebuild is already running;
+        /// this key is remembered, not acted on.
+        case coalesced
+    }
+
+    private(set) var inFlightKey: String?
+    private(set) var inFlightFilter: String?
+    private(set) var pendingKey: String?
+    private(set) var generation = 0
+
+    var isInFlight: Bool { inFlightKey != nil }
+
+    mutating func request(key: String, filter: String) -> Action {
+        if let inFlightFilter {
+            if inFlightFilter == filter {
+                if key != inFlightKey { pendingKey = key }
+                return .coalesced
+            }
+            return begin(key: key, filter: filter, cancelCurrent: true)
+        }
+        return begin(key: key, filter: filter, cancelCurrent: false)
+    }
+
+    private mutating func begin(
+        key: String, filter: String, cancelCurrent: Bool
+    ) -> Action {
+        generation += 1
+        inFlightKey = key
+        inFlightFilter = filter
+        pendingKey = nil
+        return .start(generation: generation, cancelCurrent: cancelCurrent)
+    }
+
+    /// A rebuild ended. Returns the coalesced key a
+    /// follow-up should run for, when ticks landed
+    /// while it ran. A superseded generation (cancelled
+    /// by a filter change) finishing late clears
+    /// nothing and schedules nothing.
+    mutating func finished(generation finished: Int) -> String? {
+        guard finished == generation, inFlightKey != nil else { return nil }
+        let pending = pendingKey
+        inFlightKey = nil
+        inFlightFilter = nil
+        pendingKey = nil
+        return pending
+    }
+}
+
+/// When a paging rebuild may replace what is on
+/// screen. Same filter, not yet complete: only once
+/// the re-read has caught up with what Eric is looking
+/// at — the grid keeps its rows and its height while
+/// new titles page in behind it, then grows. A
+/// complete read always publishes (a source really
+/// can shrink), and a different filter always does
+/// (the old mode's rows were cleared at the swap).
+nonisolated enum OnDemandCatalogPublishV2 {
+    static func shouldPublish(
+        heldCount: Int, incomingCount: Int,
+        sameFilter: Bool, isComplete: Bool
+    ) -> Bool {
+        if !sameFilter || isComplete { return true }
+        return incomingCount >= heldCount
+    }
+
+    /// Rails are dropped only for a different catalog.
+    /// A load tick refreezing them from nothing was the
+    /// collapse Eric saw; the follow-up rebuild
+    /// refreezes them in place at its end instead.
+    static func shouldInvalidateRails(sameFilter: Bool) -> Bool {
+        !sameFilter
+    }
+}
+
 // MARK: - What an empty grid means
 
 /// What On Demand's grid is showing, decided from

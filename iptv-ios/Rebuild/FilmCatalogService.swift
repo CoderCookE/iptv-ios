@@ -717,6 +717,40 @@ actor FilmCatalogService {
         return result
     }
 
+    /// The library rows carrying any of `titles`,
+    /// filter-checked — the TMDB rails' "In your
+    /// library" lookup (Dec 10, 2026). One fetch on the
+    /// indexed title for the whole rail set (a hundred
+    /// titles at most), the same visible-set filter
+    /// page(...) applies, values out. The old match read
+    /// an index built over the whole held catalog at the
+    /// END of a rebuild, so the markers — like the rails
+    /// themselves — waited on 1.17M rows paging in. The
+    /// exact-title fetch can miss a stored title whose
+    /// case or decoration differs from TMDB's; the held
+    /// index still answers for those once a rebuild
+    /// completes, and a missed marker never hides a rail.
+    func libraryRows(
+        titled titles: [String], filter: FilmLoadFilterV2
+    ) async -> FilmRowsResult {
+        probe.record()
+        var result = FilmRowsResult(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        let wanted = Set(titles.filter { !$0.isEmpty })
+        guard !wanted.isEmpty else { return result }
+        let context = ModelContext(container)
+        let rows = (try? context.fetch(FetchDescriptor<FilmV2>(
+            predicate: #Predicate { wanted.contains($0.title) }))) ?? []
+        let visible = enabledSlugsByKey(
+            forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
+            in: context)
+        result.rows = rows
+            .filter { filter.passes(FilmLightRow($0), enabledSlugs: visible[$0.key] ?? []) }
+            .map(FilmRow.init)
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        return result
+    }
+
     /// Stored film-source rows per slug, as indexed
     /// fetchCounts — one per slug asked about, never a
     /// catalog walk (Dec 10, Eric: "it looks like the

@@ -33,14 +33,16 @@
 // build number stays the project's own (App Store
 // versioning is not this stamp's job).
 //
-// Why not the git SHA from a build-phase script: it is the
-// ideal label, but it means editing the project file's
-// app targets and a user script phase (sandboxing differs
-// per target, git may be absent, a failing phase breaks
-// Eric's build) on a machine with no Xcode to prove it
-// fails soft. Recorded in docs/REBUILD.md as the upgrade
-// to make when someone can build it once; until then the
-// stamp above is manual and mandatory.
+// Why not generated at build time (a script phase stamping
+// the build machine's clock, or the git SHA): that is the
+// ideal, and it means editing the project file's app
+// targets and a user script phase — sandboxing differs per
+// target here, Pods phases are in the same lists, git may
+// be absent, and a failing phase breaks the very build it
+// labels — on a machine with no Xcode to prove it fails
+// soft even once. Recorded in docs/REBUILD.md as the
+// upgrade to make when someone can build it once; until
+// then the stamp above is manual, mandatory, and one line.
 
 import Foundation
 
@@ -59,11 +61,11 @@ enum RebuildInfo {
     /// Which app-code commit this binary is — see the
     /// build-stamp rule in the file header. Bump in every
     /// commit that changes app code.
-    nonisolated static let buildStamp = "2026-12-10.1"
+    nonisolated static let buildStamp = "2026.12.10.19.19.14"
 
     /// The label the profile gate renders, e.g.
     /// "1.0 (1) · Rebuild M11 (TV icon pending) · build
-    /// 2026-12-10.1": the bundle's short version
+    /// 2026.12.10.19.18.42": the bundle's short version
     /// and build number, read from the bundle at runtime
     /// (CFBundleShortVersionString / CFBundleVersion), plus
     /// the rebuild identity above. Falls back to "?" for a

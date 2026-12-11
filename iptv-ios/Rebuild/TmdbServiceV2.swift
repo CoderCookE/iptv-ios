@@ -691,6 +691,35 @@ actor TmdbServiceV2 {
         }
     }
 
+    /// The TMDB rails' lists for one mode — trending
+    /// plus the mode's curated lists that came back
+    /// non-empty — through the cache-first fetchers
+    /// above (Dec 10, 2026, Eric: "I don't see any of
+    /// the TMDB rails at the top"). This is the caller
+    /// trending(...) and curatedList(...) never had: On
+    /// Demand read the rails only through the
+    /// enrichment warm, which is cache-only, so the
+    /// cache was never populated and the rails were
+    /// empty on every device. Bounded by construction:
+    /// five list reads, 24h TTL, stale fallback, the
+    /// shared throttle and dedupe in the network actor;
+    /// a warm cache answers with no network at all. No
+    /// catalog, no enrichment — the rails must not wait
+    /// on either. Empty without a key (the caller says
+    /// so; it checks hasKey first).
+    func railLists(mode: String) async
+        -> (trending: [TmdbTitleV2], curated: [TmdbCuratedRailV2]) {
+        let trending = await trending(mode: mode)
+        var curated: [TmdbCuratedRailV2] = []
+        for list in TmdbCuratedListV2.forMode(mode) {
+            let titles = await curatedList(list)
+            if !titles.isEmpty {
+                curated.append(TmdbCuratedRailV2(list: list, titles: titles))
+            }
+        }
+        return (trending: trending, curated: curated)
+    }
+
     /// Details + Where to watch for a TMDB title picked
     /// from a rail, where there is no library film to
     /// match against. Cache-first, keyed by TMDB id.
