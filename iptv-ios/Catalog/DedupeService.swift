@@ -308,11 +308,23 @@ enum DedupeConstants {
 actor DedupeService {
 
     private let container: ModelContainer
+    /// Where the completion fingerprint, the hold count
+    /// and the launch marker live. Injected (the
+    /// SetupCopyService seam) because the fingerprint is
+    /// only meaningful beside the store it describes:
+    /// the standard defaults are the one real store's,
+    /// and a test's in-memory store must bring its own,
+    /// or two stores with the same film count stamp each
+    /// other done (the Dec 11 first CI run: a merged
+    /// two-film catalog stamped films=2, and every later
+    /// two-film test store was skipped as unchanged).
+    private let defaults: UserDefaults
     let probe = ExecutorProbe()
     private var inFlight: (task: Task<FilmDedupeOutcomeV2, Never>, token: UUID)?
 
-    init(container: ModelContainer) {
+    init(container: ModelContainer, defaults: UserDefaults = .standard) {
         self.container = container
+        self.defaults = defaults
     }
 
     /// Run the pass, or join the run already in flight:
@@ -357,7 +369,7 @@ actor DedupeService {
         // Twice-stopped hold and the small-memory guard
         // (LaunchSafetyV2): neither stamps completion,
         // both are said plainly in Settings -> Data.
-        guard !BulkJobHoldV2.isHeld(BulkJobV2.dedupe),
+        guard !BulkJobHoldV2.isHeld(BulkJobV2.dedupe, defaults: defaults),
               !BulkMemoryGuardV2.defers(BulkJobV2.dedupe)
         else { return outcome }
         guard await BulkWorkGateV2.shared.acquire("dedupe") else {
@@ -370,10 +382,15 @@ actor DedupeService {
         let fingerprintAtStart = BulkJobBookkeepingV2
             .fingerprint(container: container)
         guard BulkJobBookkeepingV2.shouldRun(
-            job: "dedupe", fingerprint: fingerprintAtStart)
+            job: "dedupe", fingerprint: fingerprintAtStart,
+            defaults: defaults)
         else { return outcome }
-        LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.dedupe)
-        defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.dedupe) }
+        LaunchMarkerV2.noteBulkStarted(
+            job: BulkJobV2.dedupe, defaults: defaults)
+        defer {
+            LaunchMarkerV2.noteBulkFinished(
+                job: BulkJobV2.dedupe, defaults: defaults)
+        }
 
         // Two light scans, candidates only (see
         // FilmDedupeV2's candidate logic). Identity fields
@@ -415,7 +432,7 @@ actor DedupeService {
         // What the pass actually held, for Settings -> Data
         // and the next memory argument: candidates, not
         // catalog. Defaults, user-scale, no catalog read.
-        UserDefaults.standard.set(
+        defaults.set(
             candidates.count, forKey: "bulkJob.v1.dedupe.candidates")
 
         // Source counts decide survivors, only inside
@@ -452,7 +469,8 @@ actor DedupeService {
             BulkJobBookkeepingV2.noteCompleted(
                 job: "dedupe",
                 fingerprint: BulkJobBookkeepingV2.fingerprint(
-                    container: container))
+                    container: container),
+                defaults: defaults)
             return outcome
         }
 
@@ -736,7 +754,8 @@ actor DedupeService {
             BulkJobBookkeepingV2.noteCompleted(
                 job: "dedupe",
                 fingerprint: BulkJobBookkeepingV2.fingerprint(
-                    container: container))
+                    container: container),
+                defaults: defaults)
         }
         outcome.ranOnMainThread = probe.lastRunOnMainThread ?? true
         return outcome

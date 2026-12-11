@@ -151,12 +151,35 @@ struct DedupeRuleV2Tests {
 
     /// Episodes are distinct entries: same show, different
     /// SxxExx markers never merge, even with a year-0 twin.
+    /// The keys are the ones ingest actually stamps -
+    /// mergeKey carries the marker as its own component
+    /// ("vod|show s01e01|0|s01e01") - because a key
+    /// without it is a row no load can produce, and the
+    /// pass quite rightly re-keys such a row to the
+    /// canonical key a fresh parse matches (Dec 11, 2026,
+    /// first CI run: the hand-written keys here omitted
+    /// the marker, and the two single-member re-keys were
+    /// the rule working, not episodes merging).
     @Test func episodeMarkersStayDistinct() {
         let entries = FilmDedupeV2.canonicalEntries(for: [
+            identity(FilmParserV2.mergeKey(title: "Show S01E01", year: 0),
+                     "Show S01E01", 0, kind: "tv"),
+            identity(FilmParserV2.mergeKey(title: "Show S01E02", year: 0),
+                     "Show S01E02", 0, kind: "tv"),
+        ])
+        #expect(entries.isEmpty)
+        // And a marker-less key really is re-keyed, alone,
+        // to its own episode's canonical key - never into
+        // the other episode.
+        let rekeyed = FilmDedupeV2.canonicalEntries(for: [
             identity("vod|show s01e01|0", "Show S01E01", 0, kind: "tv"),
             identity("vod|show s01e02|0", "Show S01E02", 0, kind: "tv"),
         ])
-        #expect(entries.isEmpty)
+        #expect(rekeyed.map(\.finalKey) == [
+            FilmParserV2.mergeKey(title: "Show S01E01", year: 0),
+            FilmParserV2.mergeKey(title: "Show S01E02", year: 0),
+        ])
+        #expect(rekeyed.allSatisfy { $0.memberKeys.count == 1 })
     }
 
     /// A lone film with a clean key needs no work.
@@ -191,6 +214,22 @@ struct DedupeServiceTests {
 
     private func makeContainer() throws -> ModelContainer {
         try RebuildSchema.makeContainer(inMemory: true)
+    }
+
+    /// This store's own bookkeeping: the completion
+    /// fingerprint describes one store, and the standard
+    /// defaults would let another test's same-sized
+    /// catalog stamp this one done (Dec 11, 2026, first
+    /// CI run).
+    private func freshDefaults() -> UserDefaults {
+        let name = "catalog.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    private func makeService(_ container: ModelContainer) -> DedupeService {
+        DedupeService(container: container, defaults: freshDefaults())
     }
 
     private func insertFilm(
@@ -232,7 +271,7 @@ struct DedupeServiceTests {
             updatedAt: Date(timeIntervalSince1970: 1000), title: "American Gladiators"))
         try context.save()
 
-        let outcome = await DedupeService(container: container).run()
+        let outcome = await makeService(container).run()
         #expect(outcome.ranOnMainThread == false)
         #expect(outcome.entriesMerged == 1)
         #expect(outcome.rowsDeleted == 2)
@@ -273,12 +312,21 @@ struct DedupeServiceTests {
         insertFilm(context, key: "vod|dup|2010", title: "Dup", year: 2010, url: "https://x/2.mp4")
         try context.save()
 
-        let service = DedupeService(container: container)
+        let service = makeService(container)
         _ = await service.run()
         let second = await service.run()
         #expect(second.entriesMerged == 0)
         #expect(second.rowsDeleted == 0)
         #expect(second.saves == 0)
+        // The second run above may be the completion
+        // fingerprint answering, so idempotence is also
+        // pinned the hard way: a service with no
+        // bookkeeping at all walks the merged catalog and
+        // still finds nothing to do.
+        let unbookkept = await makeService(container).run()
+        #expect(unbookkept.entriesMerged == 0)
+        #expect(unbookkept.rowsDeleted == 0)
+        #expect(unbookkept.saves == 0)
         let check = ModelContext(container)
         let films = try check.fetch(FetchDescriptor<FilmV2>())
         #expect(films.count == 1)
@@ -295,7 +343,7 @@ struct DedupeServiceTests {
         insertFilm(context, key: "vod|dup|2010", title: "Dup", year: 2010, url: "https://x/2.mp4")
         try context.save()
 
-        let service = DedupeService(container: container)
+        let service = makeService(container)
         async let first = service.run()
         async let second = service.run()
         let outcomes = await (first, second)
@@ -325,7 +373,7 @@ struct DedupeServiceTests {
                    kind: "tv", url: "https://x/t.mp4")
         try context.save()
 
-        let service = DedupeService(container: container)
+        let service = makeService(container)
         for _ in 0..<2 {
             let outcome = await service.run()
             #expect(outcome.entriesMerged == 0)

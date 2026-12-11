@@ -37,8 +37,21 @@ struct LocalProxyErrorTests {
         let error = LocalProxyError.upstreamFailure(
             url: URL(string: origin.url)!, status: 403, origin: origin)
         let text = error.errorDescription ?? ""
-        #expect(text.contains("username/password were rejected"))
-        #expect(text.contains("Check the sign-in in Settings"))
+        // The copy moved on from "username/password were
+        // rejected... Check the sign-in in Settings" when
+        // connection limits turned out to be the common
+        // panel 403: a sign-in that was sent is still
+        // named as the first suspect, the limit and the
+        // just-closed stream are explained, and the retry
+        // advice is there. Pinned at that specificity, not
+        // loosened to "mentions 403".
+        #expect(text.contains("HTTP 403"))
+        #expect(text.contains("the sign-in was rejected"))
+        #expect(text.contains("at its connection limit"))
+        #expect(text.contains("a just-closed stream can count for a minute"))
+        #expect(text.contains("a redirect dropped the sign-in"))
+        #expect(text.contains("wait a moment and retry"))
+        #expect(!text.contains("No sign-in was involved"))
     }
 
     @Test func credentialsInTheAddressCountAsSent() {

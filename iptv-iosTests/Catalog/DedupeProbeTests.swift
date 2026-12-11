@@ -19,6 +19,22 @@ import Testing
 @MainActor
 struct DedupeProbeTests {
 
+    /// This store's own bookkeeping: the completion
+    /// fingerprint describes one store, and the standard
+    /// defaults would let another test's same-sized
+    /// catalog stamp this one done (Dec 11, 2026, first
+    /// CI run).
+    private func freshDefaults() -> UserDefaults {
+        let name = "catalog.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    private func makeService(_ container: ModelContainer) -> DedupeService {
+        DedupeService(container: container, defaults: freshDefaults())
+    }
+
     @Test func runRunsOffMainThread() async throws {
         let container = try RebuildSchema.makeContainer(inMemory: true)
         let context = ModelContext(container)
@@ -38,7 +54,7 @@ struct DedupeProbeTests {
             sourceSlug: "v1", rank: 0, engineRaw: "avPlayer"))
         try context.save()
 
-        let service = DedupeService(container: container)
+        let service = makeService(container)
         let outcome = await service.run()
         #expect(outcome.entriesMerged == 1)
         #expect(outcome.ranOnMainThread == false)
@@ -47,7 +63,7 @@ struct DedupeProbeTests {
 
     @Test func emptyCatalogRunStillRunsOffMainThread() async throws {
         let container = try RebuildSchema.makeContainer(inMemory: true)
-        let service = DedupeService(container: container)
+        let service = makeService(container)
         let outcome = await service.run()
         #expect(outcome.entriesMerged == 0)
         #expect(outcome.saves == 0)

@@ -232,7 +232,10 @@ struct ConfigTransferV2Tests {
         #expect(summary.credentialsMoved == 0)
         let restored = try emptyContext.fetch(FetchDescriptor<PlaylistV2>())
         #expect(restored.first?.slug == "vod-1")
-        #expect(restored.first?.authKind == .none)
+        // Spelled out: `== .none` on the optional chain
+        // resolves to Optional.none (nil), so this asserted
+        // the row was MISSING and failed on a correct row.
+        #expect(restored.first?.authKind == PlaylistAuthKind.none)
         let restoredSources = try emptyContext.fetch(FetchDescriptor<OnDemandSourceV2>())
         #expect(restoredSources.first?.collection == "prelinger")
     }

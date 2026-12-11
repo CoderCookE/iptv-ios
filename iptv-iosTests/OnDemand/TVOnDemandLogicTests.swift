@@ -178,14 +178,33 @@ struct TVOnDemandLogicTests {
         let mkv = source("https://x.example/a.mkv", format: "mkv", engine: .vlc)
         let mp4 = source("https://x.example/a.mp4", format: "mp4", engine: .avPlayer)
         let ogv = source("https://x.example/a.ogv", format: "ogv", engine: nil)
-        // First playable in try order decides.
+        // Native first (Dec 11, 2026, superseding the
+        // first-playable-in-try-order rule this test was
+        // written against — PlaybackSessionV2Tests pins
+        // the same change): hardware decode beats rank,
+        // so an MKV ranked above an MP4 still opens the
+        // native player, especially on an A8.
         #expect(TVFilmRoutingLogic.presentationEngine(
-            sources: [ogv, mkv, mp4], preferredSourceURL: nil) == .vlc)
+            sources: [ogv, mkv, mp4], preferredSourceURL: nil) == .avPlayer)
         #expect(TVFilmRoutingLogic.presentationEngine(
             sources: [mp4, mkv], preferredSourceURL: nil) == .avPlayer)
-        // The named source goes first, so it decides.
+        // Nothing native: first playable in try order.
+        #expect(TVFilmRoutingLogic.presentationEngine(
+            sources: [ogv, mkv], preferredSourceURL: nil) == .vlc)
+        // The named source goes first, so it decides —
+        // naming the MKV in Play from still gets VLC.
         #expect(TVFilmRoutingLogic.presentationEngine(
             sources: [mp4, mkv], preferredSourceURL: mkv.url) == .vlc)
+        // A name that names nothing here, or names a
+        // source no player can open, decides nothing:
+        // native first still applies, never a silent fall
+        // back to first-playable.
+        #expect(TVFilmRoutingLogic.presentationEngine(
+            sources: [mkv, mp4],
+            preferredSourceURL: "https://x.example/gone.mkv") == .avPlayer)
+        #expect(TVFilmRoutingLogic.presentationEngine(
+            sources: [ogv, mkv, mp4],
+            preferredSourceURL: ogv.url) == .avPlayer)
         // Nothing routes: the native model, whose refusal
         // wording is the honest answer.
         #expect(TVFilmRoutingLogic.presentationEngine(

@@ -99,6 +99,12 @@ actor EnrichmentService {
     nonisolated static let providerPrimeCap = 30
 
     private let container: ModelContainer
+    /// The completion fingerprint's home, injected for
+    /// the reason DedupeService's is: a fingerprint
+    /// describes one store, so a test's in-memory store
+    /// brings its own defaults instead of being stamped
+    /// done by another store with the same counts.
+    private let defaults: UserDefaults
     let tmdb: TmdbServiceV2
     let probe = ExecutorProbe()
 
@@ -109,9 +115,13 @@ actor EnrichmentService {
     private var genreFetched: Set<String> = []
     private var providerPrimed: Set<String> = []
 
-    init(container: ModelContainer, tmdb: TmdbServiceV2? = nil) {
+    init(
+        container: ModelContainer, tmdb: TmdbServiceV2? = nil,
+        defaults: UserDefaults = .standard
+    ) {
         self.container = container
         self.tmdb = tmdb ?? TmdbServiceV2(container: container)
+        self.defaults = defaults
     }
 
     /// Run the pass, or join the run already in
@@ -150,7 +160,7 @@ actor EnrichmentService {
         // scan walks the whole catalog, so it never
         // overlaps dedupe or series grouping.
         guard !BulkWorkPauseV2.isPaused else { return outcome }
-        guard !BulkJobHoldV2.isHeld(BulkJobV2.enrichment),
+        guard !BulkJobHoldV2.isHeld(BulkJobV2.enrichment, defaults: defaults),
               !BulkMemoryGuardV2.defers(BulkJobV2.enrichment)
         else { return outcome }
         guard await BulkWorkGateV2.shared.acquire("enrichment") else {
@@ -160,10 +170,15 @@ actor EnrichmentService {
         let fingerprintAtStart = BulkJobBookkeepingV2.fingerprint(
             container: container, includeTmdbCache: true)
         guard BulkJobBookkeepingV2.shouldRun(
-            job: "enrichment", fingerprint: fingerprintAtStart)
+            job: "enrichment", fingerprint: fingerprintAtStart,
+            defaults: defaults)
         else { return outcome }
-        LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.enrichment)
-        defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.enrichment) }
+        LaunchMarkerV2.noteBulkStarted(
+            job: BulkJobV2.enrichment, defaults: defaults)
+        defer {
+            LaunchMarkerV2.noteBulkFinished(
+                job: BulkJobV2.enrichment, defaults: defaults)
+        }
 
         // A page at a time, whole (Dec 10, 2026, deferred
         // #1, now a blocker: the TV crashed a minute after
@@ -296,10 +311,33 @@ actor EnrichmentService {
                 title: film.title, year: film.year, mediaKind: film.mediaKind)
             await Task.yield()
         }
+        // Stamp what the pass MET, not what it left
+        // behind - the opposite of dedupe, deliberately
+        // (Dec 11, 2026, first CI run). The network
+        // halves are capped at 30 a run, so a pass that
+        // fetched anything has by construction not
+        // finished the catalog: films past the cap are
+        // still genre-less, and the responses just cached
+        // are new input the cache halves have not applied
+        // everywhere. Stamping the post-run fingerprint
+        // (as this did) declared that state done, and the
+        // next launch skipped enrichment until a load
+        // happened to move a count - the cap stopped
+        // metering across runs and became a lifetime cap
+        // per catalog state. The start fingerprint keeps
+        // both rules: a run whose fetches grew the TMDB
+        // cache leaves a different fingerprint than it
+        // stamped, so the next run reaches the genre-less
+        // films past the cap; a run that found nothing new (every
+        // claim a miss, or a TTL rewrite of a row already
+        // counted) leaves the fingerprint it stamped, and
+        // an unchanged catalog is not walked again. Cache
+        // rows are only ever added for titles not already
+        // cached, so the continuing runs are bounded by
+        // the catalog, never a loop.
         BulkJobBookkeepingV2.noteCompleted(
-            job: "enrichment",
-            fingerprint: BulkJobBookkeepingV2.fingerprint(
-                container: container, includeTmdbCache: true))
+            job: "enrichment", fingerprint: fingerprintAtStart,
+            defaults: defaults)
         return outcome
     }
 

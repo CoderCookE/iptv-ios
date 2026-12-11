@@ -186,7 +186,13 @@ struct FilmCatalogServiceTests {
         #expect(keys == ["a", "e", "eta", "z"])
         #expect(Set(keys).count == keys.count)
         #expect(hidden == 1)
-        #expect(offset == 8)
+        // Seven, not the store's eight rows: the offset is
+        // within the kind (the mode is a predicate, as
+        // sliceIsExactlyTheVisibleSet pins for one slice),
+        // so the TV row is never walked by a Movies page.
+        // This expectation still said 8 from before the
+        // predicate landed (Dec 11, 2026, first CI run).
+        #expect(offset == 7)
     }
 
     @Test func pagingAcrossSmallScanPagesIsComplete() async throws {

@@ -475,10 +475,63 @@ actor FilmCatalogService {
         // tests' seam) is honoured exactly, as before.
         var rawLimit = min(scanPageSize, max(limit * 2, 500))
         var seenKidsShows: Set<String> = []
-        while slice.keys.count < limit {
-            if Task.isCancelled { break }
+        guard limit > 0 else {
+            slice.nextOffset = scanned
+            return slice
+        }
+        // One row's verdict under this grid, shared by
+        // the slice and the peek below so the two can
+        // never disagree about what a later slice holds.
+        // The genre walk (M11c's TV genre grid) is a
+        // narrowing of the same visible set, not a second
+        // filter definition: a row outside the genre is
+        // simply not this grid's row, and the hidden
+        // count stays the whole catalog's toggle count,
+        // as page(...) has always reported it.
+        enum Verdict { case grid, hidden, neither }
+        func verdict(_ row: FilmLightRow, _ hasSource: Set<String>) -> Verdict {
+            if filter.passes(row, enabledSlugs: hasSource) {
+                // Kids: one card per show among the
+                // approved episodes (per-title approval).
+                let duplicateShow = filter.kidsRestriction.isKids
+                    && filter.seriesGrouped && !row.showKey.isEmpty
+                    && !seenKidsShows.insert(row.showKey).inserted
+                return !duplicateShow && (genre == nil || row.hasGenre(genre ?? ""))
+                    ? .grid : .neither
+            }
+            return filter.isToggleHidden(row, enabledSlugs: hasSource)
+                ? .hidden : .neither
+        }
+        // A filled slice PEEKS for the next grid row
+        // before answering (Dec 11, 2026, first CI run).
+        // Filling exactly at the limit used to answer
+        // "not exhausted" unread, so a grid whose last
+        // visible row landed on a page edge - everything
+        // after it adult, unplayable or switched off -
+        // claimed more forever: an empty trailing page
+        // on the phone, and on the TV a Continue button
+        // at the window ceiling that replaced the window
+        // with nothing. isExhausted now means what the
+        // grids read it as: no later row belongs to this
+        // grid. The peek consumes nothing - the resume
+        // offset is fixed where the slice filled, and
+        // the hidden rows it crosses are only counted
+        // when the store really ends there (otherwise
+        // the next slice crosses and counts them itself,
+        // exactly once). In a dense catalog the next grid
+        // row is inside the raw page already in hand; a
+        // sparse stretch is read at most twice, once by
+        // the peek and once by the slice it promised.
+        var resumeOffset: Int?
+        var tailHidden = 0
+        while true {
+            if Task.isCancelled {
+                slice.nextOffset = resumeOffset ?? scanned
+                return slice
+            }
             let rows = rawPage(context: context, offset: scanned, limit: rawLimit, kind: filter.mode, filter: filter)
             guard !rows.isEmpty else {
+                slice.toggleHiddenCount += tailHidden
                 slice.nextOffset = scanned
                 slice.isExhausted = true
                 return slice
@@ -486,40 +539,39 @@ actor FilmCatalogService {
             let visible = enabledSlugsByKey(
                 forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
                 in: context)
-            var consumed = 0
-            for row in rows {
-                consumed += 1
-                let hasSource = visible[row.key] ?? []
-                // The genre walk (M11c's TV genre grid) is
-                // a narrowing of the same visible set, not
-                // a second filter definition: a row outside
-                // the genre is simply not this grid's row,
-                // and the hidden count stays the whole
-                // catalog's toggle count, as page(...) has
-                // always reported it.
-                if filter.passes(row, enabledSlugs: hasSource) {
-                    // Kids: one card per show among the
-                    // approved episodes (per-title approval).
-                    let duplicateShow = filter.kidsRestriction.isKids
-                        && filter.seriesGrouped && !row.showKey.isEmpty
-                        && !seenKidsShows.insert(row.showKey).inserted
-                    if !duplicateShow, genre == nil || row.hasGenre(genre ?? "") {
-                        slice.keys.append(row.key)
+            for (index, row) in rows.enumerated() {
+                switch verdict(row, visible[row.key] ?? []) {
+                case .grid:
+                    if let resumeOffset {
+                        // The peek found the next slice's
+                        // first row: more is a fact, and
+                        // the resume is where this slice
+                        // filled, mid-page included.
+                        slice.nextOffset = resumeOffset
+                        return slice
                     }
-                } else if filter.isToggleHidden(row, enabledSlugs: hasSource) {
-                    slice.toggleHiddenCount += 1
+                    slice.keys.append(row.key)
+                    if slice.keys.count >= limit {
+                        resumeOffset = scanned + index + 1
+                        // The peek simulates the NEXT slice,
+                        // which starts with no shows seen:
+                        // this slice's kids shows must not
+                        // hide the next slice's first card.
+                        seenKidsShows = []
+                    }
+                case .hidden:
+                    if resumeOffset == nil {
+                        slice.toggleHiddenCount += 1
+                    } else {
+                        tailHidden += 1
+                    }
+                case .neither:
+                    break
                 }
-                if slice.keys.count >= limit { break }
             }
-            scanned += consumed
-            if consumed < rows.count {
-                // The slice filled mid-page: resume exactly
-                // here next time. Not exhausted — the rest of
-                // this page is still unread.
-                slice.nextOffset = scanned
-                return slice
-            }
+            scanned += rows.count
             if rows.count < rawLimit {
+                slice.toggleHiddenCount += tailHidden
                 slice.nextOffset = scanned
                 slice.isExhausted = true
                 return slice
@@ -527,8 +579,6 @@ actor FilmCatalogService {
             rawLimit = min(scanPageSize, rawLimit * 2)
             await Task.yield()
         }
-        slice.nextOffset = scanned
-        return slice
     }
 
     /// One raw page of the store in title order — light

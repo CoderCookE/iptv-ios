@@ -201,7 +201,15 @@ struct EpgIngestServiceTests {
         // counts move when the marks land).
         #expect(progress.values.first == EpgIngestProgress(
             coveredChannels: 2, programmesStored: 0, coverageJustMarked: true))
-        #expect(progress.values.last == EpgIngestProgress(coveredChannels: 2, programmesStored: 2))
+        // The last report is the one committed tier's
+        // rebuild cue (tiered commits, Dec 10, 2026) -
+        // this test predated it and expected a plain
+        // count report. Nothing here is starred, and
+        // favoritesStored says so: 0, on every report.
+        #expect(progress.values.last == EpgIngestProgress(
+            coveredChannels: 2, programmesStored: 2, tierJustStored: true))
+        #expect(progress.values.allSatisfy { $0.favoritesStored == 0 })
+        #expect(progress.values.filter(\.tierJustStored).count == 1)
     }
 
     @Test func reingestReplacesProgrammesWithoutDuplicating() async throws {

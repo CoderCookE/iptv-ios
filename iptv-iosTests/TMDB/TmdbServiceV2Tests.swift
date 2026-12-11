@@ -225,7 +225,22 @@ struct TmdbServiceV2Tests {
     @Test func titleCleaningAndCacheKeyMatchV1() {
         #expect(TmdbServiceV2.cleanTitle("Dune (2021) director Denis Villeneuve") == "Dune")
         #expect(TmdbServiceV2.cleanTitle("\"Alien\" [Director's Cut]") == "Alien")
+        // The closing quote was hidden behind whatever
+        // suffix followed it, every suffix spelling; and
+        // suffixes stack. (Dec 11, 2026: the one-pass
+        // cleaner left `Alien"` here - real bug, first
+        // suite run.)
+        #expect(TmdbServiceV2.cleanTitle("'Alien' (1979)") == "Alien")
+        #expect(TmdbServiceV2.cleanTitle("\"Alien\" 1080p") == "Alien")
+        #expect(TmdbServiceV2.cleanTitle("\u{201C}Alien\u{201D} [Director's Cut]") == "Alien")
+        #expect(TmdbServiceV2.cleanTitle("Alien [Director's Cut] 1080p") == "Alien")
+        #expect(TmdbServiceV2.cleanTitle("Alien 1080p [Director's Cut]") == "Alien")
+        // Interior apostrophes are the title's own.
+        #expect(TmdbServiceV2.cleanTitle("Ocean's Eleven (2001)") == "Ocean's Eleven")
+        #expect(TmdbServiceV2.cleanTitle("\"Ocean's Eleven\" [HD]") == "Ocean's Eleven")
         #expect(TmdbServiceV2.cacheKey(title: "Dune", year: 2021) == "title|dune|2021")
+        #expect(TmdbServiceV2.cacheKey(title: "\"Alien\" [Director's Cut]", year: 1979)
+            == "title|alien|1979")
     }
 
     @Test func bestMatchPrefersExactTitleAndYear() {

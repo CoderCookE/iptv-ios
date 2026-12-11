@@ -72,6 +72,26 @@ struct EnrichmentServiceTests {
             keyProvider: { key })
     }
 
+
+    /// This store's own bookkeeping: the completion
+    /// fingerprint describes one store, and the standard
+    /// defaults would let another test's same-sized
+    /// catalog stamp this one done (Dec 11, 2026, first
+    /// CI run).
+    private func freshDefaults() -> UserDefaults {
+        let name = "catalog.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
+    private func makeService(
+        _ container: ModelContainer, _ tmdb: TmdbServiceV2
+    ) -> EnrichmentService {
+        EnrichmentService(
+            container: container, tmdb: tmdb, defaults: freshDefaults())
+    }
+
     private func seedFilm(
         _ context: ModelContext,
         key: String, title: String, year: Int,
@@ -142,7 +162,7 @@ struct EnrichmentServiceTests {
                 id: 21, title: "Cached Film",
                 genres: [TmdbGenreV2(id: 18, name: "Drama")]))
 
-        let service = EnrichmentService(container: container, tmdb: tmdb)
+        let service = makeService(container, tmdb)
         let outcome = await service.run()
 
         #expect(outcome.filmsScanned == 3)
@@ -210,7 +230,7 @@ struct EnrichmentServiceTests {
             throw TmdbErrorV2.notFound
         }
         let tmdb = makeTmdb(container: container, script: script)
-        let service = EnrichmentService(container: container, tmdb: tmdb)
+        let service = makeService(container, tmdb)
 
         let first = await service.run()
         #expect(first.genrelessFilms == 35)
@@ -241,7 +261,7 @@ struct EnrichmentServiceTests {
         try context.save()
         let script = FetchScript { _ in throw TmdbErrorV2.noAPIKey }
         let tmdb = makeTmdb(container: container, script: script, key: nil)
-        let service = EnrichmentService(container: container, tmdb: tmdb)
+        let service = makeService(container, tmdb)
 
         let outcome = await service.run()
         #expect(outcome.filmsScanned == 0)
@@ -269,7 +289,7 @@ struct EnrichmentServiceTests {
             value: TmdbDetailsV2(
                 id: 31, title: "Held Film",
                 genres: [TmdbGenreV2(id: 18, name: "Drama")]))
-        let service = EnrichmentService(container: container, tmdb: tmdb)
+        let service = makeService(container, tmdb)
 
         let input = TmdbFilmInputV2(
             key: "vod|held film|2015", title: "Held Film",
@@ -311,7 +331,7 @@ struct EnrichmentServiceTests {
             throw TmdbErrorV2.notFound
         }
         let tmdb = makeTmdb(container: container, script: script)
-        let service = EnrichmentService(container: container, tmdb: tmdb)
+        let service = makeService(container, tmdb)
 
         let input = TmdbFilmInputV2(
             key: "vod|shared film|2018", title: "Shared Film",
@@ -362,7 +382,7 @@ struct EnrichmentServiceTests {
                 id: 21, results: ["US": TmdbRegionProvidersV2(
                     link: nil, flatrate: [netflix], rent: nil,
                     buy: nil, free: nil, ads: nil)]))
-        let service = EnrichmentService(container: container, tmdb: tmdb)
+        let service = makeService(container, tmdb)
 
         let input = TmdbFilmInputV2(
             key: "vod|cached film|2001", title: "Cached Film",

@@ -215,12 +215,15 @@ nonisolated enum BulkJobHoldV2 {
     private static let lock = NSLock()
     private static var overridden: Set<String> = []
 
-    static func isHeld(_ job: String) -> Bool {
+    static func isHeld(
+        _ job: String, defaults: UserDefaults = .standard
+    ) -> Bool {
         lock.lock()
         let isOverridden = overridden.contains(job)
         lock.unlock()
         return !isOverridden
-            && BulkJobDeathsV2.count(job: job) >= BulkJobDeathsV2.holdThreshold
+            && BulkJobDeathsV2.count(job: job, defaults: defaults)
+                >= BulkJobDeathsV2.holdThreshold
     }
 
     static var heldJobs: [String] {

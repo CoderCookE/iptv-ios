@@ -945,10 +945,10 @@ final class GuideLoadRunner: ObservableObject {
                                 programmesStored: progress.programmesStored,
                                 favoritesStored: progress.favoritesStored))
                         if progress.coverageJustMarked
-                            || progress.favoritesJustStored {
+                            || progress.tierJustStored {
                             // Coverage changed what Guide Only
-                            // and the counts say, or the stars'
-                            // programmes just landed: rebuild
+                            // and the counts say, or a priority
+                            // tier's programmes just landed: rebuild
                             // the Guide now, not when the whole
                             // guide finishes inserting.
                             self?.onGuideCatalogChanged?(slug)

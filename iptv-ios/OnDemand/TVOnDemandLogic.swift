@@ -334,7 +334,8 @@ enum TVFilmDetailLogic {
 
 enum TVFilmRoutingLogic {
     /// The engine a film presentation opens: the shared
-    /// session rule (first playable source in try order
+    /// session rule (named source, else native first,
+    /// else first playable in try order, Dec 11, 2026
     /// — extensionless Xtream /movie/ addresses route
     /// native, mkv/ts/webm to VLC, all decided by
     /// PlaybackRouting at play-data time, never

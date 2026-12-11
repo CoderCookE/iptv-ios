@@ -1152,23 +1152,42 @@ actor TmdbServiceV2 {
     // MARK: - Title cleaning
 
     /// Strip quotes, credits, and suffixes from a
-    /// playlist title (v1's rule, verbatim).
+    /// playlist title (v1's rules, applied until stable).
+    /// One pass in v1's order was a real bug the first
+    /// suite run caught (Dec 11, 2026): quotes were
+    /// trimmed BEFORE the suffixes, so a closing quote a
+    /// suffix was hiding survived - `"Alien" [Director's
+    /// Cut]` cleaned to `Alien"`, which then searched
+    /// TMDB and keyed the cache with the quote on. The
+    /// same one-pass shape dropped stacked suffixes
+    /// (`[Director's Cut] 1080p` kept the bracket, the
+    /// quality having been in the way). Every step only
+    /// shrinks the string, so repeating until nothing
+    /// changes terminates; interior apostrophes are
+    /// never touched (Ocean's Eleven stays Ocean's).
     static func cleanTitle(_ raw: String) -> String {
         var title = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        title = title.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-        if let paren = title.range(of: "\\s*\\(\\d{4}\\)", options: .regularExpression) {
-            title = String(title[..<paren.lowerBound])
-        }
-        if let director = title.range(
-            of: "\\s+director\\s+.*$", options: [.regularExpression, .caseInsensitive]) {
-            title = String(title[..<director.lowerBound])
-        }
-        title = title.replacingOccurrences(
-            of: "\\s*\\[[^\\]]*\\]\\s*$", with: "", options: .regularExpression)
-        title = title.replacingOccurrences(
-            of: "\\s+(720p|1080p|4K|HD|SD)\\s*$", with: "",
-            options: [.regularExpression, .caseInsensitive])
-        return title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var previous: String
+        repeat {
+            previous = title
+            title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            title = title.trimmingCharacters(
+                in: CharacterSet(charactersIn: "\"'\u{201C}\u{201D}\u{2018}\u{2019}"))
+            if let paren = title.range(of: "\\s*\\(\\d{4}\\)", options: .regularExpression) {
+                title = String(title[..<paren.lowerBound])
+            }
+            if let director = title.range(
+                of: "\\s+director\\s+.*$", options: [.regularExpression, .caseInsensitive]) {
+                title = String(title[..<director.lowerBound])
+            }
+            title = title.replacingOccurrences(
+                of: "\\s*\\[[^\\]]*\\]\\s*$", with: "", options: .regularExpression)
+            title = title.replacingOccurrences(
+                of: "\\s+(720p|1080p|4K|HD|SD)\\s*$", with: "",
+                options: [.regularExpression, .caseInsensitive])
+            title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        } while title != previous
+        return title
     }
 
     static func cacheKey(title: String, year: Int) -> String {

@@ -106,6 +106,7 @@ struct ProfileStoreV2Tests {
         let second = ViewingProfileV2(name: "Second", createdAt: Date(timeIntervalSince1970: 200))
         var secondSettings = ProfileSettings()
         secondSettings.favoritesOnly = true
+        secondSettings.onlyGuideData = true
         second.settings = secondSettings
         context.insert(first)
         context.insert(second)
@@ -113,9 +114,10 @@ struct ProfileStoreV2Tests {
         ProfileStoreV2.activeProfileId = first.id
 
         // On-screen state at the moment of the switch:
-        // favoritesOnly off (differs from Second's stored
-        // on, matches neither profile's map concerns).
+        // both toggles off (differing from Second's stored
+        // on, matching neither profile's map concerns).
         UserDefaults.standard.set(false, forKey: AppSettingsKey.favoritesOnly)
+        UserDefaults.standard.set(false, forKey: AppSettingsKey.onlyGuideData)
 
         ProfileStoreV2.switchProfile(to: second, profiles: [first, second], context: context)
 
@@ -124,6 +126,30 @@ struct ProfileStoreV2Tests {
         // snapshot it received.
         #expect(first.settings.sourceEnabled == ["panel": false])
         // The new profile's stored settings were applied.
+        #expect(UserDefaults.standard.bool(forKey: AppSettingsKey.onlyGuideData) == true)
+        // Except where the Guide LANDS (GuideLandingV2,
+        // Dec 11, 2026, Eric: "when the app loads we
+        // should default to favorites in the guide if
+        // there are any"): switchProfile applies the
+        // stored settings and then landOnFavorites decides
+        // favoritesOnly from the profile's stars alone.
+        // Second stored it on but has starred nothing, so
+        // it lands on its ordinary default — the stored
+        // flag this test used to assert is no longer the
+        // landing's input.
+        #expect(UserDefaults.standard.bool(forKey: AppSettingsKey.favoritesOnly) == false)
+
+        // Give Second a star and come back: now it lands
+        // on Favorites, even though the snapshot taken on
+        // the way out stored favoritesOnly off. First,
+        // starless, lands ordinary in between.
+        context.insert(FavoriteV2(
+            key: "panel|alpha.us", name: "Alpha", profileId: second.id))
+        try context.save()
+        ProfileStoreV2.switchProfile(to: first, profiles: [first, second], context: context)
+        #expect(UserDefaults.standard.bool(forKey: AppSettingsKey.favoritesOnly) == false)
+        ProfileStoreV2.switchProfile(to: second, profiles: [first, second], context: context)
+        #expect(ProfileStoreV2.activeProfileId == second.id)
         #expect(UserDefaults.standard.bool(forKey: AppSettingsKey.favoritesOnly) == true)
     }
 
