@@ -1093,6 +1093,234 @@ actor SeriesGroupingService {
     }
 }
 
+// MARK: - The manual regroup (Dec 11, 2026 07:36 EST)
+
+extension SeriesGroupingService {
+
+    private struct RegroupPageOutcome {
+        var rows = 0
+        var grouped = 0
+        var newShows = 0
+        var joinedExisting = 0
+        var skipped = 0
+    }
+
+    /// Re-read the TV rows with no show under the current
+    /// identity rules, at Eric's press only (the design
+    /// and the ungrouped-only rule are in
+    /// SeriesRegroupV2.swift). The backfill's own
+    /// machinery throughout, because it already solved
+    /// this device: a persisted (title, key) cursor so
+    /// each title is visited once and a resume never
+    /// re-walks the checked prefix, the standard pace
+    /// (1,000-row pages on the TV, 2,000 on the phone,
+    /// resting at least as long as each page took), the
+    /// bulk gate per page, playback waited out between
+    /// pages holding nothing, a fresh context per page
+    /// and only that page's shows in memory. Cancel and
+    /// error keep the checkpoint; a finished run counts
+    /// what is actually left. Refused, plainly, until
+    /// the first grouping is ready and while safe mode
+    /// holds catalog work - the button says the same, so
+    /// this guard is the belt to its braces.
+    func regroupUngrouped(
+        fresh: Bool,
+        pace: SeriesGroupingPaceV2 = .standard,
+        defaults: UserDefaults = .standard,
+        progress: @MainActor @Sendable (SeriesRegroupStatusV2) -> Void = { _ in }
+    ) async -> SeriesRegroupStatusV2 {
+        probe.record()
+        var status = SeriesRegroupStateV2.stored(defaults: defaults)
+            ?? SeriesRegroupStatusV2(version: ShowIdentityV2.version)
+        guard SeriesGroupingStateV2.isReady(defaults: defaults),
+              !BulkWorkPauseV2.isSafeModePaused else {
+            status.errorMessage =
+                "grouping is not ready on this device yet, so there is no ungrouped set to re-read."
+            return status
+        }
+        let resuming = !fresh
+            && SeriesRegroupStateV2.hasCheckpoint(defaults: defaults)
+        if !resuming {
+            SeriesRegroupStateV2.clearCursor(defaults: defaults)
+            status = SeriesRegroupStatusV2(version: ShowIdentityV2.version)
+            do {
+                status.before = try ungroupedCount()
+            } catch {
+                status.errorMessage = error.localizedDescription
+                SeriesRegroupStateV2.save(status, defaults: defaults)
+                return status
+            }
+        }
+        status.errorMessage = nil
+        status.finished = false
+        status.remaining = nil
+        SeriesRegroupStateV2.save(status, defaults: defaults)
+        await progress(status)
+        var lastPublished = Date()
+
+        while !Task.isCancelled {
+            // Playback first (BulkWorkPauseV2), exactly as
+            // the backfill: a run Eric pressed still
+            // stands down between pages while something
+            // plays on small hardware, and picks itself
+            // back up when playback ends.
+            await BulkWorkPauseV2.waitOutPlayback()
+            if Task.isCancelled || BulkWorkPauseV2.isSafeModePaused { break }
+            guard await BulkWorkGateV2.shared.acquire(
+                "series regroup", yieldToLoads: true) else { break }
+            let started = Date()
+            let outcome: RegroupPageOutcome
+            do {
+                outcome = try regroupOnePage(
+                    pageSize: pace.pageSize, defaults: defaults)
+            } catch {
+                BulkWorkGateV2.shared.release("series regroup")
+                status.errorMessage = error.localizedDescription
+                SeriesRegroupStateV2.save(status, defaults: defaults)
+                refreshGroupingCounts(defaults: defaults)
+                await progress(status)
+                return status
+            }
+            BulkWorkGateV2.shared.release("series regroup")
+            if outcome.rows == 0 {
+                status.finished = true
+                status.remaining = (try? ungroupedCount()) ?? status.remaining
+                SeriesRegroupStateV2.clearCursor(defaults: defaults)
+                break
+            }
+            status.checked += outcome.rows
+            status.grouped += outcome.grouped
+            status.newShows += outcome.newShows
+            status.joinedExisting += outcome.joinedExisting
+            status.skipped += outcome.skipped
+            SeriesRegroupStateV2.save(status, defaults: defaults)
+            if Date().timeIntervalSince(lastPublished) >= 2 {
+                lastPublished = Date()
+                await progress(status)
+            }
+            let rest = pace.restSeconds(
+                afterWorkSeconds: Date().timeIntervalSince(started))
+            if rest > 0 {
+                try? await Task.sleep(for: .milliseconds(Int(rest * 1000)))
+            } else {
+                await Task.yield()
+            }
+        }
+        // Cancelled or finished, the grouping line's
+        // show and episode counts are this run's to
+        // refresh - quoting the numbers from before it
+        // would be the stale-count bug in a new hat.
+        SeriesRegroupStateV2.save(status, defaults: defaults)
+        refreshGroupingCounts(defaults: defaults)
+        await progress(status)
+        return status
+    }
+
+    /// One page of ungrouped TV rows in title order past
+    /// the cursor, re-read and bookkept in one save.
+    /// The predicate rides the kind+title+key index and
+    /// the cursor only ever moves forward, so the whole
+    /// run is one walk, never a page re-scanning what
+    /// earlier pages checked. A show that already exists
+    /// is loaded from its bookkeeping and keeps its card
+    /// row - new rows join it as non-cards and its counts
+    /// are re-stamped in the same save; a show seen for
+    /// the first time takes the first of its rows in
+    /// title order as the card, the backfill's rule.
+    private func regroupOnePage(
+        pageSize: Int, defaults: UserDefaults
+    ) throws -> RegroupPageOutcome {
+        probe.record()
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        var descriptor: FetchDescriptor<FilmV2>
+        if let cursor = SeriesRegroupStateV2.cursor(defaults: defaults) {
+            let title = cursor.title
+            let key = cursor.key
+            descriptor = FetchDescriptor<FilmV2>(
+                predicate: #Predicate {
+                    $0.kind == "tv" && $0.showKey == ""
+                        && ($0.title > title
+                            || ($0.title == title && $0.key > key))
+                },
+                sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        } else {
+            descriptor = FetchDescriptor<FilmV2>(
+                predicate: #Predicate { $0.kind == "tv" && $0.showKey == "" },
+                sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        }
+        descriptor.fetchLimit = pageSize
+        let page = try context.fetch(descriptor)
+        guard !page.isEmpty else { return RegroupPageOutcome() }
+        var outcome = RegroupPageOutcome(rows: page.count)
+        for film in page {
+            // The backfill's per-row isolation: an absurd
+            // title stays its own card, counted.
+            if film.title.count > 2000 {
+                film.isCatalogCard = true
+                outcome.skipped += 1
+            } else {
+                SeriesGroupingLogicV2.applyIdentity(to: film)
+            }
+            film.seriesStamped = true
+        }
+        let grouped = page.filter(\.isEpisodeRow)
+        outcome.grouped = grouped.count
+        if !grouped.isEmpty {
+            let slugs = sourceSlugs(forKeys: grouped.map(\.key), in: context)
+            let keys = Set(grouped.map(\.showKey))
+            var shows = loadShows(keys: keys, in: context)
+            let newKeys = keys.filter { shows[$0] == nil }
+            outcome.newShows = newKeys.count
+            outcome.joinedExisting = grouped.filter {
+                !newKeys.contains($0.showKey)
+            }.count
+            for film in grouped {
+                var show = shows[film.showKey] ?? Accumulator(
+                    key: film.showKey, title: film.showTitle, year: film.year,
+                    posterURL: film.posterURL, group: film.group,
+                    genreKeys: film.genreKeys,
+                    representativeFilmKey: film.key)
+                film.isCatalogCard = show.representativeFilmKey == film.key
+                if !film.isCatalogCard {
+                    film.showEpisodeCount = 0
+                    film.showSeasonCount = 0
+                }
+                show.codes.insert(SeriesGroupingLogicV2.code(
+                    season: film.season, episode: film.episode))
+                show.rowCount += 1
+                if show.posterURL.isEmpty { show.posterURL = film.posterURL }
+                show.slugs.formUnion(slugs[film.key] ?? [])
+                shows[film.showKey] = show
+            }
+            writeShows(keys, from: shows, in: context)
+            finalizeCards(keys: keys, shows: shows, in: context)
+        }
+        try context.save()
+        if let last = page.last {
+            SeriesRegroupStateV2.saveCursor(
+                title: last.title, key: last.key, defaults: defaults)
+        }
+        return outcome
+    }
+
+    /// Thrown, never read as zero: zero would tell Eric
+    /// there was nothing to regroup when the store
+    /// simply failed to answer.
+    private func ungroupedCount() throws -> Int {
+        let context = ModelContext(container)
+        return try context.fetchCount(FetchDescriptor<FilmV2>(
+            predicate: #Predicate { $0.kind == "tv" && $0.showKey == "" }))
+    }
+
+    private func refreshGroupingCounts(defaults: UserDefaults) {
+        var grouping = SeriesGroupingStateV2.status(defaults: defaults)
+        grouping.showCount = showRowCount()
+        grouping.episodeCount = summedEpisodeCount()
+        SeriesGroupingStateV2.save(grouping, defaults: defaults)
+    }
+}
+
 extension FilmV2 {
     nonisolated var isEpisodeRow: Bool { !showKey.isEmpty }
 }
@@ -1219,6 +1447,7 @@ final class SeriesGroupingCenterV2: ObservableObject {
 struct SeriesGroupingSettingsSectionV2: View {
     let container: ModelContainer
     @ObservedObject private var center = SeriesGroupingCenterV2.shared
+    @ObservedObject private var regroup = SeriesRegroupCenterV2.shared
     @State private var enabled = SeriesGroupingStateV2.isEnabled()
     @State private var ungroupedCount: Int?
 
@@ -1248,6 +1477,8 @@ struct SeriesGroupingSettingsSectionV2: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            SeriesRegroupSettingsV2(
+                container: container, groupingEnabled: enabled)
             BackgroundWorkDiagnosticsV2(container: container)
             if center.status.pausedAfterCrash, enabled {
                 Button("Resume grouping") {
@@ -1259,9 +1490,11 @@ struct SeriesGroupingSettingsSectionV2: View {
             enabled = SeriesGroupingStateV2.isEnabled()
             center.refreshStatus()
         }
-        .task {
+        .task(id: regroup.completionCount) {
             // One fetchCount in the grouping actor, on
             // this screen only - never a catalog walk.
+            // Re-run when a regroup ends, so the number
+            // beside the button is the new one.
             ungroupedCount = await SeriesGroupingService(
                 container: container).ungroupedTVCount()
         }
