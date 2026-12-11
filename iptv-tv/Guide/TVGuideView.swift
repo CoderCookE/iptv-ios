@@ -391,7 +391,15 @@ struct TVGuideView: View {
     }
 
     @ViewBuilder private var guideContent: some View {
-        if livePlaylists.isEmpty {
+        if livePlaylists.isEmpty, isKidsProfile {
+            // Add source and samples are Settings doors,
+            // and Settings is behind the parent PIN here
+            // (Dec 11, 2026). A kid whose sources are all
+            // off - a new source is its adder's alone now -
+            // gets the approval door, not an add form.
+            KidsEmptyApprovalViewV2()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if livePlaylists.isEmpty {
             TVEmptySourcesView(
                 sourcesSwitchedOff: playlists.contains { $0.kind.isLive },
                 isSeeding: isSeedingSamples,

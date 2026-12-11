@@ -104,6 +104,13 @@ nonisolated struct SyncedPlaylistV2: SetupSyncItemV2 {
     var refererOverride: String
     var userAgentOverride: String
     var createdAt: Date
+    /// Who added it (Dec 11, 2026, SourceEnablementV2):
+    /// a source arriving from another device must land
+    /// on for its adder alone there too, not for everyone
+    /// who never touched it. Optional so a document
+    /// written by an older build still decodes; nil and
+    /// "" both mean a legacy row.
+    var addedByProfileId: String? = nil
 
     func sameFields(as other: Self) -> Bool {
         var a = self; var b = other
@@ -128,6 +135,8 @@ nonisolated struct SyncedSourceV2: SetupSyncItemV2 {
     var apiBaseUrl: String?
     var seedQueriesJSON: String
     var createdAt: Date
+    /// See SyncedPlaylistV2.addedByProfileId.
+    var addedByProfileId: String? = nil
 
     func sameFields(as other: Self) -> Bool {
         var a = self; a.updatedAt = other.updatedAt
@@ -207,6 +216,8 @@ nonisolated struct SyncedImportedV2: SetupSyncItemV2 {
     var watchURL: String
     var playlistKey: String
     var playlistTitle: String
+    /// Optional so older documents decode (PRD #6).
+    var importedByProfileId: String? = nil
     func sameFields(as other: Self) -> Bool {
         var a = self; a.updatedAt = other.updatedAt
         return a == other
@@ -520,7 +531,8 @@ enum SetupSyncEngineV2 {
                 playlistId: row.playlistId, collection: row.collection,
                 kind: row.kind,
                 apiBaseUrl: row.apiBaseUrl.map(SetupSyncLogicV2.sanitizedAddress),
-                seedQueriesJSON: row.seedQueriesJSON, createdAt: row.createdAt)
+                seedQueriesJSON: row.seedQueriesJSON, createdAt: row.createdAt,
+                addedByProfileId: row.addedByProfileId)
         }
         let s = SetupSyncLogicV2.stamp(
             current: sourceItems, previous: previous?.sources,
@@ -598,7 +610,8 @@ enum SetupSyncEngineV2 {
                 posterURL: SetupSyncLogicV2.sanitizedAddress(row.posterURL),
                 durationSec: row.durationSec,
                 watchURL: SetupSyncLogicV2.sanitizedAddress(row.watchURL),
-                playlistKey: row.playlistKey, playlistTitle: row.playlistTitle)
+                playlistKey: row.playlistKey, playlistTitle: row.playlistTitle,
+                importedByProfileId: row.importedByProfileId)
         }
         let i = SetupSyncLogicV2.stamp(
             current: importedItems, previous: previous?.imported,
@@ -633,7 +646,8 @@ enum SetupSyncEngineV2 {
             authUsername: username, vpnOnly: row.vpnOnly,
             refererOverride: row.refererOverride,
             userAgentOverride: row.userAgentOverride,
-            createdAt: row.createdAt)
+            createdAt: row.createdAt,
+            addedByProfileId: row.addedByProfileId)
     }
 
     // MARK: Apply
@@ -677,10 +691,17 @@ enum SetupSyncEngineV2 {
                     row.authUsername = item.authUsername
                     changed = true
                 }
+                // The adder only fills a gap: provenance
+                // never changes hands.
+                if row.addedByProfileId.isEmpty,
+                   let adder = item.addedByProfileId, !adder.isEmpty {
+                    row.addedByProfileId = adder
+                    changed = true
+                }
             } else {
                 let slug = playlists.contains { $0.slug == item.slug }
                     ? "user-\(UUID().uuidString)" : item.slug
-                context.insert(PlaylistV2(
+                let row = PlaylistV2(
                     slug: slug, name: item.name, url: item.url,
                     kind: PlaylistKind(rawValue: item.kindRaw) ?? .live,
                     isEnabled: item.isEnabled, country: item.country,
@@ -690,7 +711,9 @@ enum SetupSyncEngineV2 {
                     authUsername: item.authUsername, vpnOnly: item.vpnOnly,
                     refererOverride: item.refererOverride,
                     userAgentOverride: item.userAgentOverride,
-                    createdAt: item.createdAt))
+                    createdAt: item.createdAt)
+                row.addedByProfileId = item.addedByProfileId ?? ""
+                context.insert(row)
                 changed = true
             }
         }
@@ -715,8 +738,13 @@ enum SetupSyncEngineV2 {
                     row.name = item.name; row.isEnabled = item.isEnabled
                     row.notes = item.notes; changed = true
                 }
+                if row.addedByProfileId.isEmpty,
+                   let adder = item.addedByProfileId, !adder.isEmpty {
+                    row.addedByProfileId = adder
+                    changed = true
+                }
             } else {
-                context.insert(OnDemandSourceV2(
+                let row = OnDemandSourceV2(
                     id: item.syncId,
                     type: OnDemandSourceType(rawValue: item.typeRaw) ?? .archive_collection,
                     name: item.name, isEnabled: item.isEnabled,
@@ -725,7 +753,9 @@ enum SetupSyncEngineV2 {
                     playlistId: item.playlistId, collection: item.collection,
                     kind: item.kind, apiBaseUrl: item.apiBaseUrl,
                     seedQueriesJSON: item.seedQueriesJSON,
-                    createdAt: item.createdAt))
+                    createdAt: item.createdAt)
+                row.addedByProfileId = item.addedByProfileId ?? ""
+                context.insert(row)
                 changed = true
             }
         }
@@ -842,12 +872,14 @@ enum SetupSyncEngineV2 {
         let imported = (try? context.fetch(FetchDescriptor<ImportedVideoV2>())) ?? []
         let importedByKey = Dictionary(uniqueKeysWithValues: imported.map { ($0.key, $0) })
         for (id, item) in doc.imported where importedByKey[id] == nil {
-            context.insert(ImportedVideoV2(
+            let row = ImportedVideoV2(
                 platform: ImportedVideoPlatform(rawValue: item.platformRaw) ?? .youtube,
                 videoId: item.videoId, title: item.title,
                 posterURL: item.posterURL, durationSec: item.durationSec,
                 watchURL: item.watchURL, playlistKey: item.playlistKey,
-                playlistTitle: item.playlistTitle, importedAt: item.updatedAt))
+                playlistTitle: item.playlistTitle, importedAt: item.updatedAt)
+            row.importedByProfileId = item.importedByProfileId ?? ""
+            context.insert(row)
             changed = true
         }
         for (key, _) in doc.tombstones where key.hasPrefix("imported|") {

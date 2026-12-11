@@ -175,6 +175,9 @@ struct AddPlaylistViewV2: View {
                     authUsername: decision.username,
                     vpnOnly: vpnOnly
                 )
+                // On for the profile adding it, nobody else
+                // (SourceEnablementV2, Dec 11, 2026).
+                playlist.addedByProfileId = SourceEnablementV2.currentProfileId()
                 modelContext.insert(playlist)
                 try modelContext.save()
                 // The new playlist's VPN-only flag is part

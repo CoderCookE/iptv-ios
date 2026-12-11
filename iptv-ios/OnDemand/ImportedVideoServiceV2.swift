@@ -77,8 +77,12 @@ struct ImportedVideoValueV2: Equatable, Sendable, Identifiable {
     var playlistKey: String
     var playlistTitle: String
     var importedAt: Date
+    var importedByProfileId: String = ""
 
     var id: String { key }
+    var groupKey: String {
+        ImportedEnablementV2.groupKey(playlistKey: playlistKey, videoKey: key)
+    }
 
     /// "Single videos" when this video came in on its
     /// own, else the playlist it came from — for
@@ -98,6 +102,7 @@ struct ImportedVideoValueV2: Equatable, Sendable, Identifiable {
         playlistKey = row.playlistKey
         playlistTitle = row.playlistTitle
         importedAt = row.importedAt
+        importedByProfileId = row.importedByProfileId
     }
 
     init(
@@ -856,11 +861,13 @@ actor ImportedVideoImportService {
                 predicate: #Predicate { $0.key == wantedKey }
             )).first
             guard existing == nil else { continue }
-            context.insert(ImportedVideoV2(
+            let row = ImportedVideoV2(
                 platform: draft.platform, videoId: draft.videoId, title: draft.title,
                 posterURL: draft.posterURL, durationSec: draft.durationSec,
                 watchURL: draft.watchURL, playlistKey: playlistKey,
-                playlistTitle: playlistTitle))
+                playlistTitle: playlistTitle)
+            row.importedByProfileId = SourceEnablementV2.currentProfileId()
+            context.insert(row)
             added += 1
         }
         try? context.save()

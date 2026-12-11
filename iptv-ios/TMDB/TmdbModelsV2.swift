@@ -154,6 +154,58 @@ struct TmdbCreditsV2: Codable, Equatable, Hashable, Sendable {
     var crew: [TmdbCrewMemberV2]
 }
 
+struct TmdbReleaseDatesV2: Codable, Equatable, Sendable {
+    struct Country: Codable, Equatable, Sendable {
+        struct Entry: Codable, Equatable, Sendable {
+            var certification: String = ""
+            enum CodingKeys: String, CodingKey { case certification }
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                certification = try c.decodeIfPresent(String.self, forKey: .certification) ?? ""
+            }
+        }
+        var iso31661: String = ""
+        var releaseDates: [Entry] = []
+        enum CodingKeys: String, CodingKey {
+            case iso31661 = "iso_3166_1"
+            case releaseDates = "release_dates"
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            iso31661 = try c.decodeIfPresent(String.self, forKey: .iso31661) ?? ""
+            releaseDates = try c.decodeIfPresent([Entry].self, forKey: .releaseDates) ?? []
+        }
+    }
+    var results: [Country] = []
+    enum CodingKeys: String, CodingKey { case results }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        results = try c.decodeIfPresent([Country].self, forKey: .results) ?? []
+    }
+}
+
+struct TmdbContentRatingsV2: Codable, Equatable, Sendable {
+    struct Country: Codable, Equatable, Sendable {
+        var iso31661: String = ""
+        var rating: String = ""
+        enum CodingKeys: String, CodingKey {
+            case iso31661 = "iso_3166_1"
+            case rating
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            iso31661 = try c.decodeIfPresent(String.self, forKey: .iso31661) ?? ""
+            rating = try c.decodeIfPresent(String.self, forKey: .rating) ?? ""
+        }
+    }
+    var results: [Country] = []
+    enum CodingKeys: String, CodingKey { case results }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        results = try c.decodeIfPresent([Country].self, forKey: .results) ?? []
+    }
+}
+
 struct TmdbDetailsV2: Codable, Equatable, Sendable {
     var id: Int
     var title: String?
@@ -168,6 +220,13 @@ struct TmdbDetailsV2: Codable, Equatable, Sendable {
     var runtime: Int?
     var numberOfSeasons: Int?
     var credits: TmdbCreditsV2?
+    var releaseDates: TmdbReleaseDatesV2?
+    var contentRatings: TmdbContentRatingsV2?
+    /// Set when this response was fetched with the
+    /// certification appends (PRD #6), so a details row
+    /// cached before ratings existed is refetched once
+    /// instead of reading as unrated forever.
+    var certificationFetched: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, overview, genres, runtime, credits
@@ -178,6 +237,24 @@ struct TmdbDetailsV2: Codable, Equatable, Sendable {
         case releaseDate = "release_date"
         case firstAirDate = "first_air_date"
         case numberOfSeasons = "number_of_seasons"
+        case releaseDates = "release_dates"
+        case contentRatings = "content_ratings"
+        case certificationFetched
+    }
+
+    /// The US certification, "" when TMDB has none.
+    /// Movies: release_dates US, first non-empty. TV:
+    /// content_ratings US. Never a vote, never guessed.
+    var usCertification: String {
+        if let us = releaseDates?.results.first(where: { $0.iso31661 == "US" }),
+           let cert = us.releaseDates.map(\.certification)
+               .first(where: { !$0.isEmpty }) {
+            return RatingCeilingV2.normalized(cert)
+        }
+        if let us = contentRatings?.results.first(where: { $0.iso31661 == "US" }) {
+            return RatingCeilingV2.normalized(us.rating)
+        }
+        return ""
     }
 
     var displayTitle: String { title ?? name ?? "" }

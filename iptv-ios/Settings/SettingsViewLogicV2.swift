@@ -128,6 +128,9 @@ enum SettingsViewLogicV2 {
             apiBaseUrl: entry.apiBaseUrl
         )
         source.setSeedQueries(entry.seedQueries)
+        // The profile tapping Add is the one it turns on
+        // for (SourceEnablementV2).
+        source.addedByProfileId = SourceEnablementV2.currentProfileId()
         return source
     }
 

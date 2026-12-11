@@ -148,6 +148,10 @@ enum AppSettingsKey {
     /// row is the record; these are the filters' snapshot).
     static let kidsApprovedFilms = "kidsApprovedFilms"
     static let kidsApprovedChannels = "kidsApprovedChannels"
+    static let kidsHiddenFilms = "kidsHiddenFilms"
+    static let kidsMovieCeiling = "kidsMovieCeiling"
+    static let kidsTVCeiling = "kidsTVCeiling"
+    static let kidsRequirePinToSwitch = "kidsRequirePinToSwitch"
     static let moviesOrTV = "vodMode" // "movies" or "tv"
     static let showTmdbDetails = "showTmdbDetails"
     static let showWhereToWatch = "showWhereToWatch"

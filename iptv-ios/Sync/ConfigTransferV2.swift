@@ -144,6 +144,10 @@ enum ConfigImportV2 {
                 refererOverride: entry.refererOverride ?? "",
                 userAgentOverride: entry.userAgentOverride ?? ""
             )
+            // An import is an add: on for the importing
+            // profile (as the file had it), not for
+            // everyone (SourceEnablementV2).
+            playlist.addedByProfileId = SourceEnablementV2.currentProfileId()
             context.insert(playlist)
             summary.playlistsAdded += 1
             if let decision = authDecision(for: entry.auth) {
@@ -186,6 +190,7 @@ enum ConfigImportV2 {
                     apiBaseUrl: entry.apiBaseUrl
                 )
                 source.setSeedQueries(entry.seedQueries ?? [])
+                source.addedByProfileId = SourceEnablementV2.currentProfileId()
                 context.insert(source)
                 summary.sourcesAdded += 1
             }

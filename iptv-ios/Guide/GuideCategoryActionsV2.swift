@@ -186,6 +186,12 @@ enum GuideCategoryActionsV2 {
                 "No kids have this profile as their parent, so there is nobody to share to from here.")
         }
         let guide = GuideCatalogService(container: container)
+        // Scope is the kid's sources and their parent's
+        // (KidsApprovalV2.sourceInApprovalScope): a
+        // category in a source the parent just added is
+        // exactly the one they are long-pressing.
+        let profiles = (try? ModelContext(container).fetch(
+            FetchDescriptor<ViewingProfileV2>())) ?? []
         var entries: [CategorySharePendingV2.Entry] = []
         for kid in kids where kid.settings.kind == .kids {
             let settings = kid.settings
@@ -193,7 +199,8 @@ enum GuideCategoryActionsV2 {
             filter.slugs = playlists
                 .filter {
                     $0.kind.isLive
-                        && ProfileStoreV2.isPlaylistEnabled($0, profile: kid)
+                        && KidsApprovalV2.sourceInApprovalScope(
+                            $0, kid: kid, profiles: profiles)
                 }
                 .map(\.slug)
             filter.adultVisible = false
@@ -238,6 +245,9 @@ enum GuideCategoryActionsV2 {
             settings.approvedChannelKeys = KidsApprovalLogicV2.snapshotMerged(
                 existing: settings.approvedChannelKeys,
                 categoryKeys: entry.keys)
+            settings = KidsApprovalV2.switchingOnSources(
+                settings, keys: entry.keys, isFilm: false,
+                context: context)
             KidsApprovalV2.save(settings, for: kid, context: context)
             var owed: Set<String> = []
             for key in entry.keys {

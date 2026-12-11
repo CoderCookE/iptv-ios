@@ -148,7 +148,8 @@ struct TVSettingsProfileView: View {
                 toKind: profile.settings.kind,
                 targetLocked: profile.settings.isPinLocked
                     && profile.id != activeProfile?.id,
-                parentPinSet: ParentPinV2.isSet) != .none {
+                parentPinSet: ParentPinV2.isSet,
+                                requirePinToSwitch: activeProfile?.settings.requirePinToSwitchProfiles ?? false) != .none {
                 NotificationCenter.default.post(
                     name: .iptvSwitchProfileRequested, object: nil)
                 return
@@ -209,6 +210,8 @@ struct TVCreateProfileView: View {
     @State private var suggestedParentPin = ""
     @State private var message: String?
     @State private var approveNowKid: ViewingProfileV2?
+    /// The household's first parent PIN (ParentControlsV2).
+    @State private var newParentPin = ""
 
     private var activeProfile: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
@@ -247,6 +250,13 @@ struct TVCreateProfileView: View {
                             profiles: profiles, parentId: $newParentId,
                             suggestedParentPin: $suggestedParentPin)
                     }
+                    if !ParentPinV2.isSet {
+                        Section("Parent PIN (required)") {
+                            SecureField("At least 4 digits", text: $newParentPin)
+                            Text("A kids profile needs a parent PIN: it locks Settings and the way out of the kids profile, and gates approving content. One PIN for the household, synced as a salted hash.")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
                 }
                 Section {
                     TextField("Optional 4-digit profile PIN", text: $newPin)
@@ -258,7 +268,11 @@ struct TVCreateProfileView: View {
                 Section {
                     Button("Add profile") { addProfile() }
                         .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty
-                                  || !(newPin.isEmpty || ProfilePinV2.isValidShape(newPin)))
+                                  || !(newPin.isEmpty || ProfilePinV2.isValidShape(newPin))
+                                  || (newKind == .kids
+                                      && !ParentControlsV2.kidCreationAllowed(
+                                        parentPinSet: ParentPinV2.isSet,
+                                        offeredPin: newParentPin)))
                     Button("Cancel") { dismiss() }
                     if let message {
                         Text(message)
@@ -285,6 +299,7 @@ struct TVCreateProfileView: View {
                 message = "A kid needs a standard profile as their parent. Add one first."
                 return
             }
+            if !ParentPinV2.isSet { ParentPinV2.set(newParentPin) }
             let kid = KidsParentV2.createKid(
                 name: name, parent: parent, kidPin: newPin,
                 suggestedParentPin: suggestedParentPin, context: modelContext)
@@ -297,6 +312,8 @@ struct TVCreateProfileView: View {
         var settings = ProfileStoreV2.newProfileSettings(
             kind: .standard, preserving: activeProfile)
         settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
+        settings = ProfileStoreV2.copyingSourceSwitches(
+            settings, from: activeProfile, context: modelContext)
         profile.settings = settings
         modelContext.insert(profile)
         try? modelContext.save()
@@ -483,6 +500,7 @@ struct TVKidsParentPinView: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
 
     @State private var parentPinEntry = ""
+    @State private var parentPinCurrentEntry = ""
     @State private var message: String?
     @State private var overrideKid: ViewingProfileV2?
 
@@ -518,11 +536,24 @@ struct TVKidsParentPinView: View {
                          ? "Parent PIN is set. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device."
                          : "No parent PIN yet. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device.")
                         .font(.callout).foregroundStyle(.secondary)
-                    TextField("Parent PIN, 4 or more digits", text: $parentPinEntry)
-                    Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
-                        ParentPinV2.set(parentPinEntry); parentPinEntry = ""
-                        message = "Parent PIN saved on this TV."
+                    if ParentPinV2.isSet {
+                        TextField("Current parent PIN", text: $parentPinCurrentEntry)
                     }
+                    TextField("New parent PIN, 4 or more digits", text: $parentPinEntry)
+                    Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
+                        if ParentPinRecoveryV2.changeAllowed(
+                            pinSet: ParentPinV2.isSet,
+                            currentMatches: ParentPinV2.verify(parentPinCurrentEntry),
+                            newPinValid: ParentPinV2.isValidShape(parentPinEntry)) {
+                            ParentPinV2.set(parentPinEntry)
+                            message = "Parent PIN saved. It syncs to your other devices."
+                        } else {
+                            message = "That current PIN did not match. Nothing changed."
+                        }
+                        parentPinEntry = ""; parentPinCurrentEntry = ""
+                    }
+                    Text("Forgot it? Apple TV has no Face ID or passcode prompt an app can call, so reset it on the phone - Settings, Profile, Forgot the parent PIN - and this TV follows by sync.")
+                        .font(.callout).foregroundStyle(.secondary)
                     .disabled(!ParentPinV2.isValidShape(parentPinEntry))
                     if let message {
                         Text(message).font(.callout).foregroundStyle(.secondary)

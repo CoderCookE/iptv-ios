@@ -148,6 +148,7 @@ actor RelatedFilmsService {
         var posterURL: String
         var kind: String
         var showKey: String
+        var usCertification: String
 
         init(_ film: FilmV2) {
             key = film.key
@@ -157,6 +158,7 @@ actor RelatedFilmsService {
             posterURL = film.posterURL
             kind = film.kind
             showKey = film.showKey
+            usCertification = film.usCertification
         }
 
         var row: RelatedFilmRowV2 {
@@ -195,7 +197,7 @@ actor RelatedFilmsService {
                 : FetchDescriptor<FilmV2>(
                     sortBy: [SortDescriptor(\.key)])
             descriptor.propertiesToFetch = [
-                \.key, \.title, \.year, \.group, \.posterURL, \.kind, \.showKey,
+                \.key, \.title, \.year, \.group, \.posterURL, \.kind, \.showKey, \.usCertification,
             ]
             descriptor.fetchLimit = Self.pageSize
             descriptor.fetchOffset = offset
@@ -211,7 +213,7 @@ actor RelatedFilmsService {
             // not before grouping touched this pass).
             let restriction = KidsRestrictionV2.current()
             for film in page where visible.contains(film.key)
-                && restriction.allowsFilm(film.key, showKey: film.showKey)
+                && restriction.allowsFilm(film.key, showKey: film.showKey, kind: film.kind, certification: film.usCertification)
                 && !(restriction.isKids && AdultCategoryV2.isAdult(film.group)) {
                 let value = film.row
                 if tmdbKeys.contains(film.key) {

@@ -19,10 +19,18 @@ struct TVImportedRailView: View {
     let playback: PlaybackService
     @Query(sort: \ImportedVideoV2.importedAt, order: .reverse)
     private var imported: [ImportedVideoV2]
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @State private var playing: ImportedVideoValueV2?
 
     private var values: [ImportedVideoValueV2] {
-        imported.prefix(30).map(ImportedVideoValueV2.init)
+        let profile = ProfileStoreV2.activeProfile(profiles: profiles)
+        return imported.map(ImportedVideoValueV2.init).filter {
+            ImportedEnablementV2.isEnabled(
+                explicit: profile?.settings.importedGroupEnabled[$0.groupKey],
+                importedByProfileId: $0.importedByProfileId,
+                profileId: profile?.id,
+                isKids: profile?.settings.kind == .kids)
+        }.prefix(30).map { $0 }
     }
 
     var body: some View {
