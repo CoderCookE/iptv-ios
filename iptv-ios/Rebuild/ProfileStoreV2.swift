@@ -230,6 +230,26 @@ struct ProfileSettings: Codable, Equatable {
     var showWhereToWatch: Bool = true
     var showTrending: Bool = true
     var showSuggestions: Bool = true
+    /// Rail switches per profile (Dec 10, 2026 late):
+    /// every On Demand rail on/off and the hidden-rail
+    /// sets lived as device-global toggles, so one
+    /// person turning Trending off turned it off for
+    /// everyone, kids included. In the settings JSON
+    /// they sync per profile under the profile record
+    /// merge, and the global toggle sync no longer
+    /// carries them. Trending and suggestions were
+    /// already here; these are the rest.
+    var showFeatured: Bool = true
+    var showCuratedRails: Bool = true
+    var showGenreRails: Bool = true
+    var showDecadeRails: Bool = true
+    var showContinueWatching: Bool = true
+    var showImportedVideos: Bool = true
+    var showNewlyAdded: Bool = true
+    var showHighestRated: Bool = true
+    var hiddenGenreRails: String = ""
+    var hiddenCuratedRails: String = ""
+    var hiddenDecadeRails: String = ""
     var moviesOrTV: String = "movies"
     var defaultGuideCountry: String = ""
     var defaultGuideCategory: String = ""
@@ -263,6 +283,27 @@ extension ProfileSettings {
         showWhereToWatch = try c.decodeIfPresent(Bool.self, forKey: .showWhereToWatch) ?? d.showWhereToWatch
         showTrending = try c.decodeIfPresent(Bool.self, forKey: .showTrending) ?? d.showTrending
         showSuggestions = try c.decodeIfPresent(Bool.self, forKey: .showSuggestions) ?? d.showSuggestions
+        // A profile written before rail switches moved in
+        // seeds them from this device's current global
+        // choices, once - factory defaults here would
+        // silently turn every rail back on at first apply.
+        // Every existing profile starts from what the
+        // household had, then diverges on its own.
+        let device = UserDefaults.standard
+        func deviceBool(_ key: String) -> Bool {
+            device.object(forKey: key) as? Bool ?? true
+        }
+        showFeatured = try c.decodeIfPresent(Bool.self, forKey: .showFeatured) ?? deviceBool(AppSettingsKey.showFeatured)
+        showCuratedRails = try c.decodeIfPresent(Bool.self, forKey: .showCuratedRails) ?? deviceBool(AppSettingsKey.showCuratedRails)
+        showGenreRails = try c.decodeIfPresent(Bool.self, forKey: .showGenreRails) ?? deviceBool(AppSettingsKey.showGenreRails)
+        showDecadeRails = try c.decodeIfPresent(Bool.self, forKey: .showDecadeRails) ?? deviceBool(AppSettingsKey.showDecadeRails)
+        showContinueWatching = try c.decodeIfPresent(Bool.self, forKey: .showContinueWatching) ?? deviceBool(AppSettingsKey.showContinueWatching)
+        showImportedVideos = try c.decodeIfPresent(Bool.self, forKey: .showImportedVideos) ?? deviceBool(AppSettingsKey.showImportedVideos)
+        showNewlyAdded = try c.decodeIfPresent(Bool.self, forKey: .showNewlyAdded) ?? deviceBool(AppSettingsKey.showNewlyAdded)
+        showHighestRated = try c.decodeIfPresent(Bool.self, forKey: .showHighestRated) ?? deviceBool(AppSettingsKey.showHighestRated)
+        hiddenGenreRails = try c.decodeIfPresent(String.self, forKey: .hiddenGenreRails) ?? device.string(forKey: AppSettingsKey.hiddenGenreRails) ?? ""
+        hiddenCuratedRails = try c.decodeIfPresent(String.self, forKey: .hiddenCuratedRails) ?? device.string(forKey: AppSettingsKey.hiddenCuratedRails) ?? ""
+        hiddenDecadeRails = try c.decodeIfPresent(String.self, forKey: .hiddenDecadeRails) ?? device.string(forKey: AppSettingsKey.hiddenDecadeRails) ?? ""
         moviesOrTV = try c.decodeIfPresent(String.self, forKey: .moviesOrTV) ?? d.moviesOrTV
         defaultGuideCountry = try c.decodeIfPresent(String.self, forKey: .defaultGuideCountry) ?? d.defaultGuideCountry
         defaultGuideCategory = try c.decodeIfPresent(String.self, forKey: .defaultGuideCategory) ?? d.defaultGuideCategory
@@ -275,6 +316,8 @@ extension ProfileSettings {
         case localOnly, showTmdbDetails, showWhereToWatch, showTrending
         case showSuggestions, moviesOrTV, defaultGuideCountry
         case defaultGuideCategory
+        case showFeatured, showCuratedRails, showGenreRails, showDecadeRails, showContinueWatching, showImportedVideos, showNewlyAdded, showHighestRated
+        case hiddenGenreRails, hiddenCuratedRails, hiddenDecadeRails
     }
 }
 
@@ -458,6 +501,17 @@ enum ProfileStoreV2 {
             showWhereToWatch: bool(AppSettingsKey.showWhereToWatch, fallback: true),
             showTrending: bool(AppSettingsKey.showTrending, fallback: true),
             showSuggestions: bool(AppSettingsKey.showSuggestions, fallback: true),
+            showFeatured: bool(AppSettingsKey.showFeatured, fallback: true),
+            showCuratedRails: bool(AppSettingsKey.showCuratedRails, fallback: true),
+            showGenreRails: bool(AppSettingsKey.showGenreRails, fallback: true),
+            showDecadeRails: bool(AppSettingsKey.showDecadeRails, fallback: true),
+            showContinueWatching: bool(AppSettingsKey.showContinueWatching, fallback: true),
+            showImportedVideos: bool(AppSettingsKey.showImportedVideos, fallback: true),
+            showNewlyAdded: bool(AppSettingsKey.showNewlyAdded, fallback: true),
+            showHighestRated: bool(AppSettingsKey.showHighestRated, fallback: true),
+            hiddenGenreRails: defaults.string(forKey: AppSettingsKey.hiddenGenreRails) ?? "",
+            hiddenCuratedRails: defaults.string(forKey: AppSettingsKey.hiddenCuratedRails) ?? "",
+            hiddenDecadeRails: defaults.string(forKey: AppSettingsKey.hiddenDecadeRails) ?? "",
             moviesOrTV: defaults.string(forKey: AppSettingsKey.moviesOrTV) ?? "movies",
             defaultGuideCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? "",
             defaultGuideCategory: defaults.string(forKey: AppSettingsKey.defaultGuideCategory) ?? ""
@@ -480,7 +534,20 @@ enum ProfileStoreV2 {
         settings.approvedChannelKeys = []
         settings.accessPinRecord = ""
         settings.parentProfileId = ""
-        if kind == .kids { settings.adultVisible = false }
+        if kind == .kids {
+            settings.adultVisible = false
+            // Kids start calm: TMDB-driven rails (which can
+            // name titles nobody approved) and imported
+            // videos off; Continue Watching and the library
+            // rails, which only ever hold approved titles,
+            // stay. A parent can turn any of it back on.
+            settings.showFeatured = false
+            settings.showTrending = false
+            settings.showCuratedRails = false
+            settings.showSuggestions = false
+            settings.showHighestRated = false
+            settings.showImportedVideos = false
+        }
         return settings
     }
 
@@ -513,6 +580,17 @@ enum ProfileStoreV2 {
         defaults.set(settings.showWhereToWatch, forKey: AppSettingsKey.showWhereToWatch)
         defaults.set(settings.showTrending, forKey: AppSettingsKey.showTrending)
         defaults.set(settings.showSuggestions, forKey: AppSettingsKey.showSuggestions)
+        defaults.set(settings.showFeatured, forKey: AppSettingsKey.showFeatured)
+        defaults.set(settings.showCuratedRails, forKey: AppSettingsKey.showCuratedRails)
+        defaults.set(settings.showGenreRails, forKey: AppSettingsKey.showGenreRails)
+        defaults.set(settings.showDecadeRails, forKey: AppSettingsKey.showDecadeRails)
+        defaults.set(settings.showContinueWatching, forKey: AppSettingsKey.showContinueWatching)
+        defaults.set(settings.showImportedVideos, forKey: AppSettingsKey.showImportedVideos)
+        defaults.set(settings.showNewlyAdded, forKey: AppSettingsKey.showNewlyAdded)
+        defaults.set(settings.showHighestRated, forKey: AppSettingsKey.showHighestRated)
+        defaults.set(settings.hiddenGenreRails, forKey: AppSettingsKey.hiddenGenreRails)
+        defaults.set(settings.hiddenCuratedRails, forKey: AppSettingsKey.hiddenCuratedRails)
+        defaults.set(settings.hiddenDecadeRails, forKey: AppSettingsKey.hiddenDecadeRails)
         defaults.set(settings.moviesOrTV, forKey: AppSettingsKey.moviesOrTV)
         defaults.set(settings.defaultGuideCountry, forKey: AppSettingsKey.defaultGuideCountry)
         defaults.set(settings.defaultGuideCategory, forKey: AppSettingsKey.defaultGuideCategory)
