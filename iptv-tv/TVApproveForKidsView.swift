@@ -78,42 +78,12 @@ struct TVApproveForKidsView: View {
     }
 }
 
-/// The long-press menu's half: same buttons, no heading.
-struct TVApproveForKidsMenuItems: View {
-    let key: String
-    let isFilm: Bool
-    @Environment(\.modelContext) private var modelContext
-    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
-    @AppStorage(AppSettingsKey.activeProfileKind) private var activeKind: String = "standard"
-
-    var body: some View {
-        if activeKind != ProfileKindV2.kids.rawValue {
-            ForEach(ProfileStoreV2.activeProfile(profiles: profiles)
-                    .map { KidsParentV2.kids(of: $0, in: profiles) } ?? []) { profile in
-                let approved = (isFilm
-                    ? profile.settings.approvedFilmKeys
-                    : profile.settings.approvedChannelKeys).contains(key)
-                Button(KidsApprovalLogicV2.actionTitle(
-                    name: profile.name, approved: approved)) {
-                    KidsApprovalV2.toggle(
-                        key: key, isFilm: isFilm,
-                        profile: profile, context: modelContext)
-                }
-            }
-            let kids = ProfileStoreV2.activeProfile(profiles: profiles)
-                .map { KidsParentV2.kids(of: $0, in: profiles) } ?? []
-            if KidsApprovalLogicV2.showsAllKids(kidsCount: kids.count) {
-                let all = kids.allSatisfy {
-                    (isFilm ? $0.settings.approvedFilmKeys
-                        : $0.settings.approvedChannelKeys).contains(key)
-                }
-                Button(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all)) {
-                    KidsApprovalV2.setForAllKids(
-                        key: key, isFilm: isFilm, approved: !all,
-                        profiles: kids, context: modelContext)
-                }
-            }
-        }
-    }
-}
+// The long-press menu's half lived here until Dec 11,
+// 2026 01:01 EST: TV-only, channels in the Guide only,
+// its own @Query inside the context menu, and no adult
+// block. Channel row menus are ChannelKidsMenuItemsV2
+// now (KidsApprovalV2.swift), both platforms, kids
+// handed in as values - one builder, so no surface can
+// quietly offer what another refuses. What remains
+// here is film detail's visible section.
 #endif // os(tvOS)

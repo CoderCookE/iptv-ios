@@ -22,6 +22,7 @@
 // Eric is where he was, by construction rather than by
 // a restore that can miss.
 
+import SwiftData
 import SwiftUI
 
 struct GlobalSearchViewV2: View {
@@ -31,6 +32,10 @@ struct GlobalSearchViewV2: View {
     let onToggleFavorite: (ChannelRow) -> Void
     let onSelectChannel: (ChannelRow) -> Void
     let onSelectFilm: (FilmRow) -> Void
+    /// This parent's kids (KidsApprovalV2.menuKids, by
+    /// whichever tab opened search), for a channel row's
+    /// long-press menu - search rows had no menu at all.
+    var kidsProfiles: [ViewingProfileV2] = []
 
     private var results: GlobalSearchResultsV2 { model.results }
 
@@ -148,6 +153,17 @@ struct GlobalSearchViewV2: View {
                             channelRow(row, preferred: index < results.livePreferredCount)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Open") { onSelectChannel(row) }
+                            Button(favoriteKeys.contains(row.key)
+                                ? "Remove favorite" : "Add favorite") {
+                                onToggleFavorite(row)
+                            }
+                            ChannelKidsMenuItemsV2(
+                                key: row.key,
+                                categoryKeys: row.categoryKeys,
+                                kids: kidsProfiles)
+                        }
                         FavoriteStarButtonV2(
                             channelName: row.name,
                             isFavorite: favoriteKeys.contains(row.key)

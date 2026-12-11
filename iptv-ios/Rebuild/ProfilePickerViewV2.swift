@@ -374,6 +374,14 @@ struct ApproveForKidsV2: View {
     let key: String
     let isFilm: Bool
     var showHint: Bool = true
+    /// Set for a CHANNEL, with the row's own categories:
+    /// the adult double block the row menus got (Dec 11,
+    /// 2026 01:01 EST) applies on detail too - no Add
+    /// for an adult or compound-adult channel, removal
+    /// of an old approval still offered, writes through
+    /// the guarded channel paths. Films leave it nil and
+    /// keep their existing approval untouched.
+    var channelCategoryKeys: String? = nil
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeKind: String = "standard"
@@ -392,14 +400,37 @@ struct ApproveForKidsV2: View {
             : profile.settings.approvedChannelKeys).contains(key)
     }
 
+    private var shownKids: [ViewingProfileV2] {
+        guard let channelCategoryKeys else { return kidsProfiles }
+        return kidsProfiles.filter {
+            KidsApprovalLogicV2.channelKidsItemShown(
+                categoryKeys: channelCategoryKeys,
+                approved: isApproved($0))
+        }
+    }
+    private var addAllowed: Bool {
+        channelCategoryKeys.map {
+            KidsApprovalLogicV2.channelAddAllowed(categoryKeys: $0)
+        } ?? true
+    }
+    private func toggle(_ profile: ViewingProfileV2) {
+        if let channelCategoryKeys {
+            KidsApprovalV2.toggleChannel(
+                key: key, categoryKeys: channelCategoryKeys,
+                profile: profile, context: modelContext)
+        } else {
+            KidsApprovalV2.toggle(
+                key: key, isFilm: isFilm,
+                profile: profile, context: modelContext)
+        }
+    }
+
     var body: some View {
         if activeKind != ProfileKindV2.kids.rawValue {
-            if kidsProfiles.count == 1, let kid = kidsProfiles.first {
+            if shownKids.count == 1, let kid = shownKids.first {
                 // One kid, no picker, their name on the button.
                 Button {
-                    KidsApprovalV2.toggle(
-                        key: key, isFilm: isFilm,
-                        profile: kid, context: modelContext)
+                    toggle(kid)
                 } label: {
                     Label(KidsApprovalLogicV2.actionTitle(
                             name: kid.name, approved: isApproved(kid)),
@@ -408,13 +439,11 @@ struct ApproveForKidsV2: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-            } else if !kidsProfiles.isEmpty {
+            } else if !shownKids.isEmpty {
                 Menu {
-                    ForEach(kidsProfiles) { profile in
+                    ForEach(shownKids) { profile in
                         Button {
-                            KidsApprovalV2.toggle(
-                                key: key, isFilm: isFilm,
-                                profile: profile, context: modelContext)
+                            toggle(profile)
                         } label: {
                             Label(KidsApprovalLogicV2.actionTitle(
                                     name: profile.name,
@@ -423,15 +452,28 @@ struct ApproveForKidsV2: View {
                                       ? "checkmark.circle.fill" : "figure.child")
                         }
                     }
-                    let all = kidsProfiles.allSatisfy { isApproved($0) }
-                    Button {
-                        KidsApprovalV2.setForAllKids(
-                            key: key, isFilm: isFilm, approved: !all,
-                            profiles: kidsProfiles, context: modelContext)
-                    } label: {
-                        Label(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all),
-                              systemImage: all ? "checkmark.circle.fill"
-                                  : "figure.2.and.child.holdinghands")
+                    if addAllowed,
+                       KidsApprovalLogicV2.showsAllKids(
+                           kidsCount: kidsProfiles.count) {
+                        let all = kidsProfiles.allSatisfy { isApproved($0) }
+                        Button {
+                            if let channelCategoryKeys {
+                                KidsApprovalV2.setChannelForAllKids(
+                                    key: key,
+                                    categoryKeys: channelCategoryKeys,
+                                    approved: !all, profiles: kidsProfiles,
+                                    context: modelContext)
+                            } else {
+                                KidsApprovalV2.setForAllKids(
+                                    key: key, isFilm: isFilm, approved: !all,
+                                    profiles: kidsProfiles,
+                                    context: modelContext)
+                            }
+                        } label: {
+                            Label(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all),
+                                  systemImage: all ? "checkmark.circle.fill"
+                                      : "figure.2.and.child.holdinghands")
+                        }
                     }
                 } label: {
                     Label(kidsProfiles.contains(where: { isApproved($0) })
@@ -441,7 +483,7 @@ struct ApproveForKidsV2: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-            } else if showHint {
+            } else if showHint, kidsProfiles.isEmpty {
                 Text(profiles.contains(where: { $0.settings.kind == .kids })
                      ? "No kids have this profile as their parent. Approval appears in the parent's profile; another adult can manage a kid from Settings → Profile with the parent-control PIN."
                      : "No kids profile yet. Add one in Settings → Profile — pick the parent first — and approval will appear here, named for each kid.")

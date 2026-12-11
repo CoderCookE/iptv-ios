@@ -575,6 +575,12 @@ struct TVSearchView: View {
                 TVChannelSurface.toggleFavorite(
                     row, favorites: favorites, context: modelContext)
             }
+            // The Guide row's kids block, which search
+            // never had (Eric, Dec 11, 2026 01:01 EST).
+            ChannelKidsMenuItemsV2(
+                key: row.key, categoryKeys: row.categoryKeys,
+                kids: KidsApprovalV2.menuKids(
+                    profiles: profiles, activeIsKids: isKidsProfile))
         }
     }
 }

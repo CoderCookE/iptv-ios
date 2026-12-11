@@ -1043,7 +1043,8 @@ struct GuideContentViewV2: View {
                             },
                             onLoadMore: { loadMoreGuidePage() },
                             recentKeys: Set(recentlyViewedKeys),
-                            onRemoveRecent: { removeRecent($0.key) }
+                            onRemoveRecent: { removeRecent($0.key) },
+                            kidsProfiles: myKids
                         ))
                     }
                 }
@@ -1060,7 +1061,8 @@ struct GuideContentViewV2: View {
                         favoriteKeys: favoriteKeys,
                         onToggleFavorite: { toggleFavorite($0) },
                         onSelectChannel: { selectedChannel = $0 },
-                        onSelectFilm: { openSearchFilm($0) })
+                        onSelectFilm: { openSearchFilm($0) },
+                        kidsProfiles: myKids)
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {

@@ -3231,3 +3231,34 @@ landing, re-landing, holds, Menu/back all as shipped at 4e107d0d.
 Device-only: how the panel actually reads on his TV, focus inside it,
 and which surface he meant - retest asks him to open Categories and
 then hold a category, and say which one still looks wrong.
+
+**01:01, hold a channel to add it to a kid (Eric, Dec 11, 2026).**
+"Pressing and holding a channel is supposed to also have the option of
+adding it to a kids profile I thought?" Audit, plainly: present in
+exactly one row menu and missing from the rest. The TV Guide grid row
+and its detail strip had TVApproveForKidsMenuItems - TV-only, its own
+@Query inside the context menu itself, no adult block at all; TV search
+rows never had it, iPhone Guide rows never had it, iPhone search rows
+had no long-press menu of any kind, and iPhone channel detail had
+approval, also unguarded. Why Eric did not see the TV Guide items is
+NOT proven from here (nobody saw his TV; the @Query-inside-the-menu is
+a suspect, not a finding) - the fix removes the suspect anyway. One
+builder, ChannelKidsMenuItemsV2: the screen decides this parent's kids
+(KidsApprovalV2.menuKids; nobody inside a kids profile, another adult's
+kids stay Settings-plus-PIN, no second PIN in the parent's profile) and
+hands them to rows as values; play first, favorite/recents, then kids
+behind a divider; state-aware in the existing words (Approve for Sam /
+Approved for Sam - remove; all-kids only with several, adds only where
+missing, flips to remove-from-all). Adult double block, per channel:
+AdultCategoryV2 over the row's own categoryKeys, so compound-adult is
+adult even held in a clean category; no Add item and toggleChannel /
+setChannelForAllKids refuse in logic, while removal of an approval made
+before the block stays reachable. iPhone channel detail routes through
+the same guarded writes; films keep their existing detail approval,
+unexpanded (film rows never shared this builder). Writes are the
+existing toggle/setForAllKids: each kid's own synced list, guide owed,
+profiles-changed note, so CatalogInvalidationV2 already bumps - that
+seam was verified, not missed. The iPhone grid's Equatable gate carries
+a kids signature (id, name, approved count) so a menu cannot offer
+stale state. Tests written, not run; the hold menu itself, its height
+with several kids, and focus in it are device-only.

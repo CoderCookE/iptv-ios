@@ -31,6 +31,7 @@
 // (A.3) stands: offsets live in the offset state the
 // time scroll itself owns, or nowhere.
 
+import SwiftData
 import SwiftUI
 import UIKit
 
@@ -78,6 +79,18 @@ struct GuideGridViewV2: View {
     let onLoadMore: () -> Void
     var recentKeys: Set<String> = []
     var onRemoveRecent: (ChannelRow) -> Void = { _ in }
+    /// This parent's kids, decided by the Guide screen
+    /// (KidsApprovalV2.menuKids), for the row long-press
+    /// menu's kids block. In the Equatable gate below by
+    /// id, name and approved count: a toggle always moves
+    /// a count, so the menu can never offer yesterday's
+    /// state from behind the gate.
+    var kidsProfiles: [ViewingProfileV2] = []
+    var kidsMenuSignature: [String] {
+        kidsProfiles.map {
+            "\($0.id)|\($0.name)|\($0.settings.approvedChannelKeys.count)"
+        }
+    }
 
     /// The grid's programme window: one background fetch
     /// per window signature, held as plain values the
@@ -449,6 +462,10 @@ struct GuideGridViewV2: View {
                             onRemoveRecent(channel)
                         }
                     }
+                    ChannelKidsMenuItemsV2(
+                        key: channel.key,
+                        categoryKeys: channel.categoryKeys,
+                        kids: kidsProfiles)
                 }
                 // The star (FavoriteStarButtonV2): its own
                 // 48pt-wide, full-row-height button beside
@@ -540,6 +557,7 @@ extension GuideGridViewV2: Equatable {
             && lhs.nowRequest == rhs.nowRequest
             && lhs.favoriteKeys == rhs.favoriteKeys
             && lhs.recentKeys == rhs.recentKeys
+            && lhs.kidsMenuSignature == rhs.kidsMenuSignature
     }
 }
 

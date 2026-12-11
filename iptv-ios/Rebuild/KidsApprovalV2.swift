@@ -164,6 +164,48 @@ nonisolated enum KidsApprovalLogicV2 {
         merged(existing, adding: categoryKeys)
     }
 
+    /// One channel, adult or not (Eric, Dec 11, 2026
+    /// 01:01 EST: "pressing and holding a channel is
+    /// supposed to also have the option of adding it to a
+    /// kids profile I thought?"). The SAME classifier the
+    /// Guide scan and the category Share use
+    /// (AdultCategoryV2), read over every category the
+    /// channel itself carries - so a channel that also
+    /// sits in an adult category is adult here even when
+    /// Eric is holding it in a clean one. No second
+    /// definition, and the row already carries its
+    /// categoryKeys, so this costs no fetch.
+    static func channelIsAdult(categoryKeys: String) -> Bool {
+        IngestProjection.keys(in: categoryKeys)
+            .contains(where: AdultCategoryV2.isAdult)
+    }
+
+    /// Adding is what adult blocks. Removing never is:
+    /// a channel approved before this block existed (the
+    /// old TV menu and iPhone detail offered it) must
+    /// stay removable from the very row that shows it,
+    /// not stranded behind Settings.
+    static func channelAddAllowed(categoryKeys: String) -> Bool {
+        !channelIsAdult(categoryKeys: categoryKeys)
+    }
+    static func channelKidsItemShown(
+        categoryKeys: String, approved: Bool
+    ) -> Bool {
+        approved || channelAddAllowed(categoryKeys: categoryKeys)
+    }
+    /// The whole kids block of a channel menu: never
+    /// inside a kids profile, never with no kids of this
+    /// parent's, and on an adult channel only when a kid
+    /// already has it to remove.
+    static func showsChannelKidsMenu(
+        activeIsKids: Bool, kidsCount: Int,
+        categoryKeys: String, anyApproved: Bool
+    ) -> Bool {
+        !activeIsKids && kidsCount > 0
+            && channelKidsItemShown(
+                categoryKeys: categoryKeys, approved: anyApproved)
+    }
+
     static func emptyMessage(name: String) -> String {
         "Nothing approved for \(name) yet. A kids profile shows only what a parent approves, one channel or title at a time, and each kid has their own list. A parent can approve content from their own profile — Settings → Profile → \(name) → Approved content — or right here with the parent PIN."
     }
@@ -269,6 +311,133 @@ extension KidsApprovalV2 {
             oweGuide(forChannelKey: key, context: context)
         }
         save(settings, for: profile, context: context)
+    }
+}
+
+extension KidsApprovalV2 {
+
+    /// The channel-row writes, with the adult block IN
+    /// the logic and not only in the menu that offers
+    /// them - the category Share's double block, per
+    /// channel. Everything else is the existing flow
+    /// unchanged: toggle/setForAllKids write each kid's
+    /// own synced settings, owe the guide, and post the
+    /// profiles-changed note CatalogInvalidationV2 rides,
+    /// so an approval reaches the Guides at once and
+    /// stays individually removable in Approved content.
+    /// Returns whether the write happened, so tests can
+    /// pin the refusal instead of trusting a hidden item.
+    @discardableResult
+    static func toggleChannel(
+        key: String, categoryKeys: String,
+        profile: ViewingProfileV2, context: ModelContext
+    ) -> Bool {
+        let approved = profile.settings.approvedChannelKeys.contains(key)
+        guard approved
+            || KidsApprovalLogicV2.channelAddAllowed(
+                categoryKeys: categoryKeys)
+        else { return false }
+        toggle(key: key, isFilm: false, profile: profile, context: context)
+        return true
+    }
+
+    /// "Approve for all your kids" adds only where
+    /// missing (setting() is already that, per list);
+    /// its removal half stays allowed on an adult
+    /// channel, adding never is.
+    @discardableResult
+    static func setChannelForAllKids(
+        key: String, categoryKeys: String, approved: Bool,
+        profiles: [ViewingProfileV2], context: ModelContext
+    ) -> Bool {
+        guard !approved
+            || KidsApprovalLogicV2.channelAddAllowed(
+                categoryKeys: categoryKeys)
+        else { return false }
+        setForAllKids(
+            key: key, isFilm: false, approved: approved,
+            profiles: profiles, context: context)
+        return true
+    }
+
+    /// This parent's kids for a row menu, or nobody:
+    /// inside a kids profile approval is the PIN-gated
+    /// door, another adult's kids are Settings with the
+    /// parent-control PIN, and no second PIN is asked
+    /// inside the parent's own profile. Computed by the
+    /// SCREEN, which already queries profiles, and handed
+    /// to rows as values - the old TV menu items ran their
+    /// own @Query inside the context menu itself, one more
+    /// thing between Eric and the items that nobody could
+    /// see from here.
+    static func menuKids(
+        profiles: [ViewingProfileV2], activeIsKids: Bool
+    ) -> [ViewingProfileV2] {
+        guard !activeIsKids,
+              let active = ProfileStoreV2.activeProfile(profiles: profiles)
+        else { return [] }
+        return KidsParentV2.kids(of: active, in: profiles)
+    }
+}
+
+/// The kids block of a channel row's hold menu, one
+/// builder both platforms and every channel row share
+/// (Guide grid, search, the TV detail strip's Menu):
+/// play actions first in the caller's menu, then
+/// favorite/recents, then this, behind a divider.
+/// State-aware in the existing words - "Approve for
+/// Sam", "Approved for Sam - remove", all-kids only
+/// with several kids and flipping to remove-from-all
+/// when every kid has it - so nothing here is a no-op
+/// Add Eric has to guess about. Channels only: film
+/// rows keep their own detail approval, unexpanded.
+/// This adds at most one row per kid plus one; whether
+/// a long kids list scrolls well in the system menu on
+/// the real TV is device-only, like the menu itself.
+struct ChannelKidsMenuItemsV2: View {
+    let key: String
+    let categoryKeys: String
+    /// This parent's kids, already decided by the screen
+    /// (KidsApprovalV2.menuKids); empty renders nothing.
+    let kids: [ViewingProfileV2]
+    @Environment(\.modelContext) private var modelContext
+
+    private func isApproved(_ kid: ViewingProfileV2) -> Bool {
+        kid.settings.approvedChannelKeys.contains(key)
+    }
+    private var shownKids: [ViewingProfileV2] {
+        kids.filter {
+            KidsApprovalLogicV2.channelKidsItemShown(
+                categoryKeys: categoryKeys, approved: isApproved($0))
+        }
+    }
+
+    var body: some View {
+        if !shownKids.isEmpty {
+            Divider()
+            ForEach(shownKids) { kid in
+                Button(KidsApprovalLogicV2.actionTitle(
+                    name: kid.name, approved: isApproved(kid))) {
+                    KidsApprovalV2.toggleChannel(
+                        key: key, categoryKeys: categoryKeys,
+                        profile: kid, context: modelContext)
+                }
+            }
+            // All-kids only where adding is allowed at
+            // all: on an adult channel the per-kid removes
+            // above are the whole story.
+            if KidsApprovalLogicV2.showsAllKids(kidsCount: kids.count),
+               KidsApprovalLogicV2.channelAddAllowed(
+                   categoryKeys: categoryKeys) {
+                let all = kids.allSatisfy { isApproved($0) }
+                Button(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all)) {
+                    KidsApprovalV2.setChannelForAllKids(
+                        key: key, categoryKeys: categoryKeys,
+                        approved: !all, profiles: kids,
+                        context: modelContext)
+                }
+            }
+        }
     }
 }
 

@@ -438,6 +438,8 @@ struct TVGuideView: View {
             },
             recentKeys: Set(recentlyViewedKeys),
             onRemoveRecent: { removeRecentRow($0) },
+            kidsProfiles: KidsApprovalV2.menuKids(
+                profiles: profiles, activeIsKids: isKidsProfile),
             onRowAppeared: { model.rowAppeared($0) })
     }
 
@@ -782,20 +784,37 @@ struct TVGuideView: View {
                     // the focused channel can be approved for
                     // a kid right here (hold Select on the row
                     // still works too).
-                    if !isKidsProfile,
-                       let active = ProfileStoreV2.activeProfile(profiles: profiles),
-                       !KidsParentV2.kids(of: active, in: profiles).isEmpty {
-                        Menu {
-                            TVApproveForKidsMenuItems(key: row.key, isFilm: false)
-                        } label: {
-                            Label("Approve for a kid", systemImage: "figure.child")
-                        }
-                    }
+                    kidsApprovalMenu(row)
                 }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 168, maxHeight: 168, alignment: .topLeading)
         .clipped()
+    }
+
+    /// The strip's visible half of the row hold menu's
+    /// kids block: same builder, same adult block, and
+    /// no Menu at all when the block would be empty
+    /// (kids profile, no kids of this parent's, or an
+    /// adult channel no kid has).
+    @ViewBuilder
+    private func kidsApprovalMenu(_ row: ChannelRow) -> some View {
+        let kids = KidsApprovalV2.menuKids(
+            profiles: profiles, activeIsKids: isKidsProfile)
+        if KidsApprovalLogicV2.showsChannelKidsMenu(
+            activeIsKids: isKidsProfile, kidsCount: kids.count,
+            categoryKeys: row.categoryKeys,
+            anyApproved: kids.contains {
+                $0.settings.approvedChannelKeys.contains(row.key)
+            }) {
+            Menu {
+                ChannelKidsMenuItemsV2(
+                    key: row.key, categoryKeys: row.categoryKeys,
+                    kids: kids)
+            } label: {
+                Label("Approve for a kid", systemImage: "figure.child")
+            }
+        }
     }
 
     // MARK: - States

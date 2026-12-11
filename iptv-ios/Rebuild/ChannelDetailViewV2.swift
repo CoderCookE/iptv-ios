@@ -117,7 +117,9 @@ struct ChannelDetailViewV2: View {
                     }
                 }
                 Section {
-                    ApproveForKidsV2(key: channel.key, isFilm: false)
+                    ApproveForKidsV2(
+                        key: channel.key, isFilm: false,
+                        channelCategoryKeys: channel.categoryKeys)
                 }
                 if let playback, !channel.primaryStreamURL.isEmpty {
                     Section {

@@ -204,3 +204,126 @@ struct PreloadHardBudgetTests {
         #expect(Date().timeIntervalSince(started) < 1.0)
     }
 }
+
+/// Hold a channel, add it to a kid (Eric, Dec 11, 2026
+/// 01:01 EST: "pressing and holding a channel is
+/// supposed to also have the option of adding it to a
+/// kids profile I thought?"). The TV Guide row had it,
+/// unguarded; TV search, the iPhone Guide rows and
+/// iPhone search did not. One builder now, adult blocked
+/// in menu and logic. Written, not run - no Xcode here.
+@Suite(.serialized)
+@MainActor
+struct ChannelKidsMenuTests {
+
+    private func kid(_ name: String, approved: [String] = []) -> ViewingProfileV2 {
+        let profile = ViewingProfileV2(
+            name: name, createdAt: Date(timeIntervalSince1970: 100))
+        var settings = ProfileSettings()
+        settings.kind = .kids
+        settings.approvedChannelKeys = approved
+        profile.settings = settings
+        return profile
+    }
+
+    @Test func adultAndCompoundAdultAreBlockedByTheChannelsOwnCategories() {
+        #expect(KidsApprovalLogicV2.channelIsAdult(
+            categoryKeys: ";XXX Adult;"))
+        // Compound: held in Sports, also sits in an adult
+        // category - still adult, the Share scan's rule.
+        #expect(KidsApprovalLogicV2.channelIsAdult(
+            categoryKeys: ";Sports;Adult 18+;"))
+        #expect(!KidsApprovalLogicV2.channelIsAdult(
+            categoryKeys: ";Sports;Kids;"))
+        #expect(!KidsApprovalLogicV2.channelIsAdult(categoryKeys: ""))
+        // Adult Swim stays a cartoon block.
+        #expect(!KidsApprovalLogicV2.channelIsAdult(
+            categoryKeys: ";Adult Swim;"))
+    }
+
+    @Test func menuAbsenceKidsProfileNoKidsAndAdult() {
+        let clean = ";Sports;"
+        #expect(!KidsApprovalLogicV2.showsChannelKidsMenu(
+            activeIsKids: true, kidsCount: 2,
+            categoryKeys: clean, anyApproved: false))
+        #expect(!KidsApprovalLogicV2.showsChannelKidsMenu(
+            activeIsKids: false, kidsCount: 0,
+            categoryKeys: clean, anyApproved: false))
+        #expect(KidsApprovalLogicV2.showsChannelKidsMenu(
+            activeIsKids: false, kidsCount: 1,
+            categoryKeys: clean, anyApproved: false))
+        // Adult: no Add, so no menu - unless a kid already
+        // has it, when removal must stay reachable.
+        #expect(!KidsApprovalLogicV2.showsChannelKidsMenu(
+            activeIsKids: false, kidsCount: 2,
+            categoryKeys: ";Sports;XXX Adult;", anyApproved: false))
+        #expect(KidsApprovalLogicV2.showsChannelKidsMenu(
+            activeIsKids: false, kidsCount: 2,
+            categoryKeys: ";Sports;XXX Adult;", anyApproved: true))
+        #expect(!KidsApprovalLogicV2.channelKidsItemShown(
+            categoryKeys: ";XXX Adult;", approved: false))
+        #expect(KidsApprovalLogicV2.channelKidsItemShown(
+            categoryKeys: ";XXX Adult;", approved: true))
+    }
+
+    @Test func writesRefuseAdultAllowRemovalAndIsolateKids() throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let sam = kid("Sam")
+        let jo = kid("Jo", approved: ["adult1"])
+        context.insert(sam); context.insert(jo)
+
+        // The logic refuses, not only the menu.
+        #expect(!KidsApprovalV2.toggleChannel(
+            key: "adult1", categoryKeys: ";Sports;XXX Adult;",
+            profile: sam, context: context))
+        #expect(sam.settings.approvedChannelKeys.isEmpty)
+        #expect(!KidsApprovalV2.setChannelForAllKids(
+            key: "adult2", categoryKeys: ";XXX Adult;", approved: true,
+            profiles: [sam, jo], context: context))
+        #expect(!jo.settings.approvedChannelKeys.contains("adult2"))
+
+        // An approval from before the block removes fine,
+        // and touches only that kid.
+        #expect(KidsApprovalV2.toggleChannel(
+            key: "adult1", categoryKeys: ";Sports;XXX Adult;",
+            profile: jo, context: context))
+        #expect(jo.settings.approvedChannelKeys.isEmpty)
+
+        // Clean channel: add, state, remove - per kid.
+        #expect(KidsApprovalV2.toggleChannel(
+            key: "c1", categoryKeys: ";Sports;",
+            profile: sam, context: context))
+        #expect(sam.settings.approvedChannelKeys == ["c1"])
+        #expect(jo.settings.approvedChannelKeys.isEmpty)
+        #expect(KidsApprovalLogicV2.actionTitle(name: "Sam", approved: true)
+                .contains("remove"))
+    }
+
+    @Test func allKidsAddsOnlyWhereMissing() throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let sam = kid("Sam", approved: ["c1", "keep"])
+        let jo = kid("Jo")
+        context.insert(sam); context.insert(jo)
+        #expect(KidsApprovalV2.setChannelForAllKids(
+            key: "c1", categoryKeys: ";Sports;", approved: true,
+            profiles: [sam, jo], context: context))
+        // No duplicate where it already was, nothing else lost.
+        #expect(sam.settings.approvedChannelKeys == ["c1", "keep"])
+        #expect(jo.settings.approvedChannelKeys == ["c1"])
+        #expect(KidsApprovalLogicV2.allKidsTitle(approvedForAll: true)
+                .contains("remove from all"))
+        #expect(KidsApprovalV2.setChannelForAllKids(
+            key: "c1", categoryKeys: ";Sports;", approved: false,
+            profiles: [sam, jo], context: context))
+        #expect(sam.settings.approvedChannelKeys == ["keep"])
+        #expect(jo.settings.approvedChannelKeys.isEmpty)
+    }
+
+    @Test func menuKidsIsNobodyInsideKids() {
+        let sam = kid("Sam")
+        #expect(KidsApprovalV2.menuKids(
+            profiles: [sam], activeIsKids: true).isEmpty)
+    }
+}

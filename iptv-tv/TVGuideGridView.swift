@@ -37,6 +37,7 @@
 
 #if os(tvOS)
 import Combine
+import SwiftData
 import SwiftUI
 
 /// Clock labels for the TV Guide ("7:30 PM"). One cached
@@ -69,6 +70,11 @@ struct TVGuideGridView: View {
     var onPlayFrom: (ChannelRow) -> Void = { _ in }
     var recentKeys: Set<String> = []
     var onRemoveRecent: (ChannelRow) -> Void = { _ in }
+    /// This parent's kids, decided by the Guide screen
+    /// (KidsApprovalV2.menuKids) and handed down as
+    /// values: rows fetch nothing, and neither does
+    /// their hold menu any more.
+    var kidsProfiles: [ViewingProfileV2] = []
     let onRowAppeared: (String) -> Void
 
     // Density (Dec 10, 2026 — Eric's screenshot: five
@@ -184,7 +190,9 @@ struct TVGuideGridView: View {
                     onRemoveRecent(row)
                 }
             }
-            TVApproveForKidsMenuItems(key: row.key, isFilm: false)
+            ChannelKidsMenuItemsV2(
+                key: row.key, categoryKeys: row.categoryKeys,
+                kids: kidsProfiles)
         }
     }
 

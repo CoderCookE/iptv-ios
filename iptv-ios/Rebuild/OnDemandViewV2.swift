@@ -598,7 +598,10 @@ struct OnDemandContentViewV2: View {
                         favoriteKeys: Set(favorites.map(\.contentKey)),
                         onToggleFavorite: { toggleFavorite($0) },
                         onSelectChannel: { selectedChannel = $0 },
-                        onSelectFilm: { selectedFilm = $0 })
+                        onSelectFilm: { selectedFilm = $0 },
+                        kidsProfiles: KidsApprovalV2.menuKids(
+                            profiles: profiles,
+                            activeIsKids: isKidsProfile))
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
