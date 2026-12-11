@@ -2334,3 +2334,89 @@ screen with Check again. Detection only, no evasion.
 **Compile fix:** TVGuideView body type-checker timeout
 (20:43) — owed key/rebuild/window/content/grid extracted
 typed, no behavior change; iOS Guide swept same class.
+
+## Dec 10, 2026 night — series grouping, per-profile history, profiles that exist on TV
+
+Eric, 21:06–21:23, in order. **Series grouping shipped
+whole**: episodes stay FilmV2 rows (resume, history,
+sources, approvals, tombstones keep their keys), one
+episode per show is the card, ShowV2 is bookkeeping
+(counts, poster, slugs, distinct episode codes so quality
+variants count once). The backfill predicates on
+`seriesStamped == false` and always reads the first page
+of what remains — a kill or a concurrent load resumes by
+construction, no offset to trust — saves and checkpoints
+per 8,000, a save failure stops with the reason on screen,
+and TV ignores card stamps until the first pass completes,
+then flips whole through the filter signature. Browse,
+rails and genre grids predicate on the card stamp
+(kind+card+title+key index); detail on both platforms is
+seasons, episodes, quality variants inside their episode,
+resume on the row; search keeps the first matching episode
+per show, so an episode title finds the show and opens at
+that season; TMDB matching and detail are at show level;
+related is cards, never the same show, and now enforces
+kids (it did not). Continue Watching is one entry per
+show, and a finished episode queues the next as Up next.
+Limits, stated: identity is title+year (yearless collisions;
+`ShowV2.tmdbId` is stored but nothing stamps it yet, so
+TMDB does not outrank the title key in this build); the
+card is the first episode in title order, so a show whose
+card episode's only source is off can hide from browse
+while search/detail still resolve it; movie quality dedupe
+did NOT ship (queue below). First launch pays the schema
+migration and two FilmV2 index builds on 1.17M rows, then
+the backfill in the background — Debug will be slow,
+Release is the honest measure, and the count line is the
+backfill's own number, never an estimate.
+
+**No show-level kids approval** (Eric vetoed it, 21:14):
+approval is per title, a showKey approves nothing, kids
+sees one card per show among approved episodes and the
+episode list is exactly those episodes.
+
+**History is per profile** ("shared history is definitely
+a problem"): resume, Continue Watching and recently
+watched carry `hist|<profile>|<content>` keys, so sync ids
+and tombstones are per-profile by construction. Legacy
+shared history goes to the oldest STANDARD profile, never
+copied, never to kids; a legacy synced resume lands
+unassigned for the same migration. Caps 50 resumes a
+profile, 250 total. Deleting a profile deletes its
+history. Favourites stay SHARED in this slice, deliberately
+— favourites-first and EPG tiers assume one set; splitting
+them is its own pass. Channel history stays local (its
+sync is queued).
+
+**Kids profiles did not exist on the TV** (Eric, build
+20.54.07, "not seeing any flow for creating a kids
+profile" — he was right): tonight's TV gate shipped cards
+and a PIN pad with no Add card, TV Settings added name-only
+standard profiles, and no TV surface could approve
+anything. Now both gates add Standard or Kids with an
+optional 4-digit profile PIN, first kids profile offers
+the parent PIN, TV Settings carries kind, approval counts
+and PIN management, and TV approves from episode detail
+and channel long-press. **Per-profile PINs**: salted hash
+in the synced settings JSON (locked on the phone = locked
+on the TV), parent PIN per device in the Keychain as the
+master — leaving kids needs it and it unlocks the target;
+a locked profile takes its PIN or the parent PIN;
+change/remove asks current or parent; cold launch and
+switches ask, warm resume keeps the session (a timeout is
+a later call); three wrong tries pause 30 seconds.
+Settings switching cannot bypass a lock. Small leftovers
+NOT folded in this run: PIN-gated profile delete, the
+adult-toggle EPG owed trigger, iOS preload budget reuse
+(queued below with prefetch).
+
+**The approved queue** (Eric, 21:21: "Keep building that
+looks fine"), after series/history/profiles: TV TMDB rails;
+approved-list management + category approvals; playlist-load
+ordering by current profile + entries/sec ETA; poster/logo
+prefetch + iOS preload budget; rail switches per-profile +
+the active-profile device-local decision; recently-watched
+and imported sync + imported on TV; movie quality dedupe;
+LAN listener, iCloud Keychain, dynamic Top Shelf; health
+checks skipped unless reopened; remux B2/B3 last, only
+with Eric's explicit go.

@@ -24,6 +24,13 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — night", lines: [
+            "TV Shows are shows now: one card per series with its seasons and episodes inside, quality versions together, your place kept per episode, and Continue Watching offers the next episode. The first launch groups your catalog in the background and says how far it has got - TV stays as episodes until it finishes, then flips all at once.",
+            "History belongs to the profile: Continue Watching, resume places and recently watched are separate for everyone. Your existing history went to your main profile, never to a kids one.",
+            "Kids profiles exist on the Apple TV now - they genuinely did not before. Add profile is on Who is watching on both, Standard or Kids, and you can approve titles and channels from the TV itself.",
+            "Any profile can have its own 4-digit PIN, locked on every device. The parent PIN is separate and can always unlock it.",
+            "TMDB rails are on the Apple TV now: Featured, Trending and the curated lists at the top of On Demand. Titles in your library open straight to Play; the rest say where they stream.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — evening", lines: [
             "The Apple TV asks who is watching now: big profile cards at launch, kids named, a parent PIN pad for leaving a kids profile, and the loading moment after you pick is spent on your favourites and their guide first.",
             "VPN detection works on the Apple TV now - it was an empty stub. Settings, Playback, VPN shows the tunnel it sees, Check again, and VPN-only sources unlock when your TV VPN app is connected.",

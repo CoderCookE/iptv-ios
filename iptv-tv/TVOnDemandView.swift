@@ -144,6 +144,7 @@ struct TVOnDemandView: View {
     @EnvironmentObject private var runner: GuideLoadRunner
     @EnvironmentObject private var center: GuideLoadCenter
     @EnvironmentObject private var signals: TVLoadSignals
+    @EnvironmentObject private var presenter: TVPlaybackPresenter
     @ObservedObject private var dedupeCompletion = FilmDedupeCompletionV2.shared
 
     let container: ModelContainer
@@ -170,6 +171,14 @@ struct TVOnDemandView: View {
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails = true
     @AppStorage(AppSettingsKey.hiddenGenreRails) private var hiddenGenreRailsRaw = ""
     @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw = ""
+    @AppStorage(AppSettingsKey.showFeatured) private var showFeatured = true
+    @AppStorage(AppSettingsKey.showTrending) private var showTrending = true
+    @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw = ""
+    @State private var tmdbRails = OnDemandTmdbRailsV2()
+    @State private var tmdbMatchIndex: [String: [FilmRow]] = [:]
+    @State private var tmdbMatchesLoaded = false
+    @State private var selectedTmdb: TmdbTitleV2?
+    private var hiddenCuratedRails: Set<String> { HiddenRailSet.decode(hiddenCuratedRailsRaw) }
 
     @State private var selectedGenre: String?
     @State private var selectedFilm: FilmRow?
@@ -283,6 +292,9 @@ struct TVOnDemandView: View {
                             playlists: playlists,
                             archiveSources: archiveSources))
                 }
+                .navigationDestination(item: $selectedTmdb) { title in
+                    TVTmdbDetailView(title: title, mode: moviesOrTV, services: services)
+                }
                 .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
         }
         .task(id: catalogKey + "|genre:" + (selectedGenre ?? "")) {
@@ -307,6 +319,7 @@ struct TVOnDemandView: View {
                 dedupeCompletion.record(outcome: outcome)
             }
         }
+        .task(id: "tmdb|" + filter.signature) { await loadTmdbRails() }
         .onChange(of: moviesOrTV) { _, _ in
             // A genre picked among movies is not a promise
             // about shows; the grid reopens whole.
@@ -454,8 +467,35 @@ struct TVOnDemandView: View {
         // The Profile rail switches (M11d), applied to
         // the held rails: hiding a rail never rescans,
         // and the grid below keeps every title reachable.
+        // TMDB rails first, the iPhone order (Dec 10, 2026
+        // night - the recorded M11 cut, closed): Featured,
+        // the honest status line, Continue Watching,
+        // Trending and the curated lists. Their own task
+        // and state, so the library scan can never keep
+        // them off the screen; kids approved-only whatever
+        // the toggle says, through the same visibility rule.
+        if tmdbRails.mode == moviesOrTV {
+            if showFeatured,
+               let featured = tmdbVisibility(tmdbRails.trending).shown.first {
+                tmdbRailSection(title: "Featured today", titles: [featured])
+            }
+            if let message = tmdbRails.statusMessage {
+                HStack(spacing: 16) {
+                    if tmdbRails.status == .loading { ProgressView() }
+                    Text(message).font(.callout).foregroundStyle(.secondary)
+                }
+            }
+        }
         if showContinueWatching && !continueWatching.isEmpty {
             continueWatchingSection
+        }
+        if tmdbRails.mode == moviesOrTV {
+            if showTrending && !tmdbRails.trending.isEmpty {
+                tmdbRailSection(title: "Trending", titles: tmdbRails.trending)
+            }
+            ForEach(tmdbRails.curated.filter { !hiddenCuratedRails.contains($0.id) }) { rail in
+                tmdbRailSection(title: rail.title, titles: rail.titles)
+            }
         }
         if showNewlyAdded && !model.newlyAdded.isEmpty {
             railSection(title: "Newly added", rows: model.newlyAdded, total: nil)
@@ -470,6 +510,117 @@ struct TVOnDemandView: View {
             hiddenRaw: hiddenDecadeRailsRaw)) { rail in
             railSection(title: rail.title, rows: rail.rows, total: rail.totalCount)
         }
+    }
+
+
+    private func libraryMatch(for title: TmdbTitleV2) -> FilmRow? {
+        TmdbLibraryMatchV2.match(for: title, in: tmdbMatchIndex)
+    }
+
+    private func tmdbVisibility(_ titles: [TmdbTitleV2]) -> TmdbRailVisibilityV2 {
+        TmdbRailVisibilityV2.decide(
+            titles: titles, hideUnplayable: hideUnplayable || isKidsProfile,
+            matchesLoaded: tmdbMatchesLoaded,
+            isPlayableMatch: { libraryMatch(for: $0)?.isPlayable == true })
+    }
+
+    private func tmdbRailSection(title: String, titles: [TmdbTitleV2]) -> some View {
+        let visibility = tmdbVisibility(titles)
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(title).font(.title2).bold()
+            if let note = visibility.note {
+                Text(note).font(.callout).foregroundStyle(.secondary)
+            }
+            if !visibility.shown.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: 32) {
+                        ForEach(visibility.shown) { tmdbTitle in
+                            Button {
+                                // In the library: the film/show
+                                // detail itself, Play direct.
+                                if let film = libraryMatch(for: tmdbTitle) {
+                                    selectedFilm = film
+                                } else {
+                                    selectedTmdb = tmdbTitle
+                                }
+                            } label: {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    TVFilmCard(
+                                        title: tmdbTitle.displayTitle,
+                                        year: tmdbTitle.year,
+                                        posterURL: tmdbTitle.posterURL,
+                                        detail: tmdbTitle.voteAverage.map {
+                                            $0 > 0 ? "★ \(String(format: "%.1f", $0))" : ""
+                                        })
+                                    Text(libraryMatch(for: tmdbTitle) != nil
+                                         ? "In your library"
+                                         : (tmdbMatchesLoaded ? "Not in your library" : " "))
+                                        .font(.callout)
+                                        .foregroundStyle(libraryMatch(for: tmdbTitle) != nil
+                                                         ? Color.green : Color.secondary)
+                                }
+                            }
+                            .buttonStyle(TVPosterButtonStyle())
+                            .contextMenu {
+                                if let film = libraryMatch(for: tmdbTitle),
+                                   film.isPlayable, !film.isEpisode {
+                                    Button("Play") {
+                                        presenter.playFilm(
+                                            filmKey: film.key,
+                                            enabledSourceIds: sourceIds,
+                                            resumeFrom: nil)
+                                    }
+                                }
+                                Button("Details") {
+                                    if let film = libraryMatch(for: tmdbTitle) {
+                                        selectedFilm = film
+                                    } else {
+                                        selectedTmdb = tmdbTitle
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 16)
+                    .padding(.horizontal, 8)
+                }
+                .focusSection()
+            }
+        }
+    }
+
+    /// The iPhone loader, same service and rules: cache-
+    /// first lists, one bounded indexed library match
+    /// (show-level since grouping), honest states.
+    private func loadTmdbRails() async {
+        let mode = moviesOrTV
+        let currentFilter = filter
+        tmdbMatchesLoaded = false
+        guard KeychainHelper.tmdbAPIKey != nil else {
+            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .noKey)
+            tmdbMatchIndex = [:]
+            return
+        }
+        if tmdbRails.mode != mode || !tmdbRails.hasRails {
+            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .loading)
+            tmdbMatchIndex = [:]
+        }
+        let lists = await services.tmdb.railLists(mode: mode)
+        guard !Task.isCancelled else { return }
+        let rails = OnDemandTmdbRailsV2.finished(
+            mode: mode, trending: lists.trending, curated: lists.curated)
+        tmdbRails = rails
+        guard rails.hasRails else { tmdbMatchIndex = [:]; return }
+        let titles = rails.allTitles.flatMap { title in
+            [title.displayTitle, TmdbServiceV2.cleanTitle(title.displayTitle),
+             title.displayTitle.lowercased(),
+             TmdbServiceV2.cleanTitle(title.displayTitle).lowercased()]
+        }
+        let matched = await FilmCatalogService(container: container)
+            .libraryRows(titled: titles, filter: currentFilter)
+        guard !Task.isCancelled else { return }
+        tmdbMatchIndex = TmdbLibraryMatchV2.index(rows: matched.rows)
+        tmdbMatchesLoaded = true
     }
 
     private func railSection(
