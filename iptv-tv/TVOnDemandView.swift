@@ -178,6 +178,7 @@ struct TVOnDemandView: View {
     @AppStorage(AppSettingsKey.hiddenDecadeRails) private var hiddenDecadeRailsRaw = ""
     @AppStorage(AppSettingsKey.showFeatured) private var showFeatured = true
     @AppStorage(AppSettingsKey.showTrending) private var showTrending = true
+    @AppStorage(AppSettingsKey.showImportedVideos) private var showImportedVideos = true
     @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw = ""
     @State private var tmdbRails = OnDemandTmdbRailsV2()
     @ObservedObject private var railsCenter = TmdbRailsCenterV2.shared
@@ -512,6 +513,9 @@ struct TVOnDemandView: View {
             ForEach(tmdbRails.curated.filter { !hiddenCuratedRails.contains($0.id) }) { rail in
                 tmdbRailSection(title: rail.title, titles: rail.titles)
             }
+        }
+        if showImportedVideos && !isKidsProfile {
+            TVImportedRailView()
         }
         if showNewlyAdded && !model.newlyAdded.isEmpty {
             railSection(title: "Newly added", rows: model.newlyAdded, total: nil)
