@@ -79,6 +79,7 @@ final class TVChannelListModel: ObservableObject {
     /// Adult categories by stored name, before filters —
     /// the menu accounts for any not listed (Dec 10, 2026).
     @Published private(set) var adultCategoryNames: [String] = []
+    @Published private(set) var adultCategoryBlockers: [String: [String]] = [:]
     @Published private(set) var guideDataCount = 0
     @Published private(set) var guideDataBlockedCount = 0
     @Published private(set) var hasUnplayableChannels = false
@@ -175,6 +176,7 @@ final class TVChannelListModel: ObservableObject {
         matchingCount = result.matchingCount
         hasAdultChannels = result.hasAdultChannels
         adultCategoryNames = result.adultCategoryNames
+        adultCategoryBlockers = result.adultCategoryBlockers
         guideDataCount = result.guideDataCount
         guideDataBlockedCount = result.guideDataBlockedCount
         hasUnplayableChannels = result.hasUnplayableChannels

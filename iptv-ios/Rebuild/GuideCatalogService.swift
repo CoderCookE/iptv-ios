@@ -107,6 +107,19 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// accounted for on the panel by name and reason,
     /// never just absent.
     var adultCategoryNames: [String] = []
+    /// For each adult category NOT in categoryCounts, the
+    /// exact clauses that blocked its channels, in plain
+    /// words (Dec 10, 2026, Eric: "The Adult Category
+    /// shows up But the XXX Adult does not, if I turn off
+    /// adult category both disappare"). The toggle governs
+    /// both - one classifier, one clause - so a compound
+    /// name missing while "Adult" lists is another clause
+    /// zeroing every one of its channels: Only guide data
+    /// (adult panels rarely carry EPG), hide-unplayable
+    /// (on by default), the Settings country, or a
+    /// per-playlist hidden category. Guessing which from
+    /// here would be fiction; the scan knows, so it says.
+    var adultCategoryBlockers: [String: [String]] = [:]
     var hasUnplayableChannels: Bool = false
     /// Rows that pass EVERY filter clause except Only guide
     /// data and are excluded by that clause alone — the count
@@ -466,6 +479,7 @@ actor GuideCatalogService {
         var seenKeys = Set<String>()
         var allCategories = Set<String>()
         var adultCategories: Set<String> = []
+        var adultBlocked: [String: Set<String>] = [:]
 
         let rowsKey = HeldRowsKey(
             slugs: slugs, refreshEpoch: refreshEpoch,
@@ -509,6 +523,10 @@ actor GuideCatalogService {
                 if let hidden = filter.hiddenCategories[row.playlistSlug],
                    !hidden.isDisjoint(with: cats),
                    !favoriteKeys.contains(row.key) {
+                    for category in cats where AdultCategoryV2.isAdult(category) {
+                        adultBlocked[category, default: []]
+                            .insert("hidden for this playlist in Settings")
+                    }
                     continue
                 }
                 let isAdult = cats.contains(where: AdultCategoryV2.isAdult)
@@ -583,6 +601,20 @@ actor GuideCatalogService {
                         result.favoritesCount += 1
                     }
                 }
+                if !(base && passesCountry) {
+                    // This row counted toward no category:
+                    // name the clauses, for the adult
+                    // accounting (see the result field).
+                    var reasons: [String] = []
+                    if !passesAdult { reasons.append("adult categories off for this profile") }
+                    if !passesPlayable { reasons.append("unplayable channels hidden") }
+                    if !passesGuide { reasons.append("Only guide data (no EPG for these channels)") }
+                    if !passesCountry { reasons.append("the Settings country") }
+                    if !passesSearch { reasons.append("the search") }
+                    for category in cats where AdultCategoryV2.isAdult(category) {
+                        adultBlocked[category, default: []].formUnion(reasons)
+                    }
+                }
                 guard passesAdult, passesFavourites, passesPlayable,
                       passesCountry, passesCategory, passesSearch else {
                     continue
@@ -612,6 +644,11 @@ actor GuideCatalogService {
         result.adultCategoryNames = adultCategories.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
+        // Only the missing ones: a listed category needs
+        // no explanation, whatever blocked some of its rows.
+        result.adultCategoryBlockers = adultBlocked
+            .filter { result.categoryCounts[$0.key] == nil }
+            .mapValues { $0.sorted() }
         result.categoriesHiddenByFilters = allCategories
             .subtracting(result.categoryCounts.keys).count
 

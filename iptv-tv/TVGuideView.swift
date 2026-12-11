@@ -428,9 +428,11 @@ struct TVGuideView: View {
                     !model.categories.contains { $0.name == name }
                 }
                 if !missing.isEmpty {
-                    Text(adultVisible
-                        ? "\(missing.joined(separator: ", ")): no channels under your current filters"
-                        : "\(missing.count) adult categor\(missing.count == 1 ? "y" : "ies") hidden: \(missing.joined(separator: ", "))")
+                    ForEach(missing, id: \.self) { name in
+                        Text(adultVisible
+                            ? "\(name): filtered out by \((model.adultCategoryBlockers[name] ?? ["your current filters"]).joined(separator: "; "))"
+                            : "\(name): adult categories off for this profile")
+                    }
                 }
                 Button(adultVisible
                     ? "Hide adult categories" : "Show adult categories") {

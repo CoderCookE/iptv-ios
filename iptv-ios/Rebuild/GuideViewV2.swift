@@ -313,6 +313,7 @@ struct GuideContentViewV2: View {
     /// stored name (the scan's byproduct) — the panel
     /// accounts for any not in the list, by name.
     @State private var derivedAdultCategoryNames: [String] = []
+    @State private var derivedAdultCategoryBlockers: [String: [String]] = [:]
     /// The Favorites category's count, from the scan.
     @State private var derivedFavoritesCount = 0
     /// The stage-1 scan's key list for the current
@@ -568,6 +569,7 @@ struct GuideContentViewV2: View {
         derivedGuideDataCount = result.guideDataCount
         derivedCategoriesHiddenByFilters = result.categoriesHiddenByFilters
         derivedAdultCategoryNames = result.adultCategoryNames
+        derivedAdultCategoryBlockers = result.adultCategoryBlockers
         derivedFavoritesCount = result.favoritesCount
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
@@ -1192,17 +1194,25 @@ struct GuideContentViewV2: View {
                     // it, and a generic hidden count never
                     // said this category was the one.
                     VStack(alignment: .leading, spacing: 6) {
-                        Text(adultVisible
-                            ? "\(missingAdultCategories.joined(separator: ", ")) \(missingAdultCategories.count == 1 ? "is" : "are") allowed for this profile, but \(missingAdultCategories.count == 1 ? "has" : "have") no channels under your current filters (Only guide data, country, unplayable channels, or a category hidden in Settings)."
-                            : "\(missingAdultCategories.count) adult categor\(missingAdultCategories.count == 1 ? "y" : "ies") hidden for this profile: \(missingAdultCategories.joined(separator: ", ")).")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        ForEach(missingAdultCategories, id: \.self) { name in
+                            Text(adultVisible
+                                ? "\(name) is allowed for this profile, but every channel in it is filtered out by: \((derivedAdultCategoryBlockers[name] ?? ["your current filters"]).joined(separator: "; "))."
+                                : "\(name) is hidden because adult categories are off for this profile.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         if !adultVisible {
                             Button("Show adult categories") { adultVisible = true }
                                 .font(.footnote.weight(.semibold))
-                        } else if onlyGuideData {
-                            Button("Turn off Only guide data") { onlyGuideData = false }
-                                .font(.footnote.weight(.semibold))
+                        } else {
+                            if onlyGuideData {
+                                Button("Turn off Only guide data") { onlyGuideData = false }
+                                    .font(.footnote.weight(.semibold))
+                            }
+                            if hideUnplayable {
+                                Button("Show unplayable channels") { hideUnplayable = false }
+                                    .font(.footnote.weight(.semibold))
+                            }
                         }
                     }
                 }
