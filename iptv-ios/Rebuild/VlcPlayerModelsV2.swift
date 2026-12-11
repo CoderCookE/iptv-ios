@@ -533,6 +533,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
         currentDiagnostic = record
         diagnostic = record
+        LastDiagnosticsV2.publish(record)
     }
 
     private func handleFailure() {
@@ -964,6 +965,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
         currentDiagnostic = record
         diagnostic = record
+        LastDiagnosticsV2.publish(record)
     }
 
     private func handleFailure() {
@@ -1334,7 +1336,11 @@ enum VlcStartupPolicy {
     /// doesn't reset it — only .playing cancels it — because
     /// .opening / .buffering are exactly the states a stalled
     /// open sits in.
-    static let timeoutSeconds: TimeInterval = 30
+    /// A8-class devices get honest time (software decode
+    /// through the proxy in Debug is not a phone start).
+    static var timeoutSeconds: TimeInterval {
+        BulkMemoryGuardV2.isLowMemory() ? 60 : 30
+    }
 
     static func isStartupFailure(_ state: VlcPlayerStateClass, hasPlayed: Bool) -> Bool {
         !hasPlayed && (state == .stopped || state == .ended)

@@ -121,13 +121,8 @@ struct TVVlcPlayerView: View {
         } description: {
             VStack(alignment: .leading, spacing: 16) {
                 Text(error)
-                if showDetails, let diagnostic = viewModel.diagnostic {
-                    CopyDiagnosticsButtonV2(text: diagnostic.text)
-                    Text(diagnostic.failureSummary)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.white.opacity(0.75))
-                        .multilineTextAlignment(.leading)
-                }
+                Text("Details has the full record here, and it is also on your iPhone under Settings, Data, From Apple TV, ready to copy.")
+                    .font(.callout).foregroundStyle(.white.opacity(0.75))
             }
             .frame(maxWidth: 1400, alignment: .leading)
         } actions: {
@@ -138,10 +133,18 @@ struct TVVlcPlayerView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            Button(showDetails ? "Hide details" : "Details") { showDetails.toggle() }
+            Button("Details") { showDetails = true }
             Button("Back") { dismiss() }
         }
         .foregroundStyle(.white)
+        .sheet(isPresented: $showDetails) {
+            NavigationStack {
+                DiagnosticsTextViewV2(
+                    title: "Playback details",
+                    text: viewModel.diagnostic?.text
+                        ?? "No diagnostic record for this attempt.")
+            }
+        }
     }
 }
 #endif // os(tvOS)

@@ -1216,7 +1216,7 @@ struct CopyDiagnosticsButtonV2: View {
         #else
         Button {
         } label: {
-            Label("Diagnostics below — copy them from the iPhone app",
+            Label("On your iPhone too: Settings, Data, From Apple TV",
                   systemImage: "doc.on.doc")
         }
         #endif

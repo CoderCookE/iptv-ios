@@ -409,6 +409,7 @@ final class FilmPlayerModelV2: ObservableObject {
         record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
         currentDiagnostic = record
         diagnostic = record
+        LastDiagnosticsV2.publish(record)
     }
 
     // MARK: - Stop / mini-player

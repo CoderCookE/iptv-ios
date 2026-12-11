@@ -749,6 +749,7 @@ final class ImportedPlayerModelV2: NSObject, ObservableObject {
         record.proxyLog = ProxyLog.shared.entries(since: record.startedAt)
         currentDiagnostic = record
         diagnostic = record
+        LastDiagnosticsV2.publish(record)
     }
 }
 

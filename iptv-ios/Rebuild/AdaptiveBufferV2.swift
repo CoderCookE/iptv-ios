@@ -363,3 +363,47 @@ struct BufferSettingsSectionV2: View {
         }
     }
 }
+
+/// The live playlist window, and the buffer it can honestly
+/// hold (Eric, Dec 10, 2026 23:48 EST, US ABC New York on
+/// the Apple TV: 6 segments, same sequence re-served).
+/// Six 6-second segments is a 36-second window, so a 40s
+/// adaptive target asks AVPlayer for more future than the
+/// panel publishes - it can never be satisfied, and the
+/// player sits permanently short of its own goal. The
+/// target clamps to the window minus one segment (the
+/// segment being written at the edge is not buffer), never
+/// below one segment. Pure, from the EXTINF lines.
+nonisolated enum LiveWindowV2 {
+    static func durations(playlist: String) -> [Double] {
+        playlist.components(separatedBy: .newlines).compactMap { line in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard trimmed.hasPrefix("#EXTINF:") else { return nil }
+            let rest = trimmed.dropFirst("#EXTINF:".count)
+            return Double(rest.split(separator: ",").first ?? "")
+        }
+    }
+    static func clamped(target: Double, durations: [Double]) -> Double {
+        guard durations.count > 1 else { return target }
+        let window = durations.reduce(0, +)
+        let segment = window / Double(durations.count)
+        return min(target, max(segment, window - segment))
+    }
+    static func note(durations: [Double]) -> String {
+        guard !durations.isEmpty else { return "window unknown" }
+        let window = durations.reduce(0, +)
+        let segment = window / Double(durations.count)
+        return String(format: "window %.0fs, segments about %.1fs", window, segment)
+    }
+    /// The segment the player needs next: the one after the
+    /// last it asked for, in the playlist as last served.
+    /// Nil when it has asked for nothing yet (guessing the
+    /// start point is how prefetch used to grab the newest
+    /// segment while the player needed one three back), or
+    /// when the next one is not published yet.
+    static func nextNeeded(after last: String?, in segments: [String]) -> String? {
+        guard let last, let index = segments.firstIndex(of: last),
+              index + 1 < segments.count else { return nil }
+        return segments[index + 1]
+    }
+}

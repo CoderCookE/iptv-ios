@@ -272,6 +272,25 @@ final class LocalProxyServer {
     /// already on its way (connection limits are 1-2
     /// streams; a duplicate is a second stream).
     private var relayInFlight: Set<String> = []
+    /// Live segment bookkeeping (Dec 10, 2026 23:48 EST,
+    /// Eric's ABC New York log: segment 6692 fetched AND
+    /// prefetched, prefetch holding the newest while the
+    /// player streamed 6689). The causes were in code:
+    /// prefetch always took the LAST segment, a relayed
+    /// segment was never remembered (so a same-sequence
+    /// re-serve prefetched it again), and a player request
+    /// for a segment already being prefetched went upstream
+    /// beside it - a second stream on a 1-2 connection
+    /// panel. Now: the playlist as last served, the last
+    /// segment the player asked for, everything already
+    /// served, and prefetch is the NEXT needed segment,
+    /// only while no relay is in flight for the session.
+    private var mediaSegments: [String: [URL]] = [:]
+    private var lastRequestedSegment: [String: String] = [:]
+    private var servedSegments: [String: Set<String>] = [:]
+    private var prefetchURL: [String: String] = [:]
+    private var liveDurations: [String: [Double]] = [:]
+    private var codecLogged: Set<String> = []
     /// How long an ended session still answers requests.
     static let sessionGraceSeconds: TimeInterval = 15
     private var startContinuations: [CheckedContinuation<URL?, Never>] = []
@@ -418,6 +437,12 @@ final class LocalProxyServer {
         queue.sync { bufferTargets[sessionId] = seconds }
     }
 
+    /// The live window as last served, so a buffer step can
+    /// clamp to what the panel actually publishes.
+    func liveSegmentDurations(sessionId: String) -> [Double] {
+        queue.sync { liveDurations[sessionId] ?? [] }
+    }
+
     /// Memory pressure: drop prefetched segments only.
     /// Sessions, pins and playback are untouched; the
     /// next segment simply goes upstream.
@@ -436,6 +461,11 @@ final class LocalProxyServer {
             }
             self.bufferTargets[id] = nil
             self.segmentCaches[id] = nil
+            self.mediaSegments[id] = nil
+            self.lastRequestedSegment[id] = nil
+            self.servedSegments[id] = nil
+            self.liveDurations[id] = nil
+            self.codecLogged.remove(id)
             self.pruneRetiredSessionsLocked()
         }
     }
@@ -793,7 +823,7 @@ final class LocalProxyServer {
             }
         }
         guard let sequence else { return "master or unsequenced" }
-        return "sequence \(sequence), \(segments) segments"
+        return "sequence \(sequence), \(segments) segments, " + LiveWindowV2.note(durations: LiveWindowV2.durations(playlist: text))
     }
 
     private func pinnedURL(sessionId: String, requested: URL) -> URL? {
@@ -932,6 +962,27 @@ final class LocalProxyServer {
         // served. Full-URL key (host included), so a
         // recycled name on another edge can never poison
         // it; range requests always go upstream.
+        if range == nil, let sessionId {
+            let isSegment: Bool = queue.sync {
+                guard (mediaSegments[sessionId] ?? [])
+                    .contains(where: { $0.absoluteString == url.absoluteString })
+                else { return false }
+                lastRequestedSegment[sessionId] = url.absoluteString
+                servedSegments[sessionId, default: []].insert(url.absoluteString)
+                return true
+            }
+            if isSegment {
+                // Already on its way as a prefetch? Wait for
+                // that one download instead of asking the
+                // panel for the same segment beside it.
+                var waited = 0
+                while queue.sync(execute: { prefetchURL[sessionId] == url.absoluteString }),
+                      waited < 200 {
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                    waited += 1
+                }
+            }
+        }
         if range == nil, let sessionId,
            let cached = queue.sync(execute: { segmentCaches[sessionId]?.data(for: url) }) {
             let (host, path) = ProxyLogEntry.hostAndPath(of: url)
@@ -941,12 +992,23 @@ final class LocalProxyServer {
                  contentType: ProxySegmentContentType.served(
                     pathExtension: url.pathExtension, upstream: ""),
                  body: cached)
+            if let session = queue.sync(execute: { sessions[sessionId] }) {
+                prefetchNextNeeded(session: session, origin: origin)
+            }
             return
         }
         let relayKey = sessionId.map { $0 + "|" + url.absoluteString }
         if let relayKey { queue.sync { _ = relayInFlight.insert(relayKey) } }
         defer {
             if let relayKey { queue.sync { _ = relayInFlight.remove(relayKey) } }
+            // The player's segment landed; now, and only
+            // now, the next one it will need - serial, so
+            // prefetch never competes with the segment on
+            // screen for bandwidth or a connection slot.
+            if range == nil, let sessionId,
+               let session = queue.sync(execute: { sessions[sessionId] }) {
+                prefetchNextNeeded(session: session, origin: origin)
+            }
         }
         do {
             var opened = try await openUpstreamStream(url, origin: origin, range: range)
@@ -1255,6 +1317,12 @@ final class LocalProxyServer {
         var codecs: String?
         /// True when the segment's PMT lists an audio stream.
         var hasAudio: Bool
+        /// "H.264" / "HEVC" / "MPEG-2", for diagnostics. HEVC
+        /// (TS type 0x24) used to be invisible here, so an
+        /// HEVC segment sniffed as no video at all. No hvc1
+        /// CODECS value is invented from it - that string
+        /// needs the real profile/tier/level.
+        var videoKind: String? = nil
     }
 
     /// Fetch the first segment of a variant playlist (first 64 KB
@@ -1335,14 +1403,20 @@ final class LocalProxyServer {
             pos += 5 + esLength
         }
         var videoCodec: String?
+        var videoKind: String?
         var audioCodec: String?
         var hasAudio = false
         for stream in streams {
             switch stream.type {
             case 0x1B: // H.264
+                videoKind = "H.264"
                 if let payload = payloads[stream.pid] {
                     videoCodec = avc1Codec(from: payload)
                 }
+            case 0x24: // HEVC
+                videoKind = "HEVC"
+            case 0x02: // MPEG-2 video
+                videoKind = "MPEG-2"
             case 0x0F: // AAC (ADTS)
                 hasAudio = true
                 if let payload = payloads[stream.pid] {
@@ -1360,9 +1434,10 @@ final class LocalProxyServer {
                 break
             }
         }
-        guard videoCodec != nil || audioCodec != nil else { return nil }
+        guard videoCodec != nil || audioCodec != nil || videoKind != nil else { return nil }
         let codecs = [videoCodec, audioCodec].compactMap { $0 }.joined(separator: ",")
-        return SniffedCodecs(codecs: codecs.isEmpty ? nil : codecs, hasAudio: hasAudio)
+        return SniffedCodecs(codecs: codecs.isEmpty ? nil : codecs,
+                             hasAudio: hasAudio, videoKind: videoKind)
     }
 
     /// Offset of a PSI section inside a TS payload: a payload-unit-
@@ -1482,11 +1557,25 @@ final class LocalProxyServer {
                 out.append(line)
             }
         }
-        if isLive, let last = segmentIndexes.last {
-            let trimmed = lines[last].trimmingCharacters(in: .whitespaces)
-            if let upstream = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL {
-                prefetchSegment(upstream, session: session, origin: origin)
+        if isLive {
+            let kept = segmentIndexes.dropFirst(dropped).compactMap {
+                URL(string: lines[$0].trimmingCharacters(in: .whitespaces),
+                    relativeTo: baseURL)?.absoluteURL
             }
+            let durations = LiveWindowV2.durations(
+                playlist: out.joined(separator: "\n"))
+            queue.sync {
+                mediaSegments[session.id] = kept
+                if !durations.isEmpty { liveDurations[session.id] = durations }
+                // Bounded memory of what was served: the
+                // window plus slack, never a session's life.
+                if (servedSegments[session.id]?.count ?? 0) > 128 {
+                    servedSegments[session.id] =
+                        Set(kept.map(\.absoluteString))
+                            .intersection(servedSegments[session.id] ?? [])
+                }
+            }
+            prefetchNextNeeded(session: session, origin: origin)
         }
         return out.joined(separator: "\n")
     }
@@ -1505,16 +1594,24 @@ final class LocalProxyServer {
             // channel Eric actually switched to.
             guard sessions[session.id] != nil,
                   !prefetchInFlight.contains(session.id),
-                  !relayInFlight.contains(
-                    session.id + "|" + url.absoluteString),
+                  // Serial with the player: prefetch beside a
+                  // relay is a second stream on a 1-2
+                  // connection panel and bandwidth the A8
+                  // segment in flight needed.
+                  !relayInFlight.contains { $0.hasPrefix(session.id + "|") },
+                  !(servedSegments[session.id] ?? []).contains(url.absoluteString),
                   segmentCaches[session.id]?.data(for: url) == nil else { return false }
             prefetchInFlight.insert(session.id)
+            prefetchURL[session.id] = url.absoluteString
             return true
         }
         guard start else { return }
         Task { [weak self] in
             guard let self else { return }
-            defer { self.queue.sync { _ = self.prefetchInFlight.remove(session.id) } }
+            defer { self.queue.sync {
+                _ = self.prefetchInFlight.remove(session.id)
+                self.prefetchURL[session.id] = nil
+            } }
             guard let fetched = try? await self.fetchUpstream(url, origin: origin, range: nil),
                   (200..<300).contains(fetched.0),
                   fetched.3.count <= PlaybackBufferV2.prefetchMaxSegmentBytes
@@ -1529,8 +1626,41 @@ final class LocalProxyServer {
             }
             let (host, path) = ProxyLogEntry.hostAndPath(of: url)
             ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
-                                   bytes: fetched.3.count, note: "segment prefetched")
+                                   bytes: fetched.3.count, note: "segment prefetched (next needed)")
+            self.logCodecOnce(sessionId: session.id, data: fetched.3, url: url)
         }
+    }
+
+    /// Prefetch the segment after the last one the player
+    /// asked for - never the newest, never a guess before
+    /// the player has asked for anything.
+    private func prefetchNextNeeded(session: ProxySession, origin: StreamOrigin) {
+        let next: URL? = queue.sync {
+            let segments = mediaSegments[session.id] ?? []
+            guard let wanted = LiveWindowV2.nextNeeded(
+                after: lastRequestedSegment[session.id],
+                in: segments.map(\.absoluteString))
+            else { return nil }
+            return segments.first { $0.absoluteString == wanted }
+        }
+        if let next { prefetchSegment(next, session: session, origin: origin) }
+    }
+
+    /// Name the real codec once per session, from a segment
+    /// already in hand (no extra fetch): undeclared CODECS
+    /// plus trouble on an A8 is exactly the HEVC question,
+    /// and the next diagnostics paste should settle it.
+    private func logCodecOnce(sessionId: String, data: Data, url: URL) {
+        let first: Bool = queue.sync { codecLogged.insert(sessionId).inserted }
+        guard first, let sniffed = sniffTS(data.prefix(262_144)) else { return }
+        let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+        ProxyLog.shared.append(
+            method: "GET", host: host, path: path, status: nil, bytes: 0,
+            note: "segment codec: \(sniffed.videoKind ?? "unknown")"
+                + (sniffed.codecs.map { " (\($0))" } ?? "")
+                + ", audio \(sniffed.hasAudio ? "yes" : "no")"
+                + (sniffed.videoKind == "HEVC"
+                   ? " - the Apple TV HD (A8) has no hardware HEVC decode, so AVPlayer trouble here is the codec, and the other player is the honest path" : ""))
     }
 
     private func rewriteURIAttribute(_ line: String, baseURL: URL, session: ProxySession) -> String {

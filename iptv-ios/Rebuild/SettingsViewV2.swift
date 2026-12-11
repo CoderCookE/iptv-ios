@@ -920,6 +920,12 @@ struct SettingsContentViewV2: View {
     /// in the app and none is invented.
     private var dataScreen: some View {
         List {
+            Section("Diagnostics") {
+                subRow("From Apple TV",
+                       subtitle: "The last playback attempt, through iCloud, ready to copy") {
+                    LastDiagnosticsViewV2()
+                }
+            }
             Section("Config") {
                 subRow("Import config",
                        subtitle: "From a playlists.json file, or an address") {

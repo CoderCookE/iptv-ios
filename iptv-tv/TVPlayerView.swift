@@ -118,12 +118,14 @@ struct TVPlayerView: View {
             switch LiveFallbackV2.step(
                 terminalFailuresThisOpening: count - failureBaseline) {
             case .retrySamePlayer:
+                viewModel.noteFallback("AVPlayer failed every source; one fresh-session AVPlayer retry")
                 fallbackNote = "The stream sent something this player couldn't use — trying again with a fresh session…"
                 Task {
                     await viewModel.retry(
                         vpnDetected: VpnMonitor.shared.isVpnDetected)
                 }
             case .otherPlayer:
+                viewModel.noteFallback("AVPlayer failed twice; handing the same sources to VLC on this TV")
                 fallbackNote = nil
                 viewModel.stop()
                 handedToVlc = true
@@ -170,13 +172,8 @@ struct TVPlayerView: View {
                 // chain and the proxy's last lines go on
                 // the screen itself, so a photo of this
                 // screen is a complete failure report.
-                if showDetails, let diagnostic = viewModel.diagnostic {
-                    CopyDiagnosticsButtonV2(text: diagnostic.text)
-                    Text(diagnostic.failureSummary)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.white.opacity(0.75))
-                        .multilineTextAlignment(.leading)
-                }
+                Text("Details has the full record here, and it is also on your iPhone under Settings, Data, From Apple TV, ready to copy.")
+                    .font(.callout).foregroundStyle(.white.opacity(0.75))
             }
             .frame(maxWidth: 1400, alignment: .leading)
         } actions: {
@@ -187,12 +184,18 @@ struct TVPlayerView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
-            Button(showDetails ? "Hide details" : "Details") {
-                showDetails.toggle()
-            }
+            Button("Details") { showDetails = true }
             Button("Back") { dismiss() }
         }
         .foregroundStyle(.white)
+        .sheet(isPresented: $showDetails) {
+            NavigationStack {
+                DiagnosticsTextViewV2(
+                    title: "Playback details",
+                    text: viewModel.diagnostic?.text
+                        ?? "No diagnostic record for this attempt.")
+            }
+        }
     }
 }
 #endif // os(tvOS)

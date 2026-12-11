@@ -49,6 +49,7 @@ struct TVFilmErrorView: View {
     let error: String
     let diagnostic: PlayDiagnostic?
     let onRetry: () -> Void
+    @State private var showDetails = false
 
     var body: some View {
         ContentUnavailableView {
@@ -56,21 +57,25 @@ struct TVFilmErrorView: View {
         } description: {
             VStack(alignment: .leading, spacing: 16) {
                 Text(error)
-                if let diagnostic {
-                    CopyDiagnosticsButtonV2(text: diagnostic.text)
-                    Text(diagnostic.failureSummary)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(.white.opacity(0.75))
-                        .multilineTextAlignment(.leading)
-                }
+                Text("Details has the full record here, and it is also on your iPhone under Settings, Data, From Apple TV, ready to copy.")
+                    .font(.callout).foregroundStyle(.white.opacity(0.75))
             }
             .frame(maxWidth: 1400, alignment: .leading)
         } actions: {
             Button("Retry") { onRetry() }
                 .buttonStyle(.borderedProminent)
+            Button("Details") { showDetails = true }
             Button("Back") { dismiss() }
         }
         .foregroundStyle(.white)
+        .sheet(isPresented: $showDetails) {
+            NavigationStack {
+                DiagnosticsTextViewV2(
+                    title: "Playback details",
+                    text: diagnostic?.text
+                        ?? "No diagnostic record for this attempt.")
+            }
+        }
     }
 }
 

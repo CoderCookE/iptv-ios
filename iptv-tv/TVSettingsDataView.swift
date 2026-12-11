@@ -59,6 +59,11 @@ struct TVSettingsPlaybackView: View {
                     TVVpnStatusView()
                 }
                 TVSettingsSubRow(
+                    title: "Last playback",
+                    subtitle: "The full record of the last attempt; also on your iPhone under Settings, Data, From Apple TV") {
+                    LastDiagnosticsViewV2()
+                }
+                TVSettingsSubRow(
                     title: "Proxy log",
                     subtitle: proxyEntryCount == 0
                         ? "No requests yet this session"

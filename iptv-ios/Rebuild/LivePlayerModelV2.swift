@@ -295,8 +295,16 @@ final class LivePlayerModelV2: ObservableObject {
                 player?.timeControlStatus != .paused
             },
             onStep: { [weak self, weak item] seconds in
-                // AVPlayer takes the new target mid-session.
+                // AVPlayer takes the new target mid-session,
+                // clamped to the window the panel publishes:
+                // a 6-segment window cannot hold a 40s goal.
+                let durations = LocalProxyServer.shared
+                    .liveSegmentDurations(sessionId: session)
+                let seconds = LiveWindowV2.clamped(
+                    target: seconds, durations: durations)
                 item?.preferredForwardBufferDuration = seconds
+                LocalProxyServer.shared.setBufferTarget(
+                    seconds: seconds, sessionId: session)
                 self?.recordStep(
                     "Buffer raised",
                     "the picture froze mid-stream, so this host now buffers \(Int(seconds))s ahead (40s is the cap, so live never drifts minutes behind)")
@@ -500,6 +508,14 @@ final class LivePlayerModelV2: ObservableObject {
             self.sessionId = nil
         }
         finishDiagnostic(errorChain: diagnosticChain, failingURL: failingURL)
+        // The likely cause, when the segment itself told us:
+        // a generic "couldn't use" over an HEVC stream on an
+        // A8 sends Eric debugging the network.
+        var detail = detail
+        if let codec = (currentDiagnostic?.proxyLog ?? [])
+            .last(where: { $0.note.hasPrefix("segment codec:") })?.note {
+            detail += " The segment itself is \(codec.dropFirst("segment codec: ".count))."
+        }
         terminalStreamFailures += 1
         if origins.count > 1 {
             errorMessage = "None of this channel's \(origins.count) sources played. Last error: \(detail)"
@@ -508,6 +524,13 @@ final class LivePlayerModelV2: ObservableObject {
         } else {
             errorMessage = detail
         }
+    }
+
+    /// The view's fallback steps, in the same record: which
+    /// engine was tried, in what order, is half the diagnosis
+    /// when a channel plays on the phone and not the TV.
+    func noteFallback(_ detail: String) {
+        recordStep("Fallback", detail)
     }
 
     // MARK: - Diagnostics
@@ -535,6 +558,7 @@ final class LivePlayerModelV2: ObservableObject {
         record.proxyLog = ProxyLog.shared.entries(since: record.startedAt, sessionTags: sessionTagsThisOpening)
         currentDiagnostic = record
         diagnostic = record
+        LastDiagnosticsV2.publish(record)
     }
 
     // MARK: - Stop / mini-player
@@ -669,8 +693,25 @@ nonisolated enum BoundedStartV2 {
     /// has not asked in 8 s is not going to; bytes get
     /// longer (a slow panel); readiness longest (a big
     /// film's first buffer). Live is tighter than film.
-    static func deadlines(live: Bool) -> [(at: Double, failIf: Stage)] {
-        live
+    /// Device-aware (Dec 10, 2026 23:49 EST, ABC New York
+    /// fine on iPhone, failing every origin on the TV): the
+    /// same 35s readiness budget on 2015 silicon in a Debug
+    /// build, proxying 5 MB segments, can kill a slow but
+    /// working start and manufacture the failure it then
+    /// reports. Under 3 GB gets honest time; a dead stream
+    /// still ends, just later, and the timeout names its
+    /// stage and budget either way.
+    static func deadlines(
+        live: Bool, lowMemory: Bool = BulkMemoryGuardV2.isLowMemory()
+    ) -> [(at: Double, failIf: Stage)] {
+        if lowMemory {
+            return live
+                ? [(12, .playerNeverAsked), (30, .noBytesArrived),
+                   (60, .bytesButNotReady)]
+                : [(12, .playerNeverAsked), (40, .noBytesArrived),
+                   (75, .bytesButNotReady)]
+        }
+        return live
             ? [(8, .playerNeverAsked), (20, .noBytesArrived),
                (35, .bytesButNotReady)]
             : [(8, .playerNeverAsked), (25, .noBytesArrived),
