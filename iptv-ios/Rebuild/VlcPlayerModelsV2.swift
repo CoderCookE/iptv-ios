@@ -589,6 +589,13 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
                 self.finishDiagnostic(errorChain: "")
                 if self.originIndex > 0 {
                     self.statusMessage = "Playing from an alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
+                    let notice = self.statusMessage ?? ""
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(TransientNoticeV2.seconds * 1_000_000_000))
+                        if let self, TransientNoticeV2.shouldClear(current: self.statusMessage, shown: notice) {
+                            self.statusMessage = nil
+                        }
+                    }
                 } else {
                     self.statusMessage = nil
                 }
@@ -1034,6 +1041,13 @@ extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
                 self.finishDiagnostic(errorChain: "")
                 if self.originIndex > 0 {
                     self.statusMessage = "Playing via alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
+                    let notice = self.statusMessage ?? ""
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(nanoseconds: UInt64(TransientNoticeV2.seconds * 1_000_000_000))
+                        if let self, TransientNoticeV2.shouldClear(current: self.statusMessage, shown: notice) {
+                            self.statusMessage = nil
+                        }
+                    }
                 } else {
                     self.statusMessage = nil
                 }

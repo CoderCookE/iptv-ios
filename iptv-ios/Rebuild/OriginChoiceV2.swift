@@ -83,6 +83,19 @@ nonisolated enum OriginChoiceV2 {
     }
 }
 
+/// A notice, not a banner (Eric, Dec 10, 2026 23:58 EST:
+/// "the Playing from alternate source (2 of 2) shouldn't
+/// stick around forever"). Four seconds, then gone if it
+/// is still the same notice - a newer status is never
+/// cleared by an older toast, and buffering ticks do not
+/// re-show it because nothing re-sets it.
+nonisolated enum TransientNoticeV2 {
+    nonisolated static let seconds: Double = 4
+    static func shouldClear(current: String?, shown: String) -> Bool {
+        current == shown
+    }
+}
+
 /// Play from... / Try another source, shared. Tried
 /// origins this opening say how they ended, from the
 /// diagnostic record, so the choice is informed.
