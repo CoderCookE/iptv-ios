@@ -149,7 +149,15 @@ struct TVOnDemandView: View {
     @State private var services: TVOnDemandServices
 
     @AppStorage(AppSettingsKey.moviesOrTV) private var moviesOrTV: String = "movies"
-    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
+    /// Kids profiles never see adult categories, whatever
+    /// the stored toggle says (ProfileKindV2).
+    private var adultVisible: Bool {
+        ProfileKindV2.effectiveAdultVisible(
+            setting: adultVisibleSetting, kindRaw: activeProfileKind)
+    }
+    private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable = true
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly = false
     @AppStorage(AppSettingsKey.localOnly) private var localOnly = false

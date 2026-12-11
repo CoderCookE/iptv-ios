@@ -236,7 +236,15 @@ struct OnDemandContentViewV2: View {
     @AppStorage(AppSettingsKey.localOnly) private var localOnly: Bool = false
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
-    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
+    /// Kids profiles never see adult categories, whatever
+    /// the stored toggle says (ProfileKindV2).
+    private var adultVisible: Bool {
+        ProfileKindV2.effectiveAdultVisible(
+            setting: adultVisibleSetting, kindRaw: activeProfileKind)
+    }
+    private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
     @AppStorage(AppSettingsKey.activeProfileId) private var activeProfileIdRaw: String = ""
     @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails: Bool = true
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
@@ -579,6 +587,9 @@ struct OnDemandContentViewV2: View {
             }
             .navigationTitle(moviesOrTV == "tv" ? "TV Shows" : "Movies")
             .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    ProfileIndicatorV2()
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Picker("Type", selection: $moviesOrTV) {
                         Text("Movies").tag("movies")

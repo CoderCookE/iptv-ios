@@ -209,7 +209,15 @@ struct GuideContentViewV2: View {
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
-    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
+    /// Kids profiles never see adult categories, whatever
+    /// the stored toggle says (ProfileKindV2).
+    private var adultVisible: Bool {
+        ProfileKindV2.effectiveAdultVisible(
+            setting: adultVisibleSetting, kindRaw: activeProfileKind)
+    }
+    private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
     /// The film toggles the global search's Movies/TV
     /// sections honour, same keys On Demand reads.
@@ -1021,12 +1029,16 @@ struct GuideContentViewV2: View {
                             : selectedCategory.map { "Categories, \($0) selected" }
                             ?? "Categories")
                 }
+                ToolbarItem(placement: .navigationBarLeading) {
+                    ProfileIndicatorV2()
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         // No Favorites toggle: Favorites is a
                         // category in the panel now (Dec 10).
                         Toggle("Only guide data", isOn: $onlyGuideData)
-                        Toggle("Show adult categories", isOn: $adultVisible)
+                        Toggle("Show adult categories", isOn: $adultVisibleSetting)
+                            .disabled(isKidsProfile)
                         Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
                     } label: {
                         Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
@@ -1242,7 +1254,10 @@ struct GuideContentViewV2: View {
                         }
                     }
                 }
-                if !missingAdultCategories.isEmpty {
+                // A kids profile does not even learn the
+                // names: the accounting below is for adults
+                // wondering where a category went.
+                if !missingAdultCategories.isEmpty, !isKidsProfile {
                     // Named, in the list where the category
                     // would be (Dec 10, 2026, Eric: "XXX
                     // Adult shows up in our category list,
@@ -1259,7 +1274,7 @@ struct GuideContentViewV2: View {
                                 .foregroundStyle(.secondary)
                         }
                         if !adultVisible {
-                            Button("Show adult categories") { adultVisible = true }
+                            Button("Show adult categories") { adultVisibleSetting = true }
                                 .font(.footnote.weight(.semibold))
                         } else {
                             if onlyGuideData {

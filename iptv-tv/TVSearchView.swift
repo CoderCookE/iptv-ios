@@ -67,7 +67,15 @@ struct TVSearchView: View {
     @State private var filmCatalog: FilmCatalogService
     @State private var filmServices: TVOnDemandServices
 
-    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
+    /// Kids profiles never see adult categories, whatever
+    /// the stored toggle says (ProfileKindV2).
+    private var adultVisible: Bool {
+        ProfileKindV2.effectiveAdultVisible(
+            setting: adultVisibleSetting, kindRaw: activeProfileKind)
+    }
+    private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false

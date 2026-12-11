@@ -150,7 +150,15 @@ struct TVGuideView: View {
     @StateObject private var windowStore = GuideWindowStoreV2()
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
-    @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
+    /// Kids profiles never see adult categories, whatever
+    /// the stored toggle says (ProfileKindV2).
+    private var adultVisible: Bool {
+        ProfileKindV2.effectiveAdultVisible(
+            setting: adultVisibleSetting, kindRaw: activeProfileKind)
+    }
+    private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
 
@@ -357,6 +365,26 @@ struct TVGuideView: View {
                 Text("Guide")
                     .font(.system(size: 42, weight: .bold))
                     .lineLimit(1)
+                // Who is watching (Dec 10, 2026): avatar and
+                // name in the header, not focusable - switching
+                // lives in Settings -> Profile on TV, where the
+                // remote already goes.
+                if let profile = ProfileStoreV2.activeProfile(profiles: profiles) {
+                    HStack(spacing: 10) {
+                        ZStack {
+                            Circle().fill(Color.accentColor.opacity(0.9))
+                                .frame(width: 40, height: 40)
+                            Text(String(profile.name.prefix(1)).uppercased())
+                                .font(.system(size: 19, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                        }
+                        Text(profile.settings.kind == .kids
+                            ? "\(profile.name) (Kids)" : profile.name)
+                            .font(.system(size: 24, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                }
                 Text("\(model.matchingCount) channels · \(livePlaylists.count) sources")
                     .font(.system(size: 24))
                     .lineLimit(1)
@@ -439,7 +467,7 @@ struct TVGuideView: View {
                 selectedCategory = state.category
                 favoritesOnly = state.favoritesOnly
             }
-            if model.hasAdultChannels {
+            if model.hasAdultChannels, !isKidsProfile {
                 // The adult control where the category would
                 // be, not only in Settings (Dec 10, 2026),
                 // naming what is missing: a category in
@@ -457,7 +485,7 @@ struct TVGuideView: View {
                 }
                 Button(adultVisible
                     ? "Hide adult categories" : "Show adult categories") {
-                    adultVisible.toggle()
+                    adultVisibleSetting.toggle()
                 }
             }
             ForEach(model.categories, id: \.name) { category in

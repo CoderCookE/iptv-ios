@@ -2114,3 +2114,22 @@ panel is usually the panel's ceiling, and the screen must
 say which. A Settings toggle applies to every surface that
 shows the thing it names, TMDB rails included; "wired into
 the grid filter" is not "works".
+
+**Kids profiles, slice one (Dec 10, 2026):** a profile has a
+kind (Standard / Kids, in the settings JSON so it syncs whole;
+adult is a setting, not a kind). Kids enforces adult categories
+off at the shared filter clause — Guide, On Demand, search and
+rails, toggle locked, category names not even accounted for.
+Not yet, by design and said on screen: no PIN, no ratings cap
+(the catalog has no reliable certification), history and
+Continue Watching still shared across profiles. **PIN slice:**
+a 4-digit PIN per device in the Keychain (never UserDefaults,
+never the KVS payload, never logged; a salted hash is enough —
+the app only ever compares), asked when leaving a kids profile,
+when editing a kids profile's categories/sources, and when
+deleting it; set/change from a standard profile in Settings;
+forgotten PIN means deleting the kids profile from a standard
+one after device authentication (LocalAuthentication) rather
+than a back door in the app. History per profile is its own
+slice (resume/recent rows gain a profile id, shared rows stay
+visible to standard profiles only).

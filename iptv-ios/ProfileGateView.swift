@@ -126,6 +126,21 @@ struct ProfileGateView: View {
         .task {
             await prepare()
         }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .iptvSwitchProfileRequested)) { _ in
+            // Log out (Dec 10, 2026): back to Who's watching.
+            // Playback stops - the centre lives in
+            // ContentView and goes with it, which is the
+            // honest meaning of logging out mid-stream.
+            // Stored data, resume and history are untouched;
+            // a load in flight is not cancelled by this, but
+            // its surfaces rebuild on re-entry and the
+            // checkpoint resume covers a load that died with
+            // its view. The preload holder stays: picking
+            // the same profile re-enters on its warm state.
+            entered = false
+            enteringProfileName = nil
+        }
     }
 
     /// The loading screen's wait: make sure the preload running

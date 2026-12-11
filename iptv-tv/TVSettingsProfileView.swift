@@ -236,6 +236,7 @@ struct TVGuideSettingsView: View {
 
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
     /// Country codes present in the store, from ONE
     /// scan's byproducts, held in state (the iPhone's
@@ -248,6 +249,7 @@ struct TVGuideSettingsView: View {
                 // No Favorites toggle (Dec 10): a Guide category now.
                 Toggle("Only guide data", isOn: $onlyGuideData)
                 Toggle("Show adult categories", isOn: $adultVisible)
+                .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             } footer: {
                 Text("Only guide data hides channels with no programme listings. Channels with no playable address are always hidden on this TV — a row Select cannot play is a dead stop for the remote.")
             }

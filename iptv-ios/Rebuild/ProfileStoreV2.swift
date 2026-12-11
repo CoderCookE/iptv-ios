@@ -70,7 +70,57 @@ extension ViewingProfileV2 {
 /// Decoding tolerates missing keys (a profile written by an older
 /// build), because the synthesised decoder reads defaulted
 /// properties with decodeIfPresent.
+/// What kind of profile this is (Dec 10, 2026, Eric:
+/// "what's the status of our children and adult
+/// profiles?" - before this, there were no kinds at all:
+/// per-profile sources, hidden categories and an
+/// adult-categories toggle defaulting off, and nothing
+/// stopping anyone flipping it). Kids is a kind; adult
+/// stays a setting on a standard profile, because
+/// "adult profile" is just a standard one with the toggle
+/// on and the sources it wants.
+///
+/// What Kids ENFORCES today, at the filters every surface
+/// shares (Guide, On Demand, search, rails - they all read
+/// the same adultVisible clause): adult categories never
+/// show, the toggle is locked off, and switching into the
+/// profile forces it off whatever was on screen. What it
+/// does NOT do yet, plainly: no PIN (a child who can open
+/// the profile switcher can leave - the PIN design is in
+/// docs/REBUILD.md, Keychain-held, next slice), no age
+/// ratings cap (the catalog carries no reliable rating -
+/// TMDB votes are not certifications, and inventing a cap
+/// from them would be theatre), and watch history /
+/// Continue Watching are shared across profiles, so a
+/// kids profile can see titles watched elsewhere. Category
+/// hiding per profile is the tool for narrowing a kids
+/// profile further today.
+enum ProfileKindV2: String, Codable, Equatable, Sendable {
+    case standard
+    case kids
+
+    /// The one enforcement rule: kids never sees adult
+    /// categories, whatever the stored toggle says.
+    nonisolated static func effectiveAdultVisible(
+        setting: Bool, kindRaw: String
+    ) -> Bool {
+        setting && ProfileKindV2(rawValue: kindRaw) != .kids
+    }
+}
+
 struct ProfileSettings: Codable, Equatable {
+    /// "standard" / "kids" (ProfileKindV2). Inside the
+    /// settings JSON on purpose: it syncs with the profile
+    /// exactly as the settings do (the KVS payload carries
+    /// settingsJSON whole), no schema migration, and an
+    /// older build reads the row fine - though an older
+    /// build re-saving the profile would drop the key,
+    /// which is the honest limit of JSON-carried fields.
+    var kindRaw: String = ProfileKindV2.standard.rawValue
+    var kind: ProfileKindV2 {
+        get { ProfileKindV2(rawValue: kindRaw) ?? .standard }
+        set { kindRaw = newValue.rawValue }
+    }
     /// Source id (playlist slug, or Archive / API source id) ->
     /// switched on. Absent means "fall back to the source's own
     /// isEnabled" — a profile that never touched a source doesn't
@@ -97,6 +147,44 @@ struct ProfileSettings: Codable, Equatable {
     var defaultGuideCategory: String = ""
 }
 
+extension ProfileSettings {
+    /// Missing keys mean defaults, field by field. The
+    /// synthesised decoder does NOT do this for defaulted
+    /// non-optionals - it throws, the settings accessor
+    /// catches, and a profile written by an older build
+    /// silently becomes factory defaults. That trap was
+    /// armed by hiddenCategories and would have fired on
+    /// kindRaw; now no added field can reset a profile.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = ProfileSettings()
+        kindRaw = try c.decodeIfPresent(String.self, forKey: .kindRaw) ?? d.kindRaw
+        sourceEnabled = try c.decodeIfPresent([String: Bool].self, forKey: .sourceEnabled) ?? d.sourceEnabled
+        hiddenCategories = try c.decodeIfPresent([String: [String]].self, forKey: .hiddenCategories) ?? d.hiddenCategories
+        favoritesOnly = try c.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? d.favoritesOnly
+        onlyGuideData = try c.decodeIfPresent(Bool.self, forKey: .onlyGuideData) ?? d.onlyGuideData
+        adultVisible = try c.decodeIfPresent(Bool.self, forKey: .adultVisible) ?? d.adultVisible
+        hideUnplayable = try c.decodeIfPresent(Bool.self, forKey: .hideUnplayable) ?? d.hideUnplayable
+        hideWebmOnly = try c.decodeIfPresent(Bool.self, forKey: .hideWebmOnly) ?? d.hideWebmOnly
+        localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? d.localOnly
+        showTmdbDetails = try c.decodeIfPresent(Bool.self, forKey: .showTmdbDetails) ?? d.showTmdbDetails
+        showWhereToWatch = try c.decodeIfPresent(Bool.self, forKey: .showWhereToWatch) ?? d.showWhereToWatch
+        showTrending = try c.decodeIfPresent(Bool.self, forKey: .showTrending) ?? d.showTrending
+        showSuggestions = try c.decodeIfPresent(Bool.self, forKey: .showSuggestions) ?? d.showSuggestions
+        moviesOrTV = try c.decodeIfPresent(String.self, forKey: .moviesOrTV) ?? d.moviesOrTV
+        defaultGuideCountry = try c.decodeIfPresent(String.self, forKey: .defaultGuideCountry) ?? d.defaultGuideCountry
+        defaultGuideCategory = try c.decodeIfPresent(String.self, forKey: .defaultGuideCategory) ?? d.defaultGuideCategory
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kindRaw, sourceEnabled, hiddenCategories, favoritesOnly
+        case onlyGuideData, adultVisible, hideUnplayable, hideWebmOnly
+        case localOnly, showTmdbDetails, showWhereToWatch, showTrending
+        case showSuggestions, moviesOrTV, defaultGuideCountry
+        case defaultGuideCategory
+    }
+}
+
 extension Notification.Name {
     /// Posted when a profile's stored settings change (switch,
     /// add, rename, delete, or a per-source on/off flip) so
@@ -104,6 +192,10 @@ extension Notification.Name {
     /// The UserDefaults toggle observer covers toggle flips; this
     /// covers the profile rows themselves, which live in SwiftData.
     static let iptvProfilesChanged = Notification.Name("iptv.profilesChanged")
+    /// "Log out" (Dec 10, 2026): any surface can ask for
+    /// the Who's-watching gate; the gate owns the state, so
+    /// no callback has to be threaded through every tab.
+    static let iptvSwitchProfileRequested = Notification.Name("iptv.switchProfileRequested")
 }
 
 enum ProfileStoreV2 {
@@ -182,6 +274,16 @@ enum ProfileStoreV2 {
             current.settings = snapshotCurrentSettings(preserving: current)
             if current.id == newProfile.id {
                 activeProfileId = newProfile.id
+                // The kind key must be true even on the
+                // re-choose-yourself path (a kids profile
+                // re-picked at launch is still kids).
+                UserDefaults.standard.set(
+                    current.settings.kindRaw,
+                    forKey: AppSettingsKey.activeProfileKind)
+                if current.settings.kind == .kids {
+                    UserDefaults.standard.set(
+                        false, forKey: AppSettingsKey.adultVisible)
+                }
                 try? context.save()
                 NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
                 return
@@ -228,7 +330,8 @@ enum ProfileStoreV2 {
         func bool(_ key: String, fallback fallbackValue: Bool) -> Bool {
             defaults.object(forKey: key) as? Bool ?? fallbackValue
         }
-        return ProfileSettings(
+        var snapshot = ProfileSettings(
+            kindRaw: profile?.settings.kindRaw ?? ProfileKindV2.standard.rawValue,
             sourceEnabled: profile?.settings.sourceEnabled ?? [:],
             hiddenCategories: profile?.settings.hiddenCategories ?? [:],
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, fallback: false),
@@ -245,6 +348,19 @@ enum ProfileStoreV2 {
             defaultGuideCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? "",
             defaultGuideCategory: defaults.string(forKey: AppSettingsKey.defaultGuideCategory) ?? ""
         )
+        if snapshot.kind == .kids { snapshot.adultVisible = false }
+        return snapshot
+    }
+
+    /// A new profile's settings: the screen's, with the
+    /// kind asked for and kids rules applied from birth.
+    static func newProfileSettings(
+        kind: ProfileKindV2, preserving profile: ViewingProfileV2?
+    ) -> ProfileSettings {
+        var settings = snapshotCurrentSettings(preserving: profile)
+        settings.kind = kind
+        if kind == .kids { settings.adultVisible = false }
+        return settings
     }
 
     /// Write one profile's settings over the settings on
@@ -257,7 +373,11 @@ enum ProfileStoreV2 {
         let defaults = UserDefaults.standard
         defaults.set(settings.favoritesOnly, forKey: AppSettingsKey.favoritesOnly)
         defaults.set(settings.onlyGuideData, forKey: AppSettingsKey.onlyGuideData)
-        defaults.set(settings.adultVisible, forKey: AppSettingsKey.adultVisible)
+        defaults.set(settings.kindRaw, forKey: AppSettingsKey.activeProfileKind)
+        defaults.set(
+            ProfileKindV2.effectiveAdultVisible(
+                setting: settings.adultVisible, kindRaw: settings.kindRaw),
+            forKey: AppSettingsKey.adultVisible)
         defaults.set(settings.hideUnplayable, forKey: AppSettingsKey.hideUnplayable)
         defaults.set(settings.hideWebmOnly, forKey: AppSettingsKey.hideWebmOnly)
         defaults.set(settings.localOnly, forKey: AppSettingsKey.localOnly)

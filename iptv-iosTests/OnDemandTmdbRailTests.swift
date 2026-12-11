@@ -192,3 +192,43 @@ struct TmdbRailVisibilityTests {
         #expect(filter.signature != on)
     }
 }
+
+/// Profile kinds (Dec 10, 2026): kids enforcement is one
+/// rule every filter shares, and an added settings field
+/// can never reset an older profile.
+@Suite(.serialized)
+struct ProfileKindTests {
+    @Test func kidsNeverSeesAdult() {
+        #expect(!ProfileKindV2.effectiveAdultVisible(setting: true, kindRaw: "kids"))
+        #expect(!ProfileKindV2.effectiveAdultVisible(setting: false, kindRaw: "kids"))
+        #expect(ProfileKindV2.effectiveAdultVisible(setting: true, kindRaw: "standard"))
+        // An unknown kind from a future build is standard,
+        // not a crash and not silently kids.
+        #expect(ProfileKindV2.effectiveAdultVisible(setting: true, kindRaw: "future"))
+    }
+
+    @Test func olderProfileJSONKeepsItsSettings() throws {
+        // A profile written before kindRaw and
+        // hiddenCategories existed: its toggles survive,
+        // the new fields default.
+        let json = #"{"adultVisible":true,"hideUnplayable":false,"moviesOrTV":"tv"}"#
+        let settings = try JSONDecoder().decode(
+            ProfileSettings.self, from: Data(json.utf8))
+        #expect(settings.adultVisible)
+        #expect(!settings.hideUnplayable)
+        #expect(settings.moviesOrTV == "tv")
+        #expect(settings.kind == .standard)
+        #expect(settings.hiddenCategories.isEmpty)
+    }
+
+    @Test func kidsKindRoundTripsAndForcesAdultOff() throws {
+        var settings = ProfileSettings()
+        settings.kind = .kids
+        settings.adultVisible = true
+        let data = try JSONEncoder().encode(settings)
+        let back = try JSONDecoder().decode(ProfileSettings.self, from: data)
+        #expect(back.kind == .kids)
+        #expect(!ProfileKindV2.effectiveAdultVisible(
+            setting: back.adultVisible, kindRaw: back.kindRaw))
+    }
+}

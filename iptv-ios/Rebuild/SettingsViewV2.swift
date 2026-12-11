@@ -229,6 +229,7 @@ struct SettingsContentViewV2: View {
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry: String = ""
     /// Country codes present in the store, for the Guide
     /// section's Country picker — from ONE GuideCatalog
@@ -1348,6 +1349,16 @@ struct SettingsContentViewV2: View {
             Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Switching applies that profile's settings; your playlists, films, and favourites stay the same.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let activeProfile {
+                LabeledContent("Kind", value: activeProfile.settings.kind == .kids
+                    ? "Kids — adult categories locked off" : "Standard")
+            }
+            Button {
+                NotificationCenter.default.post(
+                    name: .iptvSwitchProfileRequested, object: nil)
+            } label: {
+                Label("Switch profile (log out)", systemImage: "person.2.swap")
+            }
             Button("Add profile…") { showingAddProfile = true }
             if profiles.count > 1 {
                 Button("Rename this profile…") { renameName = activeProfile?.name ?? ""; showingRenameProfile = true }
@@ -1356,10 +1367,11 @@ struct SettingsContentViewV2: View {
         }
         .alert("Add profile", isPresented: $showingAddProfile) {
             TextField("Profile name", text: $newProfileName)
-            Button("Add") { addProfile() }
+            Button("Add") { addProfile(kind: .standard) }
+            Button("Add kids profile") { addProfile(kind: .kids) }
             Button("Cancel", role: .cancel) { newProfileName = "" }
         } message: {
-            Text("The new profile starts as a copy of the settings on screen now.")
+            Text("The new profile starts as a copy of the settings on screen now. A kids profile never shows adult categories; narrow it further by hiding categories for it. There is no PIN yet, so anyone can switch back out.")
         }
         .alert("Rename profile", isPresented: $showingRenameProfile) {
             TextField("Profile name", text: $renameName)
@@ -1978,6 +1990,7 @@ struct SettingsContentViewV2: View {
             // stored flag is simply that selection.
             Toggle("Only guide data", isOn: $onlyGuideData)
             Toggle("Show adult categories", isOn: $adultVisible)
+                .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             Picker("Country", selection: $defaultGuideCountry) {
                 Text("All countries").tag("")
                 Text("Unknown").tag("xx")
@@ -2193,11 +2206,12 @@ struct SettingsContentViewV2: View {
         }
     }
 
-    private func addProfile() {
+    private func addProfile(kind: ProfileKindV2) {
         let name = newProfileName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         let profile = ViewingProfileV2(name: name)
-        profile.settings = ProfileStoreV2.snapshotCurrentSettings(preserving: activeProfile)
+        profile.settings = ProfileStoreV2.newProfileSettings(
+            kind: kind, preserving: activeProfile)
         modelContext.insert(profile)
         try? modelContext.save()
         newProfileName = ""

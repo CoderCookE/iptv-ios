@@ -139,6 +139,10 @@ enum AppSettingsKey {
     static let hideUnplayable = "hideUnplayable"
     static let hideWebmOnly = "hideWebmOnly"
     static let adultVisible = "adultVisible"
+    /// The active profile's kind ("standard" / "kids"),
+    /// written by ProfileStoreV2.apply so every surface can
+    /// enforce kids rules without fetching the profile.
+    static let activeProfileKind = "activeProfileKind"
     static let moviesOrTV = "vodMode" // "movies" or "tv"
     static let showTmdbDetails = "showTmdbDetails"
     static let showWhereToWatch = "showWhereToWatch"

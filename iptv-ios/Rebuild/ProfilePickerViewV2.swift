@@ -67,6 +67,7 @@ struct ProfilePickerViewV2: View {
                             ProfileCardViewV2(
                                 name: profile.name,
                                 isActive: profile.id == activeProfile?.id,
+                                isKids: profile.settings.kind == .kids,
                                 metrics: metrics
                             ) {
                                 choose(profile)
@@ -120,7 +121,8 @@ struct ProfilePickerViewV2: View {
             .navigationTitle("Who's watching?")
             .alert("Add profile", isPresented: $showingAddProfile) {
                 TextField("Profile name", text: $newProfileName)
-                Button("Add") { addProfile() }
+                Button("Add") { addProfile(kind: .standard) }
+                Button("Add kids profile") { addProfile(kind: .kids) }
                 Button("Cancel", role: .cancel) { newProfileName = "" }
             } message: {
                 Text("The new profile starts as a copy of the settings on screen now.")
@@ -137,11 +139,12 @@ struct ProfilePickerViewV2: View {
     /// starting as a copy of the current settings,
     /// switched to at once — and that switch is the
     /// choice, so the gate records it.
-    private func addProfile() {
+    private func addProfile(kind: ProfileKindV2) {
         let name = newProfileName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         let profile = ViewingProfileV2(name: name)
-        profile.settings = ProfileStoreV2.snapshotCurrentSettings(preserving: activeProfile)
+        profile.settings = ProfileStoreV2.newProfileSettings(
+            kind: kind, preserving: activeProfile)
         modelContext.insert(profile)
         try? modelContext.save()
         newProfileName = ""
@@ -178,6 +181,7 @@ private struct ProfileCardShellV2<Content: View>: View {
 private struct ProfileCardViewV2: View {
     let name: String
     let isActive: Bool
+    var isKids: Bool = false
     let metrics: ProfileCardMetricsV2
     var onTap: () -> Void
 
@@ -209,9 +213,13 @@ private struct ProfileCardViewV2: View {
                                maxHeight: metrics.nameSize * 2.6)
                         .clipped()
                     if isActive {
-                        Label("Active", systemImage: "checkmark.circle.fill")
+                        Label(isKids ? "Active · Kids" : "Active", systemImage: "checkmark.circle.fill")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
+                    } else if isKids {
+                        Label("Kids", systemImage: "figure.child")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
                     } else {
                         Text(" ").font(.system(size: 13))
                     }
@@ -226,6 +234,49 @@ private struct ProfileCardViewV2: View {
             }
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Who is watching, in the chrome (Dec 10, 2026, Eric:
+/// "a way to show what profile a user is in" and "a logout
+/// button"): a 30pt initial avatar - one small toolbar
+/// item, because the iPad nav row already lost tabs to
+/// crowding today - whose menu names the profile, says
+/// Kids when it is one, and offers Switch profile, which
+/// returns to Who's watching through the gate's own state.
+struct ProfileIndicatorV2: View {
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    @AppStorage(AppSettingsKey.activeProfileId) private var activeId: String = ""
+
+    private var active: ViewingProfileV2? {
+        profiles.first { $0.id == activeId } ?? profiles.first
+    }
+
+    var body: some View {
+        if let active {
+            Menu {
+                Text(active.settings.kind == .kids
+                    ? "Watching as \(active.name) (Kids)"
+                    : "Watching as \(active.name)")
+                Button {
+                    NotificationCenter.default.post(
+                        name: .iptvSwitchProfileRequested, object: nil)
+                } label: {
+                    Label("Switch profile", systemImage: "person.2.swap")
+                }
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(Color.accentColor.opacity(0.9))
+                        .frame(width: 30, height: 30)
+                    Text(String(active.name.prefix(1)).uppercased())
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                }
+            }
+            .accessibilityLabel("Profile: \(active.name). Switch profile")
+        }
     }
 }
 #endif // os(iOS)
