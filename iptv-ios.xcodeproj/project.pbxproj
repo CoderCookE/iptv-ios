@@ -31,6 +31,7 @@
 /* Begin PBXFileReference section */
 		00F38F131449164BE77BF90D /* Pods-iptv-tv.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-tv.release.xcconfig"; path = "Target Support Files/Pods-iptv-tv/Pods-iptv-tv.release.xcconfig"; sourceTree = "<group>"; };
 		40C7CF0EF0FB440B534EFEB6 /* Pods-iptv-ios.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-ios.debug.xcconfig"; path = "Target Support Files/Pods-iptv-ios/Pods-iptv-ios.debug.xcconfig"; sourceTree = "<group>"; };
+		480596B44D2545848460BE27 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		C4CB4E9FABE84AE5A8E7F1BC /* Pods-iptv-tv.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-tv.debug.xcconfig"; path = "Target Support Files/Pods-iptv-tv/Pods-iptv-tv.debug.xcconfig"; sourceTree = "<group>"; };
 		D76CD900E14D12D64943C476 /* Pods-iptv-ios.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-ios.release.xcconfig"; path = "Target Support Files/Pods-iptv-ios/Pods-iptv-ios.release.xcconfig"; sourceTree = "<group>"; };
 		E255AD99DD78B29B0115949A /* Pods_iptv_ios.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_iptv_ios.framework; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -39,35 +40,26 @@
 		E8C90B8930C5E01300515C6B /* iptv-iosTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "iptv-iosTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E8C90B9330C5E01300515C6B /* iptv-iosUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "iptv-iosUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E8C90C0130C5E01300515C6B /* iptv-tv.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "iptv-tv.app"; sourceTree = BUILT_PRODUCTS_DIR; };
-		480596B44D2545848460BE27 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		E8C90B7C30C5E01200515C6B /* iptv-ios */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "iptv-ios";
 			sourceTree = "<group>";
 		};
 		E8C90B8C30C5E01300515C6B /* iptv-iosTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "iptv-iosTests";
 			sourceTree = "<group>";
 		};
 		E8C90B9630C5E01300515C6B /* iptv-iosUITests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "iptv-iosUITests";
 			sourceTree = "<group>";
 		};
 		E8C90C0230C5E01300515C6B /* iptv-tv */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			exceptions = (
-			);
 			path = "iptv-tv";
 			sourceTree = "<group>";
 		};
@@ -330,9 +322,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-iptv-ios/Pods-iptv-ios-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-iptv-ios/Pods-iptv-ios-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
@@ -369,9 +365,13 @@
 			inputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-iptv-tv/Pods-iptv-tv-frameworks-${CONFIGURATION}-input-files.xcfilelist",
 			);
+			inputPaths = (
+			);
 			name = "[CP] Embed Pods Frameworks";
 			outputFileListPaths = (
 				"${PODS_ROOT}/Target Support Files/Pods-iptv-tv/Pods-iptv-tv-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;

@@ -1,0 +1,20 @@
+PODS:
+  - MobileVLCKit (3.7.5)
+  - TVVLCKit (3.7.4)
+
+DEPENDENCIES:
+  - MobileVLCKit (~> 3.7)
+  - TVVLCKit (~> 3.7)
+
+SPEC REPOS:
+  trunk:
+    - MobileVLCKit
+    - TVVLCKit
+
+SPEC CHECKSUMS:
+  MobileVLCKit: 9fb4475cd820b2d271ac394d5d7ba18c525332ab
+  TVVLCKit: 2c356f9e41ec47aadd170d40e5cecd44de5d46f7
+
+PODFILE CHECKSUM: 27530498b7ac9766e4d566759d7b080b14996f88
+
+COCOAPODS: 1.17.0

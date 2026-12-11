@@ -6,3 +6,9 @@
 # collide with uncommitted local Xcode state).
 xcuserdata/
 *.xcuserstate
+Pods/
+Pods/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+.DS_Store
