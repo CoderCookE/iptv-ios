@@ -252,6 +252,10 @@ struct TVRootView: View {
     /// Appearance gate for the launch load (see
     /// AppearanceLoadGate.swift in the shared sources).
     @State private var loadGate = AppearanceLoadGate()
+    /// Cold launch asks who is watching (Dec 10, 2026);
+    /// warm resume keeps the session because this state
+    /// lives as long as the process does.
+    @State private var profileChosen = false
 
     init(container: ModelContainer) {
         self.container = container
@@ -259,6 +263,17 @@ struct TVRootView: View {
     }
 
     var body: some View {
+        Group {
+            if profileChosen {
+                tabs
+            } else {
+                TVProfileGateView { profileChosen = true }
+            }
+        }
+        .task { await launchOnce() }
+    }
+
+    private var tabs: some View {
         TabView(selection: $selection) {
             TVGuideView(container: container, selectedCategory: $guideCategory)
                 .tabItem { Label(TVTab.guide.title, systemImage: TVTab.guide.systemImage) }
@@ -280,9 +295,6 @@ struct TVRootView: View {
             if new == .search, old == .guide || old == .onDemand {
                 searchOriginTab = old
             }
-        }
-        .task {
-            await launchOnce()
         }
         .fullScreenCover(item: $presenter.selection) { play in
             // The engine picks the player. Live: the same

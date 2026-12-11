@@ -325,3 +325,18 @@ struct EpgTierTests {
         #expect(VpnClassificationV2.statusLine(.relayOnly).contains("cannot tell"))
     }
 }
+
+@Suite struct PreloadBudgetTests {
+    @Test func budgetRule() {
+        // Local work always absorbed; fast network = no hold;
+        // slow network lands at the budget with Loading rows.
+        #expect(PreloadBudgetV2.shouldHold(elapsed: 99, localDone: false, networkDone: false))
+        #expect(!PreloadBudgetV2.shouldHold(elapsed: 1, localDone: true, networkDone: true))
+        #expect(PreloadBudgetV2.shouldHold(elapsed: 4, localDone: true, networkDone: false))
+        #expect(!PreloadBudgetV2.shouldHold(elapsed: 8, localDone: true, networkDone: false))
+        #expect(PreloadBudgetV2.statusLine(favoritesReady: 0, kids: false, guideLoading: true)
+            == "Loading the guide…")
+        #expect(PreloadBudgetV2.statusLine(favoritesReady: 12, kids: true, guideLoading: true)
+            .contains("approved"))
+    }
+}

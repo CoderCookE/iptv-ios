@@ -575,3 +575,40 @@ enum ParentPinV2 {
             .map { String(format: "%02x", $0) }.joined()
     }
 }
+
+/// The preload budget, pure (tested): local favourites
+/// work is always absorbed; network gets up to 8 seconds
+/// of the loading window; after that Eric lands and the
+/// rest finishes behind Loading... rows. Fast work means
+/// no hold at all.
+nonisolated enum PreloadBudgetV2 {
+    static let networkSeconds: Double = 8
+    static func shouldHold(
+        elapsed: Double, localDone: Bool, networkDone: Bool
+    ) -> Bool {
+        if !localDone { return true }
+        if networkDone { return false }
+        return elapsed < networkSeconds
+    }
+    static func statusLine(
+        favoritesReady: Int, kids: Bool, guideLoading: Bool
+    ) -> String {
+        let subject = kids ? "approved channels" : "favourites"
+        if favoritesReady == 0 {
+            return guideLoading ? "Loading the guide…" : "Ready"
+        }
+        let ready = "\(favoritesReady) \(subject) ready"
+        return guideLoading ? ready + " · guide loading…" : ready
+    }
+}
+
+/// PIN gate logic, pure: only leaving kids for standard
+/// is gated, only when a PIN exists on this device.
+enum TvPinGateV2 {
+    static func needsPin(
+        fromKind: ProfileKindV2, toKind: ProfileKindV2, pinSet: Bool
+    ) -> Bool {
+        pinSet && fromKind == .kids && toKind != .kids
+    }
+}
+

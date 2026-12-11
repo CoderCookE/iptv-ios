@@ -25,6 +25,7 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 10, 2026 — evening", lines: [
+            "The Apple TV asks who is watching now: big profile cards at launch, kids named, a parent PIN pad for leaving a kids profile, and the loading moment after you pick is spent on your favourites and their guide first.",
             "VPN detection works on the Apple TV now - it was an empty stub. Settings, Playback, VPN shows the tunnel it sees, Check again, and VPN-only sources unlock when your TV VPN app is connected.",
             "More buffering everywhere: live holds about 20 seconds ahead, films 30, the other player caches more too, and the next live segment is fetched before the player asks. Live runs a little further behind the edge in exchange for riding out stalls.",
             "A live channel that starts then dies on the TV no longer dead-ends: the stream stays pinned to the server it started on instead of being re-assigned every refresh, one fresh retry happens by itself, and then the other player takes over. The error screen keeps its log behind Details.",
