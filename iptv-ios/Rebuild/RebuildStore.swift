@@ -54,7 +54,14 @@ nonisolated final class ExecutorProbe: @unchecked Sendable {
 /// is the B.1 entity set, in one place, so the app entry
 /// (when the new layer gets one, M10) and the tests build
 /// the identical container.
-enum RebuildSchema {
+/// nonisolated (Dec 10, 2026 launch blocker): the
+/// container opens in a detached task so a migration
+/// can never block the first frame again, and under
+/// the targets' default MainActor isolation an
+/// unannotated factory would drag that work straight
+/// back onto the main actor. ModelContainer is
+/// Sendable; contexts are still made by their users.
+nonisolated enum RebuildSchema {
     static let modelTypes: [any PersistentModel.Type] = [
         PlaylistV2.self,
         OnDemandSourceV2.self,
@@ -82,6 +89,14 @@ enum RebuildSchema {
             ? ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)
             : ModelConfiguration("iptv-v2", schema: schema)
         return try ModelContainer(for: schema, configurations: [configuration])
+    }
+
+    /// Where the on-disk store lives, without opening
+    /// it - the recovery screen's move-aside needs the
+    /// path precisely when opening has failed. Building
+    /// a configuration touches no file.
+    static var storeURL: URL {
+        ModelConfiguration("iptv-v2", schema: Schema(modelTypes)).url
     }
 }
 

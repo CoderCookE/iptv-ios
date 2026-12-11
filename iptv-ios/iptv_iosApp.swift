@@ -14,32 +14,37 @@ import SwiftData
 #if os(iOS)
 @main
 struct iptv_iosApp: App {
-    /// The app's one store: the v2 schema (Rebuild/
-    /// RebuildStore.swift), root container since the M10
-    /// cutover. Through M9 the v1 store sat here and the
-    /// v2 store alongside it; at M10 the v1 layer was
-    /// deleted, the gate runs the one-time B.6 setup copy
-    /// out of the legacy store file on first launch (see
-    /// SetupCopyService), and this container is the only
-    /// one the app creates.
-    var sharedModelContainer: ModelContainer = {
-        do {
-            return try RebuildSchema.makeContainer()
-        } catch {
-            fatalError("Could not create v2 ModelContainer: \(error)")
-        }
-    }()
+    /// No store here (Dec 10, 2026 launch blocker). This
+    /// used to create the SwiftData container in a
+    /// stored-property initializer - main thread, App
+    /// init, before any frame - and fatalError if it
+    /// threw, so the first launch after the series and
+    /// history schema changes sat in init migrating a
+    /// 1.17M-row table until the watchdog killed it:
+    /// Eric's bouncing icon, every launch, because the
+    /// migration was still owed. Now App init writes the
+    /// launch marker and nothing else; the first frame
+    /// is LaunchLibraryGateV2's store-free loading
+    /// surface, the container opens off the main actor
+    /// behind it, and a failed open is a recovery
+    /// screen, never a crash (LaunchSafetyV2.swift).
+    init() {
+        LaunchSafetyCenterV2.shared.beginIfNeeded()
+    }
 
     var body: some Scene {
         WindowGroup {
-            ProfileGateView(rebuildContainer: sharedModelContainer)
-                .task {
-                    // Start the local proxy at launch so the player
-                    // never waits on it for a first play.
-                    _ = await LocalProxyServer.shared.start()
-                }
+            LaunchLibraryGateV2 { container in
+                ProfileGateView(rebuildContainer: container)
+                    .modelContainer(container)
+                    .task {
+                        // Start the local proxy once the
+                        // library is open, so the player
+                        // never waits on it for a first play.
+                        _ = await LocalProxyServer.shared.start()
+                    }
+            }
         }
-        .modelContainer(sharedModelContainer)
     }
 }
 

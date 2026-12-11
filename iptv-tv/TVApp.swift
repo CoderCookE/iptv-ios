@@ -34,16 +34,38 @@ import SwiftData
 
 @main
 struct IPTVTVApp: App {
-    /// The TV's own v2 store (its sandbox's "iptv-v2"
-    /// file — the iPhone's store of the same name lives
-    /// in a different sandbox and is never shared).
-    var sharedModelContainer: ModelContainer = {
-        do {
-            return try RebuildSchema.makeContainer()
-        } catch {
-            fatalError("Could not create v2 ModelContainer: \(error)")
+    /// No store here (Dec 10, 2026 launch blocker, same
+    /// fix as the iPhone): the container used to open -
+    /// and migrate - synchronously in App init, with a
+    /// fatalError on failure. The TV had paid that
+    /// night's migration earlier in the evening, so it
+    /// was slow where the iPhone was a bouncing icon,
+    /// but the wall was the same wall and the next
+    /// schema change would have found it. Marker first,
+    /// store-free first frame, container off the main
+    /// actor, recovery screen on failure
+    /// (LaunchSafetyV2.swift). The TV's own v2 store is
+    /// still its sandbox's "iptv-v2" file, never shared
+    /// with the iPhone's.
+    init() {
+        LaunchSafetyCenterV2.shared.beginIfNeeded()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            LaunchLibraryGateV2 { container in
+                TVAppShell(container: container)
+            }
         }
-    }()
+    }
+}
+
+/// Everything that needs the open container: the four
+/// players, the load centre and runner, the signals -
+/// built once, when the library is ready, exactly as
+/// TVApp's init built them before.
+struct TVAppShell: View {
+    let container: ModelContainer
 
     /// The one AVPlayer live-channel player for the whole TV
     /// app (same shape as the v1 TVApp): TVGuideView and
@@ -80,12 +102,8 @@ struct IPTVTVApp: App {
     /// there is exactly one runner.
     @StateObject private var loadSignals: TVLoadSignals
 
-    init() {
-        // Hoisted local: StateObject(wrappedValue:) takes
-        // an escaping autoclosure, so naming
-        // sharedModelContainer inside one would capture
-        // mutating self during init.
-        let container = sharedModelContainer
+    init(container: ModelContainer) {
+        self.container = container
         let service = PlaybackService(container: container)
         _livePlayer = StateObject(wrappedValue: LivePlayerModelV2(service: service))
         _vlcLivePlayer = StateObject(wrappedValue: VlcLivePlayerModelV2(service: service))
@@ -98,9 +116,8 @@ struct IPTVTVApp: App {
         _loadSignals = StateObject(wrappedValue: TVLoadSignals(runner: runner))
     }
 
-    var body: some Scene {
-        WindowGroup {
-            TVRootView(container: sharedModelContainer)
+    var body: some View {
+            TVRootView(container: container)
                 .environmentObject(livePlayer)
                 .environmentObject(vlcLivePlayer)
                 .environmentObject(filmPlayer)
@@ -114,8 +131,7 @@ struct IPTVTVApp: App {
                     // the iPhone app.
                     _ = await LocalProxyServer.shared.start()
                 }
-        }
-        .modelContainer(sharedModelContainer)
+                .modelContainer(container)
     }
 }
 #endif // os(tvOS)
