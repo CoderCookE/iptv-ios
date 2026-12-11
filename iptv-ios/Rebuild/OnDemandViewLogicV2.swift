@@ -294,13 +294,40 @@ nonisolated enum TmdbLibraryMatchV2 {
     }
 
     /// The comparison form: v1's cleanTitle rule (the
-    /// service's one spelling), lowercased, whitespace
-    /// collapsed.
-    private static func normalized(_ title: String) -> String {
-        TmdbServiceV2.cleanTitle(title)
-            .lowercased()
-            .split(whereSeparator: \.isWhitespace)
-            .joined(separator: " ")
+    /// service's one spelling), then the decorations a
+    /// panel adds and TMDB never has (Dec 10, 2026 - a
+    /// missed match is now a HIDDEN title under Hide
+    /// titles with no playable source, so this had to get
+    /// better, conservatively): a leading language or
+    /// country tag only when a separator proves it is one
+    /// ("EN - Dune", "US: Dune" - never a bare first word,
+    /// so "Us" and "It" survive), accents folded,
+    /// punctuation to spaces, trailing quality and
+    /// edition tokens dropped. Year and kind still have
+    /// to agree in the caller; nothing here guesses across
+    /// a different title.
+    static func normalized(_ title: String) -> String {
+        var text = TmdbServiceV2.cleanTitle(title)
+        if let tag = text.range(
+            of: "^[A-Za-z]{2,3}\\s*[-|:]\\s*",
+            options: .regularExpression) {
+            text = String(text[tag.upperBound...])
+        }
+        var tokens = text
+            .folding(options: [.diacriticInsensitive, .caseInsensitive],
+                     locale: nil)
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        let trailing: Set<String> = [
+            "hd", "fhd", "uhd", "sd", "4k", "8k", "1080p", "720p",
+            "480p", "hevc", "h265", "h264", "bluray", "webrip",
+            "web", "dl", "remux", "extended", "unrated",
+        ]
+        while tokens.count > 1, let last = tokens.last,
+              trailing.contains(last) {
+            tokens.removeLast()
+        }
+        return tokens.joined(separator: " ")
     }
 
     /// An index over the library for repeated lookups —
@@ -327,6 +354,88 @@ nonisolated enum TmdbLibraryMatchV2 {
         return candidates.first {
             $0.year == title.year || $0.year == 0 || title.year == 0
         }
+    }
+}
+
+/// Hide titles with no playable source, applied to a
+/// TMDB rail (Dec 10, 2026, Eric: "the hide titles with
+/// no playable source doesn't seem to work" - "The TMDB
+/// Rails titles"). It worked exactly where it was wired
+/// and nowhere else: the library grid's filter (in the
+/// signature, persisted per profile), where a source-less
+/// title cannot appear anyway and unknown extensions now
+/// route to VLC, so almost nothing is unplayable there.
+/// The rails, fetching for the first time that evening,
+/// never consulted it - a TMDB title with no library
+/// match IS a title with no playable source, and showed
+/// anyway.
+///
+/// Semantics now: ON, a rail shows only titles matched
+/// in the library with a playable source, says how many
+/// it hid, and an emptied rail says so instead of
+/// vanishing. OFF, everything shows, not-in-library
+/// badged. While the match read is still in flight the
+/// rail says it is checking - hiding everything for a
+/// second and calling it "none in your library" would
+/// be a lie with a short life.
+nonisolated struct TmdbRailVisibilityV2: Equatable, Sendable {
+    var shown: [TmdbTitleV2] = []
+    var matchedCount = 0
+    var total = 0
+    var checkingLibrary = false
+    var hideUnplayable = false
+
+    var hiddenCount: Int { hideUnplayable && !checkingLibrary ? total - matchedCount : 0 }
+
+    /// The line under the rail's title, or nil when there
+    /// is nothing to explain.
+    var note: String? {
+        if checkingLibrary { return "Checking your library…" }
+        guard total > 0 else { return nil }
+        if hideUnplayable {
+            if matchedCount == 0 {
+                return "None of these \(total) are in your library with a playable source (Hide titles with no playable source is on)."
+            }
+            return hiddenCount > 0
+                ? "\(matchedCount) of \(total) in your library · \(hiddenCount) hidden"
+                : nil
+        }
+        return "\(matchedCount) of \(total) in your library"
+    }
+
+    static func decide(
+        titles: [TmdbTitleV2], hideUnplayable: Bool,
+        matchesLoaded: Bool,
+        isPlayableMatch: (TmdbTitleV2) -> Bool
+    ) -> TmdbRailVisibilityV2 {
+        guard matchesLoaded else {
+            // Off needs no matches to render; on must not
+            // pretend an unanswered question is a no.
+            return TmdbRailVisibilityV2(
+                shown: hideUnplayable ? [] : titles,
+                total: titles.count,
+                checkingLibrary: hideUnplayable,
+                hideUnplayable: hideUnplayable)
+        }
+        let matched = titles.filter(isPlayableMatch)
+        return TmdbRailVisibilityV2(
+            shown: hideUnplayable ? matched : titles,
+            matchedCount: matched.count,
+            total: titles.count,
+            hideUnplayable: hideUnplayable)
+    }
+
+    /// The hero under the same rule: the first trending
+    /// title the setting allows, so Featured never
+    /// showcases a title the rails below are hiding.
+    static func featured(
+        trending: [TmdbTitleV2], hideUnplayable: Bool,
+        matchesLoaded: Bool,
+        isPlayableMatch: (TmdbTitleV2) -> Bool
+    ) -> TmdbTitleV2? {
+        decide(titles: trending, hideUnplayable: hideUnplayable,
+               matchesLoaded: matchesLoaded,
+               isPlayableMatch: isPlayableMatch).shown.first
     }
 }
 

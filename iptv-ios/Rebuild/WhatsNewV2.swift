@@ -25,6 +25,8 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 10, 2026 — evening", lines: [
+            "Hide titles with no playable source works on the TMDB rails now: Featured, Trending and the curated lists show only what is in your library, say how many they hid, and say so when a list has nothing of yours. Turn it off and everything shows, marked in or not in your library.",
+            "Play right from a TMDB title: in-library titles get Play and Resume on the card itself, Continue Watching resumes on tap, and long-pressing a poster offers Play.",
             "The guide matches more channels: ones whose guide id is spelled differently, and ones with no id at all when the name matches exactly one guide channel. The line above the guide now says why the count is what it is.",
             "The red now line in the guide is at the current time now. It was being drawn half a screen too far right, and dragging the guide sideways went the wrong way; both fixed.",
             "TMDB rails are at the top of On Demand: Featured, Trending, Popular and the rest. They were never being fetched before.",

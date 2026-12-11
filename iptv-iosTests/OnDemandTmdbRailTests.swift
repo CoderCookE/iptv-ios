@@ -105,3 +105,90 @@ struct OnDemandTmdbRailTests {
         #expect(TmdbLibraryMatchV2.match(for: absent, in: index) == nil)
     }
 }
+
+/// Hide titles with no playable source on the TMDB rails
+/// (Dec 10, 2026), and the decoration-tolerant matching
+/// it depends on. Titles invented.
+@Suite(.serialized)
+struct TmdbRailVisibilityTests {
+    private let titles = [
+        TmdbTitleV2(id: 1, title: "Owned One", releaseDate: "2024-01-01"),
+        TmdbTitleV2(id: 2, title: "Not Owned", releaseDate: "2024-01-01"),
+        TmdbTitleV2(id: 3, title: "Owned Two", releaseDate: "2024-01-01"),
+    ]
+    private func matched(_ title: TmdbTitleV2) -> Bool { title.id != 2 }
+
+    @Test func onShowsOnlyPlayableMatchesAndCountsTheRest() {
+        let v = TmdbRailVisibilityV2.decide(
+            titles: titles, hideUnplayable: true, matchesLoaded: true,
+            isPlayableMatch: matched)
+        #expect(v.shown.map(\.id) == [1, 3])
+        #expect(v.hiddenCount == 1)
+        #expect(v.note == "2 of 3 in your library · 1 hidden")
+    }
+
+    @Test func offShowsEverythingWithTheCount() {
+        let v = TmdbRailVisibilityV2.decide(
+            titles: titles, hideUnplayable: false, matchesLoaded: true,
+            isPlayableMatch: matched)
+        #expect(v.shown.count == 3)
+        #expect(v.hiddenCount == 0)
+        #expect(v.note == "2 of 3 in your library")
+    }
+
+    @Test func emptiedRailSaysSo() {
+        let v = TmdbRailVisibilityV2.decide(
+            titles: titles, hideUnplayable: true, matchesLoaded: true,
+            isPlayableMatch: { _ in false })
+        #expect(v.shown.isEmpty)
+        #expect(v.note?.contains("None of these 3") == true)
+    }
+
+    @Test func checkingIsNotNone() {
+        let on = TmdbRailVisibilityV2.decide(
+            titles: titles, hideUnplayable: true, matchesLoaded: false,
+            isPlayableMatch: matched)
+        #expect(on.shown.isEmpty)
+        #expect(on.note == "Checking your library…")
+        // Off never waits on matches to render.
+        let off = TmdbRailVisibilityV2.decide(
+            titles: titles, hideUnplayable: false, matchesLoaded: false,
+            isPlayableMatch: matched)
+        #expect(off.shown.count == 3)
+    }
+
+    @Test func featuredObeysTheSetting() {
+        let reordered = [titles[1], titles[0], titles[2]]
+        #expect(TmdbRailVisibilityV2.featured(
+            trending: reordered, hideUnplayable: true, matchesLoaded: true,
+            isPlayableMatch: matched)?.id == 1)
+        #expect(TmdbRailVisibilityV2.featured(
+            trending: reordered, hideUnplayable: false, matchesLoaded: true,
+            isPlayableMatch: matched)?.id == 2)
+        #expect(TmdbRailVisibilityV2.featured(
+            trending: reordered, hideUnplayable: true, matchesLoaded: true,
+            isPlayableMatch: { _ in false }) == nil)
+    }
+
+    @Test func decorationVariantsMatchButRealWordsSurvive() {
+        #expect(TmdbLibraryMatchV2.normalized("EN - Dune: Part Two 4K")
+            == TmdbLibraryMatchV2.normalized("Dune: Part Two"))
+        #expect(TmdbLibraryMatchV2.normalized("US | Amélie [HD]")
+            == TmdbLibraryMatchV2.normalized("Amelie"))
+        // A bare first word is a title, not a tag.
+        #expect(TmdbLibraryMatchV2.normalized("Us") == "us")
+        #expect(TmdbLibraryMatchV2.normalized("It Follows") == "it follows")
+        // Different titles stay different.
+        #expect(TmdbLibraryMatchV2.normalized("Dune")
+            != TmdbLibraryMatchV2.normalized("Dune Part Two"))
+    }
+
+    @Test func filterSignatureCarriesTheToggle() {
+        var filter = FilmLoadFilterV2(
+            sourceIds: ["a"], mode: "movies", localOnly: false,
+            hideWebmOnly: false, hideUnplayable: true, adultVisible: false)
+        let on = filter.signature
+        filter.hideUnplayable = false
+        #expect(filter.signature != on)
+    }
+}

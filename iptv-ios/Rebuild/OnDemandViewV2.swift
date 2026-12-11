@@ -336,6 +336,11 @@ struct OnDemandContentViewV2: View {
     /// The whole-catalog index below still answers for
     /// case/decoration variants once a rebuild completes.
     @State private var tmdbMatchIndex: [String: [FilmRow]] = [:]
+    /// Whether the rails' library-match read has answered
+    /// for the lists on screen. Hide-unplayable needs the
+    /// distinction: "still checking" is not "none of these
+    /// are yours" (TmdbRailVisibilityV2).
+    @State private var tmdbMatchesLoaded = false
     /// One catalog rebuild at a time; background ticks
     /// coalesce into one follow-up instead of cancelling
     /// the paging and collapsing the screen (Dec 10,
@@ -618,6 +623,7 @@ struct OnDemandContentViewV2: View {
                 TmdbTitleSheetV2(
                     title: request.title, services: services,
                     libraryFilm: request.libraryFilm,
+                    enabledSourceIds: filmFilter.sourceIds,
                     onOpenLibraryFilm: { selectedFilm = $0 })
             }
             .fullScreenCover(item: $playingImportedVideo) { video in
@@ -758,6 +764,19 @@ struct OnDemandContentViewV2: View {
             ?? TmdbLibraryMatchV2.match(for: title, in: libraryIndex)
     }
 
+    /// Hide titles with no playable source, for one TMDB
+    /// rail (TmdbRailVisibilityV2). A match counts only
+    /// when its library row actually routes to a player -
+    /// the match fetch already applies the filter, but the
+    /// whole-catalog index can briefly hold rows from
+    /// before a toggle change, and the rail must not.
+    private func tmdbVisibility(_ titles: [TmdbTitleV2]) -> TmdbRailVisibilityV2 {
+        TmdbRailVisibilityV2.decide(
+            titles: titles, hideUnplayable: hideUnplayable,
+            matchesLoaded: tmdbMatchesLoaded,
+            isPlayableMatch: { libraryMatch(for: $0)?.isPlayable == true })
+    }
+
     @ViewBuilder
     private var railsSections: some View {
         // The TMDB rails first (Dec 10, 2026, Eric: "I
@@ -770,8 +789,23 @@ struct OnDemandContentViewV2: View {
         // the screen; and when there are none, the reason
         // is on screen instead of silence.
         if tmdbRailsWanted, tmdbRails.mode == moviesOrTV {
-            if showFeatured, let featured = tmdbRails.featured {
-                featuredSection(featured)
+            if showFeatured {
+                // The hero obeys Hide titles with no playable
+                // source too: first trending title the setting
+                // allows, an honest line when that is none.
+                let visibility = tmdbVisibility(tmdbRails.trending)
+                if let featured = visibility.shown.first {
+                    featuredSection(featured)
+                } else if hideUnplayable, tmdbMatchesLoaded,
+                          !tmdbRails.trending.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Featured today").font(.headline)
+                        Text("None of today's trending titles are in your library with a playable source.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal)
+                }
             }
             if let message = tmdbRails.statusMessage {
                 HStack(spacing: 10) {
@@ -868,23 +902,62 @@ struct OnDemandContentViewV2: View {
     /// lists): cards open the TMDB sheet; a title in
     /// the library says so on its card.
     private func tmdbRailSection(title: String, titles: [TmdbTitleV2]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let visibility = tmdbVisibility(titles)
+        return VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.headline)
                 .padding(.horizontal)
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
-                    ForEach(titles) { tmdbTitle in
-                        Button { openTmdbTitle(tmdbTitle) } label: {
-                            TmdbCardV2(
-                                title: tmdbTitle,
-                                inLibrary: libraryMatch(for: tmdbTitle) != nil)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal)
+            if let note = visibility.note {
+                Text(note)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
             }
+            if !visibility.shown.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(alignment: .top, spacing: 12) {
+                        ForEach(visibility.shown) { tmdbTitle in
+                            Button { openTmdbTitle(tmdbTitle) } label: {
+                                TmdbCardV2(
+                                    title: tmdbTitle,
+                                    inLibrary: libraryMatch(for: tmdbTitle) != nil,
+                                    libraryKnown: tmdbMatchesLoaded)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                // One tap to play, from the rail
+                                // itself, when there is something
+                                // to play (Dec 10, 2026).
+                                if let film = libraryMatch(for: tmdbTitle),
+                                   film.isPlayable, services.playback != nil {
+                                    Button {
+                                        playLibraryFilm(film)
+                                    } label: {
+                                        Label("Play", systemImage: "play.fill")
+                                    }
+                                }
+                                Button { openTmdbTitle(tmdbTitle) } label: {
+                                    Label("Details", systemImage: "info.circle")
+                                }
+                            }
+                        }
+                    }
+                    .padding(.horizontal)
+                }
+            }
+        }
+    }
+
+    /// Play a library film through the centre - the same
+    /// call the film detail's Play makes, default source,
+    /// fresh play data at tap time.
+    private func playLibraryFilm(_ film: FilmRow, resumeFrom: Double? = nil) {
+        guard let playback = services.playback else { return }
+        Task {
+            await playback.playFilm(
+                filmKey: film.key,
+                enabledSourceIds: filmFilter.sourceIds,
+                resumeFrom: resumeFrom)
         }
     }
 
@@ -966,7 +1039,7 @@ struct OnDemandContentViewV2: View {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(continueWatching) { entry in
                         VStack(alignment: .leading, spacing: 4) {
-                            Button { openContinueWatching(entry) } label: {
+                            Button { playContinueWatching(entry) } label: {
                                 FilmCardV2(
                                     title: entry.title, year: entry.year,
                                     posterURL: entry.posterURL)
@@ -981,6 +1054,9 @@ struct OnDemandContentViewV2: View {
                             }
                         }
                         .contextMenu {
+                            Button { openContinueWatching(entry) } label: {
+                                Label("Details", systemImage: "info.circle")
+                            }
                             Button("Remove", role: .destructive) {
                                 removeContinueWatching(entry)
                             }
@@ -1010,6 +1086,16 @@ struct OnDemandContentViewV2: View {
                                 posterURL: film.posterURL)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            if film.isPlayable, services.playback != nil {
+                                Button { playLibraryFilm(film) } label: {
+                                    Label("Play", systemImage: "play.fill")
+                                }
+                            }
+                            Button { selectedFilm = film } label: {
+                                Label("Details", systemImage: "info.circle")
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal)
@@ -1212,6 +1298,7 @@ struct OnDemandContentViewV2: View {
     private func loadTmdbRails() async {
         let mode = moviesOrTV
         let filter = filmFilter
+        tmdbMatchesLoaded = false
         guard hasTmdbKey else {
             tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .noKey)
             tmdbMatchIndex = [:]
@@ -1230,13 +1317,16 @@ struct OnDemandContentViewV2: View {
             tmdbMatchIndex = [:]
             return
         }
-        let titles = rails.allTitles.flatMap {
-            [$0.displayTitle, TmdbServiceV2.cleanTitle($0.displayTitle)]
+        let titles = rails.allTitles.flatMap { title in
+            [title.displayTitle, TmdbServiceV2.cleanTitle(title.displayTitle),
+             title.displayTitle.lowercased(),
+             TmdbServiceV2.cleanTitle(title.displayTitle).lowercased()]
         }
         let matched = await services.matchCatalog.libraryRows(
             titled: titles, filter: filter)
         guard !Task.isCancelled else { return }
         tmdbMatchIndex = TmdbLibraryMatchV2.index(rows: matched.rows)
+        tmdbMatchesLoaded = true
     }
 
     /// A catalog key arrived (appearance, a tick, a
@@ -1563,6 +1653,29 @@ struct OnDemandContentViewV2: View {
 
     // MARK: Continue Watching actions
 
+    /// Continue Watching's tap (Dec 10, 2026, Eric on the
+    /// TMDB card: "we should just play from here there's no
+    /// reason to bring you to another card to click play" -
+    /// this rail had the same two taps): resume directly
+    /// through the centre, at the saved position. Imported
+    /// videos already opened their player; the detail card
+    /// is one long-press away. No centre (a host without
+    /// playback) falls back to the detail.
+    private func playContinueWatching(_ entry: ResumeSnapshotV2) {
+        if entry.key.hasPrefix("yt|") || entry.key.hasPrefix("vimeo|")
+            || services.playback == nil {
+            openContinueWatching(entry)
+            return
+        }
+        guard let playback = services.playback else { return }
+        Task {
+            await playback.playFilm(
+                filmKey: entry.key,
+                enabledSourceIds: filmFilter.sourceIds,
+                resumeFrom: entry.positionSeconds > 0 ? entry.positionSeconds : nil)
+        }
+    }
+
     private func openContinueWatching(_ entry: ResumeSnapshotV2) {
         if entry.key.hasPrefix("yt|") || entry.key.hasPrefix("vimeo|") {
             // An imported video's resume row (M9e): the
@@ -1644,6 +1757,9 @@ struct FilmCardV2: View {
 struct TmdbCardV2: View {
     var title: TmdbTitleV2
     var inLibrary: Bool
+    /// False while the match read is in flight: no badge
+    /// either way, rather than a wrong one.
+    var libraryKnown: Bool = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1672,6 +1788,10 @@ struct TmdbCardV2: View {
                 Text("In your library")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.green)
+            } else if libraryKnown {
+                Text("Not in your library")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
     }

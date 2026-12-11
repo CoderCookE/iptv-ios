@@ -740,7 +740,15 @@ actor FilmCatalogService {
         guard !wanted.isEmpty else { return result }
         let context = ModelContext(container)
         let rows = (try? context.fetch(FetchDescriptor<FilmV2>(
-            predicate: #Predicate { wanted.contains($0.title) }))) ?? []
+            // Title as stored OR its lowercased search form
+            // (Dec 10, 2026): a panel's casing is not TMDB's,
+            // and an exact-case fetch missed owned titles the
+            // rails then hid. Callers pass lowercased forms
+            // alongside. Decoration variants still resolve
+            // through the whole-catalog index.
+            predicate: #Predicate {
+                wanted.contains($0.title) || wanted.contains($0.nameSearch)
+            }))) ?? []
         let visible = enabledSlugsByKey(
             forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
             in: context)
