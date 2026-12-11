@@ -173,6 +173,8 @@ struct TVGuideView: View {
     /// TVGuideSelectionLogic).
     @State private var detailChannelKey: String?
     @State private var showingAddSource = false
+    @State private var isSeedingSamples = false
+    @State private var sampleSeedMessage: String?
     @State private var now = Date()
 
     init(container: ModelContainer, selectedCategory: Binding<String?>) {
@@ -278,8 +280,17 @@ struct TVGuideView: View {
         Group {
             if livePlaylists.isEmpty {
                 TVEmptySourcesView(
+                    // Stored live playlists, every one switched
+                    // off for this profile, is not "no sources"
+                    // - the iPhone says so, and offering the
+                    // samples there would re-load a disabled
+                    // Free-TV row and change nothing on screen.
+                    sourcesSwitchedOff: playlists.contains { $0.kind.isLive },
+                    isSeeding: isSeedingSamples,
+                    message: sampleSeedMessage,
                     onAddSource: { showingAddSource = true },
-                    onLoadSample: { loadLiveSample($0) })
+                    onLoadSamples: { loadSampleSources() },
+                    onLoadPluto: { loadPlutoSample() })
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     header
@@ -719,54 +730,110 @@ struct TVGuideView: View {
             row, favorites: favorites, context: modelContext)
     }
 
-    /// One live sample row's button: insert that sample
-    /// through the shared SampleSeedService — same slugs
-    /// and rows as the iPhone, Free-TV or Pluto — then
-    /// load it through the runner exactly like an added
-    /// source, no typing a URL with the remote. Live
-    /// samples only: the Archive sample is On Demand
-    /// (M11c). Idempotent in the service.
-    private func loadLiveSample(_ sample: SampleSourceV2) {
+    /// The empty state's sample buttons, the iPhone
+    /// Guide's pair exactly (Dec 10, 2026 parity):
+    /// "Load sample sources" is the shared per-sample
+    /// loadSamples() - Free-TV AND the Internet Archive
+    /// feature films, whichever is missing - where the TV
+    /// used to offer Free-TV alone and never inserted the
+    /// Archive row from here; Pluto stays its own opt-in
+    /// button, never part of the pair. The one TV-shaped
+    /// difference is kept deliberately: the iPhone inserts
+    /// and lets its load bar offer the first load, the TV
+    /// starts that load through the runner at once,
+    /// because the person holding the remote just asked
+    /// for exactly this source. Same rows, same slugs,
+    /// idempotent in the service, and the outcome is said
+    /// on screen instead of discarded.
+    private func loadSampleSources() {
+        guard !isSeedingSamples else { return }
+        isSeedingSamples = true
         let container = container
         Task {
-            _ = await SampleSeedService(container: container).loadSample(sample)
-            guard let slug = sample.playlistSlug,
-                  let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
-                      predicate: #Predicate { $0.slug == slug })))?.first
-            else { return }
+            let result = await SampleSeedService(container: container).loadSamples()
+            sampleSeedMessage = result.message
+            isSeedingSamples = false
+            guard result.livePlaylist != .failed else { return }
             ICloudSettingsSync.shared.pushSoon()
-            // There were no live sources a moment ago, so
-            // the full-screen loading state is the honest
-            // one while this lands.
-            runner.startLoad(for: [playlist], guideIsEmpty: true)
+            startSampleLoad(slug: SampleSeedV2.livePlaylistSlug)
         }
+    }
+
+    private func loadPlutoSample() {
+        guard !isSeedingSamples else { return }
+        isSeedingSamples = true
+        let container = container
+        Task {
+            let outcome = await SampleSeedService(container: container)
+                .loadSample(.pluto)
+            sampleSeedMessage = SampleSourceV2.pluto.message(for: outcome)
+            isSeedingSamples = false
+            guard outcome != .failed else { return }
+            ICloudSettingsSync.shared.pushSoon()
+            startSampleLoad(slug: SampleSeedV2.plutoPlaylistSlug)
+        }
+    }
+
+    /// Load a just-inserted live sample through the runner
+    /// exactly like an added source. There were no live
+    /// sources a moment ago, so the full-screen loading
+    /// state is the honest one while this lands.
+    private func startSampleLoad(slug: String) {
+        guard let playlist = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
+            predicate: #Predicate { $0.slug == slug })))?.first
+        else { return }
+        runner.startLoad(for: [playlist], guideIsEmpty: true)
     }
 }
 
 // MARK: - Empty state (no sources)
 
-/// The TV empty state: add a source, or load one of the
-/// live samples by name (the sample list, TV-shaped —
-/// big focusable buttons, one sample each; Settings
-/// carries the same rows once sources exist).
+/// The TV empty state, in the iPhone Guide's words and
+/// with its buttons: Load sample sources (Free-TV + the
+/// Internet Archive), Load Pluto TV sample, and a pointer
+/// to the full 51-row list in Settings - plus Add source,
+/// which the TV can offer right here. Focusable in every
+/// state, the switched-off one included (the navigation
+/// law: a screen with nothing to focus drops the remote
+/// to the tab bar and Menu leaves the app).
 private struct TVEmptySourcesView: View {
+    let sourcesSwitchedOff: Bool
+    let isSeeding: Bool
+    let message: String?
     let onAddSource: () -> Void
-    let onLoadSample: (SampleSourceV2) -> Void
+    let onLoadSamples: () -> Void
+    let onLoadPluto: () -> Void
 
     var body: some View {
-        ContentUnavailableView {
-            Label("No sources yet", systemImage: "tv.slash")
-        } description: {
-            // Honest about the store: the TV keeps its own
-            // playlists — the iPhone's do not sync to it — so
-            // "add one on your iPhone" would be a lie here.
-            Text("Apple TV ships empty, like the iPhone app — no playlists are bundled. Add your own source below, or load a free sample playlist to get started.")
-        } actions: {
-            VStack(spacing: 16) {
+        if sourcesSwitchedOff {
+            ContentUnavailableView {
+                Label("Live sources are switched off", systemImage: "tv.slash")
+            } description: {
+                Text("Your playlists and their channels are still stored — this profile has every live source switched off. Turn one on in Settings → Sources.")
+            } actions: {
                 Button("Add source", action: onAddSource)
-                    .buttonStyle(.borderedProminent)
-                ForEach(SampleSourceV2.liveSamples, id: \.self) { sample in
-                    Button("Load \(sample.label) sample") { onLoadSample(sample) }
+            }
+        } else {
+            ContentUnavailableView {
+                Label("No playlists yet", systemImage: "tv")
+            } description: {
+                Text("This app ships with no channels. Add a playlist, or load the free sample sources to get started.")
+            } actions: {
+                VStack(spacing: 16) {
+                    Button("Load sample sources", action: onLoadSamples)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isSeeding)
+                    Button("Load Pluto TV sample", action: onLoadPluto)
+                        .disabled(isSeeding)
+                    Button("Add source", action: onAddSource)
+                    Text("The full sample list — \(SampleCatalogueV2.all.count) free sources — is in Settings → Sources → Sample sources.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    if let message {
+                        Text(message)
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }

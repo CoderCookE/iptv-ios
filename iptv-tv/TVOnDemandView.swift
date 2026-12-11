@@ -589,10 +589,10 @@ struct TVOnDemandView: View {
             ContentUnavailableView {
                 Label("No On Demand sources yet", systemImage: "film")
             } description: {
-                Text("Add a movies / series playlist, or load the free Internet Archive sample — its public-domain films load right away.")
+                Text("Add a playlist or an Archive source in Settings, or load the two free sample sources to try the app — the Internet Archive films load right away. The full sample list is in Settings → Sources → Sample sources.")
             }
             HStack(spacing: 24) {
-                Button("Load Internet Archive sample") { loadArchiveSample() }
+                Button("Load sample sources") { loadArchiveSample() }
                     .buttonStyle(.borderedProminent)
                     .disabled(isSeedingSample)
                 Button("Add source") { showingAddSource = true }
@@ -672,20 +672,38 @@ struct TVOnDemandView: View {
         }
     }
 
-    /// The Archive sample, from the empty state: insert
-    /// through the shared per-sample service, then load
-    /// its titles immediately — the user just asked for
-    /// exactly this source, so the missing-load offer
-    /// would be asking the same question twice.
+    /// The sample pair, from the empty state (Dec 10, 2026
+    /// parity): the iPhone On Demand tab's "Load sample
+    /// sources" is loadSamples() - Free-TV AND the Internet
+    /// Archive feature films, whichever is missing - where
+    /// the TV inserted the Archive alone, so the same button
+    /// in the same place built a different store. Then the
+    /// TV-shaped half, kept: the Archive titles load at once
+    /// through the background Archive service (the missing-
+    /// load offer would be asking the same question twice),
+    /// and a just-inserted Free-TV loads through the runner
+    /// so the Guide is not left seeded-but-empty. 30,758
+    /// films need no tvOS exception: same checkpointed
+    /// background ingest, same store, paged reads - nothing
+    /// here parses a catalogue on the main thread.
     private func loadArchiveSample() {
+        guard !isSeedingSample else { return }
         isSeedingSample = true
         Task {
-            let outcome = await SampleSeedService(container: container)
-                .loadSample(.archiveFilms)
-            sampleMessage = SampleSourceV2.archiveFilms.message(for: outcome)
+            let result = await SampleSeedService(container: container)
+                .loadSamples()
+            sampleMessage = result.message
             isSeedingSample = false
-            guard outcome != .failed else { return }
+            guard result.archiveSource != .failed else { return }
             ICloudSettingsSync.shared.pushSoon()
+            if result.livePlaylist == .inserted {
+                let slug = SampleSeedV2.livePlaylistSlug
+                if let playlist = (try? modelContext.fetch(
+                    FetchDescriptor<PlaylistV2>(
+                        predicate: #Predicate { $0.slug == slug })))?.first {
+                    runner.startLoad(for: [playlist], guideIsEmpty: true)
+                }
+            }
             let sampleId = SampleSeedV2.archiveSourceId
             if let source = (try? modelContext.fetch(FetchDescriptor<OnDemandSourceV2>(
                 predicate: #Predicate { $0.id == sampleId })))?.first {
