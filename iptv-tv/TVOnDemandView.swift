@@ -254,7 +254,9 @@ struct TVOnDemandView: View {
     }
 
     private var continueWatching: [ResumeSnapshotV2] {
-        TVContinueWatchingLogic.filmEntries(resumeRows.map {
+        TVContinueWatchingLogic.filmEntries(resumeRows
+            .filter { KidsRestrictionV2.current().allowsFilm($0.key) }
+            .map {
             ResumeSnapshotV2(
                 key: $0.key, title: $0.title, year: $0.year,
                 posterURL: $0.posterURL, group: $0.group,

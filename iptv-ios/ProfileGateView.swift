@@ -77,6 +77,9 @@ struct ProfileGateView: View {
     /// waits for its preload (see beginEntry). Nil on the
     /// picker itself.
     @State private var enteringProfileName: String?
+    @State private var showingPinPrompt = false
+    @State private var pinEntry = ""
+    @State private var pinWasWrong = false
 
     var body: some View {
         Group {
@@ -138,8 +141,37 @@ struct ProfileGateView: View {
             // checkpoint resume covers a load that died with
             // its view. The preload holder stays: picking
             // the same profile re-enters on its warm state.
+            // Leaving a kids profile asks for the parent
+            // PIN when one is set (Dec 10, 2026).
+            if UserDefaults.standard.string(
+                forKey: AppSettingsKey.activeProfileKind)
+                == ProfileKindV2.kids.rawValue, ParentPinV2.isSet {
+                pinEntry = ""
+                pinWasWrong = false
+                showingPinPrompt = true
+                return
+            }
             entered = false
             enteringProfileName = nil
+        }
+        .alert("Parent PIN", isPresented: $showingPinPrompt) {
+            SecureField("PIN", text: $pinEntry)
+                .keyboardType(.numberPad)
+            Button("Switch profile") {
+                if ParentPinV2.verify(pinEntry) {
+                    entered = false
+                    enteringProfileName = nil
+                } else {
+                    pinWasWrong = true
+                    showingPinPrompt = true
+                }
+                pinEntry = ""
+            }
+            Button("Cancel", role: .cancel) { pinEntry = "" }
+        } message: {
+            Text(pinWasWrong
+                ? "That PIN was not right. Try again."
+                : "Leaving a kids profile needs the parent PIN.")
         }
     }
 

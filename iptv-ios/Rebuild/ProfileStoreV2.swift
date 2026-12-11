@@ -38,6 +38,7 @@
 // User-scale work on the caller's (main) context, per
 // B.3.3: profile rows are counted in single digits.
 
+import CryptoKit
 import Foundation
 import SwiftData
 
@@ -108,6 +109,50 @@ enum ProfileKindV2: String, Codable, Equatable, Sendable {
     }
 }
 
+/// The active profile's kids restriction, as a value the
+/// catalog filters capture AT CONSTRUCTION (Dec 10, 2026).
+/// This is the enforcement seam, chosen so no call site can
+/// miss it: GuideFilterV2 and FilmLoadFilterV2 default this
+/// field to current(), so Guide, search, On Demand, rails'
+/// library match, related films and preloads all enforce
+/// approved-only without any of them remembering to. A kids
+/// profile with nothing approved sees nothing - empty is
+/// safe, leaky is not. Cache keys and signatures carry it,
+/// so a standard profile's cached scan can never serve a
+/// kids one.
+nonisolated struct KidsRestrictionV2: Equatable, Sendable {
+    var isKids: Bool = false
+    var approvedFilmKeys: Set<String> = []
+    var approvedChannelKeys: Set<String> = []
+
+    func allowsFilm(_ key: String) -> Bool {
+        !isKids || approvedFilmKeys.contains(key)
+    }
+    func allowsChannel(_ key: String) -> Bool {
+        !isKids || approvedChannelKeys.contains(key)
+    }
+    var signature: String {
+        isKids
+            ? "kids|\(approvedFilmKeys.sorted().joined(separator: ","))|\(approvedChannelKeys.sorted().joined(separator: ","))"
+            : "standard"
+    }
+
+    static func current(defaults: UserDefaults = .standard) -> KidsRestrictionV2 {
+        guard defaults.string(forKey: AppSettingsKey.activeProfileKind)
+            == ProfileKindV2.kids.rawValue else { return KidsRestrictionV2() }
+        func keys(_ key: String) -> Set<String> {
+            guard let data = defaults.string(forKey: key)?.data(using: .utf8),
+                  let list = try? JSONDecoder().decode([String].self, from: data)
+            else { return [] }
+            return Set(list)
+        }
+        return KidsRestrictionV2(
+            isKids: true,
+            approvedFilmKeys: keys(AppSettingsKey.kidsApprovedFilms),
+            approvedChannelKeys: keys(AppSettingsKey.kidsApprovedChannels))
+    }
+}
+
 struct ProfileSettings: Codable, Equatable {
     /// "standard" / "kids" (ProfileKindV2). Inside the
     /// settings JSON on purpose: it syncs with the profile
@@ -121,6 +166,20 @@ struct ProfileSettings: Codable, Equatable {
         get { ProfileKindV2(rawValue: kindRaw) ?? .standard }
         set { kindRaw = newValue.rawValue }
     }
+    /// Parent-approved content for a kids profile (Dec 10,
+    /// 2026, Eric: "a way to have approved on demand
+    /// content as well, similar to how we have favorites in
+    /// Live Channels"): film keys and channel keys a parent
+    /// approved from a standard profile. In the settings
+    /// JSON, so approvals sync with the profile whole and
+    /// un-approving is just the key leaving the list (no
+    /// tombstone needed for a whole-row sync; two devices
+    /// editing approvals at once is last-writer-wins, the
+    /// settings rule). Film keys are title identity today;
+    /// when series grouping lands, a show approval becomes
+    /// its showKey and episodes resolve through it.
+    var approvedFilmKeys: [String] = []
+    var approvedChannelKeys: [String] = []
     /// Source id (playlist slug, or Archive / API source id) ->
     /// switched on. Absent means "fall back to the source's own
     /// isEnabled" — a profile that never touched a source doesn't
@@ -159,6 +218,8 @@ extension ProfileSettings {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = ProfileSettings()
         kindRaw = try c.decodeIfPresent(String.self, forKey: .kindRaw) ?? d.kindRaw
+        approvedFilmKeys = try c.decodeIfPresent([String].self, forKey: .approvedFilmKeys) ?? []
+        approvedChannelKeys = try c.decodeIfPresent([String].self, forKey: .approvedChannelKeys) ?? []
         sourceEnabled = try c.decodeIfPresent([String: Bool].self, forKey: .sourceEnabled) ?? d.sourceEnabled
         hiddenCategories = try c.decodeIfPresent([String: [String]].self, forKey: .hiddenCategories) ?? d.hiddenCategories
         favoritesOnly = try c.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? d.favoritesOnly
@@ -177,7 +238,8 @@ extension ProfileSettings {
     }
 
     enum CodingKeys: String, CodingKey {
-        case kindRaw, sourceEnabled, hiddenCategories, favoritesOnly
+        case kindRaw, approvedFilmKeys, approvedChannelKeys
+        case sourceEnabled, hiddenCategories, favoritesOnly
         case onlyGuideData, adultVisible, hideUnplayable, hideWebmOnly
         case localOnly, showTmdbDetails, showWhereToWatch, showTrending
         case showSuggestions, moviesOrTV, defaultGuideCountry
@@ -274,16 +336,9 @@ enum ProfileStoreV2 {
             current.settings = snapshotCurrentSettings(preserving: current)
             if current.id == newProfile.id {
                 activeProfileId = newProfile.id
-                // The kind key must be true even on the
-                // re-choose-yourself path (a kids profile
-                // re-picked at launch is still kids).
-                UserDefaults.standard.set(
-                    current.settings.kindRaw,
-                    forKey: AppSettingsKey.activeProfileKind)
-                if current.settings.kind == .kids {
-                    UserDefaults.standard.set(
-                        false, forKey: AppSettingsKey.adultVisible)
-                }
+                // Kind and approvals must be true even on
+                // the re-choose-yourself path.
+                apply(current.settings)
                 try? context.save()
                 NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
                 return
@@ -332,6 +387,8 @@ enum ProfileStoreV2 {
         }
         var snapshot = ProfileSettings(
             kindRaw: profile?.settings.kindRaw ?? ProfileKindV2.standard.rawValue,
+            approvedFilmKeys: profile?.settings.approvedFilmKeys ?? [],
+            approvedChannelKeys: profile?.settings.approvedChannelKeys ?? [],
             sourceEnabled: profile?.settings.sourceEnabled ?? [:],
             hiddenCategories: profile?.settings.hiddenCategories ?? [:],
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, fallback: false),
@@ -374,6 +431,13 @@ enum ProfileStoreV2 {
         defaults.set(settings.favoritesOnly, forKey: AppSettingsKey.favoritesOnly)
         defaults.set(settings.onlyGuideData, forKey: AppSettingsKey.onlyGuideData)
         defaults.set(settings.kindRaw, forKey: AppSettingsKey.activeProfileKind)
+        func store(_ keys: [String], _ key: String) {
+            let json = (try? JSONEncoder().encode(keys))
+                .flatMap { String(data: $0, encoding: .utf8) } ?? "[]"
+            defaults.set(json, forKey: key)
+        }
+        store(settings.approvedFilmKeys, AppSettingsKey.kidsApprovedFilms)
+        store(settings.approvedChannelKeys, AppSettingsKey.kidsApprovedChannels)
         defaults.set(
             ProfileKindV2.effectiveAdultVisible(
                 setting: settings.adultVisible, kindRaw: settings.kindRaw),
@@ -465,5 +529,42 @@ enum ProfileStoreV2 {
         profile.settings = settings
         try? context.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+    }
+}
+
+/// The parent PIN (Dec 10, 2026, Eric: "a kids profile
+/// would likely have it's settings locked behind a pin").
+/// Four or more digits, stored only as a salted SHA-256 in
+/// the Keychain, per device, never logged, never synced.
+/// It gates leaving a kids profile and the kids settings
+/// surfaces; wrong entries just fail (no lockout empire
+/// for a household lock - the content is approved-only
+/// either way). Forgotten: from a standard profile on
+/// another device the kids profile can be deleted, or the
+/// PIN record cleared by reinstalling; device-auth reset
+/// is the named follow-up in docs/REBUILD.md.
+enum ParentPinV2 {
+    static var isSet: Bool { KeychainHelper.parentPinRecord != nil }
+
+    static func isValidShape(_ pin: String) -> Bool {
+        pin.count >= 4 && pin.allSatisfy(\.isNumber)
+    }
+
+    static func set(_ pin: String) {
+        guard isValidShape(pin) else { return }
+        let salt = UUID().uuidString
+        KeychainHelper.parentPinRecord = "\(salt)|\(hash(pin: pin, salt: salt))"
+    }
+
+    static func verify(_ pin: String) -> Bool {
+        guard let record = KeychainHelper.parentPinRecord else { return true }
+        let parts = record.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return false }
+        return hash(pin: pin, salt: parts[0]) == parts[1]
+    }
+
+    nonisolated static func hash(pin: String, salt: String) -> String {
+        SHA256.hash(data: Data("\(salt)|\(pin)".utf8))
+            .map { String(format: "%02x", $0) }.joined()
     }
 }

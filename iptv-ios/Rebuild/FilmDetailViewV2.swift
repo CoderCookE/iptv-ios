@@ -95,6 +95,7 @@ struct FilmDetailViewV2: View {
                        sources.contains(where: { !$0.engineRaw.isEmpty }) {
                         playRow
                     }
+                    ApproveForKidsV2(key: film.key, isFilm: true)
                     if !sources.isEmpty {
                         sourcesSection
                     }

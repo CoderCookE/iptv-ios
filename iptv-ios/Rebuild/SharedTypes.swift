@@ -143,6 +143,11 @@ enum AppSettingsKey {
     /// written by ProfileStoreV2.apply so every surface can
     /// enforce kids rules without fetching the profile.
     static let activeProfileKind = "activeProfileKind"
+    /// The active kids profile's approved keys, JSON
+    /// arrays written by ProfileStoreV2.apply (the profile
+    /// row is the record; these are the filters' snapshot).
+    static let kidsApprovedFilms = "kidsApprovedFilms"
+    static let kidsApprovedChannels = "kidsApprovedChannels"
     static let moviesOrTV = "vodMode" // "movies" or "tv"
     static let showTmdbDetails = "showTmdbDetails"
     static let showWhereToWatch = "showWhereToWatch"

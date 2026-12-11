@@ -58,6 +58,8 @@ struct GuideFilterV2: Equatable, Sendable {
     /// per profile - see PlaylistCategoriesV2).
     /// Favourites are exempt.
     var hiddenCategories: [String: Set<String>] = [:]
+    /// Captured at construction; see KidsRestrictionV2.
+    var kidsRestriction: KidsRestrictionV2 = KidsRestrictionV2.current()
 }
 
 /// The result of one stage-1 scan: the filtered key list
@@ -215,6 +217,7 @@ struct GuideScanCacheKeyV2: Equatable, Sendable {
     var searchQuery: String
     var programmeTvgKeys: Set<String>
     var hiddenCategories: [String: Set<String>]
+    var kidsRestriction: KidsRestrictionV2
     /// Bumped when a load the view ran completes — the store
     /// changed under the scan.
     var refreshEpoch: Int
@@ -236,6 +239,7 @@ struct GuideScanCacheKeyV2: Equatable, Sendable {
         searchQuery = filter.searchQuery
         programmeTvgKeys = filter.programmeTvgKeys
         hiddenCategories = filter.hiddenCategories
+        kidsRestriction = filter.kidsRestriction
         self.refreshEpoch = refreshEpoch
         self.refreshCompleted = refreshCompleted
     }
@@ -528,6 +532,11 @@ actor GuideCatalogService {
         for (index, row) in lightRows.enumerated()
         where seenKeys.insert(row.key).inserted {
             if index % 5_000 == 0, Task.isCancelled { break }
+                // Kids: approved channels only, before every
+                // count - the total, the categories and the
+                // adult accounting all describe the approved
+                // set, never the catalog behind it.
+                guard filter.kidsRestriction.allowsChannel(row.key) else { continue }
                 // Counts, over the whole base set — v1's
                 // counts pass, clause for clause.
                 result.total += 1

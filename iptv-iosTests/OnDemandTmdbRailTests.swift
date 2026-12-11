@@ -232,3 +232,63 @@ struct ProfileKindTests {
             setting: back.adultVisible, kindRaw: back.kindRaw))
     }
 }
+
+/// Approved-only kids enforcement (Dec 10, 2026): the
+/// restriction the catalog filters capture, and the PIN
+/// hash. No real PIN anywhere - the fixture digits are
+/// invented and only ever hashed.
+@Suite(.serialized)
+struct KidsRestrictionTests {
+    @Test func kidsSeesApprovedOnlyAndEmptyIsSafe() {
+        let kids = KidsRestrictionV2(
+            isKids: true, approvedFilmKeys: ["a"], approvedChannelKeys: ["c"])
+        #expect(kids.allowsFilm("a"))
+        #expect(!kids.allowsFilm("b"))
+        #expect(kids.allowsChannel("c"))
+        #expect(!kids.allowsChannel("d"))
+        let empty = KidsRestrictionV2(isKids: true)
+        #expect(!empty.allowsFilm("a"))
+        #expect(!empty.allowsChannel("c"))
+        #expect(KidsRestrictionV2().allowsFilm("anything"))
+    }
+
+    @Test func restrictionEntersFilterSignature() {
+        var filter = FilmLoadFilterV2(
+            sourceIds: ["s"], mode: "movies", localOnly: false,
+            hideWebmOnly: false, hideUnplayable: true, adultVisible: false)
+        filter.kidsRestriction = KidsRestrictionV2()
+        let standard = filter.signature
+        filter.kidsRestriction = KidsRestrictionV2(
+            isKids: true, approvedFilmKeys: ["a"])
+        #expect(filter.signature != standard)
+        var guide = GuideFilterV2(slugs: ["s"])
+        guide.kidsRestriction = KidsRestrictionV2(isKids: true)
+        let key = GuideScanCacheKeyV2(
+            filter: guide, refreshEpoch: 0, refreshCompleted: -1)
+        guide.kidsRestriction = KidsRestrictionV2()
+        #expect(key != GuideScanCacheKeyV2(
+            filter: guide, refreshEpoch: 0, refreshCompleted: -1))
+    }
+
+    @Test func approvalsRoundTripInSettingsJSON() throws {
+        var settings = ProfileSettings()
+        settings.kind = .kids
+        settings.approvedFilmKeys = ["f1", "f2"]
+        settings.approvedChannelKeys = ["c1"]
+        let back = try JSONDecoder().decode(
+            ProfileSettings.self,
+            from: JSONEncoder().encode(settings))
+        #expect(back.approvedFilmKeys == ["f1", "f2"])
+        #expect(back.approvedChannelKeys == ["c1"])
+    }
+
+    @Test func pinHashIsSaltedAndShapeChecked() {
+        #expect(ParentPinV2.isValidShape("1234"))
+        #expect(!ParentPinV2.isValidShape("123"))
+        #expect(!ParentPinV2.isValidShape("12a4"))
+        #expect(ParentPinV2.hash(pin: "1234", salt: "one")
+            != ParentPinV2.hash(pin: "1234", salt: "two"))
+        #expect(ParentPinV2.hash(pin: "1234", salt: "one")
+            == ParentPinV2.hash(pin: "1234", salt: "one"))
+    }
+}

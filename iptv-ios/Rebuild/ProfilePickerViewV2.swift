@@ -279,4 +279,62 @@ struct ProfileIndicatorV2: View {
         }
     }
 }
+
+/// Approve this title/channel for a kids profile, from a
+/// standard profile (Dec 10, 2026) - the favourites-like
+/// action Eric asked for, on the detail cards. One entry
+/// per kids profile, checkmarked when approved; tapping
+/// again un-approves. Invisible when there is no kids
+/// profile or when a kids profile is active (children do
+/// not approve their own content).
+struct ApproveForKidsV2: View {
+    let key: String
+    let isFilm: Bool
+    @Environment(\.modelContext) private var modelContext
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    @AppStorage(AppSettingsKey.activeProfileKind) private var activeKind: String = "standard"
+
+    private var kidsProfiles: [ViewingProfileV2] {
+        profiles.filter { $0.settings.kind == .kids }
+    }
+
+    var body: some View {
+        if activeKind != ProfileKindV2.kids.rawValue, !kidsProfiles.isEmpty {
+            Menu {
+                ForEach(kidsProfiles) { profile in
+                    let approved = (isFilm
+                        ? profile.settings.approvedFilmKeys
+                        : profile.settings.approvedChannelKeys).contains(key)
+                    Button {
+                        toggle(profile)
+                    } label: {
+                        Label(
+                            approved ? "Approved for \(profile.name)"
+                                : "Approve for \(profile.name)",
+                            systemImage: approved
+                                ? "checkmark.circle.fill" : "figure.child")
+                    }
+                }
+            } label: {
+                Label("Approve for Kids", systemImage: "figure.child")
+            }
+        }
+    }
+
+    private func toggle(_ profile: ViewingProfileV2) {
+        var settings = profile.settings
+        if isFilm {
+            settings.approvedFilmKeys = settings.approvedFilmKeys.contains(key)
+                ? settings.approvedFilmKeys.filter { $0 != key }
+                : settings.approvedFilmKeys + [key]
+        } else {
+            settings.approvedChannelKeys = settings.approvedChannelKeys.contains(key)
+                ? settings.approvedChannelKeys.filter { $0 != key }
+                : settings.approvedChannelKeys + [key]
+        }
+        profile.settings = settings
+        try? modelContext.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+    }
+}
 #endif // os(iOS)

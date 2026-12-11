@@ -443,7 +443,12 @@ struct OnDemandContentViewV2: View {
     /// RailFreeze exception): resume rows copied to
     /// snapshots, newest first.
     private var continueWatching: [ResumeSnapshotV2] {
-        ContinueWatchingBuilderV2.entries(resumeRows.map {
+        // History is shared across profiles; a kids profile
+        // sees only approved titles in it (Dec 10, 2026).
+        let restriction = KidsRestrictionV2.current()
+        return ContinueWatchingBuilderV2.entries(resumeRows
+            .filter { restriction.allowsFilm($0.key) }
+            .map {
             ResumeSnapshotV2(
                 key: $0.key, title: $0.title, year: $0.year,
                 posterURL: $0.posterURL, group: $0.group,
@@ -783,7 +788,9 @@ struct OnDemandContentViewV2: View {
     /// before a toggle change, and the rail must not.
     private func tmdbVisibility(_ titles: [TmdbTitleV2]) -> TmdbRailVisibilityV2 {
         TmdbRailVisibilityV2.decide(
-            titles: titles, hideUnplayable: hideUnplayable,
+            // Kids rails approved-only whatever the toggle
+            // says (the match is approved-only already).
+            titles: titles, hideUnplayable: hideUnplayable || isKidsProfile,
             matchesLoaded: tmdbMatchesLoaded,
             isPlayableMatch: { libraryMatch(for: $0)?.isPlayable == true })
     }
@@ -858,7 +865,7 @@ struct OnDemandContentViewV2: View {
                     railSection(rail)
                 }
             }
-            if showImportedVideos && !importedValues.isEmpty {
+            if showImportedVideos && !importedValues.isEmpty && !isKidsProfile {
                 importedVideosSection
             }
             if showHighestRated && !rails.highestRated.isEmpty {

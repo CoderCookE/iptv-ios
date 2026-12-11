@@ -116,6 +116,9 @@ struct ChannelDetailViewV2: View {
                             .foregroundStyle(.secondary)
                     }
                 }
+                Section {
+                    ApproveForKidsV2(key: channel.key, isFilm: false)
+                }
                 if let playback, !channel.primaryStreamURL.isEmpty {
                     Section {
                         Button {

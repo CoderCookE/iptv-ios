@@ -90,6 +90,24 @@ enum KeychainHelper {
         return String(key.suffix(4))
     }
 
+    // MARK: - Parent PIN record
+
+    /// The parent PIN's salted hash record (never the PIN).
+    /// Per device on purpose: this Keychain does not sync,
+    /// a PIN is a household convenience lock rather than an
+    /// account credential, and syncing even a hash through
+    /// KVS would put it in a payload designed for settings.
+    static var parentPinRecord: String? {
+        get { read(account: "parent-pin") }
+        set {
+            if let newValue, !newValue.isEmpty {
+                write(newValue, account: "parent-pin")
+            } else {
+                delete(account: "parent-pin")
+            }
+        }
+    }
+
     // MARK: - Per-playlist secrets
 
     /// The saved secret for one playlist (password for Basic auth,

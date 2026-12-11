@@ -2133,3 +2133,26 @@ one after device authentication (LocalAuthentication) rather
 than a back door in the app. History per profile is its own
 slice (resume/recent rows gain a profile id, shared rows stay
 visible to standard profiles only).
+
+**Kids, slice two (same evening, Eric's design):** approved-only
+is the default and the enforcement: `KidsRestrictionV2` is
+captured by `GuideFilterV2`/`FilmLoadFilterV2` at construction,
+so Guide, On Demand, search, rails' match, related and preloads
+cannot miss it; cache keys carry it; Continue Watching filters
+to approved, history and imported videos hide, TMDB rails are
+approved-only whatever the toggle says. Approvals are film and
+channel keys in the kids profile's settings JSON (sync whole,
+last-writer-wins, no tombstones needed), approved from detail
+cards in a standard profile. Live is approved channels only —
+parent-enabled categories are the designed widening, not shipped,
+because a category is a promise about thousands of channels a
+parent has not seen. Parent PIN: per device, salted hash in the
+Keychain, gates leaving a kids profile on iPhone/iPad; kids
+settings controls lock. Designed, not shipped: TV PIN entry and
+TV approve actions, the approved-list management screen (counts
+show in Settings today; un-approve from the title's card),
+category approvals, show-level approval when series grouping
+lands (film keys are title identity today, so an episode is
+approved as itself), PIN on approve/delete, device-auth PIN
+reset, per-profile history. Sequence: series grouping next (it
+changes what a title is), then kids slice three on top of it.

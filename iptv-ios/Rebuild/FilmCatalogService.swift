@@ -65,6 +65,8 @@ struct FilmLoadFilterV2: Equatable, Sendable {
     /// per profile). A film shows while any enabled
     /// source does not hide its group.
     var hiddenCategories: [String: Set<String>] = [:]
+    /// Captured at construction; see KidsRestrictionV2.
+    var kidsRestriction: KidsRestrictionV2 = KidsRestrictionV2.current()
 
     /// Stable identity of this filter state. A loaded
     /// catalog (or a warmed preload page) is valid only for
@@ -80,6 +82,7 @@ struct FilmLoadFilterV2: Equatable, Sendable {
             hideUnplayable ? "U1" : "U0",
             adultVisible ? "A1" : "A0",
             HiddenCategoriesV2.signature(hiddenCategories),
+            kidsRestriction.signature,
         ].joined(separator: "|")
     }
 }
@@ -133,6 +136,9 @@ extension FilmLoadFilterV2 {
     /// not Adult-hidden, and passes every playback toggle.
     /// Clause for clause v1's FilmLoadFilter.passes.
     fileprivate func passes(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
+        // Kids first: approved titles only, in grid,
+        // search, rails' match and related alike.
+        guard kidsRestriction.allowsFilm(row.key) else { return false }
         guard categoryVisible(row, enabledSlugs: enabledSlugs) else { return false }
         guard row.kind == mode else { return false }
         if !adultVisible, AdultCategoryV2.isAdult(row.group) { return false }

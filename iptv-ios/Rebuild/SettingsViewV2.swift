@@ -202,6 +202,8 @@ struct SettingsContentViewV2: View {
     @State private var showingClearRecentlyWatched = false
     @State private var showingClearContinueWatching = false
     @State private var showingAddProfile = false
+    @State private var showingPinSetup = false
+    @State private var pinSetupEntry = ""
     @State private var newProfileName = ""
     @State private var showingRenameProfile = false
     @State private var renameName = ""
@@ -836,6 +838,7 @@ struct SettingsContentViewV2: View {
                     watchProvidersScreen
                 }
             }
+            if activeProfileKind != ProfileKindV2.kids.rawValue {
             Section("History") {
                 subRow("Recently Watched",
                        subtitle: recentlyWatched.isEmpty && resumeRows.isEmpty
@@ -847,6 +850,7 @@ struct SettingsContentViewV2: View {
                     }
                         .navigationTitle("Recently Watched")
                 }
+            }
             }
         }
         .navigationTitle("Profile")
@@ -1346,6 +1350,7 @@ struct SettingsContentViewV2: View {
                     Text(profile.name).tag(profile.id)
                 }
             }
+            .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Switching applies that profile's settings; your playlists, films, and favourites stay the same.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -1359,11 +1364,44 @@ struct SettingsContentViewV2: View {
             } label: {
                 Label("Switch profile (log out)", systemImage: "person.2.swap")
             }
+            if activeProfileKind != ProfileKindV2.kids.rawValue {
+                Button(ParentPinV2.isSet ? "Change parent PIN…" : "Set parent PIN…") {
+                    pinSetupEntry = ""
+                    showingPinSetup = true
+                }
+                if let activeProfile, activeProfile.settings.kind == .standard {
+                    // Approved lists live on the kids profiles;
+                    // counts here, management from each title's
+                    // card (the list screen is the next slice).
+                    ForEach(profiles.filter { $0.settings.kind == .kids }) { kids in
+                        LabeledContent(
+                            "\(kids.name) (Kids)",
+                            value: "\(kids.settings.approvedFilmKeys.count) titles · \(kids.settings.approvedChannelKeys.count) channels approved")
+                    }
+                }
+            } else {
+                Text("This is a kids profile: only parent-approved titles and channels show, and profile settings are locked. Switch profile (with the parent PIN, if one is set) to change them.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             Button("Add profile…") { showingAddProfile = true }
+                .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             if profiles.count > 1 {
                 Button("Rename this profile…") { renameName = activeProfile?.name ?? ""; showingRenameProfile = true }
                 Button("Delete this profile", role: .destructive) { showingDeleteProfile = true }
+                    .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             }
+        }
+        .alert("Parent PIN", isPresented: $showingPinSetup) {
+            SecureField("4 or more digits", text: $pinSetupEntry)
+                .keyboardType(.numberPad)
+            Button("Save PIN") {
+                ParentPinV2.set(pinSetupEntry)
+                pinSetupEntry = ""
+            }
+            Button("Cancel", role: .cancel) { pinSetupEntry = "" }
+        } message: {
+            Text("Asked when leaving a kids profile. Kept on this device only, as a salted hash in the Keychain - never synced. Set it on each device your kids use.")
         }
         .alert("Add profile", isPresented: $showingAddProfile) {
             TextField("Profile name", text: $newProfileName)
