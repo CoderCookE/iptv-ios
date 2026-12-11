@@ -159,6 +159,13 @@ struct SourceLoadProgressV2: Equatable, Sendable {
     /// committed, once it has (0 before, and for a source
     /// with no stars).
     var favoritesStored: Int = 0
+    /// Smoothed measured rate and time left, stamped by
+    /// the center from real reports (LoadRateTrackerV2).
+    /// Nil until enough real work has been seen; the
+    /// guide stage has a rate but no ETA, because its
+    /// total is genuinely unknown.
+    var ratePerSecond: Double? = nil
+    var etaSeconds: Double? = nil
 }
 
 /// The one snapshot a view reads for a source: stage, the
@@ -184,6 +191,8 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
     /// Favourite channels already in, from the
     /// favourites-first pass (see the progress value).
     var favoritesStored: Int = 0
+    var ratePerSecond: Double? = nil
+    var etaSeconds: Double? = nil
 
     var isLoading: Bool {
         stage == .loadingChannels || stage == .loadingGuide
@@ -218,7 +227,9 @@ enum SourceLoadStateV2 {
                 storedChannelsAtStart: progress.storedChannelsAtStart,
                 storedFilmsAtStart: progress.storedFilmsAtStart,
                 resumeText: progress.resumeText,
-                favoritesStored: progress.favoritesStored)
+                favoritesStored: progress.favoritesStored,
+                ratePerSecond: progress.ratePerSecond,
+                etaSeconds: progress.etaSeconds)
         }
         if let interrupted {
             return SourceLoadSnapshotV2(
@@ -431,6 +442,70 @@ struct LoadVisibilityGateV2: Equatable, Sendable {
     }
 }
 
+/// Measured load rate, smoothed, with an honest ETA
+/// (Dec 10, 2026, late). Pure value type, clock injected.
+/// Rules: nothing is shown until at least three seconds
+/// of real, advancing work; the rate is an exponential
+/// blend of interval rates so one slow chunk does not
+/// swing it; a phase change or a count going backward
+/// starts over; an ETA exists only when a real total
+/// does. Presentation rounds to a range, never a fake
+/// exact minute.
+struct LoadRateTrackerV2: Equatable, Sendable {
+    private(set) var key: String?
+    private(set) var startCount = 0
+    private(set) var startAt: Date?
+    private(set) var lastCount = 0
+    private(set) var lastAt: Date?
+    private(set) var rate: Double?
+
+    mutating func observe(
+        key: String, count: Int, total: Int, now: Date
+    ) -> (rate: Double?, eta: Double?) {
+        if key != self.key || count < lastCount {
+            self = LoadRateTrackerV2()
+            self.key = key
+            startCount = count; startAt = now
+            lastCount = count; lastAt = now
+            return (nil, nil)
+        }
+        if let lastAt, count > lastCount {
+            let dt = now.timeIntervalSince(lastAt)
+            if dt >= 0.5 {
+                let instant = Double(count - lastCount) / dt
+                rate = rate.map { $0 * 0.7 + instant * 0.3 } ?? instant
+                self.lastCount = count; self.lastAt = now
+            }
+        }
+        guard let rate, rate > 0, let startAt,
+              now.timeIntervalSince(startAt) >= 3,
+              count > startCount else { return (nil, nil) }
+        let eta = total > count ? Double(total - count) / rate : nil
+        return (rate, eta)
+    }
+
+    /// "about 4-7 min left" / "under a minute left" /
+    /// "about 1-2 hours left": a range around the
+    /// estimate, wider the longer it is.
+    static func etaText(seconds: Double) -> String {
+        if seconds < 45 { return "under a minute left" }
+        if seconds < 3600 {
+            let lo = max(1, Int((seconds * 0.75 / 60).rounded()))
+            let hi = max(lo + 1, Int((seconds * 1.4 / 60).rounded()))
+            return "about \(lo)-\(hi) min left"
+        }
+        let lo = max(1, Int((seconds * 0.75 / 3600).rounded()))
+        let hi = max(lo + 1, Int((seconds * 1.4 / 3600).rounded()))
+        return "about \(lo)-\(hi) hours left"
+    }
+
+    static func rateText(perSecond: Double, noun: String) -> String {
+        let rounded = perSecond >= 100
+            ? (perSecond / 10).rounded() * 10 : perSecond.rounded()
+        return "~\(Int(rounded).formatted()) \(noun)/sec"
+    }
+}
+
 /// The app-level owner of in-flight load progress, keyed
 /// by playlist slug. The loaders report; views read. The
 /// throttle gate sits in front of every publish, so a fast
@@ -459,12 +534,35 @@ final class GuideLoadCenter: ObservableObject {
     }
 
     private var gates: [String: LoadProgressPublishGateV2] = [:]
+    private var rateTrackers: [String: LoadRateTrackerV2] = [:]
     private var flushTask: Task<Void, Never>?
 
     /// Report in-flight progress for one source. Called by
     /// the loaders only; throttled + change-only before
     /// anything is published.
     func report(slug: String, progress: SourceLoadProgressV2) {
+        var progress = progress
+        // Rate from the real counts this stage reports:
+        // entries read of a known total, or programs
+        // stored with no total (rate only, never an
+        // invented ETA). Stamped here so the loading
+        // window, banners and Settings all say the same.
+        var tracker = rateTrackers[slug] ?? LoadRateTrackerV2()
+        let measured: (rate: Double?, eta: Double?)
+        if progress.stage == .loadingChannels, progress.phase == .reading {
+            measured = tracker.observe(
+                key: "reading", count: progress.channelsStored,
+                total: progress.channelsTotal, now: Date())
+        } else if progress.stage == .loadingGuide, progress.programmesStored > 0 {
+            measured = tracker.observe(
+                key: "guide", count: progress.programmesStored,
+                total: 0, now: Date())
+        } else {
+            measured = (nil, nil)
+        }
+        rateTrackers[slug] = tracker
+        progress.ratePerSecond = measured.rate
+        progress.etaSeconds = measured.eta
         var gate = gates[slug] ?? LoadProgressPublishGateV2()
         let publish = gate.offer(progress, now: Date())
         gates[slug] = gate
@@ -483,6 +581,7 @@ final class GuideLoadCenter: ObservableObject {
     func finish(slug: String) {
         gates[slug]?.reset()
         gates[slug] = nil
+        rateTrackers[slug] = nil
         if progressBySlug[slug] != nil {
             progressBySlug[slug] = nil
         }
@@ -612,10 +711,17 @@ enum SourceLoadPresentationV2 {
                 // Xtream file is channels and films in
                 // one list, and the count is the file's
                 // entries consumed — exact either way.
-                let base = "Loading \(noun)… \(snap.channelsStored.formatted()) of \(snap.channelsTotal.formatted()) entries"
-                return snap.entriesInFlight > 0
-                    ? base + " · reading the next \(snap.entriesInFlight.formatted())"
-                    : base
+                var base = "Loading \(noun)… \(snap.channelsStored.formatted()) of \(snap.channelsTotal.formatted()) entries"
+                if snap.entriesInFlight > 0 {
+                    base += " · reading the next \(snap.entriesInFlight.formatted())"
+                }
+                if let rate = snap.ratePerSecond {
+                    base += " · " + LoadRateTrackerV2.rateText(perSecond: rate, noun: "entries")
+                    if let eta = snap.etaSeconds {
+                        base += " · " + LoadRateTrackerV2.etaText(seconds: eta)
+                    }
+                }
+                return base
             case .finishing:
                 return "Finishing up…"
             case nil:
@@ -627,10 +733,12 @@ enum SourceLoadPresentationV2 {
             return "Loading \(noun)…"
         case .loadingGuide:
             if snap.programmesStored > 0 {
-                let base = "Loading guide… \(snap.programmesStored.formatted()) programs"
-                return snap.favoritesStored > 0
-                    ? base + " · favorites in"
-                    : base
+                var base = "Loading guide… \(snap.programmesStored.formatted()) programs"
+                if snap.favoritesStored > 0 { base += " · favorites in" }
+                if let rate = snap.ratePerSecond {
+                    base += " · " + LoadRateTrackerV2.rateText(perSecond: rate, noun: "programs")
+                }
+                return base
             }
             if snap.guideCovered > 0 {
                 return "Loading guide… \(snap.guideCovered.formatted()) channels covered"

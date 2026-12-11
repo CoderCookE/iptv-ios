@@ -385,3 +385,35 @@ struct IngestChunkProgressTests {
         #expect(aggregate.loadingText?.hasPrefix("Panel — ") == true)
     }
 }
+
+@Suite struct LoadRateTrackerTests {
+    @Test func nothingShownUntilRealWorkIsSeen() {
+        var t = LoadRateTrackerV2()
+        let start = Date(timeIntervalSince1970: 0)
+        #expect(t.observe(key: "reading", count: 0, total: 100000, now: start).rate == nil)
+        #expect(t.observe(key: "reading", count: 5000, total: 100000, now: start.addingTimeInterval(1)).rate == nil)
+        let seen = t.observe(key: "reading", count: 20000, total: 100000, now: start.addingTimeInterval(4))
+        #expect(seen.rate != nil)
+        #expect(seen.eta != nil)
+    }
+    @Test func unknownTotalGetsARateAndNoETA() {
+        var t = LoadRateTrackerV2()
+        let start = Date(timeIntervalSince1970: 0)
+        _ = t.observe(key: "guide", count: 0, total: 0, now: start)
+        let seen = t.observe(key: "guide", count: 40000, total: 0, now: start.addingTimeInterval(5))
+        #expect(seen.rate == 8000)
+        #expect(seen.eta == nil)
+    }
+    @Test func phaseChangeAndBackwardCountsStartOver() {
+        var t = LoadRateTrackerV2()
+        let start = Date(timeIntervalSince1970: 0)
+        _ = t.observe(key: "reading", count: 0, total: 100, now: start)
+        #expect(t.observe(key: "guide", count: 50, total: 0, now: start.addingTimeInterval(9)).rate == nil)
+        #expect(t.observe(key: "guide", count: 10, total: 0, now: start.addingTimeInterval(12)).rate == nil)
+    }
+    @Test func etaIsARangeNeverFakePrecision() {
+        #expect(LoadRateTrackerV2.etaText(seconds: 20) == "under a minute left")
+        #expect(LoadRateTrackerV2.etaText(seconds: 600) == "about 8-14 min left")
+        #expect(LoadRateTrackerV2.rateText(perSecond: 1234, noun: "entries").hasPrefix("~1"))
+    }
+}
