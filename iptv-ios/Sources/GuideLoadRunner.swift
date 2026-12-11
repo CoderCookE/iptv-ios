@@ -943,6 +943,9 @@ final class GuideLoadRunner: ObservableObject {
                                 stage: .loadingGuide,
                                 guideCovered: progress.coveredChannels,
                                 programmesStored: progress.programmesStored,
+                                guideElementsSeen: progress.elementsSeen,
+                                guideProgrammesKept: progress.programmesKept,
+                                guideTier: progress.tier,
                                 favoritesStored: progress.favoritesStored))
                         if progress.coverageJustMarked
                             || progress.tierJustStored {
