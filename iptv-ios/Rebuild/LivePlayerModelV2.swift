@@ -259,7 +259,18 @@ final class LivePlayerModelV2: ObservableObject {
         }
         currentPlayURL = url
         let item = AVPlayerItem(url: url)
+        // Buffering (Eric, Dec 10 2026): hold ~20s ahead
+        // so a brief upstream stall never reaches the
+        // screen. automaticallyWaits stays ON - the
+        // failure path keys on item .failed / failed-to-
+        // end, never on waiting, so a buffering player
+        // cannot look dead to the fallback. Cost: live
+        // runs up to ~20s behind the edge. This does NOT
+        // fix sequence rejection (-12312); the proxy's
+        // edge pin and the VLC hand-off are that answer.
+        item.preferredForwardBufferDuration = PlaybackBufferV2.liveSeconds
         let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         self.player = player
@@ -532,4 +543,22 @@ nonisolated enum LiveFallbackV2 {
         default: return .showError
         }
     }
+}
+
+/// Buffer defaults, one place (Dec 10, 2026). Fixed,
+/// not a setting: the values are modest, the right
+/// answer does not differ enough between couch and
+/// phone to earn a knob (and a synced knob would be
+/// wrong on one of them). Revisit if Eric feels the
+/// live delay.
+nonisolated enum PlaybackBufferV2 {
+    static let liveSeconds: Double = 20
+    static let vodSeconds: Double = 30
+    /// VLC network caching, ms (libvlc default 1000).
+    static let vlcLiveMilliseconds = 5_000
+    static let vlcVodMilliseconds = 8_000
+    /// Proxy prefetch: newest live segment only, this
+    /// many kept per session, none bigger than this.
+    static let prefetchSegmentsPerSession = 4
+    static let prefetchMaxSegmentBytes = 24 * 1024 * 1024
 }

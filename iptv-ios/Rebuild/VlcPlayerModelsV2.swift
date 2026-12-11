@@ -250,6 +250,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         player.delegate = self
         player.drawable = drawableView
         let media = VLCMedia(url: url)
+        media.addOption(":network-caching=\(PlaybackBufferV2.vlcVodMilliseconds)")
         media.delegate = self
         player.media = media
         mediaPlayer = player
@@ -763,6 +764,9 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         player.delegate = self
         player.drawable = drawableView
         let media = VLCMedia(url: url)
+        // 5s network cache (default 1s); the 30s startup
+        // watchdog still has ample room.
+        media.addOption(":network-caching=\(PlaybackBufferV2.vlcLiveMilliseconds)")
         media.delegate = self
         player.media = media
         mediaPlayer = player

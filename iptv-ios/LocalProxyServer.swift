@@ -256,6 +256,13 @@ final class LocalProxyServer {
     /// later. A pinned fetch that fails clears the pin and
     /// asks the panel again, once.
     private var pinnedMedia: [String: [String: URL]] = [:]
+    /// Prefetched live segments per session + the one
+    /// prefetch in flight per session (connection-limit
+    /// discipline: panels allow 1-2 streams, so prefetch
+    /// is ONE segment at a time, same session headers,
+    /// newest only - never a parallel fan-out).
+    private var segmentCaches: [String: SegmentCacheV2] = [:]
+    private var prefetchInFlight: Set<String> = []
     /// How long an ended session still answers requests.
     static let sessionGraceSeconds: TimeInterval = 15
     private var startContinuations: [CheckedContinuation<URL?, Never>] = []
@@ -575,7 +582,8 @@ final class LocalProxyServer {
                                   range: headers["range"], on: connection)
         } else {
             await respondRelay(upstreamURL, origin: firstOrigin,
-                               range: headers["range"], on: connection)
+                               range: headers["range"], on: connection,
+                               sessionId: session.id)
         }
     }
 
@@ -890,7 +898,23 @@ final class LocalProxyServer {
     /// is decided on the head, before anything is sent,
     /// exactly as the buffered fetch decided it.
     private func respondRelay(_ url: URL, origin: StreamOrigin,
-                              range: String?, on connection: NWConnection) async {
+                              range: String?, on connection: NWConnection,
+                              sessionId: String? = nil) async {
+        // Warm segment: prefetched when its playlist was
+        // served. Full-URL key (host included), so a
+        // recycled name on another edge can never poison
+        // it; range requests always go upstream.
+        if range == nil, let sessionId,
+           let cached = queue.sync(execute: { segmentCaches[sessionId]?.data(for: url) }) {
+            let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+            ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
+                                   bytes: cached.count, note: "segment from prefetch cache")
+            send(connection, status: 200,
+                 contentType: ProxySegmentContentType.served(
+                    pathExtension: url.pathExtension, upstream: ""),
+                 body: cached)
+            return
+        }
         do {
             var opened = try await openUpstreamStream(url, origin: origin, range: range)
             if opened.http.statusCode == 414,
@@ -905,6 +929,18 @@ final class LocalProxyServer {
                                            note: "origin answered 414 URI Too Long — retrying without query parameters")
                     opened = try await openUpstreamStream(stripped, origin: origin, range: range)
                 }
+            }
+            if opened.http.statusCode >= 500 {
+                // One short retry on a transient 5xx before
+                // the player sees an error. Never on 403/
+                // 429/509 - that is a connection limit or a
+                // refusal, and retrying storms it.
+                opened.stream.cancel()
+                let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+                ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil,
+                                       bytes: 0, note: "segment 5xx — one retry")
+                try? await Task.sleep(for: .milliseconds(400))
+                opened = try await openUpstreamStream(url, origin: origin, range: range)
             }
             let http = opened.http
             guard (200..<300).contains(http.statusCode) else {
@@ -1052,7 +1088,7 @@ final class LocalProxyServer {
             return try await rewriteMaster(lines, baseURL: baseURL, session: session,
                                            origin: origin, depth: depth, pinFor: pinFor)
         }
-        return rewriteMedia(lines, baseURL: baseURL, session: session)
+        return rewriteMedia(lines, baseURL: baseURL, session: session, origin: origin)
     }
 
     private func rewriteMaster(_ lines: [String], baseURL: URL, session: ProxySession,
@@ -1351,7 +1387,7 @@ final class LocalProxyServer {
     /// Rewrite a media playlist: every segment line and every
     /// URI="..." on #EXT-X-KEY / #EXT-X-MAP goes through the proxy.
     /// Live playlists are tail-trimmed (see the file header).
-    private func rewriteMedia(_ lines: [String], baseURL: URL, session: ProxySession) -> String {
+    private func rewriteMedia(_ lines: [String], baseURL: URL, session: ProxySession, origin: StreamOrigin) -> String {
         let isLive = !lines.contains { $0.hasPrefix("#EXT-X-ENDLIST") }
         var mediaSequence = 0
         for line in lines {
@@ -1413,7 +1449,45 @@ final class LocalProxyServer {
                 out.append(line)
             }
         }
+        if isLive, let last = segmentIndexes.last {
+            let trimmed = lines[last].trimmingCharacters(in: .whitespaces)
+            if let upstream = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL {
+                prefetchSegment(upstream, session: session, origin: origin)
+            }
+        }
         return out.joined(separator: "\n")
+    }
+
+    /// Fetch the newest live segment in the background
+    /// so the player's request lands warm. One at a
+    /// time per session, same headers/base the player
+    /// request would use, size-capped, failures silent
+    /// in playback (the player request simply goes
+    /// upstream as before) but named in the log.
+    private func prefetchSegment(_ url: URL, session: ProxySession, origin: StreamOrigin) {
+        let start: Bool = queue.sync {
+            guard !prefetchInFlight.contains(session.id),
+                  segmentCaches[session.id]?.data(for: url) == nil else { return false }
+            prefetchInFlight.insert(session.id)
+            return true
+        }
+        guard start else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.queue.sync { _ = self.prefetchInFlight.remove(session.id) } }
+            guard let fetched = try? await self.fetchUpstream(url, origin: origin, range: nil),
+                  (200..<300).contains(fetched.0),
+                  fetched.3.count <= PlaybackBufferV2.prefetchMaxSegmentBytes
+            else { return }
+            self.queue.sync {
+                self.segmentCaches[session.id, default: SegmentCacheV2(
+                    capacity: PlaybackBufferV2.prefetchSegmentsPerSession)]
+                    .store(fetched.3, for: url)
+            }
+            let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+            ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
+                                   bytes: fetched.3.count, note: "segment prefetched")
+        }
     }
 
     private func rewriteURIAttribute(_ line: String, baseURL: URL, session: ProxySession) -> String {
@@ -1533,5 +1607,26 @@ private extension String {
     func removingAttribute(named name: String) -> String {
         guard let range = range(of: ",?\(name)=\"[^\"]*\"", options: .regularExpression) else { return self }
         return replacingCharacters(in: range, with: "")
+    }
+}
+
+/// Bounded per-session live-segment cache (Dec 10,
+/// 2026). Key is the FULL upstream URL - host, path
+/// and query - so rotating edges recycling a segment
+/// name cannot serve each other's bytes. Playlists
+/// never enter it. Oldest evicted first.
+nonisolated struct SegmentCacheV2 {
+    var capacity: Int
+    private var order: [String] = []
+    private var bodies: [String: Data] = [:]
+    init(capacity: Int) { self.capacity = max(1, capacity) }
+    func data(for url: URL) -> Data? { bodies[url.absoluteString] }
+    mutating func store(_ data: Data, for url: URL) {
+        let key = url.absoluteString
+        if bodies[key] == nil { order.append(key) }
+        bodies[key] = data
+        while order.count > capacity {
+            bodies[order.removeFirst()] = nil
+        }
     }
 }

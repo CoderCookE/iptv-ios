@@ -290,3 +290,25 @@ struct EpgTierTests {
             == "master or unsequenced")
     }
 }
+
+@Suite struct BufferingTests {
+    @Test func cacheKeyIncludesHostAndEvicts() throws {
+        var cache = SegmentCacheV2(capacity: 2)
+        let a = try #require(URL(string: "https://edge1.example/hls/s_61.txt"))
+        let b = try #require(URL(string: "https://edge2.example/hls/s_61.txt"))
+        let c = try #require(URL(string: "https://edge1.example/hls/s_62.txt"))
+        cache.store(Data("one".utf8), for: a)
+        // Same name, different edge: never the same entry.
+        #expect(cache.data(for: b) == nil)
+        cache.store(Data("two".utf8), for: b)
+        cache.store(Data("three".utf8), for: c)
+        #expect(cache.data(for: a) == nil) // oldest evicted
+        #expect(cache.data(for: c) != nil)
+    }
+
+    @Test func bufferDefaults() {
+        #expect(PlaybackBufferV2.liveSeconds == 20)
+        #expect(PlaybackBufferV2.vlcLiveMilliseconds == 5_000)
+        #expect(PlaybackBufferV2.prefetchSegmentsPerSession == 4)
+    }
+}

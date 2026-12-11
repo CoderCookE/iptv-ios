@@ -219,7 +219,9 @@ final class FilmPlayerModelV2: ObservableObject {
         }
         currentPlayURL = url
         let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = PlaybackBufferV2.vodSeconds
         let player = AVPlayer(playerItem: item)
+        player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         self.player = player
