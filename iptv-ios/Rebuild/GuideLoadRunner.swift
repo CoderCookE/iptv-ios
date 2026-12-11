@@ -385,6 +385,7 @@ final class GuideLoadRunner: ObservableObject {
     /// the counts started at zero.
     private func loadOne(_ playlist: PlaylistV2) async -> IngestReport? {
         let slug = playlist.slug
+        healSampleAdultCategory(playlist)
         let identity = IngestCheckpointStoreV2.identityHash(
             address: playlist.url, kindRaw: playlist.kindRaw,
             authUsername: playlist.authUsername)
@@ -863,6 +864,40 @@ final class GuideLoadRunner: ObservableObject {
         let films = (try? context.fetchCount(FetchDescriptor<FilmSourceV2>(
             predicate: #Predicate { $0.sourceSlug == slug }))) ?? 0
         return (channels, films)
+    }
+
+    /// The samples' Adult → XXX Adult heal (Dec 10,
+    /// 2026), at the load that will restamp the channels
+    /// anyway: the row's category, and any profile's
+    /// hidden-category entry under the old name, move
+    /// together so nothing orphans. Favourites are keyed
+    /// by channel, not category, and need nothing. The
+    /// bookkeeping recount after this load carries the
+    /// new name by construction.
+    private func healSampleAdultCategory(_ playlist: PlaylistV2) {
+        let healed = SampleCatalogueV2.healedCategory(
+            slug: playlist.slug, stored: playlist.category)
+        guard healed != playlist.category else { return }
+        playlist.category = healed
+        let context = ModelContext(container)
+        let slug = playlist.slug
+        if let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            predicate: #Predicate { $0.slug == slug })))?.first {
+            row.category = healed
+        }
+        for profile in (try? context.fetch(
+            FetchDescriptor<ViewingProfileV2>())) ?? [] {
+            var settings = profile.settings
+            guard var entries = settings.hiddenCategories[slug],
+                  entries.contains("live|Adult") else { continue }
+            entries.removeAll { $0 == "live|Adult" }
+            if !entries.contains("live|\(healed)") {
+                entries.append("live|\(healed)")
+            }
+            settings.hiddenCategories[slug] = entries.sorted()
+            profile.settings = settings
+        }
+        try? context.save()
     }
 
     /// The category bookkeeping, recounted in the

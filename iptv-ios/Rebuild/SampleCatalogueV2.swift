@@ -57,7 +57,7 @@ enum SampleGroupV2: String, CaseIterable, Equatable, Sendable {
         case .fast: return "FAST services"
         case .aggregators: return "Aggregators and countries"
         case .onDemand: return "On Demand"
-        case .adult: return "Adult (18+)"
+        case .adult: return "XXX Adult (18+)"
         }
     }
 
@@ -118,6 +118,29 @@ struct SampleCatalogueEntryV2: Identifiable, Equatable, Sendable {
 }
 
 enum SampleCatalogueV2 {
+    /// The samples' adult category (Eric, Dec 10, 2026:
+    /// "for our Sample Playlists can we update our
+    /// Category from Adult to XXX Adult too?") - the
+    /// name Riverman uses, so sample and panel channels
+    /// group together instead of splitting across
+    /// "Adult" and "XXX Adult". Samples only: a user
+    /// playlist's categories are its panel's words.
+    nonisolated static let adultCategoryName = "XXX Adult"
+    nonisolated static let adultSampleSlugs: Set<String> = [
+        "sample-adult", "sample-m3uclxxx",
+    ]
+
+    /// An existing store's heal: a sample row still
+    /// carrying the old category takes the new name at
+    /// its next load (GuideLoadRunner), hidden-category
+    /// entries rewritten with it; anything Eric changed
+    /// himself, and every non-sample playlist, is left
+    /// exactly as stored.
+    nonisolated static func healedCategory(slug: String, stored: String) -> String {
+        adultSampleSlugs.contains(slug) && stored == "Adult"
+            ? adultCategoryName : stored
+    }
+
     static var all: [SampleCatalogueEntryV2] {
         playlists + KnownOnDemandSources.all.map { entry in
             SampleCatalogueEntryV2(
@@ -354,13 +377,13 @@ enum SampleCatalogueV2 {
                   detail: "Live TV · 46 channels when checked", slug: "sample-adult",
                   name: "Adult (18+)", url: "https://raw.githubusercontent.com/starottbdofficial/Adult-/refs/heads/main/playlist.m3u",
                   kindRaw: "live", country: "us",
-                  category: "Adult", epgURL: "",
+                  category: "XXX Adult", epgURL: "",
                   epgLabel: ""),
         .playlist(id: "m3uclxxx", group: .adult, label: "m3u.cl Adult (18+)",
                   detail: "Live TV · 27 channels when checked", slug: "sample-m3uclxxx",
                   name: "m3u.cl Adult (18+)", url: "https://m3u.cl/lista/XXX.m3u",
                   kindRaw: "live", country: "us",
-                  category: "Adult", epgURL: "",
+                  category: "XXX Adult", epgURL: "",
                   epgLabel: ""),
         .playlist(id: "biskyt", group: .onDemand, label: "Free Movies (biskyt)",
                   detail: "On Demand · 912 titles when checked", slug: "sample-biskyt",

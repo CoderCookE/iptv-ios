@@ -928,11 +928,21 @@ nonisolated enum ChannelParserV2 {
     ]
 
     private static func categories(forGroup group: String, playlistCategory: String) -> [String] {
+        // The playlist's own adult category name wins over
+        // the normalised one (Dec 10, 2026): the samples
+        // carry "XXX Adult", and a channel whose group is
+        // a bare "XXX" used to land in BOTH "Adult" (this
+        // normalisation) and the playlist's category -
+        // renaming the sample alone would have kept the
+        // split it was renamed to end. A playlist with no
+        // adult category of its own normalises as before.
+        let adultName = AdultCategoryV2.isAdult(playlistCategory)
+            ? playlistCategory : "Adult"
         var cats = group
             .split(separator: ";")
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
-            .map { adultLabels.contains($0.lowercased()) ? "Adult" : $0 }
+            .map { adultLabels.contains($0.lowercased()) ? adultName : $0 }
         if !playlistCategory.isEmpty, !cats.contains(playlistCategory) {
             cats.append(playlistCategory)
         }
