@@ -2787,3 +2787,71 @@ Risks: favorites-first ordering, checkpoint byte-offset compatibility,
 finish() stale deletion correctness under hashes, XMLTV gzip streaming,
 and every parser test fixture must pass through the windowed reader at
 several window sizes, entries straddling windows included.
+
+**Jetsam during the load itself, and streaming ingest (Dec 10, 2026,
+22:48 EST).** Five minutes into the Riverman load on the guard build,
+Xcode: "killed by the operating system because it is using too much
+memory" - jetsam confirmed, dedupe/enrichment held off, ingest was the
+peak. Inventory at 1.215M entries (estimates): payload Data + String
+(a few hundred MB each), whole-Data copies in `entryCount`, checkpoint
+write and favourites scan, `PlaylistChunkerV2` holding `Data(text.utf8)`
+for the load's life, film `seen` and `slugFilmKeys` a million Strings
+each (~120 MB+ apiece), `prepare()` a million light models in one
+context, resume rebuilding all of it from whole-file reads. Chunks were
+fine; everything around them was whole-file.
+
+Fixed same night: download task (same redirect session, overrides,
+Cloudflare retry, errors) onto the checkpoint payload file; windowed
+entry count; chunks cut from a bounded buffer by the existing chunker
+(same boundaries, offsets, parser semantics; 24 MB cap); favourites
+first as a streaming pass; 64-bit key hashes for seen/stored (~20-30 MB
+a set, finish deletes only exact re-read keys); paged prepare; seen
+file read in windows; chunks 2,500 under 3 GB / 5,000 above; pressure
+rest over 600 MB resident on small devices, no half-speed duty cycle on
+a load Eric is waiting on. Expected ingest peak now (estimate): buffer
++ chunk + models + two hash sets + channel keys, roughly 80-150 MB over
+baseline on TV against plausibly 700 MB-1.1 GB before. Duration
+honesty: Debug SwiftData on an A8 dominates; a full load may still take
+a long while, Release several times faster; entries/sec ETA remains
+queued (progress counts exist, rate display not added tonight).
+
+Relaunch trace: the build that jetsammed had the named marker, so a
+relaunch showed safe mode naming loads (stop 1), Resume re-ran the
+interrupted load from its checkpoint offset - into the same whole-file
+peak, and a second death on that build would hold automatic loads. On
+the streaming build the old death does not count (different stamp),
+safe mode names loads once, Resume resumes the same checkpoint file at
+its byte offset, bounded. Checkpoint format unchanged.
+
+**Next jetsam candidate: EPG/XMLTV.** Whole `Data`, gunzip copy,
+`XMLParser(data:)` accumulating every programme in the delegate before
+ingest - a big guide is plausibly 100-300 MB of XML plus programme
+values, on top of whatever the Guide holds. Queue: download to file,
+gunzip in windows to a temp file, `XMLParser(stream:)`, delegate hands
+programmes out in batches, channel index already aborts early. Do it
+before judging TV memory done; a stale-guide refresh after a load is
+the exact next kill shape.
+
+**Playback queue, top (Dec 10, 2026, 22:52 EST, Eric iOS).** Fixed
+tonight, the provable halves: VLC `.buffering` after `hasPlayed`
+re-armed "Starting film" over playing video (both models; AVPlayer's
+spinner cannot overlay video), and opening diagnostics dropped untagged
+proxy lines (tag set after session lookup, so 410/listener lines
+vanished) - now fail open. **Still open: Web Young never starts** -
+session created 22:50:30, no proxy GETs, origins tried none, no error.
+Verdict so far: log blindness was partly real, a true no-op is not
+ruled out. Suspects in order: routing (Web Young was historically a
+VLC-format test channel - VLC path never starting/logging, or AVPlayer
+against a format it cannot take), player item/play() never called,
+proxy listener not accepting, origin resolution stalling, a task never
+scheduled. Tonight's pause/hold checks gate dedupe, enrichment,
+grouping and automatic loads only - playback does not consult them, by
+grep. One capture settles much of it: Web Young on the fail-open build,
+full diagnostics plus Settings -> Proxy log. **The contract to build:**
+bounded start with stage deadlines (session -> first playlist byte ->
+first segment -> ready), watchdog names the stuck stage, fallback chain
+(fresh retry -> other engine -> plain error) engages on timeout exactly
+as on terminal failure, per opening, live and VOD, both engines and
+platforms. A hang with no failure event currently engages none of the
+M7 watchdog/fallback machinery. Also queued: a distinct mid-film
+buffering indicator, never "starting" wording.
