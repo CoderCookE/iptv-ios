@@ -117,7 +117,7 @@ struct TVPlayerView: View {
                         // remote from the system transport to
                         // catch it would break the transport),
                         // gone after four seconds of picture.
-                        Text("Press Menu to stop and go back")
+                        Text("Up: restart stream · Menu: stop and go back")
                             .font(.callout)
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.bottom, 32)
@@ -135,6 +135,15 @@ struct TVPlayerView: View {
                 ProgressView("Loading \(data.channelName)…")
                     .tint(.white)
                     .foregroundStyle(.white)
+            }
+        }
+        .onMoveCommand { direction in
+            // AVKit owns most of the remote; up is the one
+            // direction we ask for, for Restart stream.
+            // Unproven against AVKit focus on a device --
+            // the hard-stall rebuild does not depend on it.
+            if direction == .up, viewModel.isPlaying {
+                viewModel.restartStream()
             }
         }
         .onChange(of: viewModel.terminalStreamFailures) { _, count in

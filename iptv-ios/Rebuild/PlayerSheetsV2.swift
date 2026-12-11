@@ -222,7 +222,8 @@ struct LivePlayerSheetV2: View {
         ) {
             playerArea
         } controls: {
-            EmptyView()
+            Button("Restart") { model.restartStream() }
+                .font(.subheadline.weight(.semibold))
         } status: {
             statusArea
         }

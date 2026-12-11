@@ -96,7 +96,7 @@ struct TVVlcPlayerView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .padding(.bottom, 32)
                     } else {
-                        Text("Down for audio & subtitles · Menu stops and goes back")
+                        Text("Down: audio & subtitles · Up: restart stream · Menu: back")
                             .font(.callout)
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.bottom, 32)
@@ -144,6 +144,9 @@ struct TVVlcPlayerView: View {
             hintWake += 1
             if direction == .down, viewModel.isPlaying {
                 showingTracks = true
+            }
+            if direction == .up, viewModel.isPlaying {
+                viewModel.restartStream()
             }
         }
         .onTapGesture { hintWake += 1 }

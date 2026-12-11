@@ -3305,3 +3305,23 @@ check it, or from a header dump - never guessed.
 
 Docs only: neither feature was built, no app code touched, no version stamp
 bump (stamps are for app-code commits).
+
+**01:05-01:31, settings/reliability run (Eric, Dec 11, 2026).** VLC tracks:
+Eric decided "ahh ok, we do want that then" (01:05), superseding the 01:04
+undecided note above; LAN listener stays closed. API verified from VideoLAN's
+published VLCMediaPlayer.h (3.x), picker shipped both platforms, per-film
+name memory. TV Settings reorganized by job (Sources/Profiles/Guide & On
+Demand/Playback/Data/Diagnostics/About; history in Data at Eric's call; Add
+profile its own flow). Instant VLC error: proxy listener was health-checked
+only at first start and its port trusted forever - now every play checks and
+restarts it, with connection counts in the record. Buffer 25-45s (live
+25/31/38/45, films 35/40/45; VLC cache capped 15s/16s). Mid-stream recovery:
+frozen playhead 12s live/15s film -> fresh session same origin -> next origin
+-> bounded fallback; films at playhead-3s. Variant selection was highest
+BANDWIDTH (4K HEVC to an A8); now device-aware quality (Auto/Best/Balanced/
+Data saver, local). Live tail-trim dropped whole segment tag blocks and fixes
+discontinuity sequence (stale discontinuities piled up before; ABC's 6-segment
+window was never trimmed, so that was not its no-audio cause - hard-stall
+rebuild + audio-track check + manual Restart stream are the ABC answers).
+Display/frame-rate matching deferred: judder, not reliability, API-sensitive
+blind. Release build remains the biggest single lever on the A8.

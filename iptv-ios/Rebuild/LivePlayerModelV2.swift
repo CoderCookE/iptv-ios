@@ -331,6 +331,7 @@ final class LivePlayerModelV2: ObservableObject {
                 self?.recordStep(
                     "Stall",
                     "stall \(stalls) this session (\(minors) short freezes counted) - buffer learning is watching this host")
+                self?.checkAudioAfterStall()
             },
             onHardStall: { [weak self] frozen in
                 self?.recoverFromHardStall(frozenSeconds: frozen)
@@ -576,6 +577,38 @@ final class LivePlayerModelV2: ObservableObject {
     /// the old session before creating the new one and
     /// re-resolves the original address, leaving a dead
     /// pinned edge behind), then the failure path.
+    /// Manual restart (Eric, Dec 11, 2026, ABC back with
+    /// no audio): one press, fresh session, same source.
+    func restartStream() {
+        guard origins.indices.contains(originIndex) else { return }
+        recovery = RecoveryIncidentV2()
+        recordStep("Recovery", "restarted by hand - fresh session, same source")
+        attemptId += 1
+        let attempt = attemptId
+        let index = originIndex
+        statusMessage = "Reconnecting…"
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.settleSeconds * 1_000_000_000))
+            guard let self, attempt == self.attemptId else { return }
+            await self.tryOrigin(at: index, attempt: attempt)
+        }
+    }
+
+    /// After a stall, is there still an enabled audio
+    /// track? Present-but-silent cannot be detected
+    /// cheaply (metering false-positives on quiet scenes
+    /// and costs the A8); vanished or disabled can, and
+    /// a hard stall rebuilds either way.
+    private func checkAudioAfterStall() {
+        guard let item = player?.currentItem else { return }
+        let audio = item.tracks.filter { $0.assetTrack?.mediaType == .audio }
+        recordStep("Audio check", "\(audio.count) audio track\(audio.count == 1 ? "" : "s"), \(audio.filter(\.isEnabled).count) enabled")
+        if !audio.isEmpty, audio.allSatisfy({ !$0.isEnabled }) {
+            recordStep("Recovery", "audio track disabled after the stall - reconnecting rather than trusting this item")
+            restartStream()
+        }
+    }
+
     private func recoverFromHardStall(frozenSeconds: Double) {
         guard player != nil, origins.indices.contains(originIndex) else { return }
         attemptId += 1

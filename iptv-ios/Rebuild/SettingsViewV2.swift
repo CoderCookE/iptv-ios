@@ -897,6 +897,7 @@ struct SettingsContentViewV2: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
+            QualitySettingsSectionV2()
             BufferSettingsSectionV2()
             DecodingSettingsSectionV2()
             Section("Diagnostics") {

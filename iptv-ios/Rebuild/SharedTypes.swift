@@ -195,6 +195,8 @@ enum AppSettingsKey {
     /// on purpose - the A8 TV and the phone want different
     /// answers, so this never syncs.
     static let bufferMode = "bufferModeV2"
+    /// Stream quality choice (HlsQualityV2), device-local.
+    static let qualityMode = "qualityModeV2"
     /// VLC decoding choice (VlcDecodeV2): "auto",
     /// "hardware" or "software". Local to the device on
     /// purpose, like the buffer - the A8 TV and the phone

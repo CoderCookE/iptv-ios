@@ -1267,6 +1267,20 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     }
 
 
+    func restartStream() {
+        guard origins.indices.contains(originIndex) else { return }
+        recovery = RecoveryIncidentV2()
+        recordStep("Recovery", "restarted by hand - fresh session, same source")
+        statusMessage = "Reconnecting…"
+        let index = originIndex
+        VlcTeardownV2.stopOffMain(mediaPlayer)
+        mediaPlayer = nil
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.settleSeconds * 1_000_000_000))
+            await self?.tryOrigin(at: index)
+        }
+    }
+
     private func recoverFromHardStall(frozenSeconds: Double) {
         guard mediaPlayer != nil, origins.indices.contains(originIndex) else { return }
         switch recovery.next(now: Date()) {

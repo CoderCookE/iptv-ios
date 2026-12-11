@@ -70,4 +70,19 @@ import Testing
         #expect(RecoveryIncidentV2.filmResumePosition(playhead: 603) == 600)
         #expect(RecoveryIncidentV2.filmResumePosition(playhead: 2) == 0)
     }
+
+    @Test func variantCapProtectsWeakHardware() {
+        let v = [
+            HlsVariantV2(bandwidth: 25_000_000, resolution: "3840x2160", codecs: "hvc1.2.4", uri: "4k", tag: ""),
+            HlsVariantV2(bandwidth: 8_000_000, resolution: "1920x1080", codecs: "avc1.640028", uri: "hd", tag: ""),
+            HlsVariantV2(bandwidth: 3_000_000, resolution: "1280x720", codecs: "avc1.64001f", uri: "sd", tag: ""),
+        ]
+        #expect(HlsQualityV2.choose(v, mode: .best)?.uri == "4k")
+        #expect(HlsQualityV2.choose(v, mode: .balanced)?.uri == "hd")
+        #expect(HlsQualityV2.choose(v, mode: .saver)?.uri == "sd")
+        #expect(HlsQualityV2.choose([v[0]], mode: .balanced)?.uri == "4k")
+        #expect(HlsQualityV2.resolvedMode(stored: nil, lowMemory: true) == .balanced)
+        #expect(HlsQualityV2.resolvedMode(stored: "best", lowMemory: true) == .best)
+        #expect(HlsQualityV2.resolution(inTag: "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080") == "1920x1080")
+    }
 }

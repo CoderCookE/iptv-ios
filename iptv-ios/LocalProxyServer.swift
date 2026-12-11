@@ -1350,24 +1350,39 @@ final class LocalProxyServer {
     private func rewriteMaster(_ lines: [String], baseURL: URL, session: ProxySession,
                                origin: StreamOrigin, depth: Int,
                                pinFor: URL? = nil) async throws -> String {
-        // Best variant by BANDWIDTH, and the AUDIO group it names.
-        var best: (bandwidth: Int, uri: String, tag: String)?
-        var audioGroup = ""
+        // The variant THIS device should play (Dec 11,
+        // 2026: this was simply highest BANDWIDTH, so a
+        // master offering 4K HEVC handed exactly that to
+        // an A8 with no HEVC decoder and a 1080p ceiling,
+        // and pinning one media playlist means AVPlayer
+        // ABR never gets a vote -- the proxy is the lever).
+        var variants: [HlsVariantV2] = []
         for (index, line) in lines.enumerated() {
             guard line.hasPrefix("#EXT-X-STREAM-INF") else { continue }
-            let bandwidth = Int(line.bandwidthValue) ?? 0
             for candidate in lines[(index + 1)...] {
                 let trimmed = candidate.trimmingCharacters(in: .whitespaces)
                 if trimmed.isEmpty { continue }
                 if trimmed.hasPrefix("#") { break }
-                if best == nil || bandwidth > best!.bandwidth {
-                    best = (bandwidth, trimmed, line)
-                    audioGroup = line.attributeValue(named: "AUDIO") ?? ""
-                }
+                variants.append(HlsVariantV2(
+                    bandwidth: Int(line.bandwidthValue) ?? 0,
+                    resolution: HlsQualityV2.resolution(inTag: line),
+                    codecs: line.attributeValue(named: "CODECS"),
+                    uri: trimmed, tag: line))
                 break
             }
         }
-        guard let best else { throw LocalProxyError.noVariant }
+        let mode = HlsQualityV2.resolvedMode(
+            stored: UserDefaults.standard.string(forKey: AppSettingsKey.qualityMode),
+            lowMemory: BulkMemoryGuardV2.isLowMemory())
+        guard let best = HlsQualityV2.choose(variants, mode: mode)
+        else { throw LocalProxyError.noVariant }
+        let audioGroup = best.tag.attributeValue(named: "AUDIO") ?? ""
+        if variants.count > 1 {
+            let (host, path) = ProxyLogEntry.hostAndPath(of: baseURL)
+            ProxyLog.shared.append(
+                method: "GET", host: host, path: path, status: nil, bytes: 0,
+                note: "variant chosen: \(best.describe) of \(variants.count) offered - quality \(mode.rawValue)\(audioGroup.isEmpty ? ", no separate audio rendition" : ", separate audio rendition kept")")
+        }
         let variantURL = URL(string: best.uri, relativeTo: baseURL)?.absoluteURL ?? baseURL
 
         // The variant's audio rendition, if it names one: default,
@@ -1676,13 +1691,39 @@ final class LocalProxyServer {
         // would break the playlist.
         var dropIndexes = Set<Int>()
         var dropped = 0
+        var droppedDiscontinuities = 0
         if isLive, segmentIndexes.count > Self.liveTailSegments {
             dropped = segmentIndexes.count - Self.liveTailSegments
-            for segmentIndex in segmentIndexes.prefix(dropped) {
-                dropIndexes.insert(segmentIndex)
-                if segmentIndex > 0,
-                   lines[segmentIndex - 1].trimmingCharacters(in: .whitespaces).hasPrefix("#EXTINF:") {
-                    dropIndexes.insert(segmentIndex - 1)
+            // Drop each trimmed segment's WHOLE tag block
+            // (Dec 11, 2026 audit: only the segment and its
+            // EXTINF went, so stale EXT-X-DISCONTINUITY,
+            // PROGRAM-DATE-TIME, KEY and MAP lines piled up
+            // before the first kept segment and the
+            // discontinuity sequence no longer matched --
+            // exactly the shape that makes AVPlayer drop
+            // audio across a splice). Header tags stay; key
+            // and map state is re-emitted at the cut below.
+            let perSegment = ["#EXTINF:", "#EXT-X-DISCONTINUITY",
+                              "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-KEY",
+                              "#EXT-X-MAP", "#EXT-X-BYTERANGE"]
+            if let firstKept = segmentIndexes.dropFirst(dropped).first {
+                var blockStart = firstKept
+                while blockStart > 0 {
+                    let above = lines[blockStart - 1]
+                        .trimmingCharacters(in: .whitespaces)
+                    guard perSegment.contains(where: { above.hasPrefix($0) })
+                    else { break }
+                    blockStart -= 1
+                }
+                for index in 0..<blockStart {
+                    let trimmed = lines[index].trimmingCharacters(in: .whitespaces)
+                    if trimmed == "#EXT-X-DISCONTINUITY" {
+                        droppedDiscontinuities += 1
+                    }
+                    if segmentIndexes.prefix(dropped).contains(index)
+                        || perSegment.contains(where: { trimmed.hasPrefix($0) }) {
+                        dropIndexes.insert(index)
+                    }
                 }
             }
         }
@@ -1709,6 +1750,9 @@ final class LocalProxyServer {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
                 out.append("#EXT-X-MEDIA-SEQUENCE:\(mediaSequence + dropped)")
+            } else if trimmed.hasPrefix("#EXT-X-DISCONTINUITY-SEQUENCE:") {
+                let declared = Int(trimmed.dropFirst("#EXT-X-DISCONTINUITY-SEQUENCE:".count)) ?? 0
+                out.append("#EXT-X-DISCONTINUITY-SEQUENCE:\(declared + droppedDiscontinuities)")
             } else if trimmed.hasPrefix("#EXT-X-KEY") || trimmed.hasPrefix("#EXT-X-MAP") {
                 out.append(rewriteURIAttribute(line, baseURL: baseURL, session: session))
             } else if !trimmed.isEmpty, !trimmed.hasPrefix("#") {
@@ -1995,5 +2039,76 @@ nonisolated enum ProxyConnectionReportV2 {
             return counts + " - something connected but no request for this session was parsed"
         }
         return counts + " - the player never connected to the proxy at all"
+    }
+}
+
+/// One master-playlist variant, as declared. Resolution
+/// and CODECS are often undeclared on these panels --
+/// nil means undeclared, never a guess.
+nonisolated struct HlsVariantV2: Equatable, Sendable {
+    var bandwidth: Int
+    var resolution: String?
+    var codecs: String?
+    var uri: String
+    var tag: String
+    var height: Int? {
+        resolution.flatMap { Int($0.split(separator: "x").last ?? "") }
+    }
+    var isHevc: Bool {
+        let c = (codecs ?? "").lowercased()
+        return c.contains("hvc1") || c.contains("hev1") || c.contains("h265")
+    }
+    var isH264: Bool {
+        let c = (codecs ?? "").lowercased()
+        return c.contains("avc1") || c.contains("h264")
+    }
+    var describe: String {
+        "\(resolution ?? "resolution undeclared"), \(bandwidth / 1000) kbps, codecs \(codecs ?? "undeclared")"
+    }
+}
+
+/// Settings -> Playback quality, device-local: the phone
+/// and the A8 want different answers. Auto is Balanced
+/// on low-memory hardware (the A8 TV: 1080p ceiling, no
+/// HEVC hardware), Best elsewhere. Balanced caps 1080p
+/// (12 Mbps when resolution is undeclared) and prefers
+/// declared H.264; Data saver 720p / 5 Mbps. A cap never
+/// empties the list: if everything offered is over it,
+/// the smallest is chosen rather than nothing.
+nonisolated enum HlsQualityV2 {
+    enum Mode: String, Sendable { case best, balanced, saver }
+    static func resolvedMode(stored: String?, lowMemory: Bool) -> Mode {
+        switch stored {
+        case "best": return .best
+        case "balanced": return .balanced
+        case "saver": return .saver
+        default: return lowMemory ? .balanced : .best
+        }
+    }
+    /// RESOLUTION=1920x1080 is unquoted in HLS, unlike
+    /// CODECS -- the quoted-attribute reader cannot see it.
+    static func resolution(inTag tag: String) -> String? {
+        guard let r = tag.range(of: "RESOLUTION=([0-9]+x[0-9]+)",
+                                options: .regularExpression) else { return nil }
+        return String(tag[r].dropFirst("RESOLUTION=".count))
+    }
+    static func choose(_ variants: [HlsVariantV2], mode: Mode) -> HlsVariantV2? {
+        guard !variants.isEmpty else { return nil }
+        if mode == .best { return variants.max { $0.bandwidth < $1.bandwidth } }
+        let maxHeight = mode == .balanced ? 1080 : 720
+        let maxBandwidth = mode == .balanced ? 12_000_000 : 5_000_000
+        let eligible = variants.filter { v in
+            if let h = v.height { return h <= maxHeight }
+            return v.bandwidth <= maxBandwidth || v.bandwidth == 0
+        }
+        let pool = eligible.isEmpty
+            ? [variants.min { $0.bandwidth < $1.bandwidth }].compactMap { $0 }
+            : eligible
+        // Declared H.264 first, then undeclared, HEVC last;
+        // highest bandwidth inside each class.
+        func rank(_ v: HlsVariantV2) -> Int { v.isH264 ? 0 : v.isHevc ? 2 : 1 }
+        return pool.sorted {
+            rank($0) != rank($1) ? rank($0) < rank($1) : $0.bandwidth > $1.bandwidth
+        }.first
     }
 }

@@ -49,6 +49,7 @@ struct TVSettingsPlaybackView: View {
                 Text("The player is chosen automatically for each stream: the native player where it can play the format, VLC where it cannot, through the local proxy on this device either way. Buffering and VLC decoding below are the choices. When a stream fails, Settings → Diagnostics has the full record and the proxy log.")
                     .foregroundStyle(.secondary)
             }
+            QualitySettingsSectionV2()
             BufferSettingsSectionV2()
             DecodingSettingsSectionV2()
         }
@@ -84,6 +85,9 @@ struct TVSettingsDiagnosticsView: View {
                     TVVpnStatusView()
                 }
             } footer: {
+                #if DEBUG
+                Text("Debug build - playback and load times are not representative. A Release build is the biggest single speed lever on this TV.")
+                #endif
                 Text("A failed stream's own Details has the same record on the spot. Background jobs and series grouping report in Settings → Data, with the library they work on.")
             }
         }

@@ -541,3 +541,21 @@ nonisolated struct RecoveryIncidentV2: Equatable, Sendable {
         max(0, playhead - RecoveryPolicyV2.filmRewindSeconds)
     }
 }
+
+/// Settings -> Playback quality (Dec 11, 2026). Device-
+/// local; Auto caps weak hardware at 1080p H.264-first.
+struct QualitySettingsSectionV2: View {
+    @AppStorage(AppSettingsKey.qualityMode) private var qualityMode: String = "auto"
+    var body: some View {
+        Section {
+            Picker("Stream quality", selection: $qualityMode) {
+                Text("Auto").tag("auto")
+                Text("Best").tag("best")
+                Text("Balanced (up to 1080p)").tag("balanced")
+                Text("Data saver (up to 720p)").tag("saver")
+            }
+            Text("When a channel offers several qualities, Auto gives this device what it can actually decode: on an older Apple TV that means up to 1080p and H.264 first, never 4K HEVC it has no hardware for. Best always takes the biggest stream offered. This device only - it never syncs to your other one. A channel with one quality is unchanged.")
+                .font(.subheadline).foregroundStyle(.secondary)
+        } header: { Text("Quality") }
+    }
+}
