@@ -76,6 +76,9 @@ final class TVChannelListModel: ObservableObject {
     @Published private(set) var categories: [(name: String, count: Int)] = []
     /// Facts the empty-state wording needs, from the scan.
     @Published private(set) var hasAdultChannels = false
+    /// Adult categories by stored name, before filters —
+    /// the menu accounts for any not listed (Dec 10, 2026).
+    @Published private(set) var adultCategoryNames: [String] = []
     @Published private(set) var guideDataCount = 0
     @Published private(set) var guideDataBlockedCount = 0
     @Published private(set) var hasUnplayableChannels = false
@@ -171,6 +174,7 @@ final class TVChannelListModel: ObservableObject {
         total = result.total
         matchingCount = result.matchingCount
         hasAdultChannels = result.hasAdultChannels
+        adultCategoryNames = result.adultCategoryNames
         guideDataCount = result.guideDataCount
         guideDataBlockedCount = result.guideDataBlockedCount
         hasUnplayableChannels = result.hasUnplayableChannels

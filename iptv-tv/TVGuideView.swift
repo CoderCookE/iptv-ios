@@ -420,7 +420,18 @@ struct TVGuideView: View {
             }
             if model.hasAdultChannels {
                 // The adult control where the category would
-                // be, not only in Settings (Dec 10, 2026).
+                // be, not only in Settings (Dec 10, 2026),
+                // naming what is missing: a category in
+                // Settings and not here is accounted for,
+                // never just absent.
+                let missing = model.adultCategoryNames.filter { name in
+                    !model.categories.contains { $0.name == name }
+                }
+                if !missing.isEmpty {
+                    Text(adultVisible
+                        ? "\(missing.joined(separator: ", ")): no channels under your current filters"
+                        : "\(missing.count) adult categor\(missing.count == 1 ? "y" : "ies") hidden: \(missing.joined(separator: ", "))")
+                }
                 Button(adultVisible
                     ? "Hide adult categories" : "Show adult categories") {
                     adultVisible.toggle()

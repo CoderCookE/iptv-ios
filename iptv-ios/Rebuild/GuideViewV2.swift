@@ -309,6 +309,10 @@ struct GuideContentViewV2: View {
     /// it, so a shorter list than Settings' explains
     /// itself (Eric, Dec 10).
     @State private var derivedCategoriesHiddenByFilters = 0
+    /// Adult categories the enabled playlists hold, by
+    /// stored name (the scan's byproduct) — the panel
+    /// accounts for any not in the list, by name.
+    @State private var derivedAdultCategoryNames: [String] = []
     /// The Favorites category's count, from the scan.
     @State private var derivedFavoritesCount = 0
     /// The stage-1 scan's key list for the current
@@ -563,6 +567,7 @@ struct GuideContentViewV2: View {
         derivedGuideDataBlockedCount = result.guideDataBlockedCount
         derivedGuideDataCount = result.guideDataCount
         derivedCategoriesHiddenByFilters = result.categoriesHiddenByFilters
+        derivedAdultCategoryNames = result.adultCategoryNames
         derivedFavoritesCount = result.favoritesCount
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
@@ -621,6 +626,15 @@ struct GuideContentViewV2: View {
     /// counts — the scan's byproducts, cached.
     private var availableCategories: [(name: String, count: Int)] {
         derivedCategories
+    }
+
+    /// Adult categories Settings lists that this panel
+    /// does not — the reconciliation Eric asked for
+    /// (Dec 10, 2026). Empty when they are all listed.
+    private var missingAdultCategories: [String] {
+        derivedAdultCategoryNames.filter { name in
+            !derivedCategories.contains { $0.name == name }
+        }
     }
 
     /// Every filter currently narrowing the Guide, in
@@ -1169,6 +1183,29 @@ struct GuideContentViewV2: View {
                         }
                     }
                 }
+                if !missingAdultCategories.isEmpty {
+                    // Named, in the list where the category
+                    // would be (Dec 10, 2026, Eric: "XXX
+                    // Adult shows up in our category list,
+                    // but not our guide categories") — a
+                    // footer under a long list did not answer
+                    // it, and a generic hidden count never
+                    // said this category was the one.
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(adultVisible
+                            ? "\(missingAdultCategories.joined(separator: ", ")) \(missingAdultCategories.count == 1 ? "is" : "are") allowed for this profile, but \(missingAdultCategories.count == 1 ? "has" : "have") no channels under your current filters (Only guide data, country, unplayable channels, or a category hidden in Settings)."
+                            : "\(missingAdultCategories.count) adult categor\(missingAdultCategories.count == 1 ? "y" : "ies") hidden for this profile: \(missingAdultCategories.joined(separator: ", ")).")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        if !adultVisible {
+                            Button("Show adult categories") { adultVisible = true }
+                                .font(.footnote.weight(.semibold))
+                        } else if onlyGuideData {
+                            Button("Turn off Only guide data") { onlyGuideData = false }
+                                .font(.footnote.weight(.semibold))
+                        }
+                    }
+                }
                 ForEach(availableCategories, id: \.name) { category in
                     Button {
                         selectCategory(category.name)
@@ -1186,19 +1223,6 @@ struct GuideContentViewV2: View {
                 }
             }
             .listStyle(.plain)
-            if hasAdultChannels, !adultVisible {
-                // Said where the category would be (Dec 10,
-                // 2026), with the fix in place — never a
-                // silent permanent exclusion.
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Adult categories are hidden for this profile.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Button("Show adult categories") { adultVisible = true }
-                        .font(.footnote.weight(.semibold))
-                }
-                .padding(12)
-            }
             if derivedCategoriesHiddenByFilters > 0 {
                 Text("\(derivedCategoriesHiddenByFilters) live categor\(derivedCategoriesHiddenByFilters == 1 ? "y" : "ies") hidden by your filters (country, guide data, hidden categories, unplayable, search). Settings lists every category, On Demand included.")
                     .font(.footnote)

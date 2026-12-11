@@ -95,6 +95,18 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// empty-state copy names a toggle only when it actually
     /// hides something).
     var hasAdultChannels: Bool = false
+    /// Every adult category the enabled playlists hold,
+    /// by its stored name, before ANY filter — including
+    /// per-playlist hidden categories, whose `continue`
+    /// used to skip even noticing the channel was adult
+    /// (Dec 10, 2026, Eric: "XXX Adult shows up in our
+    /// category list, but not our guide categories").
+    /// Settings and the Guide read the same stored
+    /// categoryKeys and the same AdultCategoryV2, so a
+    /// name here that is not in categoryCounts is
+    /// accounted for on the panel by name and reason,
+    /// never just absent.
+    var adultCategoryNames: [String] = []
     var hasUnplayableChannels: Bool = false
     /// Rows that pass EVERY filter clause except Only guide
     /// data and are excluded by that clause alone — the count
@@ -453,6 +465,7 @@ actor GuideCatalogService {
         var matched: [(name: String, key: String, preferred: Bool)] = []
         var seenKeys = Set<String>()
         var allCategories = Set<String>()
+        var adultCategories: Set<String> = []
 
         let rowsKey = HeldRowsKey(
             slugs: slugs, refreshEpoch: refreshEpoch,
@@ -484,6 +497,12 @@ actor GuideCatalogService {
                 let cats = row.categoryKeys
                     .split(separator: ";").map { String($0) }
                 allCategories.formUnion(cats)
+                // Adult names before every filter, hidden
+                // categories included (see the result field).
+                for category in cats where AdultCategoryV2.isAdult(category) {
+                    adultCategories.insert(category)
+                    result.hasAdultChannels = true
+                }
                 // Hidden categories (Dec 10): out of the
                 // list, the drawer counts and search alike,
                 // unless the channel is a favourite.
@@ -590,6 +609,9 @@ actor GuideCatalogService {
             matched.append((name: row.name, key: row.key, preferred: preferred))
         }
         result.liveCategoryCount = allCategories.count
+        result.adultCategoryNames = adultCategories.sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
         result.categoriesHiddenByFilters = allCategories
             .subtracting(result.categoryCounts.keys).count
 
