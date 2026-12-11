@@ -58,7 +58,8 @@ nonisolated enum LastDiagnosticsV2 {
         store.set(
             payload(text: diagnostic.text,
                     device: UIDevice.current.name,
-                    at: Date(), build: RebuildInfo.buildStamp),
+                    at: Date(),
+                    build: RebuildInfo.buildStamp + " · " + RebuildInfo.configuration),
             forKey: cloudKey)
         _ = store.synchronize()
     }

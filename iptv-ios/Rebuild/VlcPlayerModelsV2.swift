@@ -1177,6 +1177,13 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         bufferMonitor?.stop()
         bufferMonitor = monitor
         let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
+        // The proxy ring and runway follow the learned
+        // target in VLC too - they were only ever told in
+        // the native player, so VLC prefetched to the
+        // 25s default whatever this host had earned.
+        proxy.setBufferTarget(
+            seconds: AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).seconds,
+            sessionId: session)
         media.addOption(":network-caching=\(caching)")
         recordStep("Decode", VlcDecodeV2.apply(media))
         recordStep("Buffer", "VLC cache \(caching / 1000)s of a \(Int(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).seconds))s learned target (VLC cache is capped below the target so starts stay quick) - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).note); VLC takes a new cache size from the next opening")
@@ -1288,8 +1295,37 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         }
     }
 
-    private func recoverFromHardStall(frozenSeconds: Double) {
+    private func recoverFromHardStall(frozenSeconds: Double,
+                                      alreadyDeferred: Bool = false) {
         guard mediaPlayer != nil, origins.indices.contains(originIndex) else { return }
+        if let sessionId,
+           let line = LocalProxyServer.shared.streamNumbersLine(sessionId: sessionId) {
+            recordStep("Stream numbers", line)
+        }
+        if let sessionId,
+           RecoveryPolicyV2.shouldDefer(
+            secondsSinceUpstreamByte: LocalProxyServer.shared
+                .secondsSinceUpstreamByte(sessionId: sessionId),
+            alreadyDeferred: alreadyDeferred) {
+            recordStep("Recovery", "frozen \(Int(frozenSeconds))s but upstream bytes arrived seconds ago - waiting \(Int(RecoveryPolicyV2.deferSeconds))s once instead of downloading the slow segment again")
+            statusMessage = "Buffering…"
+            let generation = playGeneration
+            let head = mediaPlayer.map { Double($0.time.intValue) / 1000 } ?? 0
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.deferSeconds * 1_000_000_000))
+                guard let self, generation == self.playGeneration,
+                      let player = self.mediaPlayer else { return }
+                if abs(Double(player.time.intValue) / 1000 - head) > 0.25 {
+                    self.statusMessage = nil
+                    self.recordStep("Recovery", "the slow segment landed and playback moved again - no reconnect needed")
+                    return
+                }
+                self.recoverFromHardStall(
+                    frozenSeconds: frozenSeconds + RecoveryPolicyV2.deferSeconds,
+                    alreadyDeferred: true)
+            }
+            return
+        }
         switch recovery.next(now: Date()) {
         case .freshSessionSameOrigin:
             recordStep("Recovery", "playhead frozen \(Int(frozenSeconds))s while VLC said playing - reconnecting to the same source with a fresh session")

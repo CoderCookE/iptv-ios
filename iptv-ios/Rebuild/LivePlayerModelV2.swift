@@ -609,8 +609,37 @@ final class LivePlayerModelV2: ObservableObject {
         }
     }
 
-    private func recoverFromHardStall(frozenSeconds: Double) {
+    private func recoverFromHardStall(frozenSeconds: Double,
+                                      alreadyDeferred: Bool = false) {
         guard player != nil, origins.indices.contains(originIndex) else { return }
+        if let sessionId,
+           let line = LocalProxyServer.shared.streamNumbersLine(sessionId: sessionId) {
+            recordStep("Stream numbers", line)
+        }
+        if let sessionId,
+           RecoveryPolicyV2.shouldDefer(
+            secondsSinceUpstreamByte: LocalProxyServer.shared
+                .secondsSinceUpstreamByte(sessionId: sessionId),
+            alreadyDeferred: alreadyDeferred) {
+            recordStep("Recovery", "frozen \(Int(frozenSeconds))s but upstream bytes arrived seconds ago - a slow segment, not a dead session, so waiting \(Int(RecoveryPolicyV2.deferSeconds))s once instead of downloading it again")
+            statusMessage = "Buffering…"
+            let attempt = attemptId
+            let head = player?.currentTime().seconds ?? 0
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(RecoveryPolicyV2.deferSeconds * 1_000_000_000))
+                guard let self, attempt == self.attemptId, let player = self.player
+                else { return }
+                if abs(player.currentTime().seconds - head) > 0.25 {
+                    self.statusMessage = nil
+                    self.recordStep("Recovery", "the slow segment landed and playback moved again - no reconnect needed")
+                    return
+                }
+                self.recoverFromHardStall(
+                    frozenSeconds: frozenSeconds + RecoveryPolicyV2.deferSeconds,
+                    alreadyDeferred: true)
+            }
+            return
+        }
         attemptId += 1
         let attempt = attemptId
         let index = originIndex

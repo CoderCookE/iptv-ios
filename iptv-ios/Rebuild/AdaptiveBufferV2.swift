@@ -521,6 +521,26 @@ nonisolated enum RecoveryPolicyV2 {
     static let incidentResetSeconds: Double = 180
     static let filmRewindSeconds: Double = 3
     enum Step: Equatable { case freshSessionSameOrigin, failOrigin }
+    /// One deferral when the pipe is demonstrably still
+    /// delivering (Dec 11, 2026 01:46 EST, Release on the
+    /// A8 - the 12s threshold was never a Debug allowance,
+    /// and re-examined for Release it stays: it is longer
+    /// than any segment and shorter than a viewer's
+    /// patience. What was wrong is what it ignored). A
+    /// frozen playhead with bytes arriving seconds ago is a
+    /// slow segment, not a dead session, and reconnecting
+    /// throws that segment away and downloads it again -
+    /// recovery causing the freeze it treats. So: bytes
+    /// inside 3s earns exactly one 10s wait, then the
+    /// playhead decides again. A silent pipe reconnects at
+    /// once, as before.
+    static let deliveringWithinSeconds: Double = 3
+    static let deferSeconds: Double = 10
+    static func shouldDefer(secondsSinceUpstreamByte: Double?,
+                            alreadyDeferred: Bool) -> Bool {
+        guard !alreadyDeferred, let secondsSinceUpstreamByte else { return false }
+        return secondsSinceUpstreamByte < deliveringWithinSeconds
+    }
 }
 
 nonisolated struct RecoveryIncidentV2: Equatable, Sendable {

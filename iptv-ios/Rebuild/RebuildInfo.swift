@@ -61,7 +61,23 @@ enum RebuildInfo {
     /// Which app-code commit this binary is — see the
     /// build-stamp rule in the file header. Bump in every
     /// commit that changes app code.
-    nonisolated static let buildStamp = "2026.12.11.01.39.56"
+    nonisolated static let buildStamp = "2026.12.11.01.49.39"
+
+    /// Debug or Release, from the compilation itself (Dec
+    /// 11, 2026 01:47 EST: "I thought I turned off debug" -
+    /// a freeze diagnosis had been leaning on Debug on the
+    /// A8, and no record anywhere said which configuration
+    /// was actually running. His scheme screenshot a minute
+    /// later said Release). Every playback record carries
+    /// this now, so the question is settled by the log and
+    /// never by memory again.
+    nonisolated static var configuration: String {
+        #if DEBUG
+        return "Debug"
+        #else
+        return "Release"
+        #endif
+    }
 
     /// The label the profile gate renders, e.g.
     /// "1.0 (1) · Rebuild M11 (TV icon pending) · build
@@ -76,6 +92,6 @@ enum RebuildInfo {
         let info = Bundle.main.infoDictionary
         let short = info?["CFBundleShortVersionString"] as? String ?? "?"
         let build = info?["CFBundleVersion"] as? String ?? "?"
-        return "\(short) (\(build)) · \(channel) \(milestone) · build \(buildStamp)"
+        return "\(short) (\(build)) · \(channel) \(milestone) · build \(buildStamp) · \(configuration)"
     }
 }

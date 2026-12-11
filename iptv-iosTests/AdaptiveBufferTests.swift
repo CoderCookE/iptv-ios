@@ -106,4 +106,64 @@ import Testing
         #expect(ProxyTimelineV2.servedMediaSequence(panel: 100, omittedBefore: 0) == 100)
         #expect(ProxyTimelineV2.servedMediaSequence(panel: 104, omittedBefore: 1) == 103)
     }
+
+    @Test func runwayIsTheTargetInsideTheWindow() {
+        // ABC shape: 6 x 6s. Target 25 fits; 45 clamps to
+        // the window minus the expiring segment.
+        #expect(ProxyRunwayV2.startOffsetSeconds(
+            target: 25, durations: [6, 6, 6, 6, 6, 6]) == 25)
+        #expect(ProxyRunwayV2.startOffsetSeconds(
+            target: 45, durations: [6, 6, 6, 6, 6, 6]) == 30)
+        #expect(ProxyRunwayV2.startOffsetSeconds(
+            target: 25, durations: [6, 6, 6]) == nil)
+        #expect(ProxyRunwayV2.tag(offsetSeconds: 25)
+            == "#EXT-X-START:TIME-OFFSET=-25.0,PRECISE=NO")
+    }
+
+    @Test func streamNumbersNameASlowPipe() {
+        var numbers = ProxyStreamNumbersV2()
+        // 5.28 MB 6s segments taking 7.5s each: slower
+        // than they play, whatever the buffer target.
+        for _ in 0..<4 {
+            numbers.noteFetch(bytes: 5_280_000, seconds: 7.5, duration: 6,
+                              redirected: true, headSeconds: 0.4)
+        }
+        #expect(numbers.arrivingSlowerThanPlaying)
+        #expect(numbers.summary.contains("avg fetch 7.5s for 6.0s segments"))
+        #expect(numbers.summary.contains("4/4 redirected"))
+        #expect(numbers.summary.contains("head avg 400ms"))
+        #expect(numbers.summary.contains("no buffer size can fix this pipe"))
+        // No declared variant: the stream rate is inferred,
+        // and there is nothing to step down to.
+        #expect(numbers.streamBps > 7_000_000)
+        #expect(numbers.stepDownCeiling == nil)
+        numbers.variantBitrate = 8_000_000
+        numbers.variantsOffered = 3
+        #expect(numbers.stepDownCeiling != nil)
+        #expect((numbers.stepDownCeiling ?? 0) < 8_000_000)
+    }
+
+    @Test func fastPipeEarnsNoStepDownOrVerdict() {
+        var numbers = ProxyStreamNumbersV2()
+        for _ in 0..<4 {
+            numbers.noteFetch(bytes: 5_280_000, seconds: 1.5, duration: 6,
+                              redirected: false, headSeconds: 0.08)
+        }
+        numbers.variantBitrate = 8_000_000
+        numbers.variantsOffered = 3
+        #expect(!numbers.arrivingSlowerThanPlaying)
+        #expect(numbers.stepDownCeiling == nil)
+        #expect(!numbers.summary.contains("no buffer size"))
+    }
+
+    @Test func recoveryWaitsOnceForADeliveringPipe() {
+        #expect(RecoveryPolicyV2.shouldDefer(
+            secondsSinceUpstreamByte: 1, alreadyDeferred: false))
+        #expect(!RecoveryPolicyV2.shouldDefer(
+            secondsSinceUpstreamByte: 1, alreadyDeferred: true))
+        #expect(!RecoveryPolicyV2.shouldDefer(
+            secondsSinceUpstreamByte: 30, alreadyDeferred: false))
+        #expect(!RecoveryPolicyV2.shouldDefer(
+            secondsSinceUpstreamByte: nil, alreadyDeferred: false))
+    }
 }

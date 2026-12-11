@@ -321,6 +321,35 @@ final class LocalProxyServer {
     /// story as the window slides.
     private var deadSegmentURLs: [String: Set<String>] = [:]
     private var omittedSequences: [String: Set<Int>] = [:]
+    /// Player priority + the numbers (Dec 11, 2026 01:46 EST,
+    /// ABC still freezing with "Reconnecting" showing; build
+    /// configuration unconfirmed, so nothing here is explained
+    /// by Debug). The serial rule only ran one way: prefetch
+    /// refused to start beside a relay, but a relay happily
+    /// started beside a prefetch of a DIFFERENT segment - two
+    /// multi-megabyte downloads splitting one VPN pipe, and a
+    /// second stream on a 1-2 connection panel, exactly while
+    /// the player was starving. A prefetch is now a cancellable
+    /// task the player's own segment preempts. The rest is
+    /// measurement: fetch time against segment duration,
+    /// throughput against the variant, ring hits, redirects -
+    /// so the next log says whether the pipe or the app is the
+    /// ceiling instead of leaving it to theory.
+    private var prefetchTasks: [String: Task<Void, Never>] = [:]
+    private var segmentDurationByURL: [String: [String: Double]] = [:]
+    private var streamNumbers: [String: ProxyStreamNumbersV2] = [:]
+    private var lastUpstreamByteAt: [String: Date] = [:]
+    private var variantCeilings: [String: Int] = [:]
+    private var startTagsServed: Set<String> = []
+    /// One ended session's ring, kept briefly for the recovery
+    /// session that replaces it (same first origin only, in
+    /// memory only): reconnecting used to throw away every
+    /// buffered segment and start from zero, which is half of
+    /// why recovery looped. Full-URL cache keys mean a changed
+    /// edge simply never hits; nothing wrong can be served.
+    private var ringStash: (originURL: String, cache: SegmentCacheV2?,
+                            numbers: ProxyStreamNumbersV2,
+                            ceiling: Int?, at: Date)?
 
     private init() {}
 
@@ -492,10 +521,26 @@ final class LocalProxyServer {
     /// Register a play attempt and return its id.
     func createSession(origins: [StreamOrigin]) -> String {
         let id = UUID().uuidString
-        queue.sync {
+        let adopted: Int = queue.sync {
             sessions[id] = ProxySession(id: id, origins: origins, createdAt: Date())
             sessionAcceptedBaseline[id] = acceptedConnections
             sessionRequestCounts[id] = 0
+            guard let stash = ringStash,
+                  Date().timeIntervalSince(stash.at) < 180,
+                  stash.originURL == origins.first?.url else { return 0 }
+            ringStash = nil
+            if let cache = stash.cache { segmentCaches[id] = cache }
+            var numbers = stash.numbers
+            numbers.recoveries += 1
+            streamNumbers[id] = numbers
+            if let ceiling = stash.ceiling { variantCeilings[id] = ceiling }
+            return stash.cache?.count ?? 0
+        }
+        if adopted > 0 {
+            ProxyLog.shared.append(method: "PROXY", host: "local proxy", path: "",
+                                   status: nil, bytes: 0,
+                                   note: "reconnect kept \(adopted) buffered segment\(adopted == 1 ? "" : "s") from the session it replaced - recovery does not start from zero when the edge still matches",
+                                   sessionTag: String(id.prefix(8)))
         }
         ProxyLog.shared.append(method: "SESSION", host: "local proxy",
                                path: "/play/\(String(id.prefix(8)))", status: nil, bytes: 0,
@@ -532,6 +577,25 @@ final class LocalProxyServer {
                 // rendition) still get answered instead of 410.
                 self.retiredSessions[id] = (session, Date())
             }
+            self.prefetchTasks[id]?.cancel()
+            self.prefetchTasks[id] = nil
+            self.prefetchInFlight.remove(id)
+            self.prefetchURL[id] = nil
+            if let session = self.retiredSessions[id]?.session,
+               let first = session.origins.first,
+               let numbers = self.streamNumbers[id],
+               numbers.fetches > 0 {
+                self.ringStash = (first.url, self.segmentCaches[id], numbers,
+                                  numbers.stepDownCeiling ?? self.variantCeilings[id],
+                                  Date())
+            }
+            self.streamNumbers[id] = nil
+            self.segmentDurationByURL[id] = nil
+            self.lastUpstreamByteAt[id] = nil
+            self.variantCeilings[id] = nil
+            self.deadSegmentURLs[id] = nil
+            self.omittedSequences[id] = nil
+            self.startTagsServed = self.startTagsServed.filter { !$0.hasPrefix(id + "|") }
             self.bufferTargets[id] = nil
             self.segmentCaches[id] = nil
             self.mediaSegments[id] = nil
@@ -577,6 +641,64 @@ final class LocalProxyServer {
                     - (sessionAcceptedBaseline[sessionId] ?? acceptedConnections),
                 sessionRequests: sessionRequestCounts[sessionId] ?? 0,
                 listenerPort: port)
+        }
+    }
+
+    /// The one summary line a stall or recovery record
+    /// carries (ProxyStreamNumbersV2), nil before any
+    /// segment has actually been fetched.
+    func streamNumbersLine(sessionId: String) -> String? {
+        queue.sync {
+            guard var numbers = streamNumbers[sessionId],
+                  numbers.fetches > 0 else { return nil }
+            numbers.heldSeconds = heldSecondsLocked(sessionId: sessionId)
+            numbers.maxHeldSeconds = max(numbers.maxHeldSeconds, numbers.heldSeconds)
+            streamNumbers[sessionId] = numbers
+            return numbers.summary
+        }
+    }
+
+    /// Seconds since upstream bytes last arrived for this
+    /// session - recovery's "is the pipe still delivering"
+    /// witness. Nil when nothing has arrived yet.
+    func secondsSinceUpstreamByte(sessionId: String) -> Double? {
+        queue.sync { lastUpstreamByteAt[sessionId].map { Date().timeIntervalSince($0) } }
+    }
+
+    /// Queue-only: seconds of not-yet-requested live
+    /// segments actually in the ring right now.
+    private func heldSecondsLocked(sessionId: String) -> Double {
+        let segments = mediaSegments[sessionId] ?? []
+        guard let cache = segmentCaches[sessionId] else { return 0 }
+        let durations = segmentDurationByURL[sessionId] ?? [:]
+        let served = servedSegments[sessionId] ?? []
+        return segments
+            .filter { cache.data(for: $0) != nil && !served.contains($0.absoluteString) }
+            .reduce(0) { $0 + (durations[$1.absoluteString] ?? 0) }
+    }
+
+    private func noteSegmentFetch(sessionId: String, url: URL, bytes: Int,
+                                  seconds: Double, redirected: Bool,
+                                  headSeconds: Double? = nil) {
+        let line: String? = queue.sync {
+            var numbers = streamNumbers[sessionId] ?? ProxyStreamNumbersV2()
+            numbers.noteFetch(
+                bytes: bytes, seconds: seconds,
+                duration: segmentDurationByURL[sessionId]?[url.absoluteString],
+                redirected: redirected, headSeconds: headSeconds)
+            numbers.heldSeconds = heldSecondsLocked(sessionId: sessionId)
+            numbers.maxHeldSeconds = max(numbers.maxHeldSeconds, numbers.heldSeconds)
+            streamNumbers[sessionId] = numbers
+            lastUpstreamByteAt[sessionId] = Date()
+            // Every fourth segment, one line: a record copied
+            // mid-freeze carries recent numbers without the
+            // log becoming nothing else.
+            return numbers.fetches % 4 == 0 ? numbers.summary : nil
+        }
+        if let line {
+            ProxyLog.shared.append(method: "PROXY", host: "local proxy", path: "",
+                                   status: nil, bytes: 0, note: line,
+                                   sessionTag: String(sessionId.prefix(8)))
         }
     }
 
@@ -1143,8 +1265,9 @@ final class LocalProxyServer {
         // served. Full-URL key (host included), so a
         // recycled name on another edge can never poison
         // it; range requests always go upstream.
+        var isLiveSegment = false
         if range == nil, let sessionId {
-            let isSegment: Bool = queue.sync {
+            isLiveSegment = queue.sync {
                 guard (mediaSegments[sessionId] ?? [])
                     .contains(where: { $0.absoluteString == url.absoluteString })
                 else { return false }
@@ -1152,20 +1275,50 @@ final class LocalProxyServer {
                 servedSegments[sessionId, default: []].insert(url.absoluteString)
                 return true
             }
-            if isSegment {
-                // Already on its way as a prefetch? Wait for
-                // that one download instead of asking the
-                // panel for the same segment beside it.
+            if isLiveSegment {
+                // The player's segment outranks the ring
+                // (Dec 11, 2026 01:46 EST): a prefetch of a
+                // DIFFERENT segment is cancelled outright, so
+                // the segment on screen gets the whole pipe
+                // and the panel's one connection. A prefetch
+                // of THIS segment is waited for - and never
+                // duplicated after an arbitrary 10s, which is
+                // what the old wait did to exactly the slow
+                // segments that could least afford it. The
+                // ceiling only guards a wedged task, and it
+                // cancels before relaying, never beside.
+                queue.sync {
+                    if let flying = prefetchURL[sessionId],
+                       flying != url.absoluteString {
+                        prefetchTasks[sessionId]?.cancel()
+                        prefetchTasks[sessionId] = nil
+                        prefetchInFlight.remove(sessionId)
+                        prefetchURL[sessionId] = nil
+                        streamNumbers[sessionId, default: ProxyStreamNumbersV2()]
+                            .cancelledPrefetches += 1
+                    }
+                }
                 var waited = 0
                 while queue.sync(execute: { prefetchURL[sessionId] == url.absoluteString }),
-                      waited < 200 {
+                      waited < 1_200 {
                     try? await Task.sleep(nanoseconds: 50_000_000)
                     waited += 1
+                }
+                if waited >= 1_200 {
+                    queue.sync {
+                        prefetchTasks[sessionId]?.cancel()
+                        prefetchTasks[sessionId] = nil
+                        prefetchInFlight.remove(sessionId)
+                        prefetchURL[sessionId] = nil
+                    }
                 }
             }
         }
         if range == nil, let sessionId,
            let cached = queue.sync(execute: { segmentCaches[sessionId]?.data(for: url) }) {
+            if isLiveSegment {
+                queue.sync { streamNumbers[sessionId, default: ProxyStreamNumbersV2()].ringHits += 1 }
+            }
             let (host, path) = ProxyLogEntry.hostAndPath(of: url)
             ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
                                    bytes: cached.count, note: "segment from prefetch cache")
@@ -1178,6 +1331,10 @@ final class LocalProxyServer {
             }
             return
         }
+        if isLiveSegment, let sessionId {
+            queue.sync { streamNumbers[sessionId, default: ProxyStreamNumbersV2()].ringMisses += 1 }
+        }
+        let fetchStartedAt = Date()
         let relayKey = sessionId.map { $0 + "|" + url.absoluteString }
         if let relayKey { queue.sync { _ = relayInFlight.insert(relayKey) } }
         defer {
@@ -1219,6 +1376,12 @@ final class LocalProxyServer {
                 opened = try await openUpstreamStream(url, origin: origin, range: range)
             }
             let http = opened.http
+            // Time to the response head: redirect hops, DNS,
+            // TLS and panel think-time, separable from how
+            // fast the body then moved. This is the number
+            // that tells "we fetch badly" from "the pipe is
+            // small" (Dec 11, 2026, Release on the A8).
+            let headSeconds = Date().timeIntervalSince(fetchStartedAt)
             guard (200..<300).contains(http.statusCode) else {
                 opened.stream.cancel()
                 throw LocalProxyError.upstreamFailure(url: url, status: http.statusCode, origin: origin)
@@ -1268,9 +1431,14 @@ final class LocalProxyServer {
             // player that went away (seek, stop, a superseded
             // attempt) stops the upstream download with it.
             var clientGone = false
+            var relayedBytes = 0
             var sniffBytes = Data()
             do {
                 for try await chunk in opened.stream.chunks {
+                    relayedBytes += chunk.count
+                    if let sessionId {
+                        queue.sync { lastUpstreamByteAt[sessionId] = Date() }
+                    }
                     // Codec from the segment the player
                     // actually asked for, not only a prefetch
                     // that may never land (Dec 11, 2026: the
@@ -1303,6 +1471,12 @@ final class LocalProxyServer {
             }
             if clientGone {
                 opened.stream.cancel()
+            } else if isLiveSegment, let sessionId, relayedBytes > 0 {
+                noteSegmentFetch(
+                    sessionId: sessionId, url: url, bytes: relayedBytes,
+                    seconds: Date().timeIntervalSince(fetchStartedAt),
+                    redirected: (http.url?.host?.lowercased() ?? "") != (url.host?.lowercased() ?? ""),
+                    headSeconds: headSeconds)
             }
             connection.cancel()
         } catch let error as LocalProxyError {
@@ -1405,11 +1579,36 @@ final class LocalProxyServer {
                 break
             }
         }
+        let storedQuality = UserDefaults.standard.string(forKey: AppSettingsKey.qualityMode)
         let mode = HlsQualityV2.resolvedMode(
-            stored: UserDefaults.standard.string(forKey: AppSettingsKey.qualityMode),
+            stored: storedQuality,
             lowMemory: BulkMemoryGuardV2.isLowMemory())
-        guard let best = HlsQualityV2.choose(variants, mode: mode)
+        // Throughput step-down (Dec 11, 2026): a recovery
+        // session whose predecessor measured the pipe below
+        // the variant it was playing picks a variant that
+        // fits the pipe, Auto only - a quality Eric picked by
+        // hand is never second-guessed. A single-variant
+        // channel (most Xtream live, ABC included as far as
+        // any log has shown) has nothing to step down to;
+        // the numbers line says so with the measured rates.
+        var pool = variants
+        if storedQuality == nil || storedQuality == "auto",
+           let ceiling = queue.sync(execute: { variantCeilings[session.id] }) {
+            let fitting = variants.filter { $0.bandwidth > 0 && $0.bandwidth <= ceiling }
+            if !fitting.isEmpty, fitting.count < variants.count {
+                pool = fitting
+                let (host, path) = ProxyLogEntry.hostAndPath(of: baseURL)
+                ProxyLog.shared.append(
+                    method: "PROXY", host: host, path: path, status: nil, bytes: 0,
+                    note: "measured throughput was below the last variant, so this reconnect caps quality at \(ceiling / 1000) kbps (Auto only)")
+            }
+        }
+        guard let best = HlsQualityV2.choose(pool, mode: mode)
         else { throw LocalProxyError.noVariant }
+        queue.sync {
+            streamNumbers[session.id, default: ProxyStreamNumbersV2()].variantBitrate = best.bandwidth
+            streamNumbers[session.id, default: ProxyStreamNumbersV2()].variantsOffered = variants.count
+        }
         let audioGroup = best.tag.attributeValue(named: "AUDIO") ?? ""
         if variants.count > 1 {
             let (host, path) = ProxyLogEntry.hostAndPath(of: baseURL)
@@ -1883,8 +2082,29 @@ final class LocalProxyServer {
             }
             let durations = LiveWindowV2.durations(
                 playlist: out.joined(separator: "\n"))
+            // Duration by full URL, so a fetch can be judged
+            // against the segment it actually was (the served
+            // durations array shifts when a segment is omitted).
+            var durationByURL: [String: Double] = [:]
+            var pendingDuration: Double?
+            for line in lines {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if trimmed.hasPrefix("#EXTINF:") {
+                    pendingDuration = Double(trimmed.dropFirst("#EXTINF:".count)
+                        .split(separator: ",").first ?? "")
+                } else if !trimmed.isEmpty, !trimmed.hasPrefix("#") {
+                    if let upstream = URL(string: trimmed, relativeTo: baseURL)?.absoluteURL,
+                       let pendingDuration {
+                        durationByURL[upstream.absoluteString] = pendingDuration
+                    }
+                    pendingDuration = nil
+                }
+            }
             queue.sync {
                 mediaSegments[session.id] = kept
+                if !durationByURL.isEmpty {
+                    segmentDurationByURL[session.id] = durationByURL
+                }
                 if !durations.isEmpty { liveDurations[session.id] = durations }
                 // Bounded memory of what was served: the
                 // window plus slack, never a session's life.
@@ -1895,6 +2115,38 @@ final class LocalProxyServer {
                 }
             }
             prefetchNextNeeded(session: session, origin: origin)
+            // Deliberate runway (Dec 11, 2026 01:46 EST audit:
+            // it was NOT implemented - the window was served
+            // whole and the player started where it likes,
+            // about three segments from the edge, so a 25-45s
+            // target on a 36s window was a goal the start
+            // position made unreachable). First serve of this
+            // playlist in this session only: EXT-X-START the
+            // buffer target behind the edge, never closer than
+            // one segment to the window's start (that segment
+            // is about to expire), PRECISE=NO so the player
+            // lands on a segment boundary. First frame does
+            // not wait for the full buffer - the player starts
+            // when it has enough and downloads into the runway
+            // behind the edge. The honest cost, in the log:
+            // live runs that far behind. A panel's own
+            // EXT-X-START is replaced, not doubled.
+            let target = queue.sync { bufferTargets[session.id] ?? PlaybackBufferV2.liveSeconds }
+            if let offset = ProxyRunwayV2.startOffsetSeconds(
+                target: target, durations: durations) {
+                let key = session.id + "|" + baseURL.absoluteString
+                let first: Bool = queue.sync { startTagsServed.insert(key).inserted }
+                if first {
+                    out.removeAll { $0.hasPrefix("#EXT-X-START") }
+                    out.insert(ProxyRunwayV2.tag(offsetSeconds: offset),
+                               at: out.first?.hasPrefix("#EXTM3U") == true ? 1 : 0)
+                    ProxyLog.shared.append(
+                        method: "PROXY", host: "local proxy", path: "",
+                        status: nil, bytes: 0,
+                        note: "starting \(Int(offset.rounded()))s behind the live edge on purpose (window \(Int(durations.reduce(0, +).rounded()))s, buffer target \(Int(target))s) - runway the ring can actually fill, at that much live delay",
+                        sessionTag: String(session.id.prefix(8)))
+                }
+            }
         }
         return out.joined(separator: "\n")
     }
@@ -1907,16 +2159,8 @@ final class LocalProxyServer {
     /// upstream as before) but named in the log.
     private func prefetchSegment(_ url: URL, session: ProxySession, origin: StreamOrigin) {
         let start: Bool = queue.sync {
-            // Live sessions only: a retired session's
-            // grace answers requests already made, it
-            // does not start new downloads beside the
-            // channel Eric actually switched to.
             guard sessions[session.id] != nil,
                   !prefetchInFlight.contains(session.id),
-                  // Serial with the player: prefetch beside a
-                  // relay is a second stream on a 1-2
-                  // connection panel and bandwidth the A8
-                  // segment in flight needed.
                   !relayInFlight.contains { $0.hasPrefix(session.id + "|") },
                   !(servedSegments[session.id] ?? []).contains(url.absoluteString),
                   segmentCaches[session.id]?.data(for: url) == nil else { return false }
@@ -1925,31 +2169,50 @@ final class LocalProxyServer {
             return true
         }
         guard start else { return }
-        Task { [weak self] in
+        // Stored, so the player's own segment can preempt it
+        // (respondRelay). Every clear below is keyed to THIS
+        // url: a cancelled task unwinding late must never
+        // erase the state of the prefetch that replaced it.
+        let task = Task { [weak self] in
             guard let self else { return }
-            defer { self.queue.sync {
-                _ = self.prefetchInFlight.remove(session.id)
-                self.prefetchURL[session.id] = nil
-            } }
+            func clearIfMine() {
+                self.queue.sync {
+                    guard self.prefetchURL[session.id] == url.absoluteString else { return }
+                    _ = self.prefetchInFlight.remove(session.id)
+                    self.prefetchURL[session.id] = nil
+                    self.prefetchTasks[session.id] = nil
+                }
+            }
+            defer { clearIfMine() }
+            let startedAt = Date()
             var attempt = try? await self.fetchUpstream(url, origin: origin, range: nil)
-            if attempt == nil || !(200..<300).contains(attempt!.0) {
-                // One retry inside the segment's deadline
-                // before it is called dead.
+            if Task.isCancelled { return }
+            if attempt == nil || (attempt?.0 ?? 0) >= 500 {
+                // One retry on a network failure or 5xx only.
+                // The old code retried EVERY non-2xx, 403 and
+                // 429 included - storming the exact connection
+                // limit the serial discipline exists to respect.
                 try? await Task.sleep(for: .milliseconds(400))
+                if Task.isCancelled { return }
                 attempt = try? await self.fetchUpstream(url, origin: origin, range: nil)
             }
+            if Task.isCancelled { return }
             guard let fetched = attempt,
                   (200..<300).contains(fetched.0),
                   fetched.3.count <= PlaybackBufferV2.prefetchMaxSegmentBytes
             else {
-                self.queue.sync {
-                    self.deadSegmentURLs[session.id, default: []].insert(url.absoluteString)
-                    _ = self.prefetchInFlight.remove(session.id)
-                    self.prefetchURL[session.id] = nil
+                // A refusal (403/429) is not proof the segment
+                // is dead - it is proof the panel said no - so
+                // only a network failure, a 5xx or a 404/410
+                // marks it for the skip.
+                let status = attempt?.0 ?? 0
+                if status == 0 || status >= 500 || status == 404 || status == 410 {
+                    self.queue.sync {
+                        self.deadSegmentURLs[session.id, default: []].insert(url.absoluteString)
+                    }
+                    clearIfMine()
+                    self.prefetchNextNeeded(session: session, origin: origin)
                 }
-                // Fill past the dead one: the skip needs the
-                // next segment in hand.
-                self.prefetchNextNeeded(session: session, origin: origin)
                 return
             }
             guard ProxySegmentSanityV2.looksPlayable(fetched.3) else {
@@ -1960,6 +2223,8 @@ final class LocalProxyServer {
                 self.queue.sync {
                     self.deadSegmentURLs[session.id, default: []].insert(url.absoluteString)
                 }
+                clearIfMine()
+                self.prefetchNextNeeded(session: session, origin: origin)
                 return
             }
             self.queue.sync {
@@ -1970,17 +2235,21 @@ final class LocalProxyServer {
                         targetSeconds: target))]
                     .store(fetched.3, for: url)
             }
+            self.noteSegmentFetch(
+                sessionId: session.id, url: url, bytes: fetched.3.count,
+                seconds: Date().timeIntervalSince(startedAt),
+                redirected: (fetched.4.host?.lowercased() ?? "") != (url.host?.lowercased() ?? ""))
             let (host, path) = ProxyLogEntry.hostAndPath(of: url)
             ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
                                    bytes: fetched.3.count, note: "segment prefetched (next needed)")
             self.logCodecOnce(sessionId: session.id, data: fetched.3, url: url)
-            // Keep filling the ring, serially: this fetch
-            // is done, the next uncached segment is next.
-            self.queue.sync {
-                _ = self.prefetchInFlight.remove(session.id)
-                self.prefetchURL[session.id] = nil
-            }
+            clearIfMine()
             self.prefetchNextNeeded(session: session, origin: origin)
+        }
+        queue.sync {
+            if prefetchURL[session.id] == url.absoluteString {
+                prefetchTasks[session.id] = task
+            }
         }
     }
 
@@ -2171,6 +2440,7 @@ nonisolated struct SegmentCacheV2 {
     private var bodies: [String: Data] = [:]
     init(capacity: Int) { self.capacity = max(1, capacity) }
     func data(for url: URL) -> Data? { bodies[url.absoluteString] }
+    var count: Int { bodies.count }
     mutating func store(_ data: Data, for url: URL) {
         let key = url.absoluteString
         if bodies[key] == nil { order.append(key) }
@@ -2326,5 +2596,137 @@ nonisolated enum ProxyTimelineV2 {
     /// every omission before it.
     static func servedMediaSequence(panel: Int, omittedBefore: Int) -> Int {
         max(0, panel - omittedBefore)
+    }
+}
+
+/// The deliberate live runway, pure (Dec 11, 2026 01:46
+/// EST). A buffer target is only reachable if playback
+/// starts at least that far behind the edge; the player
+/// left alone starts about three segments back whatever
+/// the target says. Nil for windows too short to have a
+/// choice worth making (under four segments the player's
+/// own start is already most of the window).
+nonisolated enum ProxyRunwayV2 {
+    static func startOffsetSeconds(target: Double, durations: [Double]) -> Double? {
+        guard durations.count >= 4 else { return nil }
+        let window = durations.reduce(0, +)
+        guard window > 0 else { return nil }
+        let average = window / Double(durations.count)
+        // The target, at least the player's own three
+        // segments, never into the segment about to expire.
+        let offset = min(max(target, average * 3), window - average)
+        return offset > average * 2 ? offset : nil
+    }
+    static func tag(offsetSeconds: Double) -> String {
+        String(format: "#EXT-X-START:TIME-OFFSET=-%.1f,PRECISE=NO", offsetSeconds)
+    }
+}
+
+/// One session's stream numbers, pure and bounded - the
+/// summary line every stall, recovery and copied record
+/// carries (Dec 11, 2026: ABC freezing in RELEASE on the
+/// A8, scheme confirmed 01:48 EST, so the suspects are the
+/// pipe, our fetch path, the ring and background work, and
+/// only numbers separate them). No addresses, no paths,
+/// nothing to redact: counts and rates only.
+///
+/// Reading it: average fetch against segment duration is
+/// the verdict - a 6s segment that takes 7s to arrive can
+/// never buffer, whatever the target says. Head time and
+/// the redirect count are our fetch path's overhead
+/// (redirect hops, a fresh TLS handshake per segment);
+/// throughput against the stream's own bitrate is the
+/// pipe. One honest caveat, stated in docs: a relayed
+/// segment's fetch time can include the player reading
+/// slowly, a prefetched one cannot.
+nonisolated struct ProxyStreamNumbersV2: Equatable, Sendable {
+    var fetches = 0
+    var fetchSeconds: Double = 0
+    var fetchBytes = 0
+    var segmentSeconds: Double = 0
+    var worstFetchSeconds: Double = 0
+    var headSeconds: Double = 0
+    var headSamples = 0
+    var redirects = 0
+    var ringHits = 0
+    var ringMisses = 0
+    var cancelledPrefetches = 0
+    var heldSeconds: Double = 0
+    var maxHeldSeconds: Double = 0
+    var variantBitrate = 0
+    var variantsOffered = 0
+    var recoveries = 0
+
+    mutating func noteFetch(bytes: Int, seconds: Double, duration: Double?,
+                            redirected: Bool, headSeconds: Double? = nil) {
+        guard bytes > 0, seconds > 0 else { return }
+        fetches += 1
+        fetchSeconds += seconds
+        fetchBytes += bytes
+        segmentSeconds += duration ?? 0
+        worstFetchSeconds = max(worstFetchSeconds, seconds)
+        if redirected { redirects += 1 }
+        if let headSeconds, headSeconds >= 0 {
+            self.headSeconds += headSeconds
+            headSamples += 1
+        }
+    }
+
+    var throughputBps: Double {
+        fetchSeconds > 0 ? Double(fetchBytes) * 8 / fetchSeconds : 0
+    }
+    /// The stream's own rate: the declared variant when a
+    /// master named one, else bytes over the seconds of
+    /// picture they were (a single-variant Xtream channel
+    /// declares nothing, and this is still its bitrate).
+    var streamBps: Double {
+        if variantBitrate > 0 { return Double(variantBitrate) }
+        return segmentSeconds > 0 ? Double(fetchBytes) * 8 / segmentSeconds : 0
+    }
+    var arrivingSlowerThanPlaying: Bool {
+        segmentSeconds > 0 && fetchSeconds > segmentSeconds
+    }
+    /// A quality ceiling for the recovery session, only
+    /// when the pipe was measured under the declared
+    /// variant with too little headroom to ever buffer.
+    var stepDownCeiling: Int? {
+        guard fetches >= 3, variantBitrate > 0, variantsOffered > 1,
+              throughputBps > 0,
+              throughputBps < Double(variantBitrate) * 1.15 else { return nil }
+        return Int(throughputBps * 0.8)
+    }
+
+    var summary: String {
+        func mbps(_ bps: Double) -> String { String(format: "%.1f Mbps", bps / 1_000_000) }
+        var parts = ["stream numbers: \(fetches) segments fetched"]
+        if fetches > 0 {
+            var fetch = String(format: "avg fetch %.1fs", fetchSeconds / Double(fetches))
+            if segmentSeconds > 0 {
+                fetch += String(format: " for %.1fs segments", segmentSeconds / Double(fetches))
+            }
+            fetch += String(format: " (worst %.1fs)", worstFetchSeconds)
+            parts.append(fetch)
+        }
+        if throughputBps > 0, streamBps > 0 {
+            parts.append("\(mbps(throughputBps)) measured vs \(mbps(streamBps)) stream"
+                + (variantsOffered > 0
+                   ? " (\(variantsOffered) variant\(variantsOffered == 1 ? "" : "s") offered)"
+                   : " (no master playlist, one quality)"))
+        }
+        if headSamples > 0 {
+            parts.append("head avg \(Int((headSeconds / Double(headSamples) * 1000).rounded()))ms")
+        }
+        parts.append("\(redirects)/\(fetches) redirected to another host")
+        parts.append("ring \(ringHits) hits/\(ringMisses) misses")
+        parts.append(String(format: "held %.0fs now (best %.0fs)", heldSeconds, maxHeldSeconds))
+        if cancelledPrefetches > 0 {
+            parts.append("\(cancelledPrefetches) prefetches preempted by the player")
+        }
+        if recoveries > 0 { parts.append("\(recoveries) reconnect\(recoveries == 1 ? "" : "s")") }
+        var line = parts.joined(separator: ", ")
+        if arrivingSlowerThanPlaying {
+            line += " - segments arrive slower than they play, so no buffer size can fix this pipe; only a lower quality, another source, or a faster route can"
+        }
+        return line
     }
 }

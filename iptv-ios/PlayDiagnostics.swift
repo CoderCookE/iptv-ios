@@ -353,6 +353,7 @@ struct PlayDiagnostic: Equatable {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
         lines.append("Channel: \(channelName)")
+        lines.append("Build: \(RebuildInfo.buildStamp) · \(RebuildInfo.configuration)")
         lines.append("Started: \(formatter.string(from: startedAt))")
         if !sessionId.isEmpty {
             lines.append("Proxy session: \(sessionId)")
