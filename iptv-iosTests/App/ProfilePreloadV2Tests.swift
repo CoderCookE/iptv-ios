@@ -176,7 +176,7 @@ struct ProfilePreloadV2Tests {
 
 @Suite struct BoundedStartTests {
     @Test func stagesReadOffTheLog() {
-        #expect(BoundedStartV2.stage(entries: []) == .playerNeverAsked)
+        #expect(BoundedStartV2.stage(entries: [(method: String, bytes: Int, status: Int?)]()) == .playerNeverAsked)
         #expect(BoundedStartV2.stage(entries: [
             (method: "SESSION", bytes: 0, status: nil)]) == .playerNeverAsked)
         #expect(BoundedStartV2.stage(entries: [
