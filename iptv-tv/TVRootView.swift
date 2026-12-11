@@ -271,6 +271,35 @@ struct TVRootView: View {
             }
         }
         .task { await launchOnce() }
+        .onReceive(NotificationCenter.default.publisher(
+            for: .iptvSwitchProfileRequested)) { _ in
+            presenter.selection = nil
+            profileChosen = false
+        }
+        .overlay(alignment: .topTrailing) {
+            if profileChosen, let profile = ProfileStoreV2.activeProfile(profiles: profiles) {
+                Button {
+                    presenter.selection = nil
+                    profileChosen = false
+                } label: {
+                    HStack(spacing: 12) {
+                        ZStack {
+                            Circle().fill(Color.accentColor.opacity(0.9))
+                                .frame(width: 48, height: 48)
+                            Text(String(profile.name.prefix(1)).uppercased())
+                                .font(.system(size: 22, weight: .semibold))
+                                .foregroundStyle(.white)
+                        }
+                        Text(profile.settings.kind == .kids
+                            ? "\(profile.name) (Kids)" : profile.name)
+                            .font(.system(size: 24, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.top, 24)
+                .padding(.trailing, 48)
+            }
+        }
     }
 
     private var tabs: some View {

@@ -374,6 +374,15 @@ enum ProfileStoreV2 {
             apply(next.settings)
         }
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        // Eric, Dec 10 2026 20:53: "whenever you delete a
+        // profile it should bring you back to the Log In
+        // screen" - any profile, both platforms (iOS gate
+        // already listens; TV root listens now). The last
+        // profile cannot be deleted (guard above), so the
+        // gate always has a card; approvals/settings go
+        // with the row, tombstone stops resurrection.
+        NotificationCenter.default.post(
+            name: .iptvSwitchProfileRequested, object: nil)
         return true
     }
 
