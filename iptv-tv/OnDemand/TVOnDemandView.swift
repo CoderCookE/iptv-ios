@@ -348,15 +348,7 @@ struct TVOnDemandView: View {
             }
         }
         .task(id: "tmdb|" + filter.signature) { await loadTmdbRails() }
-        .task(id: "history|" + catalogKey + "|\(resumeRows.count)") {
-            kidsHistoryAllowed = KidsHistoryFenceV2.allowedKeys(
-                resumeRows.filter { $0.profileId == HistoryProfileV2.currentId() }
-                    .map(\.contentKey),
-                restriction: KidsRestrictionV2.current(), context: modelContext)
-                .union(KidsHistoryFenceV2.importedAllowedKeys(
-                    profile: ProfileStoreV2.activeProfile(profiles: profiles),
-                    isKids: isKidsProfile, context: modelContext))
-        }
+        .task(id: historyFenceKey) { refreshKidsHistory() }
         .onChange(of: railsCenter.entries) { _, _ in
             if let held = railsCenter.entry(
                 forKey: TmdbRailsCenterV2.currentKey(filter: filter)) {
@@ -370,6 +362,22 @@ struct TVOnDemandView: View {
             // about shows; the grid reopens whole.
             selectedGenre = nil
         }
+    }
+
+    private var historyFenceKey: String {
+        "history|" + catalogKey + "|" + String(resumeRows.count)
+    }
+    private func refreshKidsHistory() {
+        let mine: [String] = resumeRows
+            .filter { $0.profileId == HistoryProfileV2.currentId() }
+            .map(\.contentKey)
+        let films: Set<String> = KidsHistoryFenceV2.allowedKeys(
+            mine, restriction: KidsRestrictionV2.current(),
+            context: modelContext)
+        let imported: Set<String> = KidsHistoryFenceV2.importedAllowedKeys(
+            profile: ProfileStoreV2.activeProfile(profiles: profiles),
+            isKids: isKidsProfile, context: modelContext)
+        kidsHistoryAllowed = films.union(imported)
     }
 
     @ViewBuilder
