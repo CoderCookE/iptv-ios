@@ -156,11 +156,15 @@ final class PlaybackCenterV2: ObservableObject {
         switch LiveFallbackV2.step(
             terminalFailuresThisOpening: count - baseline) {
         case .retrySamePlayer:
+            vlcLivePlayer.fallbackNoteForNextPlay =
+                "VLC failed every source once; this is the one fresh-session VLC retry (the proxy listener is health-checked and restarted first if it died). If this fails too, the native player gets the same sources."
             let vpnDetected = VpnMonitor.shared.isVpnDetected
             Task { await vlcLivePlayer.retry(vpnDetected: vpnDetected) }
         case .otherPlayer:
             vlcFailureBaseline = nil
             vlcFallbackData = nil
+            livePlayer.fallbackNoteForNextPlay =
+                "VLC failed every source twice (the opening and one fresh-session retry); the native player is the last engine tried. A truly raw .ts stream is a format it cannot decode, but panels often serve HLS or a redirect behind a .ts address, so the try is honest - and if it refuses, that is why nothing else follows. No remuxer exists in the app to offer."
             vlcLivePlayer.stop()
             activeSheet = .liveAVPlayer(data)
             let vpnDetected = VpnMonitor.shared.isVpnDetected
@@ -181,11 +185,15 @@ final class PlaybackCenterV2: ObservableObject {
         switch LiveFallbackV2.step(
             terminalFailuresThisOpening: count - baseline) {
         case .retrySamePlayer:
+            livePlayer.fallbackNoteForNextPlay =
+                "The native player failed every source once; this is the one fresh-session retry. If this fails too, VLC gets the same sources."
             let vpnDetected = VpnMonitor.shared.isVpnDetected
             Task { await livePlayer.retry(vpnDetected: vpnDetected) }
         case .otherPlayer:
             liveFailureBaseline = nil
             liveFallbackData = nil
+            vlcLivePlayer.fallbackNoteForNextPlay =
+                "The native player failed every source twice (the opening and one fresh-session retry); VLC is the last engine tried."
             livePlayer.stop()
             activeSheet = .liveVLC(data)
             let vpnDetected = VpnMonitor.shared.isVpnDetected

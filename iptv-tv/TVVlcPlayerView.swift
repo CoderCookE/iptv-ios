@@ -142,11 +142,15 @@ struct TVVlcPlayerView: View {
             switch LiveFallbackV2.step(
                 terminalFailuresThisOpening: count - failureBaseline) {
             case .retrySamePlayer:
+                viewModel.fallbackNoteForNextPlay =
+                    "VLC failed every source once; this is the one fresh-session VLC retry (the proxy listener is health-checked first). If this fails too, the native player gets the same sources."
                 Task {
                     await viewModel.retry(
                         vpnDetected: VpnMonitor.shared.isVpnDetected)
                 }
             case .otherPlayer:
+                avViewModel.fallbackNoteForNextPlay =
+                    "VLC failed every source twice; the native player is the last engine tried. A truly raw .ts stream is a format it cannot decode, but panels often serve HLS behind a .ts address, so the try is honest."
                 viewModel.stop()
                 handedToAv = true
             case .showError:

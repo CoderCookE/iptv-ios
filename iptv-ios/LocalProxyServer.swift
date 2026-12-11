@@ -294,6 +294,19 @@ final class LocalProxyServer {
     /// How long an ended session still answers requests.
     static let sessionGraceSeconds: TimeInterval = 15
     private var startContinuations: [CheckedContinuation<URL?, Never>] = []
+    /// Connection accounting (Dec 11, 2026, Bear in the
+    /// Big Blue House: VLC errored the same second, proxy
+    /// log held only "session created", again). "No
+    /// request line" could not separate "the player never
+    /// connected", "it connected and said nothing
+    /// parseable" and "the listener was dead and refused
+    /// it" -- so accepts are counted, each session
+    /// remembers the count at its creation, and requests
+    /// are counted per session. The failure record states
+    /// all three numbers.
+    private var acceptedConnections = 0
+    private var sessionAcceptedBaseline: [String: Int] = [:]
+    private var sessionRequestCounts: [String: Int] = [:]
 
     private init() {}
 
@@ -305,7 +318,44 @@ final class LocalProxyServer {
     /// ready but accepts nothing must never be handed to AVPlayer.
     /// A failed start does not latch: the next call tries again.
     func start() async -> URL? {
-        if let base = baseURL { return base }
+        if let base = baseURL {
+            // Prove the OLD listener still accepts, every
+            // time (Dec 11, 2026, Babes 00:13 and Bear
+            // 01:07, both iOS: VLC opening/buffering/error
+            // in one second, zero proxy requests, while an
+            // HLS channel through the same proxy had played
+            // earlier). The health check ran only at first
+            // start; after that a remembered port was handed
+            // out forever, and the state handler ignored
+            // .cancelled -- so a listener iOS tore down
+            // while the app was backgrounded (or one that
+            // died any other way) left baseURL pointing at a
+            // port nothing listens on. libvlc connecting
+            // there is refused at once: instant error, and
+            // no request can ever be logged, which is the
+            // exact signature. A live loopback health check
+            // is milliseconds; a dead one is refused just as
+            // fast. Sessions survive the restart (they are
+            // this object's dictionaries, not the listener's),
+            // only the port moves, and every play asks for
+            // its URL after this returns.
+            if await checkHealth() { return base }
+            let deadPort = port
+            ProxyLog.shared.append(
+                method: "PROXY", host: "local proxy", path: "/health",
+                status: nil, bytes: 0,
+                note: "the remembered proxy listener (port \(deadPort ?? 0)) did not answer its health check - it was dead, so it is being restarted before this play is handed a URL")
+            queue.sync {
+                // Only the listener that failed: a concurrent
+                // start may already have replaced it.
+                if self.port == deadPort {
+                    self.listener?.cancel()
+                    self.listener = nil
+                    self.port = nil
+                }
+            }
+            if let replaced = baseURL, await checkHealth() { return replaced }
+        }
         return await withCheckedContinuation { continuation in
             queue.async { [weak self] in
                 guard let self else { continuation.resume(returning: nil); return }
@@ -339,10 +389,17 @@ final class LocalProxyServer {
                                 let waiting = self.startContinuations
                                 self.startContinuations = []
                                 for cont in waiting { cont.resume(returning: nil) }
+                            case .cancelled:
+                                // A cancelled listener must not
+                                // leave a remembered port behind
+                                // (the Dec 11 dead-listener bug).
+                                // Only if it is still THE listener:
+                                // a restart may have replaced it.
+                                if self.listener === listener {
+                                    self.listener = nil
+                                    self.port = nil
+                                }
                             default:
-                                // .cancelled and the rest: finishStart
-                                // owns the continuations, so nothing
-                                // is resumed twice from here.
                                 break
                             }
                         }
@@ -423,6 +480,8 @@ final class LocalProxyServer {
         let id = UUID().uuidString
         queue.sync {
             sessions[id] = ProxySession(id: id, origins: origins, createdAt: Date())
+            sessionAcceptedBaseline[id] = acceptedConnections
+            sessionRequestCounts[id] = 0
         }
         ProxyLog.shared.append(method: "SESSION", host: "local proxy",
                                path: "/play/\(String(id.prefix(8)))", status: nil, bytes: 0,
@@ -493,6 +552,20 @@ final class LocalProxyServer {
         return base.appendingPathComponent("play").appendingPathComponent(sessionId)
     }
 
+    /// What actually reached the proxy for one session,
+    /// for the failure record: connections accepted since
+    /// the session was created (any client -- on loopback,
+    /// the player) and requests parsed for this session.
+    func connectionReport(sessionId: String) -> String {
+        queue.sync {
+            ProxyConnectionReportV2.sentence(
+                acceptedSinceSession: acceptedConnections
+                    - (sessionAcceptedBaseline[sessionId] ?? acceptedConnections),
+                sessionRequests: sessionRequestCounts[sessionId] ?? 0,
+                listenerPort: port)
+        }
+    }
+
     // MARK: - URL helpers
 
     /// Proxy URL for one upstream URL inside a session.
@@ -537,9 +610,19 @@ final class LocalProxyServer {
     // MARK: - HTTP serving
 
     private func handle(_ connection: NWConnection) {
+        // handle runs on the proxy queue (the listener's).
+        acceptedConnections += 1
         connection.stateUpdateHandler = { state in
-            if case .ready = state {
+            switch state {
+            case .ready:
                 self.receiveRequest(on: connection, accumulated: Data())
+            case .failed(let error):
+                ProxyLog.shared.append(
+                    method: "PROXY", host: "local proxy", path: "",
+                    status: nil, bytes: 0,
+                    note: "an accepted player connection failed before a request was read: \(error.localizedDescription)")
+            default:
+                break
             }
         }
         connection.start(queue: queue)
@@ -556,6 +639,13 @@ final class LocalProxyServer {
                 return
             }
             if isComplete || error != nil || buffer.count >= 65536 {
+                // Logged (Dec 11): a connection that closes,
+                // errors or overflows before a full request
+                // head used to leave no line at all.
+                ProxyLog.shared.append(
+                    method: "PROXY", host: "local proxy", path: "",
+                    status: 400, bytes: buffer.count,
+                    note: "a player connection ended before a complete request (\(buffer.count) bytes\(error.map { ", error: \($0.localizedDescription)" } ?? ""))")
                 self.send(connection, status: 400, contentType: "text/plain", body: Data("Bad request".utf8))
                 return
             }
@@ -565,6 +655,9 @@ final class LocalProxyServer {
 
     private func respond(to head: Data, on connection: NWConnection) async {
         guard let headText = String(data: head, encoding: .utf8) else {
+            ProxyLog.shared.append(method: "PROXY", host: "local proxy", path: "",
+                                   status: 400, bytes: head.count,
+                                   note: "a player request head was not UTF-8")
             send(connection, status: 400, contentType: "text/plain", body: Data("Bad request".utf8))
             return
         }
@@ -623,6 +716,10 @@ final class LocalProxyServer {
         guard let url = URL(string: "http://127.0.0.1\(rawPath)"),
               let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
         else {
+            ProxyLog.shared.append(method: String(parts[0]), host: "local proxy",
+                                   path: Self.redactedProxyPath(rawPath),
+                                   status: 400, bytes: 0,
+                                   note: "the player's request target was not a URL the proxy can parse")
             send(connection, status: 400, contentType: "text/plain", body: Data("Bad request".utf8))
             return
         }
@@ -642,6 +739,7 @@ final class LocalProxyServer {
         }
         let kind = pathParts[0]
         let sessionId = pathParts[1]
+        queue.sync { sessionRequestCounts[sessionId, default: 0] += 1 }
         guard let session = session(for: sessionId), let firstOrigin = session.origins.first else {
             ProxyLog.shared.append(method: "GET", host: "local proxy",
                                    path: "/\(kind)/\(sessionId)", status: 410, bytes: 0,
@@ -1873,5 +1971,29 @@ nonisolated struct SegmentCacheV2 {
                 > AdaptiveBufferPolicyV2.prefetchByteBudget {
             bodies[order.removeFirst()] = nil
         }
+    }
+}
+
+/// The connection sentence a failure record carries,
+/// pure so the tests pin what each combination MEANS
+/// (Dec 11, 2026): zero accepted is a player that never
+/// reached the listener (dead port, or it refused to
+/// try), accepted-but-no-request is a connection that
+/// said nothing parseable, requests present means the
+/// proxy was reached and the fault is upstream or in
+/// the player.
+nonisolated enum ProxyConnectionReportV2 {
+    static func sentence(
+        acceptedSinceSession: Int, sessionRequests: Int, listenerPort: UInt16?
+    ) -> String {
+        let port = listenerPort.map { "port \($0)" } ?? "no listener"
+        let counts = "proxy accepted \(acceptedSinceSession) connection\(acceptedSinceSession == 1 ? "" : "s") since this session was created, \(sessionRequests) request\(sessionRequests == 1 ? "" : "s") for this session (\(port))"
+        if sessionRequests > 0 {
+            return counts + " - the player reached the proxy; look upstream or at the player"
+        }
+        if acceptedSinceSession > 0 {
+            return counts + " - something connected but no request for this session was parsed"
+        }
+        return counts + " - the player never connected to the proxy at all"
     }
 }

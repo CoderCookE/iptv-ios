@@ -884,6 +884,15 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     private var playGeneration = 0
     private var startupTask: Task<Void, Never>?
     private var bufferMonitor: AdaptiveBufferMonitorV2?
+    /// Set by whoever owns the fallback (the iOS centre,
+    /// the TV player) BEFORE a retry or hand-off, and
+    /// written into the next play's record. Without it
+    /// the fallback was invisible by construction: a
+    /// retry builds a fresh diagnostic, so the record
+    /// Eric copied on Dec 11 could only ever show the
+    /// last attempt and never that anything else was
+    /// tried (Dec 11, 2026, Bear).
+    var fallbackNoteForNextPlay: String?
 
     /// The store seam for the Recently Watched write.
     private let service: PlaybackService
@@ -943,7 +952,11 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         isLoading = true
         currentDiagnostic = PlayDiagnostic(
             channelName: data.channelName, sessionId: "", startedAt: Date())
-        recordStep("Play started (VLC)", "\(origins.count) origin\(origins.count == 1 ? "" : "s")")
+        recordStep("Play started (VLC)", "\(origins.count) origin\(origins.count == 1 ? "" : "s") - \(VlcDiagnosticsV2.routingLine(originURLs: origins.map(\.url)))")
+        if let note = fallbackNoteForNextPlay {
+            fallbackNoteForNextPlay = nil
+            recordStep("Fallback", note)
+        }
         guard await LocalProxyServer.shared.start() != nil else {
             isLoading = false
             recordStep("Local proxy failed to start", "")
@@ -1090,7 +1103,8 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             proxyURL: url, cachingMilliseconds: caching,
             originURL: playable.url,
             drawableInWindow: drawableView?.window != nil,
-            drawablePresent: drawableView != nil))
+            drawablePresent: drawableView != nil)
+            + " · fresh VLCMediaPlayer for this origin (never reused after an error), drawable set before media")
         player.play()
         recordStep("Player start requested", "play() called — waiting for the playing state")
         startStartupWatchdog(generation: playGeneration)
@@ -1191,6 +1205,10 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         }
         isLoading = false
         isPlaying = false
+        if let sessionId {
+            recordStep("Proxy connections",
+                       LocalProxyServer.shared.connectionReport(sessionId: sessionId))
+        }
         finishDiagnostic(errorChain: detail ?? "VLC player error")
         terminalStreamFailures += 1
         if let detail {
@@ -1590,8 +1608,25 @@ nonisolated enum VlcDiagnosticsV2 {
         let drawable = !drawablePresent ? "no drawable"
             : drawableInWindow ? "drawable in window" : "drawable NOT in a window"
         return "http://127.0.0.1:\(proxyURL.port ?? 0)/play/\(String(session.prefix(8)))…"
+            + " (no extension by design: the session id is the path, libvlc probes what the proxy serves)"
             + " · :network-caching=\(cachingMilliseconds)"
             + " · origin .\(ext.isEmpty ? "(none)" : ext) · \(drawable)"
+    }
+
+    /// Why VLC has this channel, from the origin shapes
+    /// alone (extensions only -- never a host, path or
+    /// credential): routing sends a channel to VLC only
+    /// when every origin is raw .ts, so anything else
+    /// here arrived by fallback or a manual pick.
+    static func routingLine(originURLs: [String]) -> String {
+        let exts = originURLs.map {
+            URL(string: $0)?.pathExtension.lowercased() ?? ""
+        }
+        let shapes = exts.map { $0.isEmpty ? "(no extension)" : ".\($0)" }
+            .joined(separator: ", ")
+        return !exts.isEmpty && exts.allSatisfy { $0 == "ts" }
+            ? "every origin is raw .ts (\(shapes)), which the native player cannot decode, so routing chose VLC"
+            : "origin shapes \(shapes) - not all raw .ts, so VLC has this by fallback or a manual source pick, not first routing"
     }
 }
 

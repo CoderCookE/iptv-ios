@@ -136,6 +136,12 @@ final class LivePlayerModelV2: ObservableObject {
     /// both engines itself (TV) can hand off without
     /// the centre callback.
     @Published private(set) var audioOnlyEvents = 0
+    /// The VLC model's contract, mirrored: the fallback
+    /// owner sets this before a retry or hand-off so the
+    /// next record says what was already tried (Dec 11,
+    /// 2026 -- a fresh diagnostic per attempt made the
+    /// fallback invisible in the copied log).
+    var fallbackNoteForNextPlay: String?
 
     init(service: PlaybackService) {
         self.service = service
@@ -190,6 +196,10 @@ final class LivePlayerModelV2: ObservableObject {
             + (data.manualOrigin
                ? " - manual choice: \(origins.first?.host ?? "?") first, picked by Eric"
                : " - last-worked origin first"))
+        if let note = fallbackNoteForNextPlay {
+            fallbackNoteForNextPlay = nil
+            recordStep("Fallback", note)
+        }
         guard await LocalProxyServer.shared.start() != nil else {
             isLoading = false
             recordStep("Local proxy failed to start", "")

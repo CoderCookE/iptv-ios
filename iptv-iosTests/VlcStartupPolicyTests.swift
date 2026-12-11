@@ -57,4 +57,39 @@ struct VlcStartupPolicyTests {
         #expect(VlcStartupPolicy.timeoutSeconds >= 10)
         #expect(VlcStartupPolicy.timeoutSeconds <= 120)
     }
+
+    // Dec 11, 2026 (Bear): the connection sentence and
+    // the routing line, pure. The dead-listener restart
+    // itself is NWListener plumbing, not unit-testable
+    // here; what each count combination means is.
+    @Test func zeroAcceptedMeansThePlayerNeverConnected() {
+        let line = ProxyConnectionReportV2.sentence(
+            acceptedSinceSession: 0, sessionRequests: 0, listenerPort: 49152)
+        #expect(line.contains("accepted 0 connections"))
+        #expect(line.contains("never connected"))
+        #expect(line.contains("49152"))
+    }
+
+    @Test func acceptedWithoutRequestIsItsOwnAnswer() {
+        let line = ProxyConnectionReportV2.sentence(
+            acceptedSinceSession: 2, sessionRequests: 0, listenerPort: 49152)
+        #expect(line.contains("no request for this session was parsed"))
+    }
+
+    @Test func requestsPresentClearsTheProxyDoor() {
+        let line = ProxyConnectionReportV2.sentence(
+            acceptedSinceSession: 3, sessionRequests: 3, listenerPort: nil)
+        #expect(line.contains("reached the proxy"))
+        #expect(line.contains("no listener"))
+    }
+
+    @Test func routingLineNamesRawTsAndLeaksNothing() {
+        let line = VlcDiagnosticsV2.routingLine(
+            originURLs: ["http://host.example/live/u/p/1.ts"])
+        #expect(line.contains("raw .ts"))
+        #expect(!line.contains("host.example"))
+        let mixed = VlcDiagnosticsV2.routingLine(
+            originURLs: ["http://h/a.m3u8", "http://h/b.ts"])
+        #expect(mixed.contains("fallback or a manual"))
+    }
 }
