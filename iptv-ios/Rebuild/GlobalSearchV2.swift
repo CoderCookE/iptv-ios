@@ -141,6 +141,18 @@ nonisolated struct GlobalSearchResultsV2: Equatable, Sendable {
     /// — what the surface marks.
     var livePreferredCount: Int = 0
 
+    /// Programming (Dec 10, 2026): stored EPG programmes
+    /// matching the query, their own section under
+    /// Channels - programme matches no longer smuggle
+    /// channels into the channel list, which is how a
+    /// search for a film title used to answer with
+    /// unexplained channels. Lives with Live, so
+    /// context-first ordering is unchanged: from Live it
+    /// follows Channels, from Movies/TV it stays at the
+    /// end with Live.
+    var programming = ProgrammingSearchResultV2()
+    var programmingShown: Int = GlobalSearchConstantsV2.programmingPageSize
+
     var moviesStatus: GlobalSearchSectionStatusV2 = .searching
     var movieRows: [FilmRow] = []
     var moviesCapped: Bool = false
@@ -166,7 +178,8 @@ nonisolated struct GlobalSearchResultsV2: Equatable, Sendable {
     }
 
     var hasAnyRows: Bool {
-        !liveRows.isEmpty || !movieRows.isEmpty || !tvRows.isEmpty
+        !liveRows.isEmpty || !programming.rows.isEmpty
+            || !movieRows.isEmpty || !tvRows.isEmpty
     }
 
     /// Reveal another page of a film section's fetched
@@ -198,6 +211,8 @@ enum GlobalSearchConstantsV2 {
     nonisolated static let filmFetchLimit = 300
     /// Posters revealed at a time.
     nonisolated static let filmPageSize = 24
+    /// Programme rows revealed at a time.
+    nonisolated static let programmingPageSize = 25
     /// The debounce every surface settles a query with —
     /// On Demand's shipped 250ms.
     nonisolated static let debounceNanoseconds: UInt64 = 250_000_000
@@ -302,28 +317,19 @@ final class GlobalSearchModelV2: ObservableObject {
         await publishLive(
             scan, status: .checkingProgrammes, generation: mine)
         guard mine == generation, !Task.isCancelled else { return }
-        // Programme titles, the Guide's bounded window
-        // (-2h/+14h), after the rows are already up.
-        let now = Date()
-        let programmes = await guide.searchProgrammes(
-            query: query,
-            windowStart: now.addingTimeInterval(-2 * 3600),
-            windowEnd: now.addingTimeInterval(14 * 3600))
-        guard mine == generation, !Task.isCancelled else { return }
-        guard !programmes.channelIds.isEmpty else {
-            results.liveStatus = .done
-            return
-        }
-        filter.programmeTvgKeys = programmes.channelIds
-        let joined = await guide.scan(
-            filter, refreshEpoch: inputs.refreshEpoch,
+        // Programming, after the channel rows are already
+        // up (programmes never gate the rows): the stored
+        // guide, title and description, visible channels
+        // only. The filter handed over still carries the
+        // query and the origin category; the service
+        // pauses narrowing itself, by the scan's rule.
+        let programming = await guide.searchProgramming(
+            query: query, filter: filter,
+            refreshEpoch: inputs.refreshEpoch,
             refreshCompleted: inputs.refreshCompleted)
         guard mine == generation, !Task.isCancelled else { return }
-        if joined.keys == results.liveKeys {
-            results.liveStatus = .done
-        } else {
-            await publishLive(joined, status: .done, generation: mine)
-        }
+        results.programming = programming
+        results.liveStatus = .done
     }
 
     private func publishLive(
@@ -397,6 +403,13 @@ final class GlobalSearchModelV2: ObservableObject {
             limit: GlobalSearchConstantsV2.livePageSize)
         guard mine == generation else { return }
         results.liveRows.append(contentsOf: page.rows)
+    }
+
+    func showMoreProgramming() {
+        results.programmingShown = min(
+            results.programming.rows.count,
+            results.programmingShown
+                + GlobalSearchConstantsV2.programmingPageSize)
     }
 
     func showMoreFilms(_ section: GlobalSearchSectionV2) {

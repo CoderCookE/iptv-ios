@@ -340,6 +340,92 @@ struct GuideSearchResult: Equatable, Sendable {
     var ranOnMainThread: Bool = false
 }
 
+/// One Programming search result (Eric, Dec 10, 2026:
+/// "search should look for EPG data too? Maybe have
+/// 'Channels' and 'Programming' as two sections?"): a
+/// stored programme joined to the visible channel it
+/// airs on. The channel is the whole ChannelRow, so a
+/// tap takes exactly the channel rows' path (detail on
+/// iPhone, play on TV) with no second navigation shape.
+nonisolated struct ProgrammingRowV2: Equatable, Sendable, Identifiable {
+    var channel: ChannelRow
+    var title: String
+    var desc: String
+    var start: Date
+    var end: Date
+    var id: String { "\(channel.key)|\(Int(start.timeIntervalSince1970))|\(title)" }
+    func isOnNow(at now: Date) -> Bool { start <= now && now < end }
+}
+
+/// What one Programming search found, honestly: the rows
+/// (on now first, then soonest), whether a cap cut the
+/// work, and the guide-data facts the empty state needs -
+/// "no guide data yet" is a different answer from "no
+/// programmes match", and how far the stored guide
+/// reaches is part of either.
+nonisolated struct ProgrammingSearchResultV2: Equatable, Sendable {
+    var rows: [ProgrammingRowV2] = []
+    /// Matches before the row cap (bounded by the fetch
+    /// caps below; `capped` says when even this is a floor).
+    var matchedCount: Int = 0
+    var capped: Bool = false
+    /// Any programme stored that has not ended yet.
+    var hasGuideData: Bool = false
+    /// The latest stored programme end - how far ahead
+    /// the guide we hold actually reaches. Ingest keeps
+    /// -1h/+12h per fetch (EpgParserV2), so this is at
+    /// most ~12 hours past the last guide load, never a
+    /// promise of days.
+    var guideThrough: Date? = nil
+    var ranOnMainThread: Bool = false
+}
+
+/// Programming matching and ordering, pure so the tests
+/// pin them: every query word, folded, in the title and
+/// description together (the channel search's token
+/// rule); on now first by end (what you can still catch,
+/// ending soonest first), then upcoming by start, title
+/// and channel name breaking ties so the order is stable.
+nonisolated enum ProgrammingSearchLogicV2 {
+    /// Stored programmes fetched per side (title,
+    /// description) per query. The predicate carries the
+    /// window and the longest query word, sorted by start,
+    /// so a common word over a panel guide is bounded
+    /// work and what survives the cap is the soonest.
+    nonisolated static let fetchLimit = 1_000
+    /// Rows one query publishes. The surface says
+    /// "first 100" past it, never a total nobody counted.
+    nonisolated static let rowLimit = 100
+
+    nonisolated static func matches(
+        tokens: [String], title: String, desc: String
+    ) -> Bool {
+        GuideSearchLogicV2.matches(
+            tokens: tokens,
+            haystack: GuideSearchLogicV2.fold(title + " " + desc))
+    }
+
+    /// The word the store predicate anchors on: the
+    /// longest, as the film search anchors (a short word
+    /// like "the" must not be the one the store walks).
+    nonisolated static func anchor(_ tokens: [String]) -> String? {
+        tokens.max { $0.count < $1.count }
+    }
+
+    nonisolated static func ordered(
+        _ rows: [ProgrammingRowV2], now: Date
+    ) -> [ProgrammingRowV2] {
+        rows.sorted { a, b in
+            let aNow = a.isOnNow(at: now), bNow = b.isOnNow(at: now)
+            if aNow != bNow { return aNow }
+            if aNow, a.end != b.end { return a.end < b.end }
+            if a.start != b.start { return a.start < b.start }
+            if a.title != b.title { return a.title < b.title }
+            return a.channel.name < b.channel.name
+        }
+    }
+}
+
 /// Batching constants for the Guide service. A separate
 /// enum (the IngestConstants pattern): immutable constants
 /// read from the service's background actor and from
@@ -836,6 +922,170 @@ actor GuideCatalogService {
             channelIds: Set(matches.map(\.channelId)),
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
     }
+    /// The Programming section's search (Dec 10, 2026):
+    /// stored programmes whose title or description match
+    /// every query word, joined to channels the active
+    /// profile can actually see. Visibility is not
+    /// re-implemented here: the ordinary scan runs with
+    /// the narrowing filters paused exactly as channel
+    /// search pauses them (no category, country,
+    /// favourites-only or Only-guide-data), so enabled
+    /// sources, hidden categories, the adult rule,
+    /// hide-unplayable and kids approved-only all hold by
+    /// the one definition - a kids profile's Programming
+    /// can only come from approved channels, because the
+    /// scan's key list is the approved set. Categories
+    /// whose EPG was skipped at ingest (hidden in every
+    /// profile) are naturally absent; what is stored is
+    /// still filtered here, never trusted.
+    ///
+    /// Bounded at panel scale: two store fetches (title,
+    /// description), each windowed to what has not ended,
+    /// anchored on the longest query word, sorted by
+    /// start and capped - never a whole programme table,
+    /// never the main thread. The token check and the
+    /// join are plain Swift over those values and the
+    /// held light rows.
+    func searchProgramming(
+        query: String, filter: GuideFilterV2,
+        refreshEpoch: Int = 0, refreshCompleted: Int = -1,
+        now: Date = Date()
+    ) async -> ProgrammingSearchResultV2 {
+        probe.record()
+        var result = ProgrammingSearchResultV2(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        let tokens = GuideSearchLogicV2.tokens(query)
+        guard let anchor = ProgrammingSearchLogicV2.anchor(tokens),
+              !filter.slugs.isEmpty else { return result }
+        let context = ModelContext(container)
+        // The guide-data facts first, two limit-1 reads:
+        // anything stored that has not ended, and how far
+        // it reaches.
+        var latest = FetchDescriptor<ProgrammeV2>(
+            predicate: #Predicate { $0.end > now },
+            sortBy: [SortDescriptor(\.end, order: .reverse)])
+        latest.fetchLimit = 1
+        latest.propertiesToFetch = [\.end]
+        result.guideThrough = ((try? context.fetch(latest)) ?? []).first?.end
+        result.hasGuideData = result.guideThrough != nil
+        guard result.hasGuideData else { return result }
+
+        var visible = filter
+        visible.searchQuery = ""
+        visible.programmeTvgKeys = []
+        visible.category = nil
+        visible.country = nil
+        visible.favoritesOnly = false
+        visible.onlyGuideData = false
+        let scan = await scan(
+            visible, refreshEpoch: refreshEpoch,
+            refreshCompleted: refreshCompleted)
+        let visibleKeys = Set(scan.keys)
+        var channelsByTvgKey: [String: [String]] = [:]
+        for row in heldRows
+        where visibleKeys.contains(row.key) && !row.tvgKey.isEmpty {
+            channelsByTvgKey[row.tvgKey, default: []].append(row.key)
+        }
+        guard !channelsByTvgKey.isEmpty else { return result }
+
+        // Title and description as separate anchored
+        // fetches (an OR across two contains clauses is
+        // exactly the multi-condition predicate shape this
+        // codebase does not trust); deduped by programme
+        // key, every token checked in Swift.
+        struct Stored {
+            var key: String; var channelId: String; var title: String
+            var desc: String; var start: Date; var end: Date
+        }
+        var byKey: [String: Stored] = [:]
+        var fetchCapped = false
+        for isTitle in [true, false] {
+            if Task.isCancelled { break }
+            var descriptor = isTitle
+                ? FetchDescriptor<ProgrammeV2>(
+                    predicate: #Predicate {
+                        $0.end > now
+                            && $0.title.localizedStandardContains(anchor)
+                    },
+                    sortBy: [SortDescriptor(\.start)])
+                : FetchDescriptor<ProgrammeV2>(
+                    predicate: #Predicate {
+                        $0.end > now
+                            && $0.desc.localizedStandardContains(anchor)
+                    },
+                    sortBy: [SortDescriptor(\.start)])
+            descriptor.fetchLimit = ProgrammingSearchLogicV2.fetchLimit
+            descriptor.propertiesToFetch = [
+                \.key, \.channelId, \.title, \.desc, \.start, \.end,
+            ]
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if rows.count >= ProgrammingSearchLogicV2.fetchLimit {
+                fetchCapped = true
+            }
+            for row in rows {
+                byKey[row.key] = Stored(
+                    key: row.key, channelId: row.channelId,
+                    title: row.title, desc: row.desc,
+                    start: row.start, end: row.end)
+            }
+        }
+        // Join before materialising channels: only matches
+        // on visible channels earn a ChannelRow fetch, and
+        // only the published page's channels at that.
+        struct Joined {
+            var channelKey: String; var programme: Stored
+        }
+        var joined: [Joined] = []
+        for programme in byKey.values
+        where ProgrammingSearchLogicV2.matches(
+            tokens: tokens, title: programme.title, desc: programme.desc) {
+            for channelKey in channelsByTvgKey[programme.channelId] ?? [] {
+                joined.append(Joined(channelKey: channelKey, programme: programme))
+            }
+        }
+        result.matchedCount = joined.count
+        result.capped = fetchCapped
+            || joined.count > ProgrammingSearchLogicV2.rowLimit
+        // Order on values first (the pure rule needs the
+        // channel name only as a tiebreak; the held rows
+        // have it), then fetch just the page's channels.
+        let names = Dictionary(
+            heldRows.map { ($0.key, $0.name) },
+            uniquingKeysWith: { first, _ in first })
+        let ordered = joined.sorted { a, b in
+            let aNow = a.programme.start <= now && now < a.programme.end
+            let bNow = b.programme.start <= now && now < b.programme.end
+            if aNow != bNow { return aNow }
+            if aNow, a.programme.end != b.programme.end {
+                return a.programme.end < b.programme.end
+            }
+            if a.programme.start != b.programme.start {
+                return a.programme.start < b.programme.start
+            }
+            if a.programme.title != b.programme.title {
+                return a.programme.title < b.programme.title
+            }
+            return (names[a.channelKey] ?? "") < (names[b.channelKey] ?? "")
+        }
+        let pageJoins = Array(ordered.prefix(ProgrammingSearchLogicV2.rowLimit))
+        let channelKeys = Array(Set(pageJoins.map(\.channelKey)))
+        let fetched = await page(
+            keys: channelKeys, offset: 0, limit: channelKeys.count)
+        let channelByKey = Dictionary(
+            fetched.rows.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first })
+        result.rows = pageJoins.compactMap { join in
+            channelByKey[join.channelKey].map { channel in
+                ProgrammingRowV2(
+                    channel: channel, title: join.programme.title,
+                    desc: join.programme.desc,
+                    start: join.programme.start, end: join.programme.end)
+            }
+        }
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        return result
+    }
+
 }
 
 /// What Guide search matches (Dec 10, 2026), pure so the
