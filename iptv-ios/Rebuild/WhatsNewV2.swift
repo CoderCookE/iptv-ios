@@ -24,6 +24,12 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — late, TV stability", lines: [
+            "The paused-background-work screen on the Apple TV is a proper screen now, built for the remote: focus starts on Resume, Not now - just watch is one press away, and Menu never throws you out of the app. The old banner sat where the remote could barely reach it.",
+            "Resume can no longer walk you back into the same crash. The app remembers which background job was running when it stopped; if the same job stops twice on the same build it stays on hold while everything else resumes, and Settings, Data names it and offers a deliberate retry. A new build always gets a clean chance.",
+            "Duplicate cleanup and TMDB enrichment no longer hold your whole catalog in memory. Cleanup finds the duplicates first and only holds those; enrichment works a page at a time. On the Apple TV that is the difference between hundreds of megabytes and tens. Settings, Data shows what is running, what is on hold, and how much the last cleanup actually held.",
+            "Still known and next: a big playlist load itself holds the whole file plus its key lists in memory, which is a lot on the Apple TV. That is the next performance slice, planned in detail, not rushed tonight.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — launch fix", lines: [
             "The bouncing icon is fixed at the root. The app used to update its whole library before showing anything, so the first launch after a big update could be killed by the system for taking too long - every time, since the update was still owed. Now the app opens instantly to a loading screen, updates the library behind it with a plain explanation and a timer if it takes a while, and can never be killed for it.",
             "If the library ever fails to open, you get a recovery screen instead of a crash: try again, the exact error, and an option to move the library aside as a backup and start fresh. Nothing is ever deleted for you.",

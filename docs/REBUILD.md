@@ -2683,3 +2683,107 @@ by Eric's build. `tools/check-imports.py` now greps the whole tree for
 Combine/SwiftData/SwiftUI markers without their import (comments and
 strings stripped) and exits nonzero with file:line. **Run it before
 every push.** First run found exactly the one violation Eric hit.
+
+**Safe mode a remote can use, crash-loop holds, and deferred #1 done
+(Dec 10, 2026, 22:27-22:47 EST, Eric on the actual AppleTV5,3).**
+22:27: "your safe load showed up, but it was quite ugly and hard to get
+to the buttons." Root cause from code: the banner was a `safeAreaInset`
+above the tvOS `TabView`, outside the tab bar's focus world, no focus
+section or default focus, iPhone type. TV safe mode is now a calm full
+screen before the tabs exist (the Who is watching shape): three big
+buttons, focus starting on Resume with the gate's re-landing loop and
+card style, Menu = Not now, leaving mounts Who is watching with its own
+default focus. iPhone keeps a material card; Not now hides the notice
+for the launch and changes no safety state, Settings -> Data keeps the
+Resume button.
+
+22:28, about a minute after Resume: "welp we crashed again." Which job
+is honestly unpinned from that build: on TV, Resume starts grouping
+(1,000-row checkpointed pages, yields to loads - the innocent),
+interrupted-load resume and stale-guide refresh (whole files, outside
+the bulk gate), and dedupe only when a load flow finishes with On Demand
+observing; enrichment never runs on TV. The launch marker now names the
+job and build (`dedupe` / `enrichment` / `loads`; grouping keeps its own
+marker), so the next death is a diagnosis. Crash-loop rules: two stops
+in one job on the SAME build holds that job through Resume (Resume is
+the other work); retrying the suspect is an explicit Settings -> Data
+action, session-only; finishing clears the count; a death on an older
+build never holds a newer one, because the newer build may be the fix;
+force-quit counts like a crash and the wording never accuses; held loads
+skip only automatic launch loads, manual Refresh untouched.
+
+A small-memory guard shipped first (under 3 GB physical memory - memory,
+not platform, so a 4 GB Apple TV 4K is not punished for the A8 - dedupe
+and enrichment deferred, unstamped, said plainly in Settings -> Data),
+then both passes were bounded the same run and left the deferred list;
+the guard's page scaling stays (10k under 3 GB, 50k above).
+**First real-device verdict, 22:47, guard+screen build `162d2f49`: "it
+seems to be alive so far, still waiting on the playlist to load"** -
+alive where the previous build died about a minute after Resume; one
+observation, load still in flight, not proof the whole load completes
+within memory.
+
+Deferred #1, done. Enrichment: each light page finished and dropped
+(cache genres, provider priming), counts plus two 30-capped claim lists
+cross pages, no lifetime cache claim set; TMDB cache batch reads are
+chunked IN fetches, not whole-kind. Dedupe: the rule untouched
+(`canonicalEntries`, survivor/source-union/resume/series stamps); scan
+one keeps one 64-bit FNV group hash per film (~9 MB at 1.17M, sorted in
+place), scan two keeps only candidates (multi-member groups plus lone
+re-keys, keys de-duplicated), apply in 250-entry batches with fresh
+contexts in final-key order so kind twins resolve as before. Collision
+can only add a candidate, so equivalence is by construction and tested
+with page-straddling groups (written, not run). No raw SQLite - light
+projections plus hashes suffice. Settings -> Data shows the last pass's
+candidate count. Estimates: enrichment pass single-digit MB on TV;
+dedupe ~9 MB of hashes, then candidates at a few hundred bytes each plus
+one apply batch - tens of MB unless the catalog is mostly duplicates,
+which the candidate count settles on device - against 1.84 GB iOS /
+1.38 GB TV baselines where either pass held hundreds of MB of arrays.
+Cost: dedupe scans twice at half speed, so a running pass is slower;
+unchanged catalogs still skip. Idle is unchanged by this run (no bulk
+job at all after stamps). Nothing compiled here; focus is device-only.
+
+**Next blocker candidate, named plainly: ingest itself (deferred #5,
+now first).** A TV playlist load holds simultaneously: the whole payload
+as one `String` for the load's life (fetch makes Data + String;
+`entryCount` and checkpoint `writePayload` each make another whole
+`Data(text.utf8)` copy transiently; checkpoint cap 768 MB), the film
+session's `seen` set (~1.17M keys), and on a refresh `slugFilmKeys`
+(another ~1.17M keys, read as one light fetch in one context) - plus
+bounded 5,000-entry chunks, which are fine. Plausibly 500-800 MB on a
+2 GB box in Debug, comparable to the dedupe arrays just removed, and
+the 22:47 load Eric is waiting on is this code. EPG is the same shape
+smaller: whole XMLTV `Data`, gunzip copy, `XMLParser(data:)` with all
+programmes accumulated in the delegate. Not touched tonight beyond
+naming it: Eric has a load in flight and ingest is the wrong thing to
+destabilize at 22:47.
+
+Streaming-parse plan (the next slice, in order). 1) Download to the
+checkpoint payload file directly (`URLSession` download / bytes to
+file), never Data+String; the checkpoint already has the file, offsets
+and seen-keys sidecar, so resume stops re-reading the payload whole.
+2) Chunked byte reader over the file: the chunker already cuts 5,000-
+entry chunks in bytes - feed it windows from a `FileHandle` at the
+checkpoint offset, decode one chunk at a time, favorites-first becomes
+a byte scan of the file or a first window pass. 3) Seen and stored keys
+without two million Strings: 64-bit key hashes like dedupe (seen as a
+sorted hash array / hash set, ~9-20 MB; stale detection then needs the
+stored keys walked once against seen hashes at finish, with exact-key
+verification for the stale candidates only - collisions must never
+delete a row, so finish verifies by key before deleting). The seen
+sidecar already persists keys on disk; restore can hash as it reads.
+4) `prepare()` paged like every other scan, no one-context million-row
+fetch. 5) EPG: `XMLParser(stream:)` over the downloaded file (gzip
+decompressed to a temp file in windows), delegate hands programmes out
+in batches to the ingest instead of accumulating; channel index already
+aborts at the first programme. 6) Chunk/entry sizes memory-scaled like
+the bulk jobs (5,000 is already modest; the win is the payload and key
+sets, not the chunk). What streaming will not fix: Debug Swift speed on
+an A8 is a large share of "still waiting" - judge duration in Release,
+memory in either. Baseline to collect first: Eric's load duration and
+Settings -> Data memory at finish (or where it stalls), Debug noted.
+Risks: favorites-first ordering, checkpoint byte-offset compatibility,
+finish() stale deletion correctness under hashes, XMLTV gzip streaming,
+and every parser test fixture must pass through the windowed reader at
+several window sizes, entries straddling windows included.
