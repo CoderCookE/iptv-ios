@@ -83,6 +83,15 @@ final class TmdbRailsCenterV2: ObservableObject {
 
     func entry(forKey key: String) -> Entry? { entries[key] }
 
+    /// Memory pressure: keep the most recent rails (the
+    /// ones likely on screen), shed the rest. They
+    /// re-read cache-first; nothing user-owned is here.
+    func shedKeepingMostRecent() {
+        guard let keep = order.last else { return }
+        entries = entries.filter { $0.key == keep }
+        order = [keep]
+    }
+
     func store(_ entry: Entry, forKey key: String) {
         if entries[key] == nil {
             order.append(key)

@@ -30,6 +30,7 @@ struct iptv_iosApp: App {
     /// screen, never a crash (LaunchSafetyV2.swift).
     init() {
         LaunchSafetyCenterV2.shared.beginIfNeeded()
+        MemoryPressureV2.shared.install()
     }
 
     var body: some Scene {

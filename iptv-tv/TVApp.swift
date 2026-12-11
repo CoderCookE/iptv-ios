@@ -49,6 +49,7 @@ struct IPTVTVApp: App {
     /// with the iPhone's.
     init() {
         LaunchSafetyCenterV2.shared.beginIfNeeded()
+        MemoryPressureV2.shared.install()
     }
 
     var body: some Scene {

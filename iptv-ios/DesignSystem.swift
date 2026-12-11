@@ -57,6 +57,10 @@ final class PosterImageCache {
         )
     }
 
+    /// Memory pressure: hand the decoded posters back.
+    /// They re-decode from the disk URL cache on demand.
+    func shed() { cache.removeAllObjects() }
+
     func image(for urlString: String) -> UIImage? {
         cache.object(forKey: urlString as NSString)
     }

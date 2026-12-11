@@ -418,6 +418,13 @@ final class LocalProxyServer {
         queue.sync { bufferTargets[sessionId] = seconds }
     }
 
+    /// Memory pressure: drop prefetched segments only.
+    /// Sessions, pins and playback are untouched; the
+    /// next segment simply goes upstream.
+    func shedPrefetchCaches() {
+        queue.sync { segmentCaches = [:] }
+    }
+
     func endSession(_ id: String) {
         queue.async { [weak self] in
             guard let self else { return }
