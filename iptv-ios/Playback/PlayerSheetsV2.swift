@@ -52,6 +52,10 @@ struct PlaybackSheetHostV2: View {
             // the centre starts playback, this only presents.
             .fullScreenCover(item: $center.activeSheet) { sheet in
                 switch sheet {
+                case .opening(let opening):
+                    PlayOpeningSheetV2(opening: opening) {
+                        center.cancelPendingPlay()
+                    }
                 case .liveAVPlayer(let data):
                     LivePlayerSheetV2(center: center, data: data)
                 case .liveVLC(let data):
@@ -62,6 +66,30 @@ struct PlaybackSheetHostV2: View {
                     VlcFilmPlayerSheetV2(center: center, data: data)
                 }
             }
+    }
+}
+
+/// The opening shell (Dec 11, 2026): the tap on
+/// screen while the store resolves origins and auth,
+/// with a Cancel that retires the request - a slow
+/// fetch can never pop a player in after it.
+private struct PlayOpeningSheetV2: View {
+    let opening: PlayOpeningV2
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 20) {
+            ProgressView()
+                .controlSize(.large)
+            Text(opening.title.isEmpty
+                 ? "Opening…" : "Opening \(opening.title)…")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+            Button("Cancel", role: .cancel) { onCancel() }
+                .buttonStyle(.bordered)
+        }
+        .padding(32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

@@ -362,6 +362,24 @@ enum ProfileStoreV2 {
         GuideProfileSelection.activeProfile(profiles: profiles, activeId: activeProfileId)
     }
 
+    /// The id of the Default THIS device seeded, if it
+    /// ever did (Dec 11, 2026 fresh-install profiles).
+    /// Provenance for SeededDefaultV2: an untouched
+    /// seed retires when synced profiles arrive, but a
+    /// Default the household already knows must not, and
+    /// the row itself cannot tell the two apart.
+    static let seededDefaultIdKey = "sync.seededDefaultProfileId.v2"
+    static var seededDefaultProfileId: String? {
+        get { UserDefaults.standard.string(forKey: seededDefaultIdKey) }
+        set {
+            if let newValue {
+                UserDefaults.standard.set(newValue, forKey: seededDefaultIdKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: seededDefaultIdKey)
+            }
+        }
+    }
+
     /// Make sure a Default profile exists in the v2 store.
     /// Called at launch (the gate's prepare, and
     /// ContentView's task) so the v2 Guide and On Demand
@@ -378,6 +396,7 @@ enum ProfileStoreV2 {
             context.insert(profile)
             try? context.save()
             activeProfileId = profile.id
+            seededDefaultProfileId = profile.id
             return
         }
         if activeProfileId == nil {

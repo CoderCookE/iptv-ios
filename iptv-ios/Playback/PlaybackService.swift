@@ -255,9 +255,19 @@ actor PlaybackService {
 
     // MARK: - Resume + recently watched (writes)
 
+    // Each history call names its profile, defaulting to
+    // the active one, and reads it ONCE: the id is shared
+    // UserDefaults, and re-reading it per row let a
+    // profile switch (or a parallel test suite holding an
+    // id there, Dec 11, 2026 CI) split one call across
+    // two profiles.
+
     /// The saved position for a film key, if any.
-    func resumePosition(forKey contentKey: String) async -> ResumeReadResultV2 {
-        let key = HistoryProfileV2.currentKey(contentKey)
+    func resumePosition(
+        forKey contentKey: String,
+        profileId: String = HistoryProfileV2.currentId()
+    ) async -> ResumeReadResultV2 {
+        let key = HistoryProfileV2.key(profileId: profileId, contentKey: contentKey)
         probe.record()
         var result = ResumeReadResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -279,9 +289,10 @@ actor PlaybackService {
         title: String,
         year: Int,
         posterURL: String,
-        group: String
+        group: String,
+        profileId: String = HistoryProfileV2.currentId()
     ) async -> PlaybackWriteResultV2 {
-        let key = HistoryProfileV2.currentKey(contentKey)
+        let key = HistoryProfileV2.key(profileId: profileId, contentKey: contentKey)
         probe.record()
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -303,7 +314,7 @@ actor PlaybackService {
                 title: title,
                 year: year,
                 posterURL: posterURL,
-                group: group))
+                group: group, profileId: profileId))
         }
         try? context.save()
         return result
@@ -312,8 +323,11 @@ actor PlaybackService {
     /// Delete a resume row (the film is finished — a
     /// position within 10 seconds of the end, decided by
     /// the player models, A.7).
-    func deleteResume(forKey contentKey: String) async -> PlaybackWriteResultV2 {
-        let key = HistoryProfileV2.currentKey(contentKey)
+    func deleteResume(
+        forKey contentKey: String,
+        profileId: String = HistoryProfileV2.currentId()
+    ) async -> PlaybackWriteResultV2 {
+        let key = HistoryProfileV2.key(profileId: profileId, contentKey: contentKey)
         probe.record()
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -330,7 +344,8 @@ actor PlaybackService {
             if SeriesGroupingStateV2.isReady(),
                let next = await SeriesGroupingService(container: container)
                    .nextEpisode(afterFilmKey: contentKey) {
-                let nextKey = HistoryProfileV2.currentKey(next.key)
+                let nextKey = HistoryProfileV2.key(
+                    profileId: profileId, contentKey: next.key)
                 let held = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
                     predicate: #Predicate { $0.key == nextKey })))?.first
                 if held == nil {
@@ -338,7 +353,8 @@ actor PlaybackService {
                         key: next.key, positionSeconds: 0,
                         durationSeconds: Double(next.durationSec),
                         title: next.title, year: next.year,
-                        posterURL: next.posterURL, group: next.group))
+                        posterURL: next.posterURL, group: next.group,
+                        profileId: profileId))
                     try? context.save()
                 }
             }
@@ -348,8 +364,11 @@ actor PlaybackService {
 
     /// Upsert the recently-watched row a live play
     /// records when it starts playing (v1's rule).
-    func recordRecentlyWatched(key contentKey: String, name: String) async -> PlaybackWriteResultV2 {
-        let key = HistoryProfileV2.currentKey(contentKey)
+    func recordRecentlyWatched(
+        key contentKey: String, name: String,
+        profileId: String = HistoryProfileV2.currentId()
+    ) async -> PlaybackWriteResultV2 {
+        let key = HistoryProfileV2.key(profileId: profileId, contentKey: contentKey)
         probe.record()
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -359,12 +378,12 @@ actor PlaybackService {
             existing.watchedAt = Date()
             existing.name = name
         } else {
-            context.insert(RecentlyWatchedV2(key: contentKey, name: name))
+            context.insert(RecentlyWatchedV2(
+                key: contentKey, name: name, profileId: profileId))
         }
         try? context.save()
         // The 30-per-profile cap, trimmed at the write so
         // no surface ever has to wonder (RecentlyViewedV2).
-        let profileId = HistoryProfileV2.currentId()
         let mine = ((try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? [])
             .filter { $0.profileId == profileId }
         let trim = Set(RecentlyViewedV2.keysToTrim(

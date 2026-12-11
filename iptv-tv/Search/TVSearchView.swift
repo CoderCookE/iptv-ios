@@ -433,7 +433,7 @@ struct TVSearchView: View {
     private func programmeRow(_ row: ProgrammingRowV2) -> some View {
         let locked = vpnLockedSlugs.contains(row.channel.playlistSlug)
         return Button {
-            if !locked { presenter.play(channelKey: row.channel.key) }
+            if !locked { presenter.play(channelKey: row.channel.key, name: row.channel.name) }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
@@ -506,7 +506,7 @@ struct TVSearchView: View {
         let programmes = windowStore.programmes(for: row.tvgKey)
         let nowNext = TVNowNextLogic.nowNext(programmes: programmes, now: now)
         return Button {
-            if !locked { presenter.play(channelKey: row.key) }
+            if !locked { presenter.play(channelKey: row.key, name: row.name) }
         } label: {
             HStack(spacing: 20) {
                 CachedPosterImage(
@@ -568,7 +568,7 @@ struct TVSearchView: View {
         .buttonStyle(TVRowButtonStyle())
         .contextMenu {
             if !locked {
-                Button("Play") { presenter.play(channelKey: row.key) }
+                Button("Play") { presenter.play(channelKey: row.key, name: row.name) }
             }
             Button(favoriteKeys.contains(row.key)
                 ? "Remove favorite" : "Add favorite") {

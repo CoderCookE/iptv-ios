@@ -40,6 +40,10 @@ struct TVProfileGateView: View {
     /// The window's work and models (ProfilePreloadV2).
     let preload: TVProfilePreloadV2
     @ObservedObject private var preloadLog = ProfilePreloadLogV2.shared
+    /// A seed-only TV whose iCloud profiles had not
+    /// arrived inside the gate's bounded wait says so;
+    /// the query above puts them on screen when they land.
+    @ObservedObject private var icloudSync = ICloudSettingsSync.shared
     /// Called once a profile is chosen and the preload
     /// budget is spent or the work is done.
     let onChosen: () -> Void
@@ -216,6 +220,11 @@ struct TVProfileGateView: View {
                         pinMessage = "Choose a PIN of at least 4 digits. It stays on this TV."
                         settingPin = true
                     }
+                }
+                if icloudSync.profilesMayStillArrive {
+                    Text("Still checking iCloud for your profiles - they will appear here when they arrive.")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
                 }
                 Text("Switch any time in Settings → Profiles.")
                     .font(.system(size: 22))

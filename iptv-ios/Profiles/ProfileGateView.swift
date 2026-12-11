@@ -72,6 +72,11 @@ struct ProfileGateView: View {
     /// The v2 preload holder, created in prepare().
     @State private var preloadV2: AppPreloadV2?
     @State private var ready = false
+    /// What prepare() is doing, when it is worth naming:
+    /// a fresh install may spend a few seconds waiting
+    /// for iCloud's profiles, and a bare spinner is how
+    /// that reads as a hang.
+    @State private var preparingLine = "Loading…"
     @State private var entered = false
     /// The profile Eric just tapped, while the loading screen
     /// waits for its preload (see beginEntry). Nil on the
@@ -99,7 +104,7 @@ struct ProfileGateView: View {
                 }
                 .modelContainer(rebuildContainer)
             } else {
-                ProgressView("Loading…")
+                ProgressView { Text(preparingLine) }
             }
         }
         // A safe-area inset, not an overlay (Dec 10, 2026):
@@ -214,8 +219,14 @@ struct ProfileGateView: View {
     ///      always has at least one row and the preload
     ///      builders can read the active profile;
     ///   3. the demo seed on a completely empty store;
-    ///   4. the v2 preload warm behind the picker.
-    /// The picker shows only when all four have landed
+    ///   4. iCloud sync started HERE, with a bounded wait
+    ///      for synced profiles on a seed-only device
+    ///      (Dec 11, 2026 - sync used to start in
+    ///      ContentView, after the pick, so a fresh
+    ///      install's gate could only ever offer Default);
+    ///   5. the v2 preload warm behind the picker, for
+    ///      whichever profile sync settled on.
+    /// The picker shows only when all five have landed
     /// (`ready`), so nothing the picker or the preload
     /// reads can race the copy. The copy is dozens of
     /// setup rows read from a local file — bounded, and
@@ -249,6 +260,9 @@ struct ProfileGateView: View {
         LaunchSafetyCenterV2.shared.runOrDefer {
             SeriesGroupingCenterV2.shared.start(container: rebuildContainer)
         }
+        preparingLine = "Checking iCloud for your profiles…"
+        await ICloudSettingsSync.shared.startForProfileGate(
+            context: ModelContext(rebuildContainer))
         let holder = AppPreloadV2(container: rebuildContainer)
         preloadV2 = holder
         startV2Preload(holder)

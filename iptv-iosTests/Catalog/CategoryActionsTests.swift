@@ -165,18 +165,23 @@ struct CategoryActionsTests {
     @Test func clearRecentsFreshInputsAndEpoch() throws {
         let container = try RebuildSchema.makeContainer(inMemory: true)
         let context = ModelContext(container)
-        let mine = HistoryProfileV2.currentId()
-        context.insert(RecentlyWatchedV2(key: "c1", name: "One"))
+        // Named, not the active id in shared
+        // UserDefaults a parallel suite may move
+        // mid-test (Dec 11, 2026 CI race).
+        let mine = "p1"
+        context.insert(RecentlyWatchedV2(
+            key: "c1", name: "One", profileId: mine))
         let other = RecentlyWatchedV2(
             key: "c2", name: "Two", profileId: mine + "-someone-else")
         context.insert(other)
         try context.save()
-        #expect(GuideUserInputsV2.read(context: context).recentsStored)
+        #expect(GuideUserInputsV2.read(
+            context: context, profileId: mine).recentsStored)
 
         let epochBefore = CatalogInvalidationV2.shared.epoch
-        WatchHistoryV2.clearChannels(context: context)
+        WatchHistoryV2.clearChannels(context: context, profileId: mine)
         #expect(CatalogInvalidationV2.shared.epoch > epochBefore)
-        let fresh = GuideUserInputsV2.read(context: context)
+        let fresh = GuideUserInputsV2.read(context: context, profileId: mine)
         #expect(!fresh.recentsStored)
         #expect(fresh.recentsKeys.isEmpty)
         // The other profile's history is untouched.

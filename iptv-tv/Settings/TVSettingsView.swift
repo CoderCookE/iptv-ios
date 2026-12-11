@@ -316,6 +316,12 @@ struct TVAddSourceView: View {
     @State private var authUsername = ""
     @State private var authSecret = ""
     @State private var isValidating = false
+    /// The check in flight, held so it can be stopped
+    /// (Dec 11, 2026 freeze fix): Cancel below, or
+    /// leaving the form, cancels the download and scan -
+    /// a source is never added behind the user's back
+    /// minutes after they walked away.
+    @State private var validationTask: Task<Void, Never>?
     @State private var errorText: String?
     @State private var successText: String?
 
@@ -388,10 +394,22 @@ struct TVAddSourceView: View {
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty
                               || urlText.trimmingCharacters(in: .whitespaces).isEmpty
                               || isValidating)
+                    if isValidating {
+                        // The check downloads the playlist
+                        // once to prove it is one; on a big
+                        // panel that is a real wait, and it
+                        // is the user's to stop. Focusable,
+                        // so the remote is never trapped on
+                        // a disabled button.
+                        Button("Cancel the check") {
+                            validationTask?.cancel()
+                        }
+                    }
                 }
             }
             .navigationTitle("Add source")
         }
+        .onDisappear { validationTask?.cancel() }
     }
 
     private func addSource() {
@@ -422,12 +440,18 @@ struct TVAddSourceView: View {
         // http(s) URL that really does point at an M3U playlist.
         // The file is fetched and checked here, so a typo'd URL
         // is reported in the form instead of landing as a dead
-        // source (the runner would only stamp the row).
-        Task {
+        // source (the runner would only stamp the row). The
+        // check itself is off the main actor and chunked
+        // (M3UValidator, Dec 11, 2026): this task only
+        // awaits it, so the form and the remote stay live.
+        validationTask = Task {
             let entries: Int
             do {
                 entries = try await M3UValidator.validate(
                     urlString: trimmedURL, authorization: authorization)
+            } catch is CancellationError {
+                isValidating = false
+                return
             } catch let error as PlaylistValidationError {
                 isValidating = false
                 errorText = error.errorDescription ?? "That playlist could not be loaded."

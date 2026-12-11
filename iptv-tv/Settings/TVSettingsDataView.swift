@@ -315,6 +315,10 @@ struct TVICloudSyncView: View {
                     Text(detail)
                         .font(.callout).foregroundStyle(.secondary)
                 }
+                if let gate = icloudSync.gateSyncNote {
+                    Text(gate)
+                        .font(.callout).foregroundStyle(.secondary)
+                }
             }
         }
         .navigationTitle("iCloud sync")

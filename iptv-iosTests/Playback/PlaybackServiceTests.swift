@@ -164,19 +164,22 @@ struct PlaybackServiceTests {
     }
 
     // MARK: - Resume + recently watched
+    // A named profile, never the active id in shared
+    // UserDefaults a parallel suite may move between
+    // calls (Dec 11, 2026 CI race).
 
     @Test func resumeRoundTripsWithScalarDisplayFields() async throws {
         let container = try makeContainer()
         let service = PlaybackService(container: container)
 
-        let empty = await service.resumePosition(forKey: "vod|dune|2021")
+        let empty = await service.resumePosition(forKey: "vod|dune|2021", profileId: "p1")
         #expect(empty.positionSeconds == nil)
 
         _ = await service.saveResume(
             key: "vod|dune|2021", positionSeconds: 300, durationSeconds: 900,
             title: "Dune", year: 2021, posterURL: "https://img.example/d.jpg",
-            group: "Movies")
-        let saved = await service.resumePosition(forKey: "vod|dune|2021")
+            group: "Movies", profileId: "p1")
+        let saved = await service.resumePosition(forKey: "vod|dune|2021", profileId: "p1")
         #expect(saved.positionSeconds == 300)
         #expect(saved.durationSeconds == 900)
 
@@ -193,21 +196,21 @@ struct PlaybackServiceTests {
         _ = await service.saveResume(
             key: "vod|dune|2021", positionSeconds: 450, durationSeconds: 900,
             title: "Dune", year: 2021, posterURL: "https://img.example/d.jpg",
-            group: "Movies")
-        let moved = await service.resumePosition(forKey: "vod|dune|2021")
+            group: "Movies", profileId: "p1")
+        let moved = await service.resumePosition(forKey: "vod|dune|2021", profileId: "p1")
         #expect(moved.positionSeconds == 450)
         #expect(try context.fetchCount(FetchDescriptor<ResumePositionV2>()) == 1)
 
-        _ = await service.deleteResume(forKey: "vod|dune|2021")
-        let gone = await service.resumePosition(forKey: "vod|dune|2021")
+        _ = await service.deleteResume(forKey: "vod|dune|2021", profileId: "p1")
+        let gone = await service.resumePosition(forKey: "vod|dune|2021", profileId: "p1")
         #expect(gone.positionSeconds == nil)
     }
 
     @Test func recentlyWatchedUpsertsOneRow() async throws {
         let container = try makeContainer()
         let service = PlaybackService(container: container)
-        _ = await service.recordRecentlyWatched(key: "panel|abc", name: "ABC")
-        _ = await service.recordRecentlyWatched(key: "panel|abc", name: "ABC News")
+        _ = await service.recordRecentlyWatched(key: "panel|abc", name: "ABC", profileId: "p1")
+        _ = await service.recordRecentlyWatched(key: "panel|abc", name: "ABC News", profileId: "p1")
         let context = ModelContext(container)
         let rows = try context.fetch(FetchDescriptor<RecentlyWatchedV2>())
         #expect(rows.count == 1)

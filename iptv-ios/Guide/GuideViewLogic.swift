@@ -304,11 +304,29 @@ struct GuideEpgStateV2: Equatable, Sendable {
 enum GuideEpgLoadingV2 {
     /// Slugs whose rows say Loading…: downloading now, or
     /// owed a first guide that has not failed.
+    ///
+    /// Dec 11, 2026 (Eric, Apple TV: "the EPG guide are
+    /// just always 'loading'"): owed-and-not-failed was
+    /// Loading FOREVER whenever no fetch ever ran or an
+    /// attempt ended without a stamp - a channel load
+    /// that never finished left lastFetchedAt nil and
+    /// every guide flow required that stamp, the launch
+    /// refresh read the row's own isEnabled while the
+    /// Guide shows profile switches, a cancelled or
+    /// no-profile-wants-it ingest recorded nothing. The
+    /// flows now fetch those cases (GuideLoadRunner),
+    /// and an attempt that still ends without data lands
+    /// in endedWithoutData: its rows stop saying
+    /// Loading this session, and the source detail says
+    /// why with a Refresh guide button. Downloading now
+    /// always wins - a retry is loading again.
     static func loadingSlugs(
-        states: [GuideEpgStateV2], downloading: Set<String>
+        states: [GuideEpgStateV2], downloading: Set<String>,
+        endedWithoutData: Set<String> = []
     ) -> Set<String> {
         downloading.union(states.compactMap {
-            $0.hasGuide && !$0.failed && (!$0.loaded || $0.refetchOwed) ? $0.slug : nil
+            $0.hasGuide && !$0.failed && (!$0.loaded || $0.refetchOwed)
+                && !endedWithoutData.contains($0.slug) ? $0.slug : nil
         })
     }
 
@@ -356,6 +374,79 @@ enum GuideEpgLoadingV2 {
             parts.append("no guide for \(guideLess.joined(separator: ", "))")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// When a guide may fetch, pure (Dec 11, 2026 always-
+/// Loading). Channels in the store are the requirement,
+/// not the channel load's completion stamp: a panel
+/// load cut off mid-file on the A8 commits tens of
+/// thousands of channels and no stamp, and requiring
+/// the stamp meant its guide could never fetch while
+/// its rows said Loading. A guide fetched against a
+/// partial catalog is owed again once the channels
+/// finish - the stamp comparison is that debt, so
+/// partial-now never means partial-forever.
+enum EpgFetchEligibilityV2 {
+    static func hasChannelsToGuide(
+        channelsLoadedAt: Date?, storedChannels: Int
+    ) -> Bool {
+        channelsLoadedAt != nil || storedChannels > 0
+    }
+
+    static func guidePredatesChannels(
+        guideLoadedAt: Date?, channelsLoadedAt: Date?
+    ) -> Bool {
+        guard let guideLoadedAt, let channelsLoadedAt else { return false }
+        return guideLoadedAt < channelsLoadedAt
+    }
+
+    /// The source detail's EPG diagnostics, one honest
+    /// line: what the last fetch did, or exactly why the
+    /// rows say what they say. Dates arrive preformatted
+    /// so this stays pure.
+    static func diagnosticsLine(
+        hasGuide: Bool, downloading: Bool,
+        lastFetchText: String?, error: String?,
+        refetchOwed: Bool, endedWithoutData: Bool,
+        channelsLoadedAt: Date?, storedChannels: Int,
+        guideChannelCount: Int, matchedByVariant: Int,
+        matchedByName: Int, skippedChannels: Int
+    ) -> String {
+        if !hasGuide {
+            return "Guide: no EPG address for this source, so its rows say Unknown."
+        }
+        if downloading {
+            return "Guide: downloading now."
+        }
+        if let error {
+            return "Guide last failed: \(error) Refresh guide tries again."
+        }
+        if let lastFetchText {
+            var parts = ["Guide loaded \(lastFetchText)"]
+            if guideChannelCount > 0 {
+                parts.append("the guide lists \(guideChannelCount.formatted()) channels")
+            }
+            if matchedByVariant + matchedByName > 0 {
+                parts.append("\((matchedByVariant + matchedByName).formatted()) matched by name or id spelling")
+            }
+            if skippedChannels > 0 {
+                parts.append("\(skippedChannels.formatted()) in categories no profile shows, skipped")
+            }
+            if refetchOwed { parts.append("a refetch is owed") }
+            return parts.joined(separator: " · ") + "."
+        }
+        if endedWithoutData {
+            return "Guide: the last attempt this session ended without data (stopped, or no profile wants this source), so the rows stopped saying Loading. Refresh guide tries again."
+        }
+        if !hasChannelsToGuide(channelsLoadedAt: channelsLoadedAt,
+                               storedChannels: storedChannels) {
+            return "Guide: never fetched - no channels are stored yet to match it against."
+        }
+        if channelsLoadedAt == nil {
+            return "Guide: never fetched yet. The channel load never finished, but \(storedChannels.formatted()) channels are stored, so the guide can fetch against them - Refresh guide, or the next launch, does it."
+        }
+        return "Guide: never fetched yet - Refresh guide, or the next launch, does it."
     }
 }
 

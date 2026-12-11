@@ -59,6 +59,7 @@ struct TVPlaylistDetailView: View {
     @State private var headersMessage: String?
     @State private var refreshMessage: String?
     @State private var isRefreshing = false
+    @State private var isRefreshingGuide = false
     @State private var showingDeleteConfirm = false
     @State private var showingClearConfirm = false
     @State private var storedChannels: Int?
@@ -79,6 +80,27 @@ struct TVPlaylistDetailView: View {
         _storedChannels = State(initialValue: channelCount)
         _editAuthKind = State(initialValue: playlist.authKind)
         _editAuthUsername = State(initialValue: playlist.authUsername)
+    }
+
+    private var epgDiagnostics: String {
+        EpgFetchEligibilityV2.diagnosticsLine(
+            hasGuide: !playlist.epgURL.isEmpty
+                || XtreamURL.derivedGuideURL(
+                    playlistURL: playlist.url,
+                    authUsername: playlist.authUsername) != nil,
+            downloading: center.progress(for: playlist.slug)?.stage == .loadingGuide,
+            lastFetchText: playlist.epgLastFetchedAt.map {
+                $0.formatted(date: .abbreviated, time: .shortened)
+            },
+            error: playlist.epgLastFetchError,
+            refetchOwed: playlist.epgRefetchOwed,
+            endedWithoutData: runner.epgEndedWithoutDataSlugs.contains(playlist.slug),
+            channelsLoadedAt: playlist.lastFetchedAt,
+            storedChannels: storedChannels ?? 0,
+            guideChannelCount: playlist.epgGuideChannelCount,
+            matchedByVariant: playlist.epgMatchedByVariantCount,
+            matchedByName: playlist.epgMatchedByNameCount,
+            skippedChannels: playlist.epgSkippedChannelCount)
     }
 
     private var activeProfile: ViewingProfileV2? {
@@ -104,13 +126,17 @@ struct TVPlaylistDetailView: View {
                             ? "Guide (EPG)" : "Guide (EPG) · \(playlist.epgLabel)",
                         value: SettingsStatusLogicV2.displayURL(playlist.epgURL),
                         monospaced: true)
-                    if let error = playlist.epgLastFetchError {
-                        Text("Guide last failed: \(error)")
-                            .foregroundStyle(.red)
-                    } else if let fetched = playlist.epgLastFetchedAt {
-                        Text("Guide loaded \(fetched, style: .relative) ago")
-                            .foregroundStyle(.secondary)
-                    }
+                }
+                if playlist.kind.isLive {
+                    // The whole EPG story, always (Dec 11,
+                    // 2026 always-Loading: this screen said
+                    // nothing at all for a guide that had
+                    // never fetched, or had no address yet,
+                    // which is exactly the state that needed
+                    // explaining).
+                    Text(epgDiagnostics)
+                        .foregroundStyle(playlist.epgLastFetchError == nil
+                                         ? Color.secondary : Color.red)
                 }
                 if let counts = SettingsStatusLogicV2.countsText(
                     isLive: playlist.kind.isLive, isVod: playlist.kind.isVod,
@@ -152,6 +178,22 @@ struct TVPlaylistDetailView: View {
                     refreshNow()
                 }
                 .disabled(isRefreshing)
+                if playlist.kind.isLive {
+                    // The iPhone detail's Refresh guide, which
+                    // the TV never had (Dec 11, 2026): a guide
+                    // that never fetched could not be asked
+                    // for from the couch at all. Forced, and
+                    // derivation first, through the runner.
+                    Button(isRefreshingGuide ? "Refreshing guide…" : "Refresh guide (EPG)") {
+                        guard !isRefreshingGuide else { return }
+                        isRefreshingGuide = true
+                        Task {
+                            await runner.refreshGuide(playlist)
+                            isRefreshingGuide = false
+                        }
+                    }
+                    .disabled(isRefreshingGuide)
+                }
                 if let refreshMessage {
                     Text(refreshMessage)
                         .font(.callout)

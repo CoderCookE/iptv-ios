@@ -30,6 +30,11 @@ struct ProfilePickerViewV2: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     var onChosen: (ViewingProfileV2) -> Void
+    /// Sync runs behind this picker now (Dec 11, 2026):
+    /// the query above is what makes a late-arriving
+    /// profile appear in place, and this is only for
+    /// saying one may still be coming.
+    @ObservedObject private var icloudSync = ICloudSettingsSync.shared
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showingAddProfile = false
@@ -126,6 +131,15 @@ struct ProfilePickerViewV2: View {
                 ForEach(profiles.filter { $0.settings.kind == .kids }) { kid in
                     Text(KidsParentV2.relationshipLine(kid: kid, in: profiles))
                         .font(.caption).foregroundStyle(.secondary)
+                }
+                if icloudSync.profilesMayStillArrive {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("Still checking iCloud for your profiles - they will appear here when they arrive.")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 32)
                 }
                 Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Pick one to continue; you can switch profiles any time in Settings → Profile.")
                     .font(.footnote)

@@ -129,6 +129,15 @@ final class GuideLoadRunner: ObservableObject {
     /// "Riverman: 12 added, 3 updated, 1 removed" —
     /// shown under the filter bar until the next refresh.
     @Published private(set) var refreshMessage: String?
+    /// Guides whose attempt this session ended without
+    /// data and without an error stamp - cancelled, or
+    /// the ingest refused a source no profile wants
+    /// (Dec 11, 2026 always-Loading). Their rows stop
+    /// saying Loading; a new attempt clears the slug
+    /// first, so a retry loads visibly again. Session
+    /// state on purpose: the next launch owes the fetch
+    /// afresh.
+    @Published private(set) var epgEndedWithoutDataSlugs: Set<String> = []
 
     private let container: ModelContainer
     private let ingest: IngestService
@@ -807,8 +816,16 @@ final class GuideLoadRunner: ObservableObject {
         for playlist in currentProfileFirst(guideTargets) {
             await BulkWorkPauseV2.waitOutPlayback()
             if Task.isCancelled { return }
+            // Stored channels suffice here too (Dec 11,
+            // 2026): this guard used to CLEAR an interrupted
+            // guide's checkpoint when the channel stamp was
+            // missing, discarding the resume outright.
             guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
-                  freshFacts(slug: playlist.slug)?.channelsLoaded == true
+                  let fresh = freshGuideStamps(slug: playlist.slug),
+                  EpgFetchEligibilityV2.hasChannelsToGuide(
+                    channelsLoadedAt: fresh.channelsLoadedAt,
+                    storedChannels: fresh.channelsLoadedAt == nil
+                        ? storedCounts(slug: playlist.slug).channels : 0)
             else {
                 checkpoints.clear(slug: playlist.slug)
                 continue
@@ -839,11 +856,24 @@ final class GuideLoadRunner: ObservableObject {
         for playlist in targets { healDerivedGuideURL(playlist) }
         let eligible = targets.filter { playlist in
             guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
-                  let facts = freshFacts(slug: playlist.slug),
-                  facts.channelsLoaded
+                  let fresh = freshGuideStamps(slug: playlist.slug),
+                  // Stored channels, not only the completion
+                  // stamp (Dec 11, 2026): a load cut off
+                  // mid-file leaves channels and no stamp,
+                  // and this guard used to bar its guide
+                  // forever while the rows said Loading.
+                  EpgFetchEligibilityV2.hasChannelsToGuide(
+                    channelsLoadedAt: fresh.channelsLoadedAt,
+                    storedChannels: fresh.channelsLoadedAt == nil
+                        ? storedCounts(slug: playlist.slug).channels : 0)
             else { return false }
-            return force || !facts.guideLoaded
+            return force || fresh.guideLoadedAt == nil
                 || checkpoints.marker(slug: playlist.slug)?.work == .guide
+                // Fetched against a partial catalog, then
+                // the channels finished: owed again.
+                || EpgFetchEligibilityV2.guidePredatesChannels(
+                    guideLoadedAt: fresh.guideLoadedAt,
+                    channelsLoadedAt: fresh.channelsLoadedAt)
         }
         guard !eligible.isEmpty else { return }
         await epg.pruneStaleProgrammes()
@@ -889,6 +919,7 @@ final class GuideLoadRunner: ObservableObject {
                     authUsername: playlist.authUsername),
                 startedAt: Date()))
         }
+        epgEndedWithoutDataSlugs.remove(slug)
         let background = LoadBackgroundTime()
         center.report(
             slug: slug,
@@ -899,7 +930,7 @@ final class GuideLoadRunner: ObservableObject {
             center.setInterrupted(checkpoints.allMarkers())
         }
         do {
-            _ = try await epg.ingest(
+            let report = try await epg.ingest(
                 input: EpgIngestInput(playlist: playlist), force: force,
                 progress: { [weak self, center] progress in
                     // The service calls this on its own
@@ -925,7 +956,24 @@ final class GuideLoadRunner: ObservableObject {
                     }
                 })
             if wroteMarker { checkpoints.clear(slug: slug) }
+            if !report.didRun {
+                // Refused (no profile wants it) or throttled
+                // with nothing stamped: Loading ends here,
+                // honestly, instead of standing forever.
+                // A throttled guide has a stamp, so its
+                // rows already had data to say Unknown
+                // over; the ledger only silences owed rows.
+                epgEndedWithoutDataSlugs.insert(slug)
+            }
         } catch {
+            // A cancelled attempt stamps nothing by design;
+            // the ledger is what stops its rows saying
+            // Loading for the rest of the session. A real
+            // failure stamped the row, and failed rows
+            // already say Unknown with the reason named.
+            if Task.isCancelled {
+                epgEndedWithoutDataSlugs.insert(slug)
+            }
             // Cancellation and failure alike: the service
             // recorded what there is to record (nothing
             // for a stopped load; the error on the row
@@ -941,6 +989,32 @@ final class GuideLoadRunner: ObservableObject {
     /// user-scale context — the guide phase's eligibility
     /// test, for the reason runGuidePhase's comment
     /// gives.
+    /// One row's channel and guide stamps, fresh - the
+    /// guide phase's eligibility currency (Dec 11, 2026).
+    private func freshGuideStamps(
+        slug: String
+    ) -> (channelsLoadedAt: Date?, guideLoadedAt: Date?)? {
+        let context = ModelContext(container)
+        guard let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            predicate: #Predicate { $0.slug == slug })))?.first
+        else { return nil }
+        return (row.lastFetchedAt, row.epgLastFetchedAt)
+    }
+
+    /// Switched on for ANY profile (Dec 11, 2026): the
+    /// launch guide refresh read the row's own isEnabled
+    /// while every Guide reads profile switches, so a
+    /// source a synced profile switched on over an off
+    /// row showed channels whose guide never fetched.
+    private func anyProfileEnabled(
+        _ playlist: PlaylistV2, profiles: [ViewingProfileV2]
+    ) -> Bool {
+        guard !profiles.isEmpty else { return playlist.isEnabled }
+        return profiles.contains {
+            ProfileStoreV2.isPlaylistEnabled(playlist, profile: $0)
+        }
+    }
+
     private func freshFacts(slug: String) -> SourceLoadFactsV2? {
         let context = ModelContext(container)
         let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
@@ -1002,11 +1076,22 @@ final class GuideLoadRunner: ObservableObject {
         let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
             sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         for playlist in playlists { healDerivedGuideURL(playlist) }
+        let profiles = (try? context.fetch(
+            FetchDescriptor<ViewingProfileV2>())) ?? []
         let stale = playlists.filter { playlist in
-            playlist.kind.isLive && playlist.isEnabled
+            playlist.kind.isLive
+                && anyProfileEnabled(playlist, profiles: profiles)
                 && !playlist.epgURL.isEmpty
-                && playlist.lastFetchedAt != nil
+                // Stored channels count, stamp or no stamp
+                // (Dec 11, 2026 always-Loading).
+                && EpgFetchEligibilityV2.hasChannelsToGuide(
+                    channelsLoadedAt: playlist.lastFetchedAt,
+                    storedChannels: playlist.lastFetchedAt == nil
+                        ? storedCounts(slug: playlist.slug).channels : 0)
                 && (playlist.epgRefetchOwed
+                    || EpgFetchEligibilityV2.guidePredatesChannels(
+                        guideLoadedAt: playlist.epgLastFetchedAt,
+                        channelsLoadedAt: playlist.lastFetchedAt)
                     || (playlist.epgLastFetchedAt.map {
                         now.timeIntervalSince($0) > 6 * 3_600
                     } ?? true))
@@ -1040,9 +1125,13 @@ final class GuideLoadRunner: ObservableObject {
         let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
             sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         for playlist in playlists { healDerivedGuideURL(playlist) }
-        let owed = playlists.filter {
-            $0.epgRefetchOwed && $0.kind.isLive
-                && !$0.epgURL.isEmpty && $0.lastFetchedAt != nil
+        let owed = playlists.filter { playlist in
+            playlist.epgRefetchOwed && playlist.kind.isLive
+                && !playlist.epgURL.isEmpty
+                && EpgFetchEligibilityV2.hasChannelsToGuide(
+                    channelsLoadedAt: playlist.lastFetchedAt,
+                    storedChannels: playlist.lastFetchedAt == nil
+                        ? storedCounts(slug: playlist.slug).channels : 0)
         }
         guard !owed.isEmpty else { return }
         await BulkWorkPauseV2.waitOutPlayback()

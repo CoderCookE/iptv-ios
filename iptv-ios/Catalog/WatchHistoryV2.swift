@@ -49,10 +49,22 @@ import SwiftData
 
 enum WatchHistoryV2 {
 
+    // Every delete names its profile, defaulting to the
+    // active one (Dec 11, 2026 CI): the id lives in shared
+    // UserDefaults, Swift Testing runs suites in parallel,
+    // and a profile suite holding an id there mid-test
+    // re-keyed another suite's history rows under it
+    // (774/776 - the two failures were this race, not the
+    // code under test). Callers in the app take the
+    // default; tests say whose history they mean.
+
     /// Remove one film / imported video: its resume row
     /// and any channel row under the same key.
-    static func removeFilm(key contentKey: String, context: ModelContext) {
-        let key = HistoryProfileV2.currentKey(contentKey)
+    static func removeFilm(
+        key contentKey: String, context: ModelContext,
+        profileId: String = HistoryProfileV2.currentId()
+    ) {
+        let key = HistoryProfileV2.key(profileId: profileId, contentKey: contentKey)
         let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
             predicate: #Predicate { $0.key == key }))) ?? []
         for row in resumes { context.delete(row) }
@@ -66,8 +78,11 @@ enum WatchHistoryV2 {
     /// Clear Continue Watching: every resume row, and
     /// nothing else. The sync tombstones follow from the
     /// rows being gone (see the header).
-    static func clearFilms(context: ModelContext) {
-        let mine = HistoryProfileV2.currentId()
+    static func clearFilms(
+        context: ModelContext,
+        profileId: String = HistoryProfileV2.currentId()
+    ) {
+        let mine = profileId
         let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
             predicate: #Predicate { $0.profileId == mine }))) ?? []
         for row in resumes { context.delete(row) }
@@ -76,8 +91,11 @@ enum WatchHistoryV2 {
     }
 
     /// Remove one channel from Recently Watched.
-    static func removeChannel(key contentKey: String, context: ModelContext) {
-        let key = HistoryProfileV2.currentKey(contentKey)
+    static func removeChannel(
+        key contentKey: String, context: ModelContext,
+        profileId: String = HistoryProfileV2.currentId()
+    ) {
+        let key = HistoryProfileV2.key(profileId: profileId, contentKey: contentKey)
         let watched = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>(
             predicate: #Predicate { $0.key == key }))) ?? []
         for row in watched { context.delete(row) }
@@ -86,8 +104,11 @@ enum WatchHistoryV2 {
     }
 
     /// Clear the channel history, and nothing else.
-    static func clearChannels(context: ModelContext) {
-        let mine = HistoryProfileV2.currentId()
+    static func clearChannels(
+        context: ModelContext,
+        profileId: String = HistoryProfileV2.currentId()
+    ) {
+        let mine = profileId
         let watched = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>(
             predicate: #Predicate { $0.profileId == mine }))) ?? []
         for row in watched { context.delete(row) }

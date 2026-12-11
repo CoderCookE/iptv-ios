@@ -265,10 +265,14 @@ struct DedupeServiceTests {
         // (migrating) row wins the contest.
         context.insert(ResumePositionV2(
             key: "vod|american gladiators|0", positionSeconds: 42,
-            updatedAt: Date(timeIntervalSince1970: 2000), title: "American Gladiators"))
+            updatedAt: Date(timeIntervalSince1970: 2000), title: "American Gladiators",
+            // Named: the active id is shared UserDefaults
+            // a parallel suite may be holding (Dec 11 CI).
+            profileId: ""))
         context.insert(ResumePositionV2(
             key: "vod|american gladiators|2008", positionSeconds: 7,
-            updatedAt: Date(timeIntervalSince1970: 1000), title: "American Gladiators"))
+            updatedAt: Date(timeIntervalSince1970: 1000), title: "American Gladiators",
+            profileId: ""))
         try context.save()
 
         let outcome = await makeService(container).run()

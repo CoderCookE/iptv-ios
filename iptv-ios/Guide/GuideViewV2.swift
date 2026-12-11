@@ -574,7 +574,8 @@ struct GuideContentViewV2: View {
             },
             downloading: Set(center.progressBySlug.compactMap { slug, progress in
                 progress.stage == .loadingGuide ? slug : nil
-            }))
+            }),
+            endedWithoutData: runner.epgEndedWithoutDataSlugs)
     }
 
     /// The guide verdict line (Dec 10, 2026): matched
