@@ -661,6 +661,48 @@ actor TmdbServiceV2 {
         }
     }
 
+    /// One season of one show, whole (Dec 11, 2026,
+    /// Eric: "we also want the episode details to show
+    /// up?"). /tv/<id>/season/<n> is the one call that
+    /// carries every episode in the season, so a detail
+    /// opening is one request for the season on screen
+    /// and one more per season Eric actually opens -
+    /// never the whole show upfront, never a row. The
+    /// id is the show detail's already-matched TMDB id,
+    /// so no second search can match a different show
+    /// than the header shows; the caller refuses a
+    /// movie-fallback match (TmdbDetailsV2.isTVDetails).
+    /// Metadata rules as everywhere: 30 days cached,
+    /// stale on failure, the shared throttle and dedupe
+    /// underneath. A season TMDB does not have (panels
+    /// invent specials) is nil and is NOT negative-cached
+    /// for 30 days - TMDB fills seasons in, and one
+    /// throttled call per opening is the honest price.
+    func tvSeason(tmdbId: Int, seasonNumber: Int) async -> TmdbSeasonV2? {
+        guard hasKey, tmdbId > 0, seasonNumber >= 0 else { return nil }
+        let key = "tv|\(tmdbId)|season|\(seasonNumber)"
+        if let cached: TmdbSeasonV2 = await store.read(
+            key: key, kind: "season", ttlDays: Self.metadataTTL) {
+            return cached
+        }
+        do {
+            let data = try await get(
+                path: "/tv/\(tmdbId)/season/\(seasonNumber)", query: [:])
+            let decoded = try JSONDecoder().decode(
+                TmdbSeasonV2.self, from: data)
+            // A response naming another season than the
+            // one asked for is not cached and not shown:
+            // wrong-episode details are worse than none.
+            guard decoded.seasonNumber == nil
+                    || decoded.seasonNumber == seasonNumber
+            else { return nil }
+            await store.write(key: key, kind: "season", value: decoded)
+            return decoded
+        } catch {
+            return await store.readIgnoringTTL(key: key, kind: "season")
+        }
+    }
+
     // MARK: Trending / curated (24h TTL)
 
     /// TMDB trending for the week, for the Movies/TV

@@ -217,6 +217,14 @@ struct TmdbDetailsV2: Codable, Equatable, Sendable {
     var genresList: [String] {
         (genres ?? []).map(\.name)
     }
+
+    /// TMDB answered as a TV show, not a movie. The
+    /// search tries the other kind when the first finds
+    /// nothing, so a show's details can be a film's - and
+    /// a film's id sent to /tv/<id>/season/<n> is some
+    /// other show entirely. TV responses carry `name`
+    /// and no `title`; episode details require this.
+    var isTVDetails: Bool { !(name ?? "").isEmpty }
 }
 
 struct TmdbProviderV2: Codable, Equatable, Hashable, Identifiable, Sendable {
@@ -326,4 +334,76 @@ struct TmdbFilmInputV2: Equatable, Sendable {
 
     /// The TMDB search kind for this film.
     var mediaKind: String { kind == "tv" ? "tv" : "movie" }
+}
+
+/// /tv/<id>/season/<n> - one season whole (Dec 11, 2026,
+/// episode details). One call carries every episode's
+/// name, overview, air date, runtime, rating and still,
+/// which is why there is no per-episode endpoint here and
+/// never a request per row.
+nonisolated struct TmdbSeasonV2: Codable, Equatable, Sendable {
+    var id: Int?
+    var seasonNumber: Int?
+    var name: String?
+    var overview: String?
+    var episodes: [TmdbEpisodeV2] = []
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, overview, episodes
+        case seasonNumber = "season_number"
+    }
+
+    init(id: Int? = nil, seasonNumber: Int? = nil, name: String? = nil,
+         overview: String? = nil, episodes: [TmdbEpisodeV2] = []) {
+        self.id = id
+        self.seasonNumber = seasonNumber
+        self.name = name
+        self.overview = overview
+        self.episodes = episodes
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decodeIfPresent(Int.self, forKey: .id)
+        seasonNumber = try container.decodeIfPresent(
+            Int.self, forKey: .seasonNumber)
+        name = try container.decodeIfPresent(String.self, forKey: .name)
+        overview = try container.decodeIfPresent(
+            String.self, forKey: .overview)
+        episodes = try container.decodeIfPresent(
+            [TmdbEpisodeV2].self, forKey: .episodes) ?? []
+    }
+}
+
+nonisolated struct TmdbEpisodeV2: Codable, Equatable, Hashable, Sendable {
+    var id: Int?
+    var name: String?
+    var overview: String?
+    var airDate: String?
+    var episodeNumber: Int
+    var seasonNumber: Int?
+    var runtime: Int?
+    var stillPath: String?
+    var voteAverage: Double?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, overview, runtime
+        case airDate = "air_date"
+        case episodeNumber = "episode_number"
+        case seasonNumber = "season_number"
+        case stillPath = "still_path"
+        case voteAverage = "vote_average"
+    }
+
+    /// w300, not the poster's w500: a still renders a
+    /// row wide on the phone and about 260 points on a
+    /// 1080p TV, the poster cache thumbnails to 500
+    /// pixels on the way in either way, and the A8 does
+    /// not need the bytes. "" when TMDB has no still, so
+    /// the row simply has no picture - never a
+    /// placeholder shell where details should be.
+    var stillURL: String {
+        guard let stillPath, !stillPath.isEmpty else { return "" }
+        return "https://image.tmdb.org/t/p/w300\(stillPath)"
+    }
 }
