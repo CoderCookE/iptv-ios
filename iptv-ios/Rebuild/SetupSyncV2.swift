@@ -178,6 +178,41 @@ nonisolated struct SyncedResumeV2: SetupSyncItemV2 {
     }
 }
 
+/// One Recently Viewed channel, per profile by its
+/// composite history key. updatedAt IS watchedAt, so a
+/// re-watch on either device wins and leads.
+nonisolated struct SyncedRecentV2: SetupSyncItemV2 {
+    var syncId: String
+    var updatedAt: Date
+    var name: String
+    // watchedAt IS the field: a re-watch changes nothing
+    // else, and ignoring it would keep the old stamp and
+    // the channel would never move to the front elsewhere.
+    func sameFields(as other: Self) -> Bool { self == other }
+}
+
+/// One imported video (YouTube/Vimeo). The list is
+/// household-wide today, not per profile - resume places
+/// in it already are per profile. Public watch addresses
+/// only; nothing secret exists to sanitize beyond the
+/// usual address scrub.
+nonisolated struct SyncedImportedV2: SetupSyncItemV2 {
+    var syncId: String
+    var updatedAt: Date
+    var platformRaw: String
+    var videoId: String
+    var title: String
+    var posterURL: String
+    var durationSec: Int
+    var watchURL: String
+    var playlistKey: String
+    var playlistTitle: String
+    func sameFields(as other: Self) -> Bool {
+        var a = self; a.updatedAt = other.updatedAt
+        return a == other
+    }
+}
+
 nonisolated struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
     var version = 1
     var playlists: [String: SyncedPlaylistV2] = [:]
@@ -187,7 +222,31 @@ nonisolated struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
     var resumes: [String: SyncedResumeV2] = [:]
     /// "playlist|<id>" / "source|…" / "favorite|…" /
     /// "resume|…" / "provider|…" → when it was deleted.
+    var recents: [String: SyncedRecentV2] = [:]
+    var imported: [String: SyncedImportedV2] = [:]
     var tombstones: [String: Date] = [:]
+
+    /// Missing collections mean empty: a document written
+    /// before recents/imported joined must decode, or the
+    /// first sync of this build would read the cloud as
+    /// nothing and lose every tombstone in it.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+        playlists = try c.decodeIfPresent([String: SyncedPlaylistV2].self, forKey: .playlists) ?? [:]
+        sources = try c.decodeIfPresent([String: SyncedSourceV2].self, forKey: .sources) ?? [:]
+        providerPrefs = try c.decodeIfPresent([String: SyncedProviderPrefV2].self, forKey: .providerPrefs) ?? [:]
+        favorites = try c.decodeIfPresent([String: SyncedFavoriteV2].self, forKey: .favorites) ?? [:]
+        resumes = try c.decodeIfPresent([String: SyncedResumeV2].self, forKey: .resumes) ?? [:]
+        recents = try c.decodeIfPresent([String: SyncedRecentV2].self, forKey: .recents) ?? [:]
+        imported = try c.decodeIfPresent([String: SyncedImportedV2].self, forKey: .imported) ?? [:]
+        tombstones = try c.decodeIfPresent([String: Date].self, forKey: .tombstones) ?? [:]
+    }
+    init() {}
+    enum CodingKeys: String, CodingKey {
+        case version, playlists, sources, providerPrefs
+        case favorites, resumes, recents, imported, tombstones
+    }
 }
 
 // MARK: - Pure logic
@@ -202,6 +261,12 @@ nonisolated enum SetupSyncLogicV2 {
     /// profile evict everyone else's places.
     static let resumeCap = 250
     static let resumeCapPerProfile = 50
+    static let recentCapPerProfile = 30
+    static let recentCap = 150
+    /// Imported: newest 500 travel. A giant playlist import
+    /// stays whole on the device that imported it; KVS is
+    /// 1MB for everything and this is its honest share.
+    static let importedCap = 500
     static let tombstoneDays: Double = 180
 
     /// An address with every secret removed: URL
@@ -319,10 +384,10 @@ nonisolated enum SetupSyncLogicV2 {
 
     /// Newest per profile first, then the total bound:
     /// one heavy watcher never evicts a child's places.
-    static func cappedHistory(
-        _ items: [String: SyncedResumeV2], perProfile: Int, total: Int
-    ) -> [String: SyncedResumeV2] {
-        var byProfile: [String: [SyncedResumeV2]] = [:]
+    static func cappedHistory<Item: SetupSyncItemV2>(
+        _ items: [String: Item], perProfile: Int, total: Int
+    ) -> [String: Item] {
+        var byProfile: [String: [Item]] = [:]
         for item in items.values {
             byProfile[HistoryProfileV2.profileId(ofHistoryKey: item.syncId),
                       default: []].append(item)
@@ -363,6 +428,46 @@ nonisolated enum SetupSyncLogicV2 {
             merge(local.resumes, cloud.resumes,
                   kind: "resume", tombstones: &tombstones),
             perProfile: resumeCapPerProfile, total: resumeCap)
+        doc.recents = cappedHistory(
+            merge(local.recents, cloud.recents,
+                  kind: "recent", tombstones: &tombstones),
+            perProfile: recentCapPerProfile, total: recentCap)
+        doc.imported = capped(
+            merge(local.imported, cloud.imported,
+                  kind: "imported", tombstones: &tombstones),
+            cap: importedCap)
+        let recents = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? []
+        var recentItems: [String: SyncedRecentV2] = [:]
+        for row in recents where !row.profileId.isEmpty {
+            recentItems[row.key] = SyncedRecentV2(
+                syncId: row.key, updatedAt: row.watchedAt, name: row.name)
+        }
+        // trustRowTimestamps: watchedAt is the truth, and a
+        // clear becomes tombstones stamped now, so clearing
+        // on one device clears the other instead of the
+        // other resurrecting the list.
+        let w = SetupSyncLogicV2.stamp(
+            current: recentItems, previous: previous?.recents,
+            kind: "recent", now: now, trustRowTimestamps: true)
+        doc.recents = w.items; tombstones.merge(w.tombstones) { max($0, $1) }
+
+        let imported = (try? context.fetch(FetchDescriptor<ImportedVideoV2>())) ?? []
+        var importedItems: [String: SyncedImportedV2] = [:]
+        for row in imported {
+            importedItems[row.key] = SyncedImportedV2(
+                syncId: row.key, updatedAt: row.importedAt,
+                platformRaw: row.platformRaw, videoId: row.videoId,
+                title: row.title,
+                posterURL: SetupSyncLogicV2.sanitizedAddress(row.posterURL),
+                durationSec: row.durationSec,
+                watchURL: SetupSyncLogicV2.sanitizedAddress(row.watchURL),
+                playlistKey: row.playlistKey, playlistTitle: row.playlistTitle)
+        }
+        let i = SetupSyncLogicV2.stamp(
+            current: importedItems, previous: previous?.imported,
+            kind: "imported", now: now)
+        doc.imported = i.items; tombstones.merge(i.tombstones) { max($0, $1) }
+
         doc.tombstones = tombstones
         return doc
     }
@@ -682,6 +787,47 @@ enum SetupSyncEngineV2 {
         for (key, _) in doc.tombstones where key.hasPrefix("resume|") {
             let id = String(key.dropFirst("resume|".count))
             if doc.resumes[id] == nil, let row = resumeByKey[id] {
+                context.delete(row); changed = true
+            }
+        }
+
+        let recents = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? []
+        let recentByKey = Dictionary(uniqueKeysWithValues: recents.map { ($0.key, $0) })
+        for (id, item) in doc.recents {
+            if let row = recentByKey[id] {
+                if item.updatedAt > row.watchedAt {
+                    row.watchedAt = item.updatedAt; row.name = item.name
+                    changed = true
+                }
+            } else {
+                context.insert(RecentlyWatchedV2(
+                    key: HistoryProfileV2.contentKey(ofHistoryKey: id),
+                    name: item.name, watchedAt: item.updatedAt,
+                    profileId: HistoryProfileV2.profileId(ofHistoryKey: id)))
+                changed = true
+            }
+        }
+        for (key, _) in doc.tombstones where key.hasPrefix("recent|") {
+            let id = String(key.dropFirst("recent|".count))
+            if doc.recents[id] == nil, let row = recentByKey[id] {
+                context.delete(row); changed = true
+            }
+        }
+
+        let imported = (try? context.fetch(FetchDescriptor<ImportedVideoV2>())) ?? []
+        let importedByKey = Dictionary(uniqueKeysWithValues: imported.map { ($0.key, $0) })
+        for (id, item) in doc.imported where importedByKey[id] == nil {
+            context.insert(ImportedVideoV2(
+                platform: ImportedVideoPlatform(rawValue: item.platformRaw) ?? .youtube,
+                videoId: item.videoId, title: item.title,
+                posterURL: item.posterURL, durationSec: item.durationSec,
+                watchURL: item.watchURL, playlistKey: item.playlistKey,
+                playlistTitle: item.playlistTitle, importedAt: item.updatedAt))
+            changed = true
+        }
+        for (key, _) in doc.tombstones where key.hasPrefix("imported|") {
+            let id = String(key.dropFirst("imported|".count))
+            if doc.imported[id] == nil, let row = importedByKey[id] {
                 context.delete(row); changed = true
             }
         }
