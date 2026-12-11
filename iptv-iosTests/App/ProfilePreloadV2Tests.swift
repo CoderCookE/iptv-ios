@@ -66,28 +66,53 @@ struct ProfilePreloadV2Tests {
     }
 
     @Test func coreLeashAndStartNowBothEndTheWait() async {
-        // Core owed: the window alone does not land it,
-        // the core cap does - bounded, never a hang.
+        // Scheduler allowance, not the budget restated
+        // (the neverFinishingWorkCannotExtendTheBudget
+        // lesson, learned again here): landWithin is
+        // @MainActor and re-queues on the main actor
+        // after every 100ms slice, so on CI run
+        // 48834850441 (Dec 11, 2026, 776 tests, parallel
+        // @MainActor suites saturating the main thread)
+        // a 0.35s leash took 2.33s of wall clock and the
+        // old < 2 bound failed. Nothing in the loop can
+        // overrun on its own - it breaks on the first
+        // reading past the deadline and never awaits work
+        // - so each upper bound below sits far under the
+        // wait a broken leash would impose, and each lower
+        // bound pins that the budget actually held.
+        // Core owed, work never finishing: the window
+        // alone does not land it (held past 0.1 to the
+        // core cap), the core cap does - bounded, never a
+        // hang, and far under even the production 10s
+        // window a leash that ignored its arguments and
+        // fell back to the defaults would impose.
         let owed = PreloadCompletionV2()
         var started = Date()
         await PreloadBudgetV2.landWithin(
             seconds: 0.1, completion: owed, coreSeconds: 0.35)
         #expect(Date().timeIntervalSince(started) >= 0.3)
-        #expect(Date().timeIntervalSince(started) < 2)
-        // Core ready: lands at the window, extras be damned.
+        #expect(Date().timeIntervalSince(started) < 8)
+        #expect(!owed.isDone && !owed.coreDone)
+        // Core ready: held for the window, then lands at
+        // the window, extras be damned - nowhere near the
+        // 30s core leash a wait that ignored coreDone
+        // would sit out.
         let ready = PreloadCompletionV2()
         ready.coreDone = true
         started = Date()
         await PreloadBudgetV2.landWithin(
             seconds: 0.1, completion: ready, coreSeconds: 30)
-        #expect(Date().timeIntervalSince(started) < 1)
-        // Start now ends it at once.
+        #expect(Date().timeIntervalSince(started) >= 0.09)
+        #expect(Date().timeIntervalSince(started) < 10)
+        // Start now ends it at once: nowhere near the 30s
+        // window or leash a wait that ignored the skip
+        // would sit out.
         let skipped = PreloadCompletionV2()
         skipped.skipped = true
         started = Date()
         await PreloadBudgetV2.landWithin(
             seconds: 30, completion: skipped, coreSeconds: 30)
-        #expect(Date().timeIntervalSince(started) < 1)
+        #expect(Date().timeIntervalSince(started) < 10)
     }
 
     @Test func tvGuideModelAdoptsThePreloadWithoutRescanning() async throws {

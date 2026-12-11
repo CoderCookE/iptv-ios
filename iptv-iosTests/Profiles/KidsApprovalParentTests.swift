@@ -218,8 +218,15 @@ struct PreloadHardBudgetTests {
         let completion = PreloadCompletionV2()
         completion.isDone = true
         let started = Date()
-        await PreloadBudgetV2.landWithin(seconds: 8, completion: completion)
-        #expect(Date().timeIntervalSince(started) < 1.0)
+        await PreloadBudgetV2.landWithin(seconds: 30, completion: completion)
+        // Same scheduler allowance as the test above: the
+        // claim is that finished work is not held for the
+        // budget, so the bound sits far under the 30s a
+        // wait that ignored isDone would impose, not at a
+        // tight 1s a starved CI main actor can eat
+        // (Dec 11, 2026: a 0.35s leash took 2.33s of wall
+        // clock under 776 parallel tests).
+        #expect(Date().timeIntervalSince(started) < 10.0)
     }
 }
 
