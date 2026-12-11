@@ -97,6 +97,16 @@ final class ICloudSettingsSync: ObservableObject {
     @Published private(set) var lastSyncAt: Date?
     /// Plain-language result of the last sync, if any.
     @Published private(set) var lastSyncNote: String?
+    /// Visible Sync Now state and proof (Dec 10, 2026,
+    /// Eric: tapping it changed nothing he could see -
+    /// the timestamps showed only minutes, and the
+    /// pull-first order erased his rename before the
+    /// push). Seconds, a summary every tap, and the
+    /// profile names actually in the iCloud payload.
+    @Published private(set) var isSyncing = false
+    @Published private(set) var lastPushAt: Date?
+    @Published private(set) var lastPullAt: Date?
+    @Published private(set) var syncDetail: String?
 
     private var context: ModelContext?
     private var started = false
@@ -276,9 +286,8 @@ final class ICloudSettingsSync: ObservableObject {
         // The active profile row must carry the toggles
         // on screen before anything pushes it.
         if let context { ProfileStoreV2.saveCurrentSettings(context: context) }
-        pushUserDefaults()
-        pushSwiftData()
-        if let context { SetupSyncEngineV2.synchronize(context: context) }
+        let summary = reconcileAll()
+        lastPushAt = Date()
         let synchronized = NSUbiquitousKeyValueStore.default.synchronize()
         refreshAvailability(synchronizeResult: synchronized)
         lastSyncAt = Date()
@@ -288,15 +297,28 @@ final class ICloudSettingsSync: ObservableObject {
         lastSyncNote = !synchronized && status == .working
             ? "iCloud refused the last write — the store may be past its 1 MB limit, or the account changed. Local settings are safe; they have not travelled."
             : isICloudAvailable
-            ? "Sources, settings and activity synced to iCloud."
+            ? summary
             : "iCloud isn't available to this app — everything stays on this device."
     }
 
     /// Pull from iCloud, then push. The Settings → Sync now button.
     func syncNow() async {
-        guard started else { return }
-        await pullFromCloud(policy: .external)
+        guard started, !isSyncing else {
+            if !started {
+                lastSyncNote = "Sync has not started yet this launch - open the Guide once, then try again."
+                lastSyncAt = Date()
+            }
+            return
+        }
+        isSyncing = true
+        // Ask KVS for whatever other devices wrote, then
+        // reconcile per record and push the merged result.
+        // Never pull-cloud-wins first: that erased a local
+        // rename before it could travel (Dec 10, 2026).
+        _ = NSUbiquitousKeyValueStore.default.synchronize()
+        lastPullAt = Date()
         pushAll()
+        isSyncing = false
     }
 
     private enum PullPolicy {
@@ -313,18 +335,218 @@ final class ICloudSettingsSync: ObservableObject {
         guard started else { return }
         applyingRemote = true
         defer { applyingRemote = false }
-        pullUserDefaults(policy: policy)
-        pullSwiftData(policy: policy)
-        // Setup and activity merge the same way in both
-        // directions — union, newest per item, tombstones
-        // — so launch and external change share one path
-        // and a first sync can never clobber (SetupSyncV2).
-        if let context { SetupSyncEngineV2.synchronize(context: context) }
+        _ = policy
+        // One path in both directions now (SyncMergeV2):
+        // per record, newest wins, so a pull can never
+        // clobber an unsynced local edit and launch,
+        // external change and Sync Now all reconcile the
+        // same way.
+        lastSyncNote = reconcileAll()
+        lastPullAt = Date()
         refreshAvailability()
         lastSyncAt = Date()
         if !isICloudAvailable {
             lastSyncNote = "iCloud isn't available to this app — everything stays on this device."
         }
+    }
+
+
+    // MARK: - Reconciliation (SyncMergeV2)
+
+    private static let toggleStampsKey = "settings.toggleStamps"
+    private static let localProfileStampsKey = "sync.profileStamps.v2"
+    private static let localToggleStampsKey = "sync.toggleStamps.v2"
+
+    private func stampMap(_ key: String) -> [String: (stamp: Double, hash: String)] {
+        let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        var out: [String: (stamp: Double, hash: String)] = [:]
+        for (id, value) in raw {
+            let parts = value.split(separator: "|", maxSplits: 1)
+            if parts.count == 2, let stamp = Double(parts[0]) {
+                out[id] = (stamp, String(parts[1]))
+            }
+        }
+        return out
+    }
+
+    private func saveStampMap(
+        _ map: [String: (stamp: Double, hash: String)], key: String
+    ) {
+        UserDefaults.standard.set(
+            map.mapValues { "\($0.stamp)|\($0.hash)" }, forKey: key)
+    }
+
+    /// Pull, reconcile per record, push merged - the one
+    /// sync. Returns the plain summary every surface shows.
+    @discardableResult
+    private func reconcileAll() -> String {
+        guard let context else { return "Sync is not ready yet." }
+        applyingRemote = true
+        defer { applyingRemote = false }
+        // A FRESH context every time: the long-lived one
+        // could hold registered rows from before a rename
+        // another context saved.
+        let fresh = ModelContext(context.container)
+        ProfileStoreV2.saveCurrentSettings(context: fresh)
+        let togglesChanged = reconcileToggles()
+        let profiles = reconcileProfiles(context: fresh)
+        SetupSyncEngineV2.synchronize(context: fresh)
+        if let activeId = ProfileStoreV2.activeProfileId {
+            NSUbiquitousKeyValueStore.default.set(
+                activeId, forKey: Self.activeProfileKey)
+        }
+        // No profiles-changed post here: this engine
+        // observes that name to schedule pushes, and
+        // posting it from a reconcile would loop forever.
+        // SwiftData saves refresh the @Query pickers.
+        if profiles.applied == 0, profiles.sent == 0, togglesChanged == 0 {
+            return "Already up to date - profiles, settings, sources, favorites and history match iCloud."
+        }
+        var parts: [String] = []
+        if profiles.sent > 0 { parts.append("\(profiles.sent) profile\(profiles.sent == 1 ? "" : "s") sent") }
+        if profiles.applied > 0 { parts.append("\(profiles.applied) profile\(profiles.applied == 1 ? "" : "s") received") }
+        if togglesChanged > 0 { parts.append("\(togglesChanged) setting\(togglesChanged == 1 ? "" : "s") reconciled") }
+        parts.append("sources, favorites and history merged")
+        return "Synced: " + parts.joined(separator: ", ") + "."
+    }
+
+    private func reconcileProfiles(
+        context: ModelContext
+    ) -> (applied: Int, sent: Int) {
+        let store = NSUbiquitousKeyValueStore.default
+        let now = Date().timeIntervalSince1970
+        let tombstones = mergedProfileTombstones()
+        var remote: [SyncedProfileRecordV2] = []
+        if let dict = store.dictionary(forKey: Self.profilesKey) {
+            for (id, entry) in dict {
+                guard let entry = entry as? [String: String],
+                      let name = entry["name"] else { continue }
+                remote.append(SyncedProfileRecordV2(
+                    id: id, name: name,
+                    settingsJSON: entry["settings"] ?? "",
+                    createdAt: Double(entry["createdAt"] ?? "") ?? now,
+                    updatedAt: Double(entry["updatedAt"] ?? "") ?? 0))
+            }
+        }
+        let remoteById = Dictionary(
+            remote.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var stamps = stampMap(Self.localProfileStampsKey)
+        let rows = (try? context.fetch(FetchDescriptor<ViewingProfileV2>())) ?? []
+        let local: [SyncedProfileRecordV2] = rows.map { row in
+            var record = SyncedProfileRecordV2(
+                id: row.id, name: row.name, settingsJSON: row.settingsJSON,
+                createdAt: row.createdAt.timeIntervalSince1970, updatedAt: 0)
+            record.updatedAt = SyncMergeV2.localStamp(
+                contentHash: record.contentHash,
+                recorded: stamps[row.id],
+                remote: remoteById[row.id].map {
+                    (stamp: $0.updatedAt, hash: $0.contentHash)
+                },
+                now: now)
+            return record
+        }
+        let merged = SyncMergeV2.mergeProfiles(
+            local: local, remote: remote, tombstones: tombstones)
+        // Never delete the last profile standing.
+        let records = merged.records.isEmpty ? local : merged.records
+        var applied = 0
+        var sent = 0
+        for record in records {
+            if let row = rows.first(where: { $0.id == record.id }) {
+                if row.name != record.name
+                    || row.settingsJSON != record.settingsJSON {
+                    row.name = record.name
+                    row.settingsJSON = record.settingsJSON
+                    applied += 1
+                }
+            } else {
+                let row = ViewingProfileV2(id: record.id, name: record.name)
+                row.settingsJSON = record.settingsJSON
+                row.createdAt = Date(timeIntervalSince1970: record.createdAt)
+                context.insert(row)
+                applied += 1
+            }
+            if remoteById[record.id]?.contentHash != record.contentHash {
+                sent += 1
+            }
+            stamps[record.id] = (record.updatedAt, record.contentHash)
+        }
+        let keepIds = Set(records.map(\.id))
+        for row in rows where !keepIds.contains(row.id) {
+            context.delete(row)
+            stamps[row.id] = nil
+            applied += 1
+        }
+        try? context.save()
+        saveStampMap(stamps, key: Self.localProfileStampsKey)
+        var dict: [String: [String: String]] = [:]
+        for record in records {
+            dict[record.id] = [
+                "name": record.name,
+                "settings": record.settingsJSON,
+                "createdAt": String(record.createdAt),
+                "updatedAt": String(record.updatedAt),
+            ]
+        }
+        store.set(dict, forKey: Self.profilesKey)
+        // Proof, in Eric's own diagnostics: the names the
+        // payload actually holds, and when each last changed.
+        syncDetail = "Profiles in iCloud: " + records.map {
+            "\($0.name) (changed \(Date(timeIntervalSince1970: $0.updatedAt).formatted(date: .abbreviated, time: .standard)))"
+        }.joined(separator: ", ") + ". If another device still shows an old name, iCloud has not delivered it there yet - its Sync screen shows when it last received."
+        return (applied, sent)
+    }
+
+    private func reconcileToggles() -> Int {
+        let store = NSUbiquitousKeyValueStore.default
+        let defaults = UserDefaults.standard
+        let now = Date().timeIntervalSince1970
+        let remote = store.dictionary(forKey: Self.togglesKey) ?? [:]
+        let remoteStamps = store.dictionary(
+            forKey: Self.toggleStampsKey) as? [String: Double] ?? [:]
+        var stamps = stampMap(Self.localToggleStampsKey)
+        var out: [String: Any] = [:]
+        var outStamps: [String: Double] = [:]
+        var changed = 0
+        func reconcile(key: String, local: String, remoteValue: String?) -> String {
+            let localHash = SyncMergeV2.hash(local)
+            let stamp = SyncMergeV2.localStamp(
+                contentHash: localHash, recorded: stamps[key],
+                remote: remoteValue.map {
+                    (stamp: remoteStamps[key] ?? 0, hash: SyncMergeV2.hash($0))
+                },
+                now: now)
+            let winner = SyncMergeV2.toggleWinner(
+                local: (local, stamp),
+                remote: remoteValue.map { ($0, remoteStamps[key] ?? 0) })
+            if winner.value != local || remoteValue != winner.value {
+                changed += 1
+            }
+            stamps[key] = (winner.stamp, SyncMergeV2.hash(winner.value))
+            outStamps[key] = winner.stamp
+            return winner.value
+        }
+        for (key, defaultValue) in Self.boolToggles {
+            let local = (defaults.object(forKey: key) as? Bool ?? defaultValue)
+                ? "1" : "0"
+            let winner = reconcile(
+                key: key, local: local,
+                remoteValue: (remote[key] as? Bool).map { $0 ? "1" : "0" })
+            defaults.set(winner == "1", forKey: key)
+            out[key] = winner == "1"
+        }
+        for (key, defaultValue) in Self.stringSettings {
+            let winner = reconcile(
+                key: key,
+                local: defaults.string(forKey: key) ?? defaultValue,
+                remoteValue: remote[key] as? String)
+            defaults.set(winner, forKey: key)
+            out[key] = winner
+        }
+        saveStampMap(stamps, key: Self.localToggleStampsKey)
+        store.set(out, forKey: Self.togglesKey)
+        store.set(outStamps, forKey: Self.toggleStampsKey)
+        return changed
     }
 
     // MARK: - UserDefaults (toggles)

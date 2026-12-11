@@ -220,17 +220,26 @@ struct TVICloudSyncView: View {
                 }
                 Text(ICloudSyncCopyV2.appleOnly)
                     .foregroundStyle(.secondary)
-                Button("Sync now") { Task { await icloudSync.syncNow() } }
+                Button {
+                    Task { await icloudSync.syncNow() }
+                } label: {
+                    if icloudSync.isSyncing {
+                        HStack { ProgressView(); Text("Syncing...") }
+                    } else {
+                        Text("Sync now")
+                    }
+                }
+                .disabled(icloudSync.isSyncing)
                 Text(KvsStatusV2.usageLine(bytes: icloudSync.statusFacts.usageBytes))
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 if let received = icloudSync.statusFacts.lastExternalChangeAt {
-                    Text("Settings last received from another device \(received.formatted(date: .abbreviated, time: .shortened)).")
+                    Text("Settings last received from another device \(received.formatted(date: .abbreviated, time: .standard)).")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 if let last = icloudSync.lastSyncAt {
-                    Text("Last synced \(last.formatted(date: .abbreviated, time: .shortened)).")
+                    Text("Last synced \(last.formatted(date: .abbreviated, time: .standard)).")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -238,6 +247,18 @@ struct TVICloudSyncView: View {
                     Text(note)
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                }
+                if let push = icloudSync.lastPushAt {
+                    Text("Last sent to iCloud \(push.formatted(date: .abbreviated, time: .standard)).")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let pull = icloudSync.lastPullAt {
+                    Text("Last checked iCloud \(pull.formatted(date: .abbreviated, time: .standard)).")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                if let detail = icloudSync.syncDetail {
+                    Text(detail)
+                        .font(.callout).foregroundStyle(.secondary)
                 }
             }
         }
