@@ -436,38 +436,6 @@ nonisolated enum SetupSyncLogicV2 {
             merge(local.imported, cloud.imported,
                   kind: "imported", tombstones: &tombstones),
             cap: importedCap)
-        let recents = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? []
-        var recentItems: [String: SyncedRecentV2] = [:]
-        for row in recents where !row.profileId.isEmpty {
-            recentItems[row.key] = SyncedRecentV2(
-                syncId: row.key, updatedAt: row.watchedAt, name: row.name)
-        }
-        // trustRowTimestamps: watchedAt is the truth, and a
-        // clear becomes tombstones stamped now, so clearing
-        // on one device clears the other instead of the
-        // other resurrecting the list.
-        let w = SetupSyncLogicV2.stamp(
-            current: recentItems, previous: previous?.recents,
-            kind: "recent", now: now, trustRowTimestamps: true)
-        doc.recents = w.items; tombstones.merge(w.tombstones) { max($0, $1) }
-
-        let imported = (try? context.fetch(FetchDescriptor<ImportedVideoV2>())) ?? []
-        var importedItems: [String: SyncedImportedV2] = [:]
-        for row in imported {
-            importedItems[row.key] = SyncedImportedV2(
-                syncId: row.key, updatedAt: row.importedAt,
-                platformRaw: row.platformRaw, videoId: row.videoId,
-                title: row.title,
-                posterURL: SetupSyncLogicV2.sanitizedAddress(row.posterURL),
-                durationSec: row.durationSec,
-                watchURL: SetupSyncLogicV2.sanitizedAddress(row.watchURL),
-                playlistKey: row.playlistKey, playlistTitle: row.playlistTitle)
-        }
-        let i = SetupSyncLogicV2.stamp(
-            current: importedItems, previous: previous?.imported,
-            kind: "imported", now: now)
-        doc.imported = i.items; tombstones.merge(i.tombstones) { max($0, $1) }
-
         doc.tombstones = tombstones
         return doc
     }
@@ -587,6 +555,39 @@ enum SetupSyncEngineV2 {
             current: resumeItems, previous: previous?.resumes,
             kind: "resume", now: now, trustRowTimestamps: true)
         doc.resumes = r.items; tombstones.merge(r.tombstones) { max($0, $1) }
+
+        let recents = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? []
+        var recentItems: [String: SyncedRecentV2] = [:]
+        for row in recents where !row.profileId.isEmpty {
+            recentItems[row.key] = SyncedRecentV2(
+                syncId: row.key, updatedAt: row.watchedAt, name: row.name)
+        }
+        // trustRowTimestamps: watchedAt is the truth, and a
+        // clear becomes tombstones stamped now, so clearing
+        // on one device clears the other instead of the
+        // other resurrecting the list.
+        let w = SetupSyncLogicV2.stamp(
+            current: recentItems, previous: previous?.recents,
+            kind: "recent", now: now, trustRowTimestamps: true)
+        doc.recents = w.items; tombstones.merge(w.tombstones) { max($0, $1) }
+
+        let imported = (try? context.fetch(FetchDescriptor<ImportedVideoV2>())) ?? []
+        var importedItems: [String: SyncedImportedV2] = [:]
+        for row in imported {
+            importedItems[row.key] = SyncedImportedV2(
+                syncId: row.key, updatedAt: row.importedAt,
+                platformRaw: row.platformRaw, videoId: row.videoId,
+                title: row.title,
+                posterURL: SetupSyncLogicV2.sanitizedAddress(row.posterURL),
+                durationSec: row.durationSec,
+                watchURL: SetupSyncLogicV2.sanitizedAddress(row.watchURL),
+                playlistKey: row.playlistKey, playlistTitle: row.playlistTitle)
+        }
+        let i = SetupSyncLogicV2.stamp(
+            current: importedItems, previous: previous?.imported,
+            kind: "imported", now: now)
+        doc.imported = i.items; tombstones.merge(i.tombstones) { max($0, $1) }
+
 
         doc.tombstones = tombstones
         return doc
