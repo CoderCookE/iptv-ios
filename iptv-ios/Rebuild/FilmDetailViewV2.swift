@@ -48,20 +48,28 @@ struct FilmDetailViewV2: View {
     /// A grouped episode opens its show, unless this
     /// sheet IS the episode (picked from the show).
     var opensAsShow: Bool = true
+    /// The catalog's hidden categories, so episodes and
+    /// recommendations obey the same rule browse does.
+    var hiddenCategories: [String: Set<String>] = [:]
     @State private var episodeRows: [FilmRow] = []
     @State private var episodeResumes: [String: Double] = [:]
     @State private var episodesLoaded = false
     @State private var selectedSeason: Int?
     @State private var selectedEpisode: FilmRow?
+    @State private var episodesTruncated = false
+    /// Seasons computed ONCE when episodes land, never
+    /// in body (the old computed property regrouped
+    /// every row on every render).
+    @State private var seasons: [ShowSeasonV2] = []
+    @State private var alsoLike: [YouMayAlsoLikeItemV2] = []
+    @State private var alsoLikeTmdb: TmdbTitleV2?
 
     private var isShow: Bool {
-        opensAsShow && film.isEpisode && SeriesGroupingStateV2.isReady()
+        opensAsShow && SeriesGroupingStateV2.opensAsShow(isEpisode: film.isEpisode)
     }
     private var detailTitle: String { isShow ? film.showTitle : film.title }
-    private var seasons: [ShowSeasonV2] { SeriesGroupingLogicV2.seasons(episodeRows) }
 
     @State private var sources: [FilmSourceRow] = []
-    @State private var related: [FilmRow] = []
     @State private var didLoad = false
     /// The saved resume position in seconds (M7), from
     /// the playback service's one read in load(). Nil
@@ -115,19 +123,26 @@ struct FilmDetailViewV2: View {
                         }
                         ApproveForKidsV2(key: film.key, isFilm: true)
                     }
-                    if showTmdbDetails, let details = tmdbDetails {
-                        tmdbDetailsSection(details)
-                    }
+                    // One detail (Eric, Dec 11, 2026: no
+                    // separate library card): what you can
+                    // watch first - episodes, or Play from -
+                    // then what it is, where else it streams,
+                    // and what to watch next. Local sections
+                    // load first; TMDB fills in behind them
+                    // and never blocks Play.
                     if isShow {
                         episodesSection
                     } else if !sources.isEmpty {
                         sourcesSection
                     }
+                    if showTmdbDetails, let details = tmdbDetails {
+                        tmdbDetailsSection(details)
+                    }
                     if showWhereToWatch {
                         whereToWatchSection
                     }
-                    if !related.isEmpty {
-                        relatedSection
+                    if !alsoLike.isEmpty {
+                        alsoLikeSection
                     }
                 }
                 .padding()
@@ -146,7 +161,15 @@ struct FilmDetailViewV2: View {
                 film: episode, services: services,
                 enabledSourceIds: enabledSourceIds,
                 onSelectFilm: { selectedEpisode = $0 },
-                opensAsShow: false)
+                opensAsShow: false,
+                hiddenCategories: hiddenCategories)
+        }
+        .sheet(item: $alsoLikeTmdb) { title in
+            TmdbTitleSheetV2(
+                title: title, services: services, libraryFilm: nil,
+                enabledSourceIds: enabledSourceIds,
+                hiddenCategories: hiddenCategories,
+                onOpenLibraryFilm: onSelectFilm)
         }
     }
 
@@ -229,6 +252,14 @@ struct FilmDetailViewV2: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Episodes")
                 .font(.headline)
+            if !SeriesGroupingStateV2.isReady() {
+                Text("Grouping episodes has not finished on this device yet, so this list may still be missing some. Settings, Data, Series grouping has where it has got to.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if episodesTruncated {
+                Text("This show has more episode rows than one screen loads; showing the first \(SeriesGroupingService.episodeRowCap.formatted()) in season order.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if !episodesLoaded {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
@@ -242,7 +273,7 @@ struct FilmDetailViewV2: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         ForEach(seasons) { season in
-                            Button("Season \(season.season)") {
+                            Button(SeriesGroupingLogicV2.seasonLabel(season.season)) {
                                 selectedSeason = season.season
                             }
                             .buttonStyle(.bordered)
@@ -259,27 +290,7 @@ struct FilmDetailViewV2: View {
                              : "\(episode.label) · \(episode.title)")
                             .font(.subheadline.weight(.semibold))
                         ForEach(episode.variants) { variant in
-                            Button { selectedEpisode = variant } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: variant.isPlayable
-                                          ? "play.circle" : "exclamationmark.circle")
-                                    Text(episode.variants.count > 1
-                                         ? variant.title
-                                         : (variant.isPlayable ? "Play" : "No playable source"))
-                                        .font(.subheadline)
-                                        .lineLimit(2)
-                                    Spacer()
-                                    if let resume = episodeResumes[variant.key] {
-                                        Text("Resume \(OnDemandFormatV2.durationLabel(seconds: resume) ?? "")")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                    if variant.key == film.key, !film.isCatalogCard {
-                                        Text("Your search")
-                                            .font(.caption.weight(.semibold))
-                                    }
-                                }
-                            }
-                            .buttonStyle(.plain)
+                            episodeRow(episode, variant)
                         }
                     }
                     .padding(.vertical, 4)
@@ -289,9 +300,67 @@ struct FilmDetailViewV2: View {
         }
     }
 
+    /// One playable version of an episode: Play (or
+    /// Resume, when a place is saved) starts it HERE -
+    /// no card further on (Eric, Dec 10-11, 2026). The
+    /// info button is the episode's own detail, where
+    /// Play from and kids approval live.
+    private func episodeRow(
+        _ episode: ShowEpisodeV2, _ variant: FilmRow
+    ) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                play(variant, resumeFrom: episodeResumes[variant.key])
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: variant.isPlayable
+                          ? "play.circle.fill" : "exclamationmark.circle")
+                    Text(episodeRowLabel(episode, variant))
+                        .font(.subheadline)
+                        .lineLimit(2)
+                    Spacer()
+                    if variant.key == film.key, !film.isCatalogCard {
+                        Text("Your search")
+                            .font(.caption.weight(.semibold))
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+            .disabled(!variant.isPlayable || services.playback == nil)
+            Button { selectedEpisode = variant } label: {
+                Image(systemName: "info.circle")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Episode details and sources")
+        }
+    }
+
+    private func episodeRowLabel(
+        _ episode: ShowEpisodeV2, _ variant: FilmRow
+    ) -> String {
+        if !variant.isPlayable { return "No playable source" }
+        var verb = "Play"
+        if let resume = episodeResumes[variant.key] {
+            verb = OnDemandFormatV2.durationLabel(seconds: resume)
+                .map { "Resume at \($0)" } ?? "Resume"
+        }
+        return episode.variants.count > 1
+            ? "\(verb) · \(variant.title)" : verb
+    }
+
+    private func play(_ row: FilmRow, resumeFrom: Double?) {
+        guard let playback = services.playback else { return }
+        let sourceIds = enabledSourceIds
+        Task {
+            await playback.playFilm(
+                filmKey: row.key, enabledSourceIds: sourceIds,
+                resumeFrom: resumeFrom)
+        }
+    }
+
     private var sourcesSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Sources")
+            Text(sources.count > 1 ? "Play from" : "Source")
                 .font(.headline)
             ForEach(sources) { source in
                 HStack {
@@ -441,17 +510,31 @@ struct FilmDetailViewV2: View {
         }
     }
 
-    private var relatedSection: some View {
+    /// You may also like, back (Eric, Dec 11, 2026):
+    /// TMDB's picks, in-library said plainly on the
+    /// card, every card opening that title's one detail.
+    private var alsoLikeSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Related")
+            Text("You may also like")
                 .font(.headline)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 12) {
-                    ForEach(related) { relatedFilm in
-                        Button { onSelectFilm(relatedFilm) } label: {
+                    ForEach(alsoLike) { item in
+                        Button {
+                            if let film = item.libraryFilm {
+                                onSelectFilm(film)
+                            } else {
+                                alsoLikeTmdb = item.title
+                            }
+                        } label: {
                             FilmCardV2(
-                                title: relatedFilm.cardTitle, year: relatedFilm.year,
-                                posterURL: relatedFilm.posterURL)
+                                title: item.title.displayTitle,
+                                year: item.title.year,
+                                posterURL: item.title.posterURL.isEmpty
+                                    ? (item.libraryFilm?.posterURL ?? "")
+                                    : item.title.posterURL,
+                                detail: item.libraryFilm != nil
+                                    ? "In your library" : "Not in your library")
                         }
                         .buttonStyle(.plain)
                     }
@@ -467,16 +550,25 @@ struct FilmDetailViewV2: View {
     /// full rows through byKeys so a tap can open the
     /// same sheet for the related film.
     private func load() async {
+        // Local first, whole: episodes, sources, resume.
+        // TMDB details, providers and recommendations
+        // fill in behind and can be slow or absent
+        // without Play ever waiting on them.
         if isShow {
             let result = await services.series.episodes(
-                showKey: film.showKey, enabledSourceIds: enabledSourceIds)
+                showKey: film.showKey, enabledSourceIds: enabledSourceIds,
+                hiddenCategories: hiddenCategories)
             guard !Task.isCancelled else { return }
             episodeRows = result.rows
             episodeResumes = result.resumes
+            episodesTruncated = result.truncated
+            seasons = SeriesGroupingLogicV2.seasons(result.rows)
             episodesLoaded = true
-            // A search hit opens at its own season.
-            selectedSeason = result.rows.contains { $0.key == film.key }
-                ? film.season : seasons.first?.season
+            // A search hit opens at its own season; a card
+            // opens at the season with a place saved, else
+            // the first real season (specials only when
+            // that is all there is).
+            selectedSeason = initialSeason()
         }
         let sourceResult = await services.catalog.sources(forFilmKey: film.key)
         guard !Task.isCancelled else { return }
@@ -486,36 +578,30 @@ struct FilmDetailViewV2: View {
             guard !Task.isCancelled else { return }
             resumePosition = resume.positionSeconds
         }
-        var tmdbKeys: [String] = []
-        if hasTmdbKey {
-            await loadTmdb()
-            guard !Task.isCancelled else { return }
-            tmdbKeys = await tmdbRelatedKeys()
-            guard !Task.isCancelled else { return }
-        }
-        // The service takes membership (a Set); the
-        // recommendation ORDER stays in tmdbKeys for the
-        // merge below — TMDB's picks first, then the
-        // library rule's, no film twice
-        // (RelatedFilmsV2.mergedKeys). byKeys preserves
-        // key order, so the rows land as merged.
-        let relatedResult = await services.related.related(
-            target: FilmDetailLogicV2.relatedTarget(for: film),
-            enabledSourceIds: enabledSourceIds,
-            tmdbKeys: Set(tmdbKeys))
-        guard !Task.isCancelled else { return }
-        let mergedKeys = RelatedFilmsV2.mergedKeys(
-            tmdbOrder: tmdbKeys,
-            matchesByKey: relatedResult.matchesByKey,
-            related: relatedResult.related)
-        if !mergedKeys.isEmpty {
-            let rows = await services.catalog.byKeys(mergedKeys)
-            guard !Task.isCancelled else { return }
-            related = rows.rows
-        } else {
-            related = []
-        }
         didLoad = true
+        guard hasTmdbKey else { return }
+        await loadTmdb()
+        guard !Task.isCancelled else { return }
+        alsoLike = await YouMayAlsoLikeV2.load(
+            tmdb: services.tmdb, catalog: services.catalog,
+            title: detailTitle, year: film.year, kind: film.kind,
+            enabledSourceIds: enabledSourceIds,
+            hiddenCategories: hiddenCategories,
+            excludingKey: film.key, excludingShowKey: film.showKey)
+    }
+
+    private func initialSeason() -> Int? {
+        if episodeRows.contains(where: { $0.key == film.key }),
+           !film.isCatalogCard {
+            return film.season
+        }
+        if let resumed = episodeRows.first(where: {
+            episodeResumes[$0.key] != nil
+        }) {
+            return resumed.season
+        }
+        return seasons.first { $0.season > 0 }?.season
+            ?? seasons.first?.season
     }
 
     /// The TMDB half of load() (M9c): details + providers
@@ -542,32 +628,5 @@ struct FilmDetailViewV2: View {
         tmdbLoaded = true
     }
 
-    /// TMDB-aware related (M9d): the service's
-    /// recommendations for this film, resolved to
-    /// library keys through the catalog search and the
-    /// one match rule. RelatedFilmsService puts these
-    /// first; without a key or a match the related set
-    /// is the library-only one, exactly as before.
-    private func tmdbRelatedKeys() async -> [String] {
-        let recommendations = await services.tmdb.recommendations(
-            title: detailTitle, year: film.year, mediaKind: mediaKind)
-        guard !recommendations.isEmpty else { return [] }
-        let filter = FilmLoadFilterV2(
-            sourceIds: enabledSourceIds, mode: film.kind,
-            localOnly: false, hideWebmOnly: false,
-            hideUnplayable: false, adultVisible: true)
-        var keys: [String] = []
-        for recommendation in recommendations.prefix(10) {
-            let found = await services.catalog.search(
-                filter: filter, query: recommendation.displayTitle)
-            guard !found.keys.isEmpty else { continue }
-            let rows = await services.catalog.byKeys(found.keys)
-            if let match = TmdbLibraryMatchV2.match(for: recommendation, among: rows.rows),
-               match.key != film.key, !keys.contains(match.key) {
-                keys.append(match.key)
-            }
-        }
-        return keys
-    }
 }
 #endif // os(iOS)

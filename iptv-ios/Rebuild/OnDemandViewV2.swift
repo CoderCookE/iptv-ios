@@ -650,7 +650,8 @@ struct OnDemandContentViewV2: View {
                 FilmDetailViewV2(
                     film: film, services: services,
                     enabledSourceIds: filmFilter.sourceIds,
-                    onSelectFilm: { selectedFilm = $0 })
+                    onSelectFilm: { selectedFilm = $0 },
+                    hiddenCategories: filmFilter.hiddenCategories)
             }
             .sheet(item: $selectedChannel) { channel in
                 ChannelDetailViewV2(
@@ -668,6 +669,7 @@ struct OnDemandContentViewV2: View {
                     title: request.title, services: services,
                     libraryFilm: request.libraryFilm,
                     enabledSourceIds: filmFilter.sourceIds,
+                    hiddenCategories: filmFilter.hiddenCategories,
                     onOpenLibraryFilm: { selectedFilm = $0 })
             }
             .fullScreenCover(item: $playingImportedVideo) { video in
@@ -985,7 +987,8 @@ struct OnDemandContentViewV2: View {
                                 // itself, when there is something
                                 // to play (Dec 10, 2026).
                                 if let film = libraryMatch(for: tmdbTitle),
-                                   film.isPlayable, services.playback != nil {
+                                   film.isPlayable, !film.isEpisode,
+                                   services.playback != nil {
                                     Button {
                                         playLibraryFilm(film)
                                     } label: {
@@ -1042,9 +1045,16 @@ struct OnDemandContentViewV2: View {
     }
 
     private func openTmdbTitle(_ title: TmdbTitleV2) {
-        tmdbSheet = TmdbSheetRequestV2(
-            title: title,
-            libraryFilm: libraryMatch(for: title))
+        // One detail (Dec 11, 2026): in the library opens
+        // the film/show detail itself - episodes, Play
+        // from, You may also like - exactly as the TV
+        // already did. The TMDB sheet is only for titles
+        // the library does not have.
+        if let film = libraryMatch(for: title) {
+            selectedFilm = film
+        } else {
+            tmdbSheet = TmdbSheetRequestV2(title: title, libraryFilm: nil)
+        }
     }
 
     /// The YouTube & Vimeo rail (M9e): imported videos

@@ -45,6 +45,7 @@ struct TmdbTitleSheetV2: View {
     /// The tab's visible source set, as the film detail
     /// takes it - Play must choose among the same sources.
     var enabledSourceIds: Set<String> = []
+    var hiddenCategories: [String: Set<String>] = [:]
     var onOpenLibraryFilm: (FilmRow) -> Void
 
     @State private var details: TmdbDetailsV2?
@@ -60,10 +61,32 @@ struct TmdbTitleSheetV2: View {
     /// dead Play. Nil until read.
     @State private var libraryPlayable: Bool?
     @Environment(\.dismiss) private var dismiss
+    @State private var alsoLike: [YouMayAlsoLikeItemV2] = []
+    @State private var alsoLikeFilm: FilmRow?
+    @State private var alsoLikeTmdb: TmdbTitleV2?
 
     private var hasTmdbKey: Bool { KeychainHelper.tmdbAPIKey != nil }
 
     var body: some View {
+        // ONE detail per title (Eric, Dec 11, 2026: "still
+        // don't follow why there is a separate library
+        // card" - because there were two screens, and this
+        // one had a lone Play button, no episodes and no
+        // recommendations). In the library IS the film
+        // detail, whatever route arrived here; this sheet
+        // is only the not-in-your-library case now.
+        if let libraryFilm {
+            FilmDetailViewV2(
+                film: libraryFilm, services: services,
+                enabledSourceIds: enabledSourceIds,
+                onSelectFilm: onOpenLibraryFilm,
+                hiddenCategories: hiddenCategories)
+        } else {
+            tmdbOnlyBody
+        }
+    }
+
+    private var tmdbOnlyBody: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -80,11 +103,16 @@ struct TmdbTitleSheetV2: View {
                     if let details {
                         creditsBlock(details)
                     }
-                    libraryBlock
+                    Text("Not in your library — no in-app Play for this title.")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                     if loaded {
                         whereToWatchBlock
                     } else if loadError == nil {
                         ProgressView("Loading TMDB…")
+                    }
+                    if !alsoLike.isEmpty {
+                        alsoLikeSection
                     }
                     if let loadError {
                         Text(loadError)
@@ -104,6 +132,47 @@ struct TmdbTitleSheetV2: View {
             }
         }
         .task { await load() }
+        .sheet(item: $alsoLikeFilm) { film in
+            FilmDetailViewV2(
+                film: film, services: services,
+                enabledSourceIds: enabledSourceIds,
+                onSelectFilm: { alsoLikeFilm = $0 },
+                hiddenCategories: hiddenCategories)
+        }
+        .sheet(item: $alsoLikeTmdb) { next in
+            TmdbTitleSheetV2(
+                title: next, services: services, libraryFilm: nil,
+                enabledSourceIds: enabledSourceIds,
+                hiddenCategories: hiddenCategories,
+                onOpenLibraryFilm: onOpenLibraryFilm)
+        }
+    }
+
+    private var alsoLikeSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("You may also like").font(.headline)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(alsoLike) { item in
+                        Button {
+                            if let film = item.libraryFilm {
+                                alsoLikeFilm = film
+                            } else {
+                                alsoLikeTmdb = item.title
+                            }
+                        } label: {
+                            FilmCardV2(
+                                title: item.title.displayTitle,
+                                year: item.title.year,
+                                posterURL: item.title.posterURL,
+                                detail: item.libraryFilm != nil
+                                    ? "In your library" : "Not in your library")
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
     }
 
     private var headerBlock: some View {
@@ -152,52 +221,6 @@ struct TmdbTitleSheetV2: View {
                 Text(cast.joined(separator: ", "))
                     .font(.subheadline)
             }
-        }
-    }
-
-    @ViewBuilder
-    private var libraryBlock: some View {
-        if let libraryFilm {
-            VStack(alignment: .leading, spacing: 8) {
-                Label("In your library", systemImage: "checkmark.circle.fill")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.green)
-                if services.playback != nil, libraryPlayable == true {
-                    HStack(spacing: 12) {
-                        Button { play(libraryFilm, resumeFrom: nil) } label: {
-                            Label("Play", systemImage: "play.fill")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .buttonStyle(.borderedProminent)
-                        if let resumePosition {
-                            Button {
-                                play(libraryFilm, resumeFrom: resumePosition)
-                            } label: {
-                                Label(
-                                    OnDemandFormatV2.durationLabel(
-                                        seconds: resumePosition)
-                                        .map { "Resume at \($0)" } ?? "Resume",
-                                    systemImage: "play.circle")
-                                    .frame(maxWidth: .infinity)
-                            }
-                            .buttonStyle(.bordered)
-                        }
-                    }
-                } else if libraryPlayable == false {
-                    Text("In your library, but no source for it routes to a player.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button("Open in your library") {
-                    onOpenLibraryFilm(libraryFilm)
-                    dismiss()
-                }
-                .buttonStyle(.bordered)
-            }
-        } else if loaded {
-            Text("Not in your library — no in-app Play for this title.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
         }
     }
 
@@ -252,32 +275,7 @@ struct TmdbTitleSheetV2: View {
     /// and all - the centre presents over a detail sheet
     /// by design, so this sheet stays where it is, exactly
     /// as the film detail does).
-    private func play(_ film: FilmRow, resumeFrom: Double?) {
-        guard let playback = services.playback else { return }
-        let sources = enabledSourceIds
-        Task {
-            await playback.playFilm(
-                filmKey: film.key,
-                enabledSourceIds: sources,
-                resumeFrom: resumeFrom)
-        }
-    }
-
     private func load() async {
-        if let libraryFilm {
-            let sourceResult = await services.catalog.sources(
-                forFilmKey: libraryFilm.key)
-            guard !Task.isCancelled else { return }
-            libraryPlayable = sourceResult.sources.contains {
-                !$0.engineRaw.isEmpty
-            }
-            if let playback = services.playback {
-                let resume = await playback.service.resumePosition(
-                    forKey: libraryFilm.key)
-                guard !Task.isCancelled else { return }
-                resumePosition = resume.positionSeconds
-            }
-        }
         let result = await services.tmdb.titleDetails(
             id: title.id, mediaKind: title.resolvedMediaKind)
         guard !Task.isCancelled else { return }
@@ -288,6 +286,12 @@ struct TmdbTitleSheetV2: View {
             loadError = error.localizedDescription
         }
         loaded = true
+        alsoLike = await YouMayAlsoLikeV2.load(
+            tmdb: services.tmdb, catalog: services.catalog,
+            title: title.displayTitle, year: title.year,
+            kind: title.resolvedMediaKind == "tv" ? "tv" : "movies",
+            enabledSourceIds: enabledSourceIds,
+            hiddenCategories: hiddenCategories)
     }
 }
 #endif // os(iOS)
