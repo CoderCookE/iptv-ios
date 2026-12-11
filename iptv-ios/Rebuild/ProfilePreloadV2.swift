@@ -469,6 +469,16 @@ final class TVProfilePreloadV2: ObservableObject {
                            detail: "\(onDemandModel.totalCount) titles counted")
         }
         guard !Task.isCancelled else { return }
+        if ProfilePreloadCoreV2.mayStartExtra(elapsed: log.elapsedSeconds),
+           !filmFilter.sourceIds.isEmpty {
+            started = log.beginStep("Loading TMDB rails…")
+            let entry = await TmdbRailsCenterV2.shared.load(
+                filter: filmFilter, container: container)
+            log.finishStep("TMDB rails", since: started,
+                           detail: entry?.rails.hasRails == true
+                               ? "held in the rails center" : "none to hold")
+        }
+        guard !Task.isCancelled else { return }
         if ProfilePreloadCoreV2.mayStartExtra(elapsed: log.elapsedSeconds) {
             started = log.beginStep("Loading posters…")
             let posters = onDemandModel.gridRows.map(\.posterURL)

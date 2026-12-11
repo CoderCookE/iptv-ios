@@ -180,6 +180,7 @@ struct TVOnDemandView: View {
     @AppStorage(AppSettingsKey.showTrending) private var showTrending = true
     @AppStorage(AppSettingsKey.hiddenCuratedRails) private var hiddenCuratedRailsRaw = ""
     @State private var tmdbRails = OnDemandTmdbRailsV2()
+    @ObservedObject private var railsCenter = TmdbRailsCenterV2.shared
     @State private var tmdbMatchIndex: [String: [FilmRow]] = [:]
     @State private var tmdbMatchesLoaded = false
     @State private var selectedTmdb: TmdbTitleV2?
@@ -327,6 +328,14 @@ struct TVOnDemandView: View {
             }
         }
         .task(id: "tmdb|" + filter.signature) { await loadTmdbRails() }
+        .onChange(of: railsCenter.entries) { _, _ in
+            if let held = railsCenter.entry(
+                forKey: TmdbRailsCenterV2.currentKey(filter: filter)) {
+                tmdbRails = held.rails
+                tmdbMatchIndex = held.matchIndex
+                tmdbMatchesLoaded = held.matchesLoaded
+            }
+        }
         .onChange(of: moviesOrTV) { _, _ in
             // A genre picked among movies is not a promise
             // about shows; the grid reopens whole.
@@ -600,34 +609,27 @@ struct TVOnDemandView: View {
     /// first lists, one bounded indexed library match
     /// (show-level since grouping), honest states.
     private func loadTmdbRails() async {
-        let mode = moviesOrTV
-        let currentFilter = filter
-        tmdbMatchesLoaded = false
-        guard KeychainHelper.tmdbAPIKey != nil else {
-            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .noKey)
+        // Held rails (TmdbRailsCenterV2, Eric Dec 10,
+        // 2026 23:16): a swap back is instant, a stale
+        // entry revalidates behind what is on screen, and
+        // nothing here blanks the top of the tab first.
+        let filter = filter
+        let key = TmdbRailsCenterV2.currentKey(filter: filter)
+        if let held = TmdbRailsCenterV2.shared.entry(forKey: key) {
+            tmdbRails = held.rails
+            tmdbMatchIndex = held.matchIndex
+            tmdbMatchesLoaded = held.matchesLoaded
+        } else if tmdbRails.mode != filter.mode {
+            tmdbRails = OnDemandTmdbRailsV2(mode: filter.mode, status: .loading)
             tmdbMatchIndex = [:]
-            return
+            tmdbMatchesLoaded = false
         }
-        if tmdbRails.mode != mode || !tmdbRails.hasRails {
-            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .loading)
-            tmdbMatchIndex = [:]
-        }
-        let lists = await services.tmdb.railLists(mode: mode)
-        guard !Task.isCancelled else { return }
-        let rails = OnDemandTmdbRailsV2.finished(
-            mode: mode, trending: lists.trending, curated: lists.curated)
-        tmdbRails = rails
-        guard rails.hasRails else { tmdbMatchIndex = [:]; return }
-        let titles = rails.allTitles.flatMap { title in
-            [title.displayTitle, TmdbServiceV2.cleanTitle(title.displayTitle),
-             title.displayTitle.lowercased(),
-             TmdbServiceV2.cleanTitle(title.displayTitle).lowercased()]
-        }
-        let matched = await FilmCatalogService(container: container)
-            .libraryRows(titled: titles, filter: currentFilter)
-        guard !Task.isCancelled else { return }
-        tmdbMatchIndex = TmdbLibraryMatchV2.index(rows: matched.rows)
-        tmdbMatchesLoaded = true
+        guard let entry = await TmdbRailsCenterV2.shared.load(
+            filter: filter, container: container),
+              !Task.isCancelled else { return }
+        tmdbRails = entry.rails
+        tmdbMatchIndex = entry.matchIndex
+        tmdbMatchesLoaded = entry.matchesLoaded
     }
 
     private func railSection(

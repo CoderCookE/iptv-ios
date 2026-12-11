@@ -343,6 +343,7 @@ struct OnDemandContentViewV2: View {
     /// filter — never on the catalog rebuild, its ticks
     /// or enrichment. See OnDemandTmdbRailsV2.
     @State private var tmdbRails = OnDemandTmdbRailsV2()
+    @ObservedObject private var railsCenter = TmdbRailsCenterV2.shared
     /// Library rows the rails matched, by the match
     /// index's key — one indexed fetch per rails load.
     /// The whole-catalog index below still answers for
@@ -655,6 +656,16 @@ struct OnDemandContentViewV2: View {
         }
         .task(id: catalogKey) { requestCatalogRebuild() }
         .task(id: tmdbRailsKey) { await loadTmdbRails() }
+        .onChange(of: railsCenter.entries) { _, _ in
+            // A background revalidate landed: swap whole,
+            // never blank first.
+            if let held = railsCenter.entry(
+                forKey: TmdbRailsCenterV2.currentKey(filter: filmFilter)) {
+                tmdbRails = held.rails
+                tmdbMatchIndex = held.matchIndex
+                tmdbMatchesLoaded = held.matchesLoaded
+            }
+        }
         .onChange(of: moviesOrTV) { _, _ in
             // The one deliberate reset (Dec 10, 2026):
             // Eric asked for the other catalog, so it
@@ -1336,37 +1347,27 @@ struct OnDemandContentViewV2: View {
     /// change re-reads them — blanking the top of the tab
     /// to reload identical lists is a scroll jump too.
     private func loadTmdbRails() async {
-        let mode = moviesOrTV
+        // Held rails (TmdbRailsCenterV2, Eric Dec 10,
+        // 2026 23:16): a swap back is instant, a stale
+        // entry revalidates behind what is on screen, and
+        // nothing here blanks the top of the tab first.
         let filter = filmFilter
-        tmdbMatchesLoaded = false
-        guard hasTmdbKey else {
-            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .noKey)
+        let key = TmdbRailsCenterV2.currentKey(filter: filter)
+        if let held = TmdbRailsCenterV2.shared.entry(forKey: key) {
+            tmdbRails = held.rails
+            tmdbMatchIndex = held.matchIndex
+            tmdbMatchesLoaded = held.matchesLoaded
+        } else if tmdbRails.mode != filter.mode {
+            tmdbRails = OnDemandTmdbRailsV2(mode: filter.mode, status: .loading)
             tmdbMatchIndex = [:]
-            return
+            tmdbMatchesLoaded = false
         }
-        if tmdbRails.mode != mode || !tmdbRails.hasRails {
-            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .loading)
-            tmdbMatchIndex = [:]
-        }
-        let lists = await services.tmdb.railLists(mode: mode)
-        guard !Task.isCancelled else { return }
-        let rails = OnDemandTmdbRailsV2.finished(
-            mode: mode, trending: lists.trending, curated: lists.curated)
-        tmdbRails = rails
-        guard rails.hasRails else {
-            tmdbMatchIndex = [:]
-            return
-        }
-        let titles = rails.allTitles.flatMap { title in
-            [title.displayTitle, TmdbServiceV2.cleanTitle(title.displayTitle),
-             title.displayTitle.lowercased(),
-             TmdbServiceV2.cleanTitle(title.displayTitle).lowercased()]
-        }
-        let matched = await services.matchCatalog.libraryRows(
-            titled: titles, filter: filter)
-        guard !Task.isCancelled else { return }
-        tmdbMatchIndex = TmdbLibraryMatchV2.index(rows: matched.rows)
-        tmdbMatchesLoaded = true
+        guard let entry = await TmdbRailsCenterV2.shared.load(
+            filter: filter, container: services.container),
+              !Task.isCancelled else { return }
+        tmdbRails = entry.rails
+        tmdbMatchIndex = entry.matchIndex
+        tmdbMatchesLoaded = entry.matchesLoaded
     }
 
     /// A catalog key arrived (appearance, a tick, a

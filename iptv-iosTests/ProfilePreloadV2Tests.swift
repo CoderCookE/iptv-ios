@@ -196,3 +196,28 @@ struct ProfilePreloadV2Tests {
             > live.last!.at)
     }
 }
+
+@Suite(.serialized)
+@MainActor
+struct TmdbRailsCenterTests {
+    @Test func keysSeparateProfilesAndModesAndEntriesAreBounded() {
+        var movies = FilmLoadFilterV2(
+            sourceIds: ["v"], mode: "movies", localOnly: false,
+            hideWebmOnly: false, hideUnplayable: true, adultVisible: false)
+        var tv = movies; tv.mode = "tv"
+        #expect(TmdbRailsCenterV2.key(profileId: "a", filter: movies)
+            != TmdbRailsCenterV2.key(profileId: "b", filter: movies))
+        #expect(TmdbRailsCenterV2.key(profileId: "a", filter: movies)
+            != TmdbRailsCenterV2.key(profileId: "a", filter: tv))
+        movies.hideUnplayable = false
+        let center = TmdbRailsCenterV2()
+        for index in 0..<12 {
+            center.store(
+                .init(rails: OnDemandTmdbRailsV2(mode: "movies", status: .loaded)),
+                forKey: "k\(index)")
+        }
+        #expect(center.entries.count == TmdbRailsCenterV2.maxEntries)
+        #expect(center.entry(forKey: "k11") != nil)
+        #expect(center.entry(forKey: "k0") == nil)
+    }
+}

@@ -585,6 +585,14 @@ final class AppPreloadV2: ObservableObject {
             log.finishStep("On Demand first slice", since: started,
                            detail: "\(films.rows.count) titles ready")
             if ProfilePreloadCoreV2.mayStartExtra(elapsed: log.elapsedSeconds) {
+                started = log.beginStep("Loading TMDB rails…")
+                let entry = await TmdbRailsCenterV2.shared.load(
+                    filter: filmFilter, container: container)
+                log.finishStep("TMDB rails", since: started,
+                               detail: entry?.rails.hasRails == true
+                                   ? "held in the rails center" : "none to hold")
+            }
+            if ProfilePreloadCoreV2.mayStartExtra(elapsed: log.elapsedSeconds) {
                 started = log.beginStep("Loading posters…")
                 let fetched = await ProfilePreloadImagesV2.prefetch(
                     films.rows.map(\.posterURL),
