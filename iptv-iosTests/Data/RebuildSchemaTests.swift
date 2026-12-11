@@ -218,7 +218,11 @@ struct RebuildSchemaTests {
         context.insert(ResumePositionV2(
             key: "vod|dune|2021", positionSeconds: 612, durationSeconds: 9_360,
             title: "Dune", year: 2021, posterURL: "https://img.example/dune.jpg",
-            group: "Movies"))
+            // Named, not the active id in shared
+            // UserDefaults: a parallel profile suite
+            // holding one there re-keys this row under it
+            // (Dec 11, 2026 CI, 774/776).
+            group: "Movies", profileId: ""))
         try context.save()
 
         let key = "vod|dune|2021"

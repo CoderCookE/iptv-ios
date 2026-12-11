@@ -104,8 +104,13 @@ struct GuideUserInputsV2: Equatable {
     var favoriteKeys: Set<String> = []
     var hiddenLive: [String: Set<String>] = [:]
 
-    static func read(context: ModelContext) -> GuideUserInputsV2 {
-        let profileId = HistoryProfileV2.currentId()
+    /// Whose inputs, defaulting to the active profile -
+    /// named for the same shared-UserDefaults race as
+    /// WatchHistoryV2's deletes (Dec 11, 2026 CI).
+    static func read(
+        context: ModelContext,
+        profileId: String = HistoryProfileV2.currentId()
+    ) -> GuideUserInputsV2 {
         let recents = ((try? context.fetch(
             FetchDescriptor<RecentlyWatchedV2>())) ?? [])
             .filter { $0.profileId == profileId }
@@ -115,7 +120,8 @@ struct GuideUserInputsV2: Equatable {
         let profiles = (try? context.fetch(
             FetchDescriptor<ViewingProfileV2>(
                 sortBy: [SortDescriptor(\.createdAt)]))) ?? []
-        let active = ProfileStoreV2.activeProfile(profiles: profiles)
+        let active = GuideProfileSelection.activeProfile(
+            profiles: profiles, activeId: profileId)
         return GuideUserInputsV2(
             recentsKeys: RecentlyViewedV2.orderedKeys(
                 recents.map { (key: $0.contentKey, watchedAt: $0.watchedAt) }),

@@ -153,26 +153,33 @@ struct TmdbRailsScrollHistoryTests {
     @Test func removeAndClearKeepTheTwoHalvesApart() throws {
         let container = try RebuildSchema.makeContainer(inMemory: true)
         let context = ModelContext(container)
+        // A named profile throughout, never the active id
+        // in shared UserDefaults: suites run in parallel
+        // and a profile suite holding an id there mid-test
+        // re-keyed these rows under it (Dec 11, 2026 CI).
         context.insert(ResumePositionV2(
             key: "film|1", positionSeconds: 600, durationSeconds: 3600,
-            title: "One"))
+            title: "One", profileId: "p1"))
         context.insert(ResumePositionV2(
             key: "film|2", positionSeconds: 60, durationSeconds: 3600,
-            title: "Two"))
-        context.insert(RecentlyWatchedV2(key: "chan|1", name: "News"))
-        context.insert(FavoriteV2(key: "chan|1", name: "News"))
+            title: "Two", profileId: "p1"))
+        context.insert(RecentlyWatchedV2(
+            key: "chan|1", name: "News", profileId: "p1"))
+        context.insert(FavoriteV2(
+            key: "chan|1", name: "News", profileId: "p1"))
         try context.save()
 
-        WatchHistoryV2.removeFilm(key: "film|1", context: context)
+        WatchHistoryV2.removeFilm(
+            key: "film|1", context: context, profileId: "p1")
         var resumes = try context.fetch(FetchDescriptor<ResumePositionV2>())
-        #expect(resumes.map(\.key) == ["film|2"])
+        #expect(resumes.map(\.key) == ["hist|p1|film|2"])
         // Clearing films leaves channels and favourites.
-        WatchHistoryV2.clearFilms(context: context)
+        WatchHistoryV2.clearFilms(context: context, profileId: "p1")
         resumes = try context.fetch(FetchDescriptor<ResumePositionV2>())
         #expect(resumes.isEmpty)
         #expect(try context.fetch(FetchDescriptor<RecentlyWatchedV2>()).count == 1)
         #expect(try context.fetch(FetchDescriptor<FavoriteV2>()).count == 1)
-        WatchHistoryV2.clearChannels(context: context)
+        WatchHistoryV2.clearChannels(context: context, profileId: "p1")
         #expect(try context.fetch(FetchDescriptor<RecentlyWatchedV2>()).isEmpty)
         #expect(try context.fetch(FetchDescriptor<FavoriteV2>()).count == 1)
     }
