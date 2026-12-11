@@ -783,6 +783,38 @@ nonisolated enum ProfilePinV2 {
         parentPinSet && activeKind == .kids ? .parent : .none
     }
 
+    /// Deleting a profile (Dec 10, 2026 late; Eric kept
+    /// two PINs, so each does its own job here). A locked
+    /// standard profile asks its own PIN, parent PIN
+    /// accepted as the master. A kids profile asks the
+    /// PARENT PIN, never the kid's own - and with no parent
+    /// PIN on this device the screens offer no delete at
+    /// all, rather than an ungated one a kid can reach.
+    /// An unlocked standard profile keeps the plain
+    /// confirmation: no lock exists to ask for.
+    static func deleteRequirement(
+        kind: ProfileKindV2, targetLocked: Bool, parentPinSet: Bool
+    ) -> Requirement {
+        if kind == .kids { return parentPinSet ? .parent : .none }
+        return targetLocked ? .profileOrParent : .none
+    }
+    static func deleteOffered(kind: ProfileKindV2, parentPinSet: Bool) -> Bool {
+        kind != .kids || parentPinSet
+    }
+    static func deleteAllows(
+        _ requirement: Requirement,
+        profilePinMatches: Bool, parentPinMatches: Bool
+    ) -> Bool {
+        switch requirement {
+        case .none: return true
+        case .parent: return parentPinMatches
+        case .profileOrParent: return profilePinMatches || parentPinMatches
+        }
+    }
+    static func deletePinPrompt(_ requirement: Requirement) -> String {
+        requirement == .parent ? "Parent PIN" : "Profile or parent PIN"
+    }
+
     static func pauseSeconds(wrongAttempts: Int) -> Int {
         wrongAttempts >= 3 ? 30 : 0
     }

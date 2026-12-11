@@ -62,6 +62,9 @@ struct TVSettingsProfileView: View {
     @State private var newProfileName = ""
     @State private var renameName = ""
     @State private var showingDeleteConfirm = false
+    @State private var deletePinEntry = ""
+    @State private var deletePinAttempts = 0
+    @State private var deletePinPausedUntil: Date?
     @State private var message: String?
     @State private var newKind: ProfileKindV2 = .standard
     @State private var newPin = ""
@@ -318,8 +321,23 @@ struct TVSettingsProfileView: View {
                     if let blocker = KidsParentV2.deletionBlocker(active, in: profiles) {
                         Text(blocker).font(.callout).foregroundStyle(.secondary)
                     } else if profiles.count > 1 {
-                        Button("Delete this profile", role: .destructive) {
-                            showingDeleteConfirm = true
+                        if ProfilePinV2.deleteOffered(
+                            kind: active.settings.kind,
+                            parentPinSet: ParentPinV2.isSet) {
+                            let requirement = ProfilePinV2.deleteRequirement(
+                                kind: active.settings.kind,
+                                targetLocked: active.settings.isPinLocked,
+                                parentPinSet: ParentPinV2.isSet)
+                            if requirement != .none {
+                                TextField(ProfilePinV2.deletePinPrompt(requirement)
+                                          + " to delete", text: $deletePinEntry)
+                            }
+                            Button("Delete this profile", role: .destructive) {
+                                confirmDelete(active, requirement: requirement)
+                            }
+                        } else {
+                            Text("Deleting a kids profile needs a parent PIN on this TV. Set one from a standard profile first.")
+                                .font(.callout).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -342,6 +360,37 @@ struct TVSettingsProfileView: View {
         } message: {
             Text("The profile's saved settings go with it. Playlists, films and favorites are shared and stay.")
         }
+    }
+
+    /// The PIN check before the confirmation, so a wrong
+    /// PIN never reaches a Delete button. Three wrong
+    /// tries pause, the gate's own rule.
+    private func confirmDelete(
+        _ profile: ViewingProfileV2, requirement: ProfilePinV2.Requirement
+    ) {
+        if let paused = deletePinPausedUntil, paused > Date() {
+            message = "Too many wrong PINs. Wait a few seconds and try again."
+            return
+        }
+        guard ProfilePinV2.deleteAllows(
+            requirement,
+            profilePinMatches: ProfilePinV2.verify(
+                pin: deletePinEntry, record: profile.settings.accessPinRecord),
+            parentPinMatches: ParentPinV2.isSet
+                && ParentPinV2.verify(deletePinEntry))
+        else {
+            deletePinAttempts += 1
+            let pause = ProfilePinV2.pauseSeconds(wrongAttempts: deletePinAttempts)
+            if pause > 0 {
+                deletePinPausedUntil = Date().addingTimeInterval(Double(pause))
+                deletePinAttempts = 0
+            }
+            deletePinEntry = ""
+            message = "That PIN didn't match, so the profile was not deleted."
+            return
+        }
+        deletePinEntry = ""; deletePinAttempts = 0
+        showingDeleteConfirm = true
     }
 
     private func changeProfilePin(_ profile: ViewingProfileV2, to pin: String) {

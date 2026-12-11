@@ -26,6 +26,7 @@ nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 10, 2026 — the feature list, worked through", lines: [
             "Loads start with the person watching: your sources and favorites first, everyone else's behind them, for playlist loads, refreshes, interrupted loads picking back up, and the guide alike. Nothing is skipped, it just goes in your order. Recently Viewed is part of the profile loading screen now too, so its channels and guide data are ready when you land.",
+            "Deleting a profile asks for the right PIN now: a locked profile asks its own PIN (the parent PIN works too), and a kids profile asks the parent PIN - never the kid's. With no parent PIN set, a kids profile cannot be deleted at all. Two PINs stay two PINs.",
         ]),
         WhatsNewEntryV2(date: "December 10, 2026 — the loading window, used", lines: [
             "Films in the VLC player have real controls now: scrub, back and forward 10 seconds, play and pause, and the time, right on the picture. A channel that never starts no longer hangs forever either - it times out, says exactly where it got stuck, and tries the next source or the other player. Diagnostics copy buttons are at the top everywhere, the guide file streams from disk like the playlist does, and TMDB rails stay put when you swap around On Demand instead of reloading.",

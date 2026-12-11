@@ -219,6 +219,9 @@ struct SettingsContentViewV2: View {
     @State private var showingRenameProfile = false
     @State private var renameName = ""
     @State private var showingDeleteProfile = false
+    @State private var deletePinEntry = ""
+    @State private var deletePinAttempts = 0
+    @State private var deletePinPausedUntil: Date?
 
     @State private var isLoadingMissingTitles = false
     @State private var loadMissingMessage: String?
@@ -1458,8 +1461,16 @@ struct SettingsContentViewV2: View {
                    let blocker = KidsParentV2.deletionBlocker(activeProfile, in: profiles) {
                     Text(blocker).font(.caption).foregroundStyle(.secondary)
                 } else {
-                    Button("Delete this profile", role: .destructive) { showingDeleteProfile = true }
-                        .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
+                    if ProfilePinV2.deleteOffered(
+                        kind: activeProfile?.settings.kind ?? .standard,
+                        parentPinSet: ParentPinV2.isSet) {
+                        Button("Delete this profile", role: .destructive) {
+                            deletePinEntry = ""; showingDeleteProfile = true
+                        }
+                    } else {
+                        Text("Deleting a kids profile needs a parent PIN on this device. Set one from a standard profile first.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
         }
@@ -1501,10 +1512,17 @@ struct SettingsContentViewV2: View {
             Button("Cancel", role: .cancel) { renameName = "" }
         }
         .alert("Delete this profile?", isPresented: $showingDeleteProfile) {
+            if deleteRequirement != .none {
+                SecureField(ProfilePinV2.deletePinPrompt(deleteRequirement),
+                            text: $deletePinEntry)
+                    .keyboardType(.numberPad)
+            }
             Button("Delete", role: .destructive) { deleteActiveProfile() }
-            Button("Cancel", role: .cancel) { }
+            Button("Cancel", role: .cancel) { deletePinEntry = "" }
         } message: {
-            Text("The profile's saved settings go with it. Your playlists, films, and favorites are shared and stay.")
+            Text(deleteRequirement == .none
+                 ? "The profile's saved settings and history go with it. Your playlists, films, and favorites are shared and stay. You will go back to Who is watching."
+                 : "Enter the PIN to delete this profile. Its saved settings and history go with it; playlists, films, and favorites are shared and stay. You will go back to Who is watching.")
         }
     }
 
@@ -2386,8 +2404,38 @@ struct SettingsContentViewV2: View {
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }
 
+    private var deleteRequirement: ProfilePinV2.Requirement {
+        guard let profile = activeProfile else { return .none }
+        return ProfilePinV2.deleteRequirement(
+            kind: profile.settings.kind,
+            targetLocked: profile.settings.isPinLocked,
+            parentPinSet: ParentPinV2.isSet)
+    }
+
     private func deleteActiveProfile() {
         guard let profile = activeProfile else { return }
+        if let paused = deletePinPausedUntil, paused > Date() {
+            profilePinMessage = "Too many wrong PINs. Wait a few seconds and try again."
+            return
+        }
+        guard ProfilePinV2.deleteAllows(
+            deleteRequirement,
+            profilePinMatches: ProfilePinV2.verify(
+                pin: deletePinEntry, record: profile.settings.accessPinRecord),
+            parentPinMatches: ParentPinV2.isSet
+                && ParentPinV2.verify(deletePinEntry))
+        else {
+            deletePinAttempts += 1
+            let pause = ProfilePinV2.pauseSeconds(wrongAttempts: deletePinAttempts)
+            if pause > 0 {
+                deletePinPausedUntil = Date().addingTimeInterval(Double(pause))
+                deletePinAttempts = 0
+            }
+            deletePinEntry = ""
+            profilePinMessage = "That PIN didn't match, so the profile was not deleted."
+            return
+        }
+        deletePinEntry = ""; deletePinAttempts = 0
         ProfileStoreV2.deleteProfile(profile, profiles: profiles, context: modelContext)
     }
 
