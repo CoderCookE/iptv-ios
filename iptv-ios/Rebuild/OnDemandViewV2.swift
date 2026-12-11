@@ -46,11 +46,21 @@
 // Continue Watching's tap to route yt|… / vimeo|…
 // resume keys to the imported player.
 //
-// M9d added the TMDB rails: at each rebuild boundary
-// the tab runs the enrichment warm (cache-only) over
-// the held rows and fills the frozen set — Featured
-// today (hero), Trending, For you, the curated lists,
-// Highest rated — honouring the Settings rail toggles.
+// M9d added the TMDB rails, and Dec 10, 2026 found
+// them never on screen: the warm that filled them was
+// cache-only and nothing ever populated the cache, and
+// it ran at the end of a whole-catalog rebuild that
+// every load tick restarted (the same restart collapsed
+// the tab and jumped the scroll to All titles).
+// Featured / Trending / the curated lists now load in
+// their own task from the cache-first service, render
+// at the top with an honest state when they cannot, and
+// match the library by one indexed fetch; For you and
+// Highest rated stay library rails, merged into the
+// frozen set in place after a rebuild. Rebuilds run one
+// at a time through OnDemandRebuildCoordinatorV2 —
+// ticks coalesce, nothing on screen shrinks, only a
+// filter change resets, deliberately, to the top.
 // TMDB cards open TmdbTitleSheetV2, never a player.
 //   - Archive / API On Demand sources are part of the
 //     filter's source set, but LOADING them is not in
@@ -72,6 +82,11 @@ import SwiftUI
 final class OnDemandServicesV2: ObservableObject {
     let container: ModelContainer
     let catalog: FilmCatalogService
+    /// The TMDB rails' library-match reads, on their own
+    /// actor instance (Dec 10, 2026): one indexed title
+    /// fetch must not queue behind a 10,000-row catalog
+    /// page, the same reason global search holds its own.
+    let matchCatalog: FilmCatalogService
     let related: RelatedFilmsService
     /// The TMDB service for this tab's surfaces (M9):
     /// the film detail's Where to watch / TMDB sections
@@ -117,6 +132,7 @@ final class OnDemandServicesV2: ObservableObject {
         self.container = container
         self.playback = playback
         catalog = FilmCatalogService(container: container)
+        matchCatalog = FilmCatalogService(container: container)
         related = RelatedFilmsService(container: container)
         tmdb = TmdbServiceV2(container: container)
         enrichment = preload?.enrichmentService ?? EnrichmentService(container: container)
@@ -255,9 +271,9 @@ struct OnDemandContentViewV2: View {
     @State private var catalogPagingCount: Int?
     /// The frozen rails (see the file header).
     @State private var railsFreeze = RailFreezeV2<OnDemandRailsV2>()
-    /// The catalog key the rails were last frozen for; a
-    /// change invalidates the freeze before the rebuild,
-    /// so a new filter never renders the old one's rails.
+    /// The catalog key the last rebuild ran for. Only a
+    /// filter change invalidates the freeze (Dec 10,
+    /// 2026): a tick invalidating it was the collapse.
     @State private var frozenForKey = ""
     @State private var rebuildGate = AppearanceGateV2()
     @State private var didAdoptPreload = false
@@ -310,6 +326,29 @@ struct OnDemandContentViewV2: View {
     /// The load-finish epoch the post-load dedupe last
     /// ran for (one dedupe per finished film load).
     @State private var dedupedForEpoch = 0
+    /// The TMDB rails (Dec 10, 2026): their own state and
+    /// task, depending on the mode, the key and the
+    /// filter — never on the catalog rebuild, its ticks
+    /// or enrichment. See OnDemandTmdbRailsV2.
+    @State private var tmdbRails = OnDemandTmdbRailsV2()
+    /// Library rows the rails matched, by the match
+    /// index's key — one indexed fetch per rails load.
+    /// The whole-catalog index below still answers for
+    /// case/decoration variants once a rebuild completes.
+    @State private var tmdbMatchIndex: [String: [FilmRow]] = [:]
+    /// One catalog rebuild at a time; background ticks
+    /// coalesce into one follow-up instead of cancelling
+    /// the paging and collapsing the screen (Dec 10,
+    /// 2026 — see OnDemandRebuildCoordinatorV2). The
+    /// rebuild runs in a task this view owns, because
+    /// .task(id:) cancels its work on every key change,
+    /// which was the bug.
+    @State private var rebuildCoordinator = OnDemandRebuildCoordinatorV2()
+    @State private var rebuildTask: Task<Void, Never>?
+    /// A same-filter re-read is paging in behind rows
+    /// already on screen (said in the grid header; the
+    /// rows and the scroll stay exactly where they are).
+    @State private var catalogUpdating = false
 
     // MARK: Inputs as values
 
@@ -586,7 +625,15 @@ struct OnDemandContentViewV2: View {
                     video: video, service: services.importedPlaybackService)
             }
         }
-        .task(id: catalogKey) { await rebuildCatalog() }
+        .task(id: catalogKey) { requestCatalogRebuild() }
+        .task(id: tmdbRailsKey) { await loadTmdbRails() }
+        .onChange(of: moviesOrTV) { _, _ in
+            // The one deliberate reset (Dec 10, 2026):
+            // Eric asked for the other catalog, so it
+            // starts at its top. Background ticks never
+            // come through here.
+            catalogScroll.scrollTo(edge: .top)
+        }
         .task(id: hiddenSourceCheckKey) { await checkHiddenStoredSources() }
         .task(id: searchKey) {
             guard isSearching else {
@@ -692,21 +739,66 @@ struct OnDemandContentViewV2: View {
         .padding(.horizontal)
     }
 
+    /// Whether any TMDB rail is switched on for this
+    /// mode — the status line (no key, loading,
+    /// unavailable) is for rails Eric asked to see, not
+    /// for rails he switched off.
+    private var tmdbRailsWanted: Bool {
+        showFeatured || showTrending
+            || TmdbCuratedListV2.forMode(moviesOrTV)
+                .contains { !hiddenCuratedRails.contains($0.rawValue) }
+    }
+
+    /// A TMDB title's library row: the rails' own
+    /// indexed match first, the whole-catalog index
+    /// (once a rebuild has completed) for the variants
+    /// an exact-title fetch can miss.
+    private func libraryMatch(for title: TmdbTitleV2) -> FilmRow? {
+        TmdbLibraryMatchV2.match(for: title, in: tmdbMatchIndex)
+            ?? TmdbLibraryMatchV2.match(for: title, in: libraryIndex)
+    }
+
     @ViewBuilder
     private var railsSections: some View {
-        if let rails = railsFreeze.current,
-           showFeatured, let featured = rails.featured {
-            featuredSection(featured)
+        // The TMDB rails first (Dec 10, 2026, Eric: "I
+        // don't see any of the TMDB rails at the top") —
+        // Featured, then Continue Watching, Trending and
+        // the curated lists, before the library rails.
+        // They render from their own state, so a catalog
+        // still paging in, a load running, or enrichment
+        // that has never finished cannot keep them off
+        // the screen; and when there are none, the reason
+        // is on screen instead of silence.
+        if tmdbRailsWanted, tmdbRails.mode == moviesOrTV {
+            if showFeatured, let featured = tmdbRails.featured {
+                featuredSection(featured)
+            }
+            if let message = tmdbRails.statusMessage {
+                HStack(spacing: 10) {
+                    if tmdbRails.status == .loading {
+                        ProgressView()
+                    }
+                    Text(message)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal)
+            }
         }
         if showContinueWatching && !continueWatching.isEmpty {
             continueWatchingSection
         }
+        if tmdbRails.mode == moviesOrTV {
+            if showTrending && !tmdbRails.trending.isEmpty {
+                tmdbRailSection(title: "Trending", titles: tmdbRails.trending)
+            }
+            ForEach(tmdbRails.curated.filter { !hiddenCuratedRails.contains($0.id) }) { rail in
+                tmdbRailSection(title: rail.title, titles: rail.titles)
+            }
+        }
         if let rails = railsFreeze.current {
             if showSuggestions && !rails.suggestions.isEmpty {
                 filmRailSection(title: "For you", rows: rails.suggestions)
-            }
-            if showTrending && !rails.trending.isEmpty {
-                tmdbRailSection(title: "Trending", titles: rails.trending)
             }
             if showGenreRails {
                 ForEach(rails.genreRails.filter { !hiddenGenreRails.contains($0.id) }) { rail in
@@ -720,9 +812,6 @@ struct OnDemandContentViewV2: View {
                 ForEach(rails.decadeRails.filter { !hiddenDecadeRails.contains($0.id) }) { rail in
                     railSection(rail)
                 }
-            }
-            ForEach(rails.curated.filter { !hiddenCuratedRails.contains($0.id) }) { rail in
-                tmdbRailSection(title: rail.title, titles: rail.titles)
             }
             if showImportedVideos && !importedValues.isEmpty {
                 importedVideosSection
@@ -789,8 +878,7 @@ struct OnDemandContentViewV2: View {
                         Button { openTmdbTitle(tmdbTitle) } label: {
                             TmdbCardV2(
                                 title: tmdbTitle,
-                                inLibrary: TmdbLibraryMatchV2.match(
-                                    for: tmdbTitle, in: libraryIndex) != nil)
+                                inLibrary: libraryMatch(for: tmdbTitle) != nil)
                         }
                         .buttonStyle(.plain)
                     }
@@ -827,7 +915,7 @@ struct OnDemandContentViewV2: View {
     private func openTmdbTitle(_ title: TmdbTitleV2) {
         tmdbSheet = TmdbSheetRequestV2(
             title: title,
-            libraryFilm: TmdbLibraryMatchV2.match(for: title, in: libraryIndex))
+            libraryFilm: libraryMatch(for: title))
     }
 
     /// The YouTube & Vimeo rail (M9e): imported videos
@@ -931,6 +1019,12 @@ struct OnDemandContentViewV2: View {
 
     private var gridSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if catalogUpdating {
+                Text("New titles are loading in the background — your place here is kept, and the list grows when they land.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            }
             if let catalogPagingCount {
                 Text("Showing \(catalogPagingCount.formatted()) titles so far — the rest of the catalog is still paging in.")
                     .font(.caption)
@@ -1098,28 +1192,151 @@ struct OnDemandContentViewV2: View {
 
     // MARK: Rebuild + search (never in body, A.3)
 
-    /// Load the catalog for the current catalog key:
-    /// adopt the preload's slice on the first rebuild
-    /// when the signature matches, then page through the
-    /// service until the store is exhausted, and freeze
-    /// the rails from the held rows. Runs from
-    /// .task(id: catalogKey) only.
-    private func rebuildCatalog() async {
+    /// What the TMDB rails key on: the filter (the mode
+    /// is in it, and the library match must honour the
+    /// same visible set) and the key's presence — never
+    /// a load tick, an epoch or a dedupe pass.
+    private var tmdbRailsKey: String {
+        filmFilter.signature + "|tmdbKey:\(hasTmdbKey)"
+    }
+
+    /// Load Featured / Trending / the curated lists and
+    /// match them against the library (Dec 10, 2026).
+    /// Five cache-first list reads in the TMDB actor and
+    /// one indexed title fetch in the match actor; the
+    /// catalog rebuild, any load running, and enrichment
+    /// are all beside the point. Rails already on screen
+    /// for this mode stay on screen while a filter-only
+    /// change re-reads them — blanking the top of the tab
+    /// to reload identical lists is a scroll jump too.
+    private func loadTmdbRails() async {
+        let mode = moviesOrTV
+        let filter = filmFilter
+        guard hasTmdbKey else {
+            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .noKey)
+            tmdbMatchIndex = [:]
+            return
+        }
+        if tmdbRails.mode != mode || !tmdbRails.hasRails {
+            tmdbRails = OnDemandTmdbRailsV2(mode: mode, status: .loading)
+            tmdbMatchIndex = [:]
+        }
+        let lists = await services.tmdb.railLists(mode: mode)
+        guard !Task.isCancelled else { return }
+        let rails = OnDemandTmdbRailsV2.finished(
+            mode: mode, trending: lists.trending, curated: lists.curated)
+        tmdbRails = rails
+        guard rails.hasRails else {
+            tmdbMatchIndex = [:]
+            return
+        }
+        let titles = rails.allTitles.flatMap {
+            [$0.displayTitle, TmdbServiceV2.cleanTitle($0.displayTitle)]
+        }
+        let matched = await services.matchCatalog.libraryRows(
+            titled: titles, filter: filter)
+        guard !Task.isCancelled else { return }
+        tmdbMatchIndex = TmdbLibraryMatchV2.index(rows: matched.rows)
+    }
+
+    /// A catalog key arrived (appearance, a tick, a
+    /// swap). The coordinator decides: run, coalesce
+    /// behind the rebuild in flight, or — a different
+    /// filter only — cancel and run. See
+    /// OnDemandRebuildCoordinatorV2 for the jump this
+    /// replaces.
+    private func requestCatalogRebuild() {
         let key = catalogKey
+        let filter = filmFilter
+        switch rebuildCoordinator.request(
+            key: key, filter: filter.signature)
+        {
+        case .coalesced:
+            return
+        case .start(let generation, let cancelCurrent):
+            if cancelCurrent { rebuildTask?.cancel() }
+            rebuildTask = Task {
+                await runRebuilds(
+                    generation: generation, key: key, filter: filter)
+            }
+        }
+    }
+
+    /// One rebuild, then the one follow-up any ticks
+    /// that landed while it ran are owed — under the
+    /// freshest key and filter, not the tick that
+    /// happened to be remembered first.
+    private func runRebuilds(
+        generation: Int, key: String, filter: FilmLoadFilterV2
+    ) async {
+        var generation = generation
+        var key = key
+        var filter = filter
+        while true {
+            await rebuildCatalog(key: key, filter: filter)
+            guard rebuildCoordinator.finished(
+                generation: generation) != nil else { return }
+            let nextKey = catalogKey
+            let nextFilter = filmFilter
+            guard nextKey != key else { return }
+            switch rebuildCoordinator.request(
+                key: nextKey, filter: nextFilter.signature)
+            {
+            case .coalesced:
+                return
+            case .start(let next, _):
+                generation = next
+                key = nextKey
+                filter = nextFilter
+            }
+        }
+    }
+
+    /// Put a paging rebuild's rows on screen when the
+    /// publish rule allows it (OnDemandCatalogPublishV2):
+    /// a same-filter re-read that has not caught up with
+    /// the held catalog changes nothing Eric can see.
+    @discardableResult
+    private func publishCatalog(
+        rows: [FilmRow], hidden: Int,
+        sameFilter: Bool, isComplete: Bool
+    ) -> Bool {
+        guard OnDemandCatalogPublishV2.shouldPublish(
+            heldCount: heldRows.count, incomingCount: rows.count,
+            sameFilter: sameFilter, isComplete: isComplete)
+        else { return false }
+        heldRows = rows
+        toggleHiddenCount = hidden
+        catalogPagingCount = isComplete ? nil : rows.count
+        return true
+    }
+
+    /// Load the catalog for one catalog key: adopt the
+    /// preload's slice on the first rebuild when the
+    /// signature matches, then page through the service
+    /// until the store is exhausted, and freeze the
+    /// library rails from the held rows. Runs only from
+    /// the coordinator above; a background tick can
+    /// neither cancel it nor shrink what it has put on
+    /// screen (Dec 10, 2026).
+    private func rebuildCatalog(key: String, filter: FilmLoadFilterV2) async {
         guard rebuildGate.shouldLoad(forKey: key) else { return }
         defer {
             if !Task.isCancelled { rebuildGate.markLoaded(key) }
+            catalogUpdating = false
         }
-        if key != frozenForKey {
+        let sameFilter = heldFilterSignature == filter.signature
+        if OnDemandCatalogPublishV2.shouldInvalidateRails(sameFilter: sameFilter) {
             railsFreeze.invalidate()
-            frozenForKey = key
         }
-        let filter = filmFilter
-        if heldFilterSignature != filter.signature {
+        frozenForKey = key
+        if !sameFilter {
             heldFilterSignature = filter.signature
             heldRows = []
             libraryIndex = [:]
             catalogPagingCount = nil
+        } else if !heldRows.isEmpty {
+            catalogUpdating = true
         }
         var rows: [FilmRow] = []
         var offset = 0
@@ -1136,10 +1353,10 @@ struct OnDemandContentViewV2: View {
             offset = cached.nextOffset
             hidden = cached.toggleHiddenCount
             exhausted = cached.isComplete
-            heldRows = rows
-            toggleHiddenCount = hidden
-            catalogPagingCount = exhausted ? nil : rows.count
-            if let cachedRails = cached.rails {
+            publishCatalog(
+                rows: rows, hidden: hidden,
+                sameFilter: sameFilter, isComplete: exhausted)
+            if let cachedRails = cached.rails, railsFreeze.current == nil {
                 railsFreeze.refresh { cachedRails }
             } else {
                 await freezeEarlyRailsIfNeeded(rows: rows)
@@ -1166,9 +1383,9 @@ struct OnDemandContentViewV2: View {
             // Stored rows render immediately; paging and
             // refresh update in place behind them.
             if !rows.isEmpty {
-                heldRows = rows
-                toggleHiddenCount = hidden
-                catalogPagingCount = exhausted ? nil : rows.count
+                publishCatalog(
+                    rows: rows, hidden: hidden,
+                    sameFilter: sameFilter, isComplete: exhausted)
                 await freezeEarlyRailsIfNeeded(rows: rows)
                 guard !Task.isCancelled else { return }
                 firstPaintCache.store(
@@ -1204,16 +1421,20 @@ struct OnDemandContentViewV2: View {
                 rows.append(contentsOf: page.rows)
             }
             if slice.keys.isEmpty && !exhausted { break }
-            // Publish EVERY slice (Dec 10, Riverman:
-            // 1,169,375 stored films and an empty tab,
-            // because heldRows was assigned only after the
-            // store was exhausted — at that scale, never).
-            // The grid is browsable from the first slice;
-            // rails freeze from the first slice too, then
-            // again at the end with the whole set.
-            heldRows = rows
-            toggleHiddenCount = hidden
-            catalogPagingCount = exhausted ? nil : rows.count
+            // Publish EVERY slice the rule allows (Dec 10,
+            // Riverman: 1,169,375 stored films and an empty
+            // tab, because heldRows was assigned only after
+            // the store was exhausted — at that scale,
+            // never). The grid is browsable from the first
+            // slice; rails freeze from the first slice too,
+            // then again at the end with the whole set. A
+            // same-filter re-read is the one exception, and
+            // only until it catches up: replacing the held
+            // catalog with its first 1,200 rows on every
+            // load tick was the jump to All titles.
+            publishCatalog(
+                rows: rows, hidden: hidden,
+                sameFilter: sameFilter, isComplete: exhausted)
             await freezeEarlyRailsIfNeeded(rows: rows)
             guard !Task.isCancelled else { return }
             if firstPaintCache.paint(forKey: key) == nil {
@@ -1230,9 +1451,10 @@ struct OnDemandContentViewV2: View {
                     forKey: key)
             }
         }
+        publishCatalog(
+            rows: rows, hidden: hidden,
+            sameFilter: sameFilter, isComplete: true)
         catalogPagingCount = nil
-        heldRows = rows
-        toggleHiddenCount = hidden
         // The store is exhausted for this key: from here
         // an empty grid is a real answer, not a load
         // still in flight. Recorded before the rails and
@@ -1253,51 +1475,75 @@ struct OnDemandContentViewV2: View {
         guard !Task.isCancelled else { return }
         libraryIndex = boundary.index
         var rails = boundary.rails
-        if hasTmdbKey {
-            // The boundary warm (M9d): cache-only TMDB
-            // rails over the held rows, plus the cached
-            // ratings — all inside this task, never in a
-            // body (the Dec 8 rule). One genre-list read
-            // (cache-first in the service) bridges the
-            // trending genre ids to names for scoring.
-            let inputs = await Task.detached {
-                rows.map {
-                    TmdbFilmInputV2(key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
-                }
-            }.value
-            guard !Task.isCancelled else { return }
-            let warm = await services.enrichment.warm(mode: moviesOrTV, films: inputs)
-            guard !Task.isCancelled else { return }
-            rails.featured = warm.trending.first
-            rails.trending = warm.trending
-            rails.curated = TmdbCuratedListV2.forMode(moviesOrTV).compactMap { list in
-                guard let titles = warm.curated[list.rawValue], !titles.isEmpty
-                else { return nil }
-                return TmdbCuratedRailV2(list: list, titles: titles)
-            }
-            if !warm.trending.isEmpty {
-                let genreIds = TmdbTitleV2.genreIds(in: warm.trending)
-                let names = await services.tmdb.genreNames(
-                    forIds: genreIds,
-                    mediaKind: moviesOrTV == "tv" ? "tv" : "movie")
-                guard !Task.isCancelled else { return }
-                let genresByFilmKey = warm.genresByFilmKey
-                rails.suggestions = await Task.detached {
-                    OnDemandRailBuilderV2.suggestions(
-                        rows: rows, genresByFilmKey: genresByFilmKey,
-                        trendingGenreNames: names)
-                }.value
-                guard !Task.isCancelled else { return }
-            }
-            let ratings = await services.tmdb.cachedRatings(for: inputs)
-            rails.ratingsByKey = ratings
-            rails.highestRated = await Task.detached {
-                OnDemandRailBuilderV2.highestRated(
-                    rows: rows, ratings: ratings)
-            }.value
-            guard !Task.isCancelled else { return }
+        if sameFilter, let previous = railsFreeze.current {
+            // For you / Highest rated carry over until the
+            // enrichment below replaces them in place:
+            // dropping two shelves and re-adding them
+            // minutes later moves everything under them.
+            rails.suggestions = previous.suggestions
+            rails.highestRated = previous.highestRated
+            rails.ratingsByKey = previous.ratingsByKey
         }
         railsFreeze.refresh { rails }
+        guard hasTmdbKey, !rows.isEmpty else { return }
+        // The library TMDB rails, beside the rebuild and
+        // never in front of it (Dec 10, 2026): this read
+        // is over every held row, and while it sat inside
+        // the rebuild it held the rails, the coordinator
+        // and every tick's follow-up hostage at Riverman
+        // scale. It merges into the frozen set in place
+        // when it lands, if this is still the catalog on
+        // screen.
+        Task { await enrichLibraryRails(rows: rows, filter: filter) }
+    }
+
+    /// For you and Highest rated from the cached TMDB
+    /// data over the held rows — the two rails that
+    /// genuinely are about the library. Featured,
+    /// Trending and the curated lists are NOT here any
+    /// more: they load on their own task, at the top,
+    /// whatever this takes.
+    private func enrichLibraryRails(
+        rows: [FilmRow], filter: FilmLoadFilterV2
+    ) async {
+        let inputs = await Task.detached {
+            rows.map {
+                TmdbFilmInputV2(key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
+            }
+        }.value
+        guard heldFilterSignature == filter.signature else { return }
+        let warm = await services.enrichment.warm(mode: filter.mode, films: inputs)
+        guard heldFilterSignature == filter.signature else { return }
+        // Trending from the rails task when it has them
+        // (it fetched and cached them); the warm's
+        // cache-only read is the fallback, not the plan.
+        let trending = tmdbRails.mode == filter.mode && !tmdbRails.trending.isEmpty
+            ? tmdbRails.trending : warm.trending
+        var suggestions: [FilmRow] = []
+        if !trending.isEmpty {
+            let genreIds = TmdbTitleV2.genreIds(in: trending)
+            let names = await services.tmdb.genreNames(
+                forIds: genreIds,
+                mediaKind: filter.mode == "tv" ? "tv" : "movie")
+            guard heldFilterSignature == filter.signature else { return }
+            let genresByFilmKey = warm.genresByFilmKey
+            suggestions = await Task.detached {
+                OnDemandRailBuilderV2.suggestions(
+                    rows: rows, genresByFilmKey: genresByFilmKey,
+                    trendingGenreNames: names)
+            }.value
+        }
+        let ratings = await services.tmdb.cachedRatings(for: inputs)
+        let highestRated = await Task.detached {
+            OnDemandRailBuilderV2.highestRated(
+                rows: rows, ratings: ratings)
+        }.value
+        guard heldFilterSignature == filter.signature,
+              var current = railsFreeze.current else { return }
+        current.suggestions = suggestions
+        current.highestRated = highestRated
+        current.ratingsByKey = ratings
+        railsFreeze.refresh { current }
     }
 
     /// Freeze the rails from the first rows in hand, if
