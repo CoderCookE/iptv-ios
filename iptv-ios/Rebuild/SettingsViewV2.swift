@@ -1395,7 +1395,7 @@ struct SettingsContentViewV2: View {
                 NotificationCenter.default.post(
                     name: .iptvSwitchProfileRequested, object: nil)
             } label: {
-                Label("Switch profile (log out)", systemImage: "person.2.swap")
+                Label("Switch profile (log out)", systemImage: "person.2.arrow.trianglehead.counterclockwise")
             }
             if activeProfileKind != ProfileKindV2.kids.rawValue {
                 Button(ParentPinV2.isSet ? "Change parent PIN…" : "Set parent PIN…") {

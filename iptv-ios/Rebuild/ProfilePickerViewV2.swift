@@ -345,7 +345,7 @@ struct ProfileIndicatorV2: View {
                     NotificationCenter.default.post(
                         name: .iptvSwitchProfileRequested, object: nil)
                 } label: {
-                    Label("Switch profile", systemImage: "person.2.swap")
+                    Label("Switch profile", systemImage: "person.2.arrow.trianglehead.counterclockwise")
                 }
             } label: {
                 ZStack {
