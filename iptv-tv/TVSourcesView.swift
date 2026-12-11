@@ -46,6 +46,8 @@ struct TVSourcesView: View {
     @State private var catalogCounts: FilmCatalogCounts?
     @State private var isLoadingMissing = false
     @State private var loadMissingMessage: String?
+    @State private var isSeedingSamples = false
+    @State private var sampleSeedMessage: String?
 
     private var activeProfile: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
@@ -112,6 +114,7 @@ struct TVSourcesView: View {
                 if livePlaylists.isEmpty {
                     Text("No live playlists yet. Add one below, load a sample, or import a config in Data.")
                         .foregroundStyle(.secondary)
+                    loadSamplesRows
                 }
                 ForEach(livePlaylists) { playlist in
                     playlistRow(playlist)
@@ -119,8 +122,9 @@ struct TVSourcesView: View {
             }
             Section("On Demand sources") {
                 if vodPlaylists.isEmpty && archiveSources.isEmpty {
-                    Text("No On Demand sources yet. Load the Internet Archive sample, add a movies playlist, or import a config in Data.")
+                    Text("No On Demand sources yet. Add one by URL, load a sample, or import a config in Data.")
                         .foregroundStyle(.secondary)
+                    loadSamplesRows
                 } else {
                     let on = SettingsViewLogicV2.enabledCount(
                         vodPlaylistStates: vodPlaylists.map(playlistEnabled),
@@ -169,6 +173,49 @@ struct TVSourcesView: View {
             }
             guard !Task.isCancelled else { return }
             catalogCounts = await FilmCatalogService(container: container).counts()
+        }
+    }
+
+    /// The iPhone Sources screen's loadSamplesRows, in
+    /// the same two empty sections (Dec 10, 2026 parity):
+    /// the TV's empty sections only pointed at samples in
+    /// prose, with the button two screens away. The shared
+    /// pair - Free-TV + the Internet Archive feature
+    /// films, whichever is missing, on any install - and
+    /// its one-line outcome. A just-inserted Free-TV loads
+    /// through the runner (the TV empty states' rule); the
+    /// Archive's titles stay with Load missing titles at
+    /// the top of this screen, exactly as on iPhone.
+    @ViewBuilder
+    private var loadSamplesRows: some View {
+        Button("Load sample sources") { loadSampleSources() }
+            .disabled(isSeedingSamples)
+        if let sampleSeedMessage {
+            Text(sampleSeedMessage)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func loadSampleSources() {
+        guard !isSeedingSamples else { return }
+        isSeedingSamples = true
+        let container = container
+        Task {
+            let result = await SampleSeedService(container: container).loadSamples()
+            sampleSeedMessage = result.message
+            isSeedingSamples = false
+            guard result.livePlaylist != .failed,
+                  result.archiveSource != .failed else { return }
+            ICloudSettingsSync.shared.pushSoon()
+            if result.livePlaylist == .inserted {
+                let slug = SampleSeedV2.livePlaylistSlug
+                if let playlist = (try? modelContext.fetch(
+                    FetchDescriptor<PlaylistV2>(
+                        predicate: #Predicate { $0.slug == slug })))?.first {
+                    runner.startLoad(for: [playlist], guideIsEmpty: false)
+                }
+            }
         }
     }
 
@@ -368,6 +415,12 @@ struct TVSampleGroupView: View {
     let group: SampleGroupV2
     let container: ModelContainer
     @State private var sampleMessage: String?
+    /// The row loading right now. The iPhone disables its
+    /// sample buttons in flight (isSeedingSamples); the TV
+    /// had no guard at all, so a double Select could start
+    /// two Archive refreshes of one source - idempotent
+    /// rows, but two fetches of 30k films racing one store.
+    @State private var loadingEntryId: String?
 
     var body: some View {
         List {
@@ -418,7 +471,14 @@ struct TVSampleGroupView: View {
             HStack(spacing: 24) {
                 sampleText(entry)
                 Spacer()
-                Button("Load") { load(entry) }
+                Button(loadingEntryId == entry.id ? "Loading…" : "Load") {
+                    load(entry)
+                }
+                // The loading row itself stays focusable
+                // (its tap is a guarded no-op): disabling
+                // every row would leave an all-unloaded
+                // group with nothing to focus mid-load.
+                .disabled(loadingEntryId != nil && loadingEntryId != entry.id)
             }
             .padding(.vertical, 8)
         }
@@ -445,8 +505,11 @@ struct TVSampleGroupView: View {
     }
 
     private func load(_ entry: SampleCatalogueEntryV2) {
+        guard loadingEntryId == nil else { return }
+        loadingEntryId = entry.id
         let container = container
         Task {
+            defer { loadingEntryId = nil }
             let outcome = await SampleSeedService(container: container)
                 .loadCatalogue(entry)
             guard outcome != .failed else {
