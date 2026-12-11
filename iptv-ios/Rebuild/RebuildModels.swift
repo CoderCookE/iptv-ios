@@ -88,6 +88,18 @@ final class PlaylistV2 {
     var epgGuideChannelCount: Int = 0
     var epgMatchedByVariantCount: Int = 0
     var epgMatchedByNameCount: Int = 0
+    /// Channels the last guide load skipped because no
+    /// profile can see them (Dec 10, 2026 - EpgWantedLogicV2),
+    /// so the verdict can say so instead of silently
+    /// changing its denominator. Defaulted, lightweight
+    /// migration as above.
+    var epgSkippedChannelCount: Int = 0
+    /// A guide refetch is owed: a category was shown again
+    /// or a channel approved for kids after the last load
+    /// skipped it. Rows say Loading... while this stands,
+    /// the Guide triggers the fetch, and the ingest clears
+    /// it - never Unknown forever.
+    var epgRefetchOwed: Bool = false
 
     var kind: PlaylistKind {
         get { PlaylistKind(rawValue: kindRaw) ?? .live }

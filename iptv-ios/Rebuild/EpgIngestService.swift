@@ -239,6 +239,80 @@ enum EpgGuideFetch {
     }
 }
 
+/// Which channels' EPG is worth syncing (Eric, Dec 10,
+/// 2026: "we also don't need to Sync EPG data for
+/// Categories that are disabled"). Hidden categories are
+/// per profile and the programme store is shared, so the
+/// rule shipped is ANY-profile, exactly:
+///
+///   A channel is wanted when it is a favourite, OR a
+///   kids profile has it approved, OR at least one
+///   standard profile has the playlist switched on,
+///   hides none of its categories, and - for an adult
+///   category - has adult visible.
+///
+/// Favourites and approvals are unconditional on purpose:
+/// a star is a more specific instruction than a hidden
+/// category (the scan's own rule), and a parent approving
+/// a channel must not find it guideless because another
+/// profile hid its category. Kids profiles contribute
+/// only their approvals (approved-only means the rest of
+/// the catalog is not theirs to want). Narrowing filters
+/// - country, Only guide data, favourites-only,
+/// hide-unplayable - do not unwant a channel: they are
+/// view choices that change by the minute, and a guide
+/// fetched against them would owe a refetch per toggle.
+/// No profiles at all wants everything (the Default is
+/// ensured at launch; this is the defensive floor).
+///
+/// The filter runs on CHANNELS, pre-match: unwanted
+/// channels are not match candidates, so the conservative
+/// stages (exact, unambiguous id variants, unambiguous
+/// display names) judge ambiguity over the wanted set
+/// alone - a wanted channel is never denied a name match
+/// because a hidden twin exists. The XMLTV download is
+/// still one file per playlist; the saving is match,
+/// store and prune work and the store's size.
+nonisolated struct EpgProfileWantV2: Equatable, Sendable {
+    var isKids: Bool
+    var playlistEnabled: Bool
+    var adultVisible: Bool
+    var hiddenLiveCategories: Set<String>
+    var approvedChannelKeys: Set<String>
+}
+
+nonisolated enum EpgWantedLogicV2 {
+    nonisolated static func isWanted(
+        channelKey: String, categories: [String],
+        profiles: [EpgProfileWantV2], favoriteKeys: Set<String>
+    ) -> Bool {
+        if profiles.isEmpty { return true }
+        if favoriteKeys.contains(channelKey) { return true }
+        let isAdult = categories.contains(where: AdultCategoryV2.isAdult)
+        return profiles.contains { profile in
+            if profile.isKids {
+                return profile.approvedChannelKeys.contains(channelKey)
+            }
+            return profile.playlistEnabled
+                && profile.hiddenLiveCategories.isDisjoint(with: categories)
+                && (!isAdult || profile.adultVisible)
+        }
+    }
+
+    /// Whether any profile wants this playlist at all -
+    /// a source switched off everywhere (and holding no
+    /// kids approval) gets no guide fetch, not a fetch
+    /// whose every channel is then skipped.
+    nonisolated static func playlistWanted(
+        profiles: [EpgProfileWantV2], hasFavorites: Bool
+    ) -> Bool {
+        if profiles.isEmpty || hasFavorites { return true }
+        return profiles.contains {
+            $0.isKids ? !$0.approvedChannelKeys.isEmpty : $0.playlistEnabled
+        }
+    }
+}
+
 // MARK: - The service
 
 actor EpgIngestService {
@@ -316,7 +390,20 @@ actor EpgIngestService {
 
         // The 30-minute throttle, read off the row itself
         // (the freshest stamp, not the caller's snapshot).
-        if !force,
+        // A source no profile wants gets no fetch at all
+        // (EpgWantedLogicV2) - verified here, in the one
+        // ingest, rather than assumed of every caller:
+        // the launch refresh read only the row's own
+        // isEnabled, which per-profile switches can all
+        // override. A manual Refresh guide on such a
+        // source is likewise a no-op until a profile
+        // switches it on.
+        let wants = profileWants(slug: slug, row: row, in: context)
+        let favoriteKeys = favoriteChannelKeys(slug: slug, in: context)
+        guard EpgWantedLogicV2.playlistWanted(
+            profiles: wants, hasFavorites: !favoriteKeys.isEmpty)
+        else { return report }
+        if !force, row?.epgRefetchOwed != true,
            let last = row?.epgLastFetchedAt,
            Date().timeIntervalSince(last) < EpgIngestConstants.autoRefreshInterval {
             return report
@@ -354,7 +441,21 @@ actor EpgIngestService {
             // display names). Candidates are this playlist's
             // light channel values, paged off the store on
             // this actor - ingest work, never a view path.
-            let candidates = channelCandidates(slug: slug, in: context)
+            let allCandidates = channelCandidates(slug: slug, in: context)
+            // Wanted channels only, pre-match (see
+            // EpgWantedLogicV2). Unwanted channels lose
+            // their coverage mark below and their stored
+            // programmes in the delete - the cleanup is the
+            // ordinary per-load delete, bounded in id
+            // chunks on this actor, no separate sweep.
+            let candidates = allCandidates.filter {
+                EpgWantedLogicV2.isWanted(
+                    channelKey: $0.key,
+                    categories: $0.categoryKeys.split(separator: ";")
+                        .map { String($0) },
+                    profiles: wants, favoriteKeys: favoriteKeys)
+            }
+            let skippedChannels = allCandidates.count - candidates.count
             let match = EpgMatchLogicV2.match(
                 channels: candidates, guide: guideChannels)
             let storedKeys = EpgMatchLogicV2.storedKeysByGuideId(
@@ -399,7 +500,7 @@ actor EpgIngestService {
             // the matched stored key, so a variant or name
             // match shows in the grid exactly like an exact
             // one. Unmatched guide ids are still never stored.
-            let knownIds = Set(candidates.map(\.tvgKey).filter { !$0.isEmpty })
+            let knownIds = Set(allCandidates.map(\.tvgKey).filter { !$0.isEmpty })
                 .union(storedKeys.values.flatMap { $0 })
             let favoriteIds = favoriteChannelIds(slug: slug, in: context)
                 .intersection(knownIds)
@@ -454,6 +555,8 @@ actor EpgIngestService {
                 row.epgGuideChannelCount = match.guideChannelCount
                 row.epgMatchedByVariantCount = match.idVariantCount
                 row.epgMatchedByNameCount = match.byNameCount
+                row.epgSkippedChannelCount = skippedChannels
+                row.epgRefetchOwed = false
                 try? context.save()
             }
             report.didRun = true
@@ -567,7 +670,7 @@ actor EpgIngestService {
         var descriptor = FetchDescriptor<ChannelV2>(
             predicate: #Predicate { $0.playlistSlug == slug },
             sortBy: [SortDescriptor(\.key)])
-        descriptor.propertiesToFetch = [\.key, \.name, \.tvgKey]
+        descriptor.propertiesToFetch = [\.key, \.name, \.tvgKey, \.categoryKeys]
         var candidates: [EpgChannelCandidateV2] = []
         var offset = 0
         while true {
@@ -576,12 +679,55 @@ actor EpgIngestService {
             let rows = (try? context.fetch(descriptor)) ?? []
             if rows.isEmpty { break }
             candidates.append(contentsOf: rows.map {
-                EpgChannelCandidateV2(key: $0.key, name: $0.name, tvgKey: $0.tvgKey)
+                EpgChannelCandidateV2(
+                    key: $0.key, name: $0.name, tvgKey: $0.tvgKey,
+                    categoryKeys: $0.categoryKeys)
             })
             offset += rows.count
             if rows.count < EpgIngestConstants.batchSize { break }
         }
         return candidates
+    }
+
+
+    /// Every profile's want, as values (EpgWantedLogicV2):
+    /// user-scale, read on this actor. The active
+    /// profile's row is current because the sync push
+    /// saves the screen's toggles into it on every change,
+    /// and hidden categories and approvals write the row
+    /// directly. Kids approvals are scoped to this
+    /// playlist's keys.
+    private func profileWants(
+        slug: String, row: PlaylistV2?, in context: ModelContext
+    ) -> [EpgProfileWantV2] {
+        let profiles = (try? context.fetch(
+            FetchDescriptor<ViewingProfileV2>())) ?? []
+        return profiles.map { profile in
+            let settings = profile.settings
+            return EpgProfileWantV2(
+                isKids: settings.kind == .kids,
+                playlistEnabled: settings.sourceEnabled[slug]
+                    ?? row?.isEnabled ?? true,
+                adultVisible: ProfileKindV2.effectiveAdultVisible(
+                    setting: settings.adultVisible,
+                    kindRaw: settings.kindRaw),
+                hiddenLiveCategories: HiddenCategoriesV2.names(
+                    settings.hiddenCategories, kind: .live)[slug] ?? [],
+                approvedChannelKeys: Set(settings.approvedChannelKeys
+                    .filter { FavoritesScopeV2.slug(ofChannelKey: $0) == slug }))
+        }
+    }
+
+    /// This playlist's starred channel KEYS (the wanted
+    /// rule's currency; favoriteChannelIds below is the
+    /// guide-id spelling the commit order needs).
+    private func favoriteChannelKeys(
+        slug: String, in context: ModelContext
+    ) -> Set<String> {
+        let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
+        return Set(rows.map(\.key).filter {
+            FavoritesScopeV2.slug(ofChannelKey: $0) == slug
+        })
     }
 
     /// This playlist's starred channel ids, normalised as

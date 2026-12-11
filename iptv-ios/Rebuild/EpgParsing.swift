@@ -376,6 +376,9 @@ nonisolated struct EpgChannelCandidateV2: Equatable, Sendable {
     var name: String
     /// Stored tvgKey; "" when the playlist gave no tvg-id.
     var tvgKey: String
+    /// Padded category keys, for the wanted-channel rule
+    /// (EpgWantedLogicV2); the matcher itself ignores it.
+    var categoryKeys: String = ""
 }
 
 /// What one match pass decided, with the counts the
