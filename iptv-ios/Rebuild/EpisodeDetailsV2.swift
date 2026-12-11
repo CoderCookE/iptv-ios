@@ -136,6 +136,8 @@ struct EpisodeHeadingV2: View {
     let panelTitle: String
     let episode: Int
     let detail: TmdbEpisodeV2?
+    /// The episode's own screen shows the whole overview.
+    var fullOverview = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: spacing) {
@@ -164,7 +166,7 @@ struct EpisodeHeadingV2: View {
                 Text(overview)
                     .font(overviewFont)
                     .foregroundStyle(.secondary)
-                    .lineLimit(overviewLineLimit)
+                    .lineLimit(fullOverview ? nil : overviewLineLimit)
             }
         }
     }

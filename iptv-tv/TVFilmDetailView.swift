@@ -78,6 +78,13 @@ struct TVFilmDetailView: View {
     @State private var episodeResumes: [String: Double] = [:]
     @State private var episodesLoaded = false
     @State private var selectedSeason: Int?
+    /// TMDB episode details for the season on screen
+    /// only, tagged with its show and season so a season
+    /// switch or a replaced film can never render the
+    /// last one's overviews (EpisodeDetailsV2.swift).
+    @State private var episodeDetails: [Int: TmdbEpisodeV2] = [:]
+    @State private var episodeDetailsSeason: Int?
+    @State private var episodeDetailsShowKey = ""
 
     private var isShow: Bool {
         showingShow && SeriesGroupingStateV2.opensAsShow(isEpisode: film.isEpisode)
@@ -169,6 +176,20 @@ struct TVFilmDetailView: View {
                 if !isShow {
                     TVApproveForKidsView(key: film.key, isFilm: true)
                 }
+                if !isShow, film.isEpisode,
+                   let detail = episodeDetail(
+                    season: film.season, episode: film.episode) {
+                    // The episode's own screen, reached by
+                    // Sources: the still and the whole
+                    // overview, no second call.
+                    EpisodeHeadingV2(
+                        label: String(
+                            format: "S%02d E%02d",
+                            film.season, film.episode),
+                        panelTitle: film.episodeTitle,
+                        episode: film.episode,
+                        detail: detail, fullOverview: true)
+                }
                 if showTmdbDetails, let details = tmdbDetails {
                     tmdbDetailsSection(details)
                 }
@@ -186,6 +207,7 @@ struct TVFilmDetailView: View {
             .padding(.vertical, 32)
         }
         .task(id: film.key + (showingShow ? "|show" : "|film")) { await load() }
+        .task(id: episodeDetailsTaskId) { await loadEpisodeDetails() }
         .navigationDestination(item: $alsoLikeTmdb) { title in
             TVTmdbDetailView(
                 title: title, mode: film.kind, services: services,
@@ -357,10 +379,13 @@ struct TVFilmDetailView: View {
                 ForEach(seasons.first { $0.season == selectedSeason }?.episodes
                         ?? seasons[0].episodes) { episode in
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(episode.title.isEmpty
-                             ? episode.label
-                             : "\(episode.label) · \(episode.title)")
-                            .font(.title3).bold()
+                        EpisodeHeadingV2(
+                            label: episode.label,
+                            panelTitle: episode.title,
+                            episode: episode.episode,
+                            detail: episodeDetail(
+                                season: episode.season,
+                                episode: episode.episode))
                         ForEach(episode.variants) { variant in
                             episodeRow(episode, variant)
                         }
@@ -664,6 +689,46 @@ struct TVFilmDetailView: View {
             enabledSourceIds: enabledSourceIds,
             hiddenCategories: hiddenCategories,
             excludingKey: film.key, excludingShowKey: film.showKey)
+    }
+
+    private var episodeDetailsTaskId: String {
+        "\(film.showKey)|\(isShow)|\(selectedSeason ?? -1)|\(tmdbDetails?.id ?? 0)|\(showTmdbDetails)"
+    }
+
+    private func episodeDetail(
+        season: Int, episode: Int
+    ) -> TmdbEpisodeV2? {
+        guard episodeDetailsShowKey == film.showKey,
+              episodeDetailsSeason == season else { return nil }
+        return episodeDetails[episode]
+    }
+
+    /// The season on screen, when the header's TMDB
+    /// match is in and is actually a show. One call,
+    /// cached; episodes were focusable and playable long
+    /// before this returns, and the heading it fills in
+    /// is not a focus stop, so focus never moves because
+    /// details arrived.
+    private func loadEpisodeDetails() async {
+        guard isShow, showTmdbDetails, mediaKind == "tv",
+              let season = selectedSeason,
+              let tmdb = tmdbDetails, tmdb.isTVDetails,
+              let shown = seasons.first(where: { $0.season == season }),
+              !(episodeDetailsShowKey == film.showKey
+                && episodeDetailsSeason == season)
+        else { return }
+        let showKey = film.showKey
+        let fetched = await services.tmdb.tvSeason(
+            tmdbId: tmdb.id, seasonNumber: season)
+        guard !Task.isCancelled, film.showKey == showKey,
+              selectedSeason == season else { return }
+        episodeDetails = fetched.map {
+            EpisodeDetailsLogicV2.matched(
+                $0, requestedSeason: season,
+                shownEpisodes: Set(shown.episodes.map(\.episode)))
+        } ?? [:]
+        episodeDetailsSeason = season
+        episodeDetailsShowKey = showKey
     }
 
     private func loadTmdb() async {

@@ -63,6 +63,17 @@ struct FilmDetailViewV2: View {
     @State private var seasons: [ShowSeasonV2] = []
     @State private var alsoLike: [YouMayAlsoLikeItemV2] = []
     @State private var alsoLikeTmdb: TmdbTitleV2?
+    /// TMDB episode details for the season on screen
+    /// only, tagged with its show and season so a season
+    /// switch or a replaced film can never render the
+    /// last one's overviews (EpisodeDetailsV2.swift).
+    @State private var episodeDetails: [Int: TmdbEpisodeV2] = [:]
+    @State private var episodeDetailsSeason: Int?
+    @State private var episodeDetailsShowKey = ""
+    /// Handed down when this sheet IS one episode, so
+    /// its own screen carries the still and the whole
+    /// overview without a second call.
+    var inheritedEpisodeDetail: TmdbEpisodeV2?
 
     private var isShow: Bool {
         opensAsShow && SeriesGroupingStateV2.opensAsShow(isEpisode: film.isEpisode)
@@ -130,6 +141,17 @@ struct FilmDetailViewV2: View {
                     // and what to watch next. Local sections
                     // load first; TMDB fills in behind them
                     // and never blocks Play.
+                    if !isShow, film.isEpisode,
+                       let inheritedEpisodeDetail {
+                        EpisodeHeadingV2(
+                            label: String(
+                                format: "S%02d E%02d",
+                                film.season, film.episode),
+                            panelTitle: film.episodeTitle,
+                            episode: film.episode,
+                            detail: inheritedEpisodeDetail,
+                            fullOverview: true)
+                    }
                     if isShow {
                         episodesSection
                     } else if !sources.isEmpty {
@@ -156,13 +178,16 @@ struct FilmDetailViewV2: View {
             }
         }
         .task(id: film.key) { await load() }
+        .task(id: episodeDetailsTaskId) { await loadEpisodeDetails() }
         .sheet(item: $selectedEpisode) { episode in
             FilmDetailViewV2(
                 film: episode, services: services,
                 enabledSourceIds: enabledSourceIds,
                 onSelectFilm: { selectedEpisode = $0 },
                 opensAsShow: false,
-                hiddenCategories: hiddenCategories)
+                hiddenCategories: hiddenCategories,
+                inheritedEpisodeDetail: episodeDetail(
+                    season: episode.season, episode: episode.episode))
         }
         .sheet(item: $alsoLikeTmdb) { title in
             TmdbTitleSheetV2(
@@ -285,10 +310,13 @@ struct FilmDetailViewV2: View {
                 ForEach(seasons.first { $0.season == selectedSeason }?.episodes
                         ?? seasons[0].episodes) { episode in
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(episode.title.isEmpty
-                             ? episode.label
-                             : "\(episode.label) · \(episode.title)")
-                            .font(.subheadline.weight(.semibold))
+                        EpisodeHeadingV2(
+                            label: episode.label,
+                            panelTitle: episode.title,
+                            episode: episode.episode,
+                            detail: episodeDetail(
+                                season: episode.season,
+                                episode: episode.episode))
                         ForEach(episode.variants) { variant in
                             episodeRow(episode, variant)
                         }
@@ -602,6 +630,44 @@ struct FilmDetailViewV2: View {
         }
         return seasons.first { $0.season > 0 }?.season
             ?? seasons.first?.season
+    }
+
+    private var episodeDetailsTaskId: String {
+        "\(film.showKey)|\(isShow)|\(selectedSeason ?? -1)|\(tmdbDetails?.id ?? 0)|\(showTmdbDetails)"
+    }
+
+    private func episodeDetail(
+        season: Int, episode: Int
+    ) -> TmdbEpisodeV2? {
+        guard episodeDetailsShowKey == film.showKey,
+              episodeDetailsSeason == season else { return nil }
+        return episodeDetails[episode]
+    }
+
+    /// The season on screen, when the header's TMDB
+    /// match is in and is actually a show. One call,
+    /// cached; episodes were playable long before this
+    /// returns, and a missing season changes nothing.
+    private func loadEpisodeDetails() async {
+        guard isShow, showTmdbDetails, mediaKind == "tv",
+              let season = selectedSeason,
+              let tmdb = tmdbDetails, tmdb.isTVDetails,
+              let shown = seasons.first(where: { $0.season == season }),
+              !(episodeDetailsShowKey == film.showKey
+                && episodeDetailsSeason == season)
+        else { return }
+        let showKey = film.showKey
+        let fetched = await services.tmdb.tvSeason(
+            tmdbId: tmdb.id, seasonNumber: season)
+        guard !Task.isCancelled, film.showKey == showKey,
+              selectedSeason == season else { return }
+        episodeDetails = fetched.map {
+            EpisodeDetailsLogicV2.matched(
+                $0, requestedSeason: season,
+                shownEpisodes: Set(shown.episodes.map(\.episode)))
+        } ?? [:]
+        episodeDetailsSeason = season
+        episodeDetailsShowKey = showKey
     }
 
     /// The TMDB half of load() (M9c): details + providers
