@@ -37,6 +37,9 @@ import SwiftData
 /// renders. The data rides along so a sheet never has
 /// to re-read the store to draw its title / sources.
 enum PlaybackSheetV2: Identifiable {
+    /// The tap, on screen before the store answers
+    /// (Dec 11, 2026 zombie presentation, PlayRequestGateV2).
+    case opening(PlayOpeningV2)
     case liveAVPlayer(ChannelPlayDataV2)
     case liveVLC(ChannelPlayDataV2)
     case filmAVPlayer(FilmPlayDataV2)
@@ -44,6 +47,7 @@ enum PlaybackSheetV2: Identifiable {
 
     var id: String {
         switch self {
+        case .opening(let opening): return opening.id
         case .liveAVPlayer(let data): return "live-av|\(data.channelKey)"
         case .liveVLC(let data): return "live-vlc|\(data.channelKey)"
         case .filmAVPlayer(let data): return "film-av|\(data.filmKey)"
@@ -100,6 +104,26 @@ final class PlaybackCenterV2: ObservableObject {
     private var vlcFailureBaseline: Int?
     private var vlcFallbackData: ChannelPlayDataV2?
     private var cancellables: Set<AnyCancellable> = []
+    /// The shared pending-play gate (PlayRequestGateV2).
+    /// This centre had no generation at all before
+    /// Dec 11, 2026: two taps raced and the slower
+    /// store fetch won the sheet.
+    private var gate = PlayRequestGateV2()
+
+    /// The user left a pending play (Cancel on the
+    /// opening shell). Only the shell goes; a player
+    /// already standing is not this call's to close.
+    func cancelPendingPlay() {
+        gate.cancelPending()
+        if case .opening = activeSheet { activeSheet = nil }
+    }
+
+    private func shellStanding(_ token: Int) -> Bool {
+        guard gate.isCurrent(token),
+              case .opening(let opening) = activeSheet
+        else { return false }
+        return opening.token == token
+    }
 
     init(container: ModelContainer) {
         let service = PlaybackService(container: container)
@@ -209,8 +233,14 @@ final class PlaybackCenterV2: ObservableObject {
     /// route it. The detail sheet's Play button calls
     /// this; the fetch is the service's one indexed
     /// origins read (B.5).
-    func playChannel(channelKey: String) async {
+    func playChannel(channelKey: String, name: String = "") async {
+        let token = gate.begin()
+        activeSheet = .opening(PlayOpeningV2(token: token, title: name))
         let data = await service.channelPlayData(channelKey: channelKey)
+        // Cancelled, superseded, or the shell dismissed
+        // under us: present nothing, ever.
+        guard shellStanding(token) else { return }
+        gate.finish(token)
         startChannel(data: data)
     }
 
@@ -219,6 +249,7 @@ final class PlaybackCenterV2: ObservableObject {
     /// the channel the AVPlayer model is already
     /// playing only presents the sheet (see the header).
     func startChannel(data: ChannelPlayDataV2) {
+        gate.cancelPending()
         let engine = LivePlaybackRouting.engine(forOrigins: data.origins)
         if engine == .avPlayer, livePlayer.isActive,
            livePlayer.currentKey == data.channelKey {
@@ -267,12 +298,17 @@ final class PlaybackCenterV2: ObservableObject {
         filmKey: String,
         enabledSourceIds: Set<String>?,
         resumeFrom: Double?,
-        preferredSourceURL: String? = nil
+        preferredSourceURL: String? = nil,
+        title: String = ""
     ) async {
+        let token = gate.begin()
+        activeSheet = .opening(PlayOpeningV2(token: token, title: title))
         let data = await service.filmPlayData(
             filmKey: filmKey,
             enabledSourceIds: enabledSourceIds,
             vpnDetected: VpnMonitor.shared.isVpnDetected)
+        guard shellStanding(token) else { return }
+        gate.finish(token)
         startFilm(
             data: data, resumeFrom: resumeFrom,
             preferredSourceURL: preferredSourceURL,
@@ -292,6 +328,7 @@ final class PlaybackCenterV2: ObservableObject {
         preferredSourceURL: String?,
         enabledSetProvided: Bool
     ) {
+        gate.cancelPending()
         let engine = PlaybackSessionV2.engine(
             sources: data.sources, preferredSourceURL: preferredSourceURL)
         if engine == .avPlayer, filmPlayer.isActive,

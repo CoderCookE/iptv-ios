@@ -301,7 +301,7 @@ struct TVFilmDetailView: View {
                     presenter.playFilm(
                         filmKey: film.key,
                         enabledSourceIds: enabledSourceIds,
-                        resumeFrom: resumePosition)
+                        resumeFrom: resumePosition, title: film.title)
                 } label: {
                     Label(resumeLabel, systemImage: "play.circle.fill")
                 }
@@ -310,7 +310,7 @@ struct TVFilmDetailView: View {
                     presenter.playFilm(
                         filmKey: film.key,
                         enabledSourceIds: enabledSourceIds,
-                        resumeFrom: nil)
+                        resumeFrom: nil, title: film.title)
                 } label: {
                     Label("Play from the beginning", systemImage: "play.fill")
                 }
@@ -319,7 +319,7 @@ struct TVFilmDetailView: View {
                     presenter.playFilm(
                         filmKey: film.key,
                         enabledSourceIds: enabledSourceIds,
-                        resumeFrom: nil)
+                        resumeFrom: nil, title: film.title)
                 } label: {
                     Label("Play", systemImage: "play.fill")
                 }
@@ -414,7 +414,7 @@ struct TVFilmDetailView: View {
                             filmKey: film.key,
                             enabledSourceIds: enabledSourceIds,
                             resumeFrom: nil,
-                            preferredSourceURL: source.url)
+                            preferredSourceURL: source.url, title: film.title)
                     } label: {
                         HStack(spacing: 20) {
                             Image(systemName: "play.circle.fill")
@@ -473,7 +473,7 @@ struct TVFilmDetailView: View {
                     presenter.playFilm(
                         filmKey: variant.key,
                         enabledSourceIds: enabledSourceIds,
-                        resumeFrom: episodeResumes[variant.key])
+                        resumeFrom: episodeResumes[variant.key], title: variant.title)
                 } else {
                     film = variant
                     showingShow = false

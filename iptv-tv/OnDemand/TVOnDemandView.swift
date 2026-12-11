@@ -601,7 +601,7 @@ struct TVOnDemandView: View {
                                         presenter.playFilm(
                                             filmKey: film.key,
                                             enabledSourceIds: sourceIds,
-                                            resumeFrom: nil)
+                                            resumeFrom: nil, title: film.title)
                                     }
                                 }
                                 Button("Details") {

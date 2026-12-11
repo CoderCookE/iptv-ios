@@ -153,14 +153,53 @@ struct TVFilmPlay {
 /// what keeps four player models from ever playing
 /// over each other.
 enum TVPlaySelection: Identifiable {
-    case live(ChannelPlayDataV2)
-    case film(TVFilmPlay)
+    /// The tap, on screen before the store answers
+    /// (Dec 11, 2026 zombie presentation): name,
+    /// spinner, Cancel. Resolving first and presenting
+    /// after left the remote free to navigate away, and
+    /// the channel popped in later over wherever Eric
+    /// had got to.
+    case opening(PlayOpeningV2)
+    // The request token rides the resolved cases too,
+    // so shell -> player is ONE cover item changing its
+    // content, never a dismiss-and-represent the system
+    // can drop or animate through the tab bar.
+    case live(ChannelPlayDataV2, Int)
+    case film(TVFilmPlay, Int)
 
     var id: String {
         switch self {
-        case .live(let data): return "live|\(data.channelKey)"
-        case .film(let play): return "film|\(play.token.uuidString)"
+        case .opening(let opening): return "play|\(opening.token)"
+        case .live(_, let token): return "play|\(token)"
+        case .film(_, let token): return "play|\(token)"
         }
+    }
+}
+
+/// The opening shell: what a Select shows in the same
+/// beat, while PlaybackService resolves origins and
+/// auth. One focusable button, so focus has somewhere
+/// sane to land, and Menu is the same escape every
+/// player has - both retire the request, so a slow
+/// resolution can never present after either.
+struct TVPlayOpeningView: View {
+    let opening: PlayOpeningV2
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 28) {
+            ProgressView()
+                .controlSize(.large)
+            Text(opening.title.isEmpty
+                 ? "Opening…" : "Opening \(opening.title)…")
+                .font(.title3)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            Button("Cancel") { onCancel() }
+        }
+        .padding(60)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onExitCommand { onCancel() }
     }
 }
 
@@ -183,19 +222,45 @@ final class TVPlaybackPresenter: ObservableObject {
     @Published var selection: TVPlaySelection?
 
     private let service: PlaybackService
-    private var generation = 0
+    /// The shared pending-play gate (PlayRequestGateV2):
+    /// supersede, cancel and walk-away all retire a
+    /// token, and a retired token presents nothing.
+    private var gate = PlayRequestGateV2()
 
     init(container: ModelContainer) {
         self.service = PlaybackService(container: container)
     }
 
-    func play(channelKey: String) {
-        generation += 1
-        let mine = generation
+    /// The user left a pending play: Cancel or Menu on
+    /// the opening shell, a tab change, a profile
+    /// switch. A player already standing is not this
+    /// call's to close - only the shell goes.
+    func cancelPendingPlay() {
+        gate.cancelPending()
+        if case .opening = selection { selection = nil }
+    }
+
+    /// May a resolution replace its shell? The token
+    /// must still be current AND the shell it opened
+    /// must still be standing - a cover the system
+    /// dismissed under us (Menu with no handler run, a
+    /// scene rebuild) leaves selection nil, and nil is
+    /// not an invitation to pop in later.
+    private func shellStanding(_ token: Int) -> Bool {
+        guard gate.isCurrent(token),
+              case .opening(let opening) = selection
+        else { return false }
+        return opening.token == token
+    }
+
+    func play(channelKey: String, name: String = "") {
+        let token = gate.begin()
+        selection = .opening(PlayOpeningV2(token: token, title: name))
         Task {
             let data = await service.channelPlayData(channelKey: channelKey)
-            guard mine == generation else { return }
-            selection = .live(data)
+            guard shellStanding(token) else { return }
+            gate.finish(token)
+            selection = .live(data, token)
         }
     }
 
@@ -203,8 +268,9 @@ final class TVPlaybackPresenter: ObservableObject {
         await service.channelPlayData(channelKey: channelKey)
     }
     func play(data: ChannelPlayDataV2) {
-        generation += 1
-        selection = .live(data)
+        let token = gate.begin()
+        gate.finish(token)
+        selection = .live(data, token)
     }
 
     /// Play a film: fetch its play data under the
@@ -213,28 +279,32 @@ final class TVPlaybackPresenter: ObservableObject {
     /// present it. `resumeFrom` is the saved position
     /// for a Resume selection, nil for Play;
     /// `preferredSourceURL` names the source row the
-    /// user picked, if any.
+    /// user picked, if any. The opening shell stands
+    /// from the tap, exactly as a channel's does - a
+    /// film fetch on the A8 is the same race.
     func playFilm(
         filmKey: String,
         enabledSourceIds: Set<String>,
         resumeFrom: Double?,
-        preferredSourceURL: String? = nil
+        preferredSourceURL: String? = nil,
+        title: String = ""
     ) {
-        generation += 1
-        let mine = generation
+        let token = gate.begin()
+        selection = .opening(PlayOpeningV2(token: token, title: title))
         Task {
             let data = await service.filmPlayData(
                 filmKey: filmKey,
                 enabledSourceIds: enabledSourceIds,
                 vpnDetected: VpnMonitor.shared.isVpnDetected)
-            guard mine == generation else { return }
+            guard shellStanding(token) else { return }
+            gate.finish(token)
             selection = .film(TVFilmPlay(
                 data: data,
                 resumeFrom: resumeFrom,
                 preferredSourceURL: preferredSourceURL,
                 engine: TVFilmRoutingLogic.presentationEngine(
                     sources: data.sources,
-                    preferredSourceURL: preferredSourceURL)))
+                    preferredSourceURL: preferredSourceURL)), token)
         }
     }
 }
@@ -286,12 +356,14 @@ struct TVRootView: View {
         .task { await launchOnce() }
         .onReceive(NotificationCenter.default.publisher(
             for: .iptvSwitchProfileRequested)) { _ in
+            presenter.cancelPendingPlay()
             presenter.selection = nil
             profileChosen = false
         }
         .overlay(alignment: .topTrailing) {
             if profileChosen, let profile = ProfileStoreV2.activeProfile(profiles: profiles) {
                 Button {
+                    presenter.cancelPendingPlay()
                     presenter.selection = nil
                     profileChosen = false
                 } label: {
@@ -335,6 +407,12 @@ struct TVRootView: View {
         }
         .environmentObject(presenter)
         .onChange(of: selection) { old, new in
+            // A tab change is walking away (Dec 11, 2026):
+            // a play still resolving for the old tab may
+            // not pop in over the new one. The shell
+            // normally makes this unreachable; this is the
+            // belt to that braces.
+            presenter.cancelPendingPlay()
             if new == .search, old == .guide || old == .onDemand {
                 searchOriginTab = old
             }
@@ -348,13 +426,17 @@ struct TVRootView: View {
             // session engine the presenter resolved from
             // the sources' stored routing verdicts.
             switch play {
-            case .live(let data):
+            case .opening(let opening):
+                TVPlayOpeningView(opening: opening) {
+                    presenter.cancelPendingPlay()
+                }
+            case .live(let data, _):
                 if LivePlaybackRouting.engine(forOrigins: data.origins) == .vlc {
                     TVVlcPlayerView(data: data)
                 } else {
                     TVPlayerView(data: data)
                 }
-            case .film(let film):
+            case .film(let film, _):
                 if film.engine == .vlc {
                     TVVlcFilmPlayerView(play: film)
                 } else {
