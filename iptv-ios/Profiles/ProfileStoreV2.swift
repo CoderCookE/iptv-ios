@@ -795,8 +795,12 @@ nonisolated enum PreloadBudgetV2 {
     static func landWithin(
         seconds: Double, completion: PreloadCompletionV2,
         coreSeconds: Double? = nil,
-        clock: PreloadWaitClockV2 = .live
+        clock: PreloadWaitClockV2? = nil
     ) async {
+        // Nil is the live clock, resolved here on the main
+        // actor: a default argument is a nonisolated context
+        // even on a @MainActor function (CI, Dec 11, 2026).
+        let clock = clock ?? .live
         let started = clock.now()
         let deadline = started.addingTimeInterval(max(0, seconds))
         // The core's leash (Dec 10, 2026 23:04, Eric:
