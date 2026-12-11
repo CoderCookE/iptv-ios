@@ -3388,3 +3388,59 @@ segment's fetch time can include the player reading slowly; a prefetched one
 cannot, and head time is clean either way. EXT-X-START honoring by AVPlayer
 and VLC, first-frame time with runway, and whether the ring now holds seconds
 in practice are device-only. Tests written, not run; nothing compiled here.
+
+## Dec 11, 2026 morning — one detail per title
+
+Eric on the phone, 07:20–07:23 EST: a TV card showed
+only "the regular play button", "mostly a card per show,
+but there doesn't seem way to see the series", "we also
+lost the 'you may also like section on the card' and
+still don't follow why there is a separate library
+card". All three were the same split. Seasons/episodes
+HAD shipped Dec 10 in the library detail on both
+platforms, but the phone's TMDB rails (the top of TV)
+opened `TmdbTitleSheetV2`, written before grouping: its
+header explicitly deferred episodes ("no honest
+next-episode identity yet"), Play started whatever
+library row the match resolved, recommendations were
+never wired, and "Open in your library" was the second
+card. The library detail compounded it: shows gated on
+the whole backfill being ready, episodes under the TMDB
+cast, seasons regrouped in body, the episode fetch
+unbounded, and "Related" loaded last after ten catalog
+searches plus an unbounded walk over every card row
+(same group or within a decade) — at a million rows a
+section that effectively never arrives, with adult
+hard-coded visible on the TMDB half.
+
+Now one detail. In-library, from grid, rails, TMDB
+rails, search, Continue Watching or a recommendation:
+the film/show detail itself (the TMDB sheet dispatches
+there too, so no route resurrects the second card).
+Order: header; show hint or Play/Resume + kids
+approval; episodes (Specials, search/resume/first-real
+season, Play or Resume direct per version, info/Sources
+for that episode's Play from and approval) or Play from
+inline; TMDB details; Where to watch; You may also
+like. Local first and whole, TMDB behind, never blocking
+Play. `opensAsShow` needs only a stamp and the switch
+on — browse still waits for the pass, and a pending or
+truncated (4,000-row cap) episode list says so.
+`YouMayAlsoLikeV2`: cached recommendations (7d, stale
+fallback, service throttling), one indexed
+`libraryRows` lookup, in-library on the card, kids
+approved-in-library only, adult/hidden by profile.
+Not in library: plainly said, providers and
+recommendations, no fake Play. No TMDB match/key:
+complete local detail, no empty shell. Imported videos
+still open their player — they have no TMDB identity or
+sources to merge. Settings → Data counts ungrouped TV
+titles (one fetchCount). Identity unchanged on purpose:
+`1x01`, `Season 1 Episode 1`, bare `Episode N` and
+group-title guessing need a versioned re-stamp of
+markerless rows, or they would help only new ingests;
+that pass is queued with the ungrouped count as its
+evidence. RelatedFilmsService's walk remains in the
+tree, uncalled by detail, pending deletion with its
+tests. Not compiled here; TV focus (episode row +
+Sources, recommendations re-landing) needs the remote.
