@@ -160,7 +160,6 @@ struct GuideViewLogicTests {
         #expect(parts == [
             "search “news”", "country US", "category News",
             "Favorites only", "Only guide data",
-            "adult channels hidden",
             "channels with no playable source hidden",
         ])
 

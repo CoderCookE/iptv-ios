@@ -773,7 +773,8 @@ actor GuideCatalogService {
                     // name the clauses, for the adult
                     // accounting (see the result field).
                     var reasons: [String] = []
-                    if !passesAdult { reasons.append("adult categories off for this profile") }
+                    // Adult visibility never narrates itself in
+                    // the Guide (Eric, Dec 11, 2026).
                     if !passesPlayable { reasons.append("unplayable channels hidden") }
                     if !passesGuide { reasons.append("Only guide data (no EPG for these channels)") }
                     if !passesCountry {

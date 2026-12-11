@@ -1108,8 +1108,6 @@ struct GuideContentViewV2: View {
                         // No Favorites toggle: Favorites is a
                         // category in the panel now (Dec 10).
                         Toggle("Only guide data", isOn: $onlyGuideData)
-                        Toggle("Show adult categories", isOn: $adultVisibleSetting)
-                            .disabled(isKidsProfile)
                         Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
                     } label: {
                         Label("Guide options", systemImage: "line.3.horizontal.decrease.circle")
@@ -1373,40 +1371,6 @@ struct GuideContentViewV2: View {
                         }
                         Divider()
                         Button("Clear all", role: .destructive) { clearRecents() }
-                    }
-                }
-                // A kids profile does not even learn the
-                // names: the accounting below is for adults
-                // wondering where a category went.
-                if !missingAdultCategories.isEmpty, !isKidsProfile {
-                    // Named, in the list where the category
-                    // would be (Dec 10, 2026, Eric: "XXX
-                    // Adult shows up in our category list,
-                    // but not our guide categories") — a
-                    // footer under a long list did not answer
-                    // it, and a generic hidden count never
-                    // said this category was the one.
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(missingAdultCategories, id: \.self) { name in
-                            Text(adultVisible
-                                ? "\(name) is allowed for this profile, but every channel in it is filtered out by: \((derivedAdultCategoryBlockers[name] ?? ["your current filters"]).joined(separator: "; "))."
-                                : "\(name) is hidden because adult categories are off for this profile.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                        if !adultVisible {
-                            Button("Show adult categories") { adultVisibleSetting = true }
-                                .font(.footnote.weight(.semibold))
-                        } else {
-                            if onlyGuideData {
-                                Button("Turn off Only guide data") { onlyGuideData = false }
-                                    .font(.footnote.weight(.semibold))
-                            }
-                            if hideUnplayable {
-                                Button("Show unplayable channels") { hideUnplayable = false }
-                                    .font(.footnote.weight(.semibold))
-                            }
-                        }
                     }
                 }
                 ForEach(availableCategories, id: \.name) { category in

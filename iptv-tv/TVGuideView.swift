@@ -597,27 +597,6 @@ struct TVGuideView: View {
                     Button("Clear all") { clearRecents() }
                 }
             }
-            if model.hasAdultChannels, !isKidsProfile {
-                // The adult control where the category would
-                // be, not only in Settings (Dec 10, 2026),
-                // naming what is missing: a category in
-                // Settings and not here is accounted for,
-                // never just absent.
-                let missing = model.adultCategoryNames.filter { name in
-                    !model.categories.contains { $0.name == name }
-                }
-                if !missing.isEmpty {
-                    ForEach(missing, id: \.self) { name in
-                        Text(adultVisible
-                            ? "\(name): filtered out by \((model.adultCategoryBlockers[name] ?? ["your current filters"]).joined(separator: "; "))"
-                            : "\(name): adult categories off for this profile")
-                    }
-                }
-                Button(adultVisible
-                    ? "Hide adult categories" : "Show adult categories") {
-                    adultVisibleSetting.toggle()
-                }
-            }
             ForEach(model.categories, id: \.name) { category in
                 Button("\(category.name) (\(category.count))") {
                     pick(category: category.name)

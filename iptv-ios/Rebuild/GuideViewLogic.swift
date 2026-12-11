@@ -235,9 +235,10 @@ enum GuideActiveFilterText {
         if let category { parts.append("category \(category)") }
         if favoritesOnly { parts.append("Favorites only") }
         if onlyGuideData { parts.append("Only guide data") }
-        if !adultVisible, hasAdultChannels {
-            parts.append("adult channels hidden")
-        }
+        // Adult visibility is respected silently in the
+        // Guide (Eric, Dec 11, 2026): the Settings toggle
+        // governs, no banner narrates it here.
+        _ = adultVisible; _ = hasAdultChannels
         if hideUnplayable, hasUnplayableChannels {
             parts.append("channels with no playable source hidden")
         }
