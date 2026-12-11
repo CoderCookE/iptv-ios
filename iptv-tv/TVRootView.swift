@@ -243,6 +243,12 @@ struct TVRootView: View {
 
     @StateObject private var presenter: TVPlaybackPresenter
     @State private var selection: TVTab = .guide
+    /// Where Search was entered from, and the Guide's
+    /// category there (Dec 10, 2026 global search: your
+    /// category first, on a platform where search is its
+    /// own tab). Settings never becomes the origin.
+    @State private var searchOriginTab: TVTab = .guide
+    @State private var guideCategory: String?
     /// Appearance gate for the launch load (see
     /// AppearanceLoadGate.swift in the shared sources).
     @State private var loadGate = AppearanceLoadGate()
@@ -254,13 +260,15 @@ struct TVRootView: View {
 
     var body: some View {
         TabView(selection: $selection) {
-            TVGuideView(container: container)
+            TVGuideView(container: container, selectedCategory: $guideCategory)
                 .tabItem { Label(TVTab.guide.title, systemImage: TVTab.guide.systemImage) }
                 .tag(TVTab.guide)
             TVOnDemandView(container: container)
                 .tabItem { Label(TVTab.onDemand.title, systemImage: TVTab.onDemand.systemImage) }
                 .tag(TVTab.onDemand)
-            TVSearchView(container: container)
+            TVSearchView(
+                container: container, originTab: searchOriginTab,
+                guideCategory: guideCategory)
                 .tabItem { Label(TVTab.search.title, systemImage: TVTab.search.systemImage) }
                 .tag(TVTab.search)
             TVSettingsView(container: container)
@@ -268,6 +276,11 @@ struct TVRootView: View {
                 .tag(TVTab.settings)
         }
         .environmentObject(presenter)
+        .onChange(of: selection) { old, new in
+            if new == .search, old == .guide || old == .onDemand {
+                searchOriginTab = old
+            }
+        }
         .task {
             await launchOnce()
         }

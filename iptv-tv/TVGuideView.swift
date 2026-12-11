@@ -154,7 +154,9 @@ struct TVGuideView: View {
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
 
-    @State private var selectedCategory: String?
+    /// Owned by the root (Dec 10, 2026) so the Search tab
+    /// knows which category you came from.
+    @Binding var selectedCategory: String?
     @State private var hourOffset = TVGuideGridMath.defaultHourOffset
     @FocusState private var focus: TVGuideFocus?
     /// Key of the channel the detail strip shows. It
@@ -165,8 +167,9 @@ struct TVGuideView: View {
     @State private var showingAddSource = false
     @State private var now = Date()
 
-    init(container: ModelContainer) {
+    init(container: ModelContainer, selectedCategory: Binding<String?>) {
         self.container = container
+        _selectedCategory = selectedCategory
         _model = StateObject(wrappedValue: TVChannelListModel(container: container))
     }
 
