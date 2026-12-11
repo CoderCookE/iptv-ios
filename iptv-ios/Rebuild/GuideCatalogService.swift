@@ -107,6 +107,28 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// Only guide data empties a panel whose EPG matched
     /// almost nothing.
     var guideDataCount: Int = 0
+    /// The Favorites category's count (Dec 10, 2026 —
+    /// Eric: "We should add Favorites as a category too
+    /// in the guide"): favourites passing every clause
+    /// EXCEPT the category/favourites dimension itself,
+    /// so the pinned row's count predicts its tap exactly
+    /// as a category count does. The semantics, coherent
+    /// with the toggle it replaces: a favourite in a
+    /// hidden category still shows (starring is more
+    /// specific — the hidden clause already exempts it),
+    /// but the adult rule, Only guide data, the Settings
+    /// country, hide-unplayable and the source toggles
+    /// all hold — a favourite from a switched-off source
+    /// is not in the enabled slugs at all, so it neither
+    /// shows nor plays until its source is back on, and
+    /// the star itself is untouched meanwhile.
+    var favoritesCount: Int = 0
+    /// Under a search, how many of `keys` (from the
+    /// front) are the searched-from context's own — the
+    /// selected category's matches, or the favourites'
+    /// when Favorites was selected. Zero when not
+    /// searching or no context was selected.
+    var searchPreferredCount: Int = 0
     /// True when this result came from the service's scan
     /// cache — the store was not touched.
     var fromCache: Bool = false
@@ -125,13 +147,14 @@ struct GuideScanResultV2: Equatable, Sendable {
 /// over the identical store, so the second reuses the
 /// first's result.
 ///
-/// The favourite keys are included ONLY when the favourites
-/// filter is on: with it off, the scan never reads the
-/// favourite set, so starring a channel must not change the
-/// key — otherwise every favourite toggle (including one
-/// made in the channel detail sheet, whose dismissal
-/// re-runs the rebuild) would pay a full-store rescan for a
-/// result that cannot differ.
+/// The favourite keys used to enter the key only when the
+/// favourites filter was on; since Dec 10, 2026 the scan
+/// always reads them (the Favorites category's pinned
+/// count is a byproduct of every scan, and a search from
+/// Favorites leads with them), so they are always a true
+/// input. Starring now re-filters the HELD light rows —
+/// the store is not re-read, which is what makes that
+/// affordable where the old full-store rescan was not.
 struct GuideScanCacheKeyV2: Equatable, Sendable {
     var slugs: [String]
     var country: String?
@@ -158,11 +181,7 @@ struct GuideScanCacheKeyV2: Equatable, Sendable {
         country = filter.country
         category = filter.category
         favoritesOnly = filter.favoritesOnly
-        // Favourites also matter when categories are
-        // hidden - they are exempt, so starring a
-        // channel in a hidden category must rescan.
-        favoriteKeys = (filter.favoritesOnly || !filter.hiddenCategories.isEmpty)
-            ? filter.favoriteKeys.sorted() : []
+        favoriteKeys = filter.favoriteKeys.sorted()
         onlyGuideData = filter.onlyGuideData
         hideUnplayable = filter.hideUnplayable
         adultVisible = filter.adultVisible
@@ -431,7 +450,7 @@ actor GuideCatalogService {
         let searchTokens = GuideSearchLogicV2.tokens(filter.searchQuery)
 
         var result = GuideScanResultV2()
-        var matched: [(name: String, key: String)] = []
+        var matched: [(name: String, key: String, preferred: Bool)] = []
         var seenKeys = Set<String>()
         var allCategories = Set<String>()
 
@@ -522,14 +541,27 @@ actor GuideCatalogService {
                     || filter.programmeTvgKeys.contains(row.tvgKey)
                 let passesGuide = hasSearch || !filter.onlyGuideData
                     || row.hasGuideData
-                let common = passesAdult && passesFavourites
-                    && passesPlayable && passesSearch && passesGuide
-                if common && passesCategory {
+                // Counts predict taps (the Dec 10 rule,
+                // extended to Favorites): a category count
+                // requires every clause except the
+                // category/favourites dimension — tapping a
+                // category leaves Favorites, so the
+                // favourites clause must not narrow its
+                // count — and the Favorites count is the
+                // same shape with the star in place of the
+                // category. Country counts keep the current
+                // selection, since changing country does.
+                let base = passesAdult && passesPlayable
+                    && passesSearch && passesGuide
+                if base && passesCategory && passesFavourites {
                     result.countryCounts[row.country, default: 0] += 1
                 }
-                if common && passesCountry {
+                if base && passesCountry {
                     for category in cats {
                         result.categoryCounts[category, default: 0] += 1
+                    }
+                    if favoriteKeys.contains(row.key) {
+                        result.favoritesCount += 1
                     }
                 }
                 guard passesAdult, passesFavourites, passesPlayable,
@@ -540,7 +572,22 @@ actor GuideCatalogService {
                     result.guideDataBlockedCount += 1
                     continue
                 }
-            matched.append((name: row.name, key: row.key))
+            // Context-first under a search (Dec 10, 2026):
+            // the category selected where the search was
+            // typed — or the favourites, when Favorites
+            // was selected — leads, name order inside each
+            // part. Browse order is untouched: with no
+            // search nothing is preferred, and Favorites
+            // itself is plain name order like every other
+            // category (star order is stored, but a guide
+            // you scan by eye wants the alphabet it has
+            // everywhere else).
+            let preferred = hasSearch && (filter.favoritesOnly
+                ? favoriteKeys.contains(row.key)
+                : (filter.category.map {
+                    IngestProjection.containsKey(row.categoryKeys, $0)
+                } ?? false))
+            matched.append((name: row.name, key: row.key, preferred: preferred))
         }
         result.liveCategoryCount = allCategories.count
         result.categoriesHiddenByFilters = allCategories
@@ -551,10 +598,12 @@ actor GuideCatalogService {
         // paging — is deterministic even when two channels
         // share a name.
         matched.sort { a, b in
+            if a.preferred != b.preferred { return a.preferred }
             if a.name != b.name { return a.name < b.name }
             return a.key < b.key
         }
         result.keys = matched.map(\.key)
+        result.searchPreferredCount = matched.prefix { $0.preferred }.count
         result.ranOnMainThread = probe.lastRunOnMainThread ?? true
 
         // An empty scan over enabled slugs is never
@@ -714,5 +763,44 @@ nonisolated enum GuideSearchLogicV2 {
         tokens: [String], haystack: String
     ) -> Bool {
         !tokens.isEmpty && tokens.allSatisfy { haystack.contains($0) }
+    }
+}
+
+/// Favorites as a category (Dec 10, 2026), the pure
+/// rules both Guides share. There is ONE state, not two
+/// switches: the stored `favoritesOnly` flag IS the
+/// Favorites category being selected (so a profile that
+/// left the old toggle on simply opens in Favorites, and
+/// Settings' summary stays true), a named category or
+/// All clears it, and Favorites clears the named
+/// category. The Guide menus' old toggle is gone; the
+/// pinned category row is the path. The row shows even
+/// at zero — a feature you cannot see is a feature you
+/// cannot learn, and its empty state teaches the star.
+nonisolated enum GuideFavoritesCategoryV2 {
+
+    /// The browse state one category pick lands in.
+    nonisolated static func state(
+        pickingFavorites: Bool, category: String?
+    ) -> (category: String?, favoritesOnly: Bool) {
+        pickingFavorites
+            ? (category: nil, favoritesOnly: true)
+            : (category: category, favoritesOnly: false)
+    }
+
+    /// Why Favorites is empty, or nil when Favorites is
+    /// not the selection (the surface's ordinary empty
+    /// wording then applies). No stars at all teaches;
+    /// stars the current filters hide says that, never
+    /// "you have no favourites".
+    nonisolated static func emptyMessage(
+        favoritesSelected: Bool, storedFavorites: Int,
+        starHowTo: String
+    ) -> String? {
+        guard favoritesSelected else { return nil }
+        if storedFavorites == 0 {
+            return "No favorites yet. \(starHowTo) and it will live here, whatever category it belongs to."
+        }
+        return "None of your \(storedFavorites) favorite\(storedFavorites == 1 ? "" : "s") can show under the current filters — a switched-off source, the Settings country, Only guide data, the adult or playable switches. The stars themselves are untouched."
     }
 }

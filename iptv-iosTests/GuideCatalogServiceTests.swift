@@ -339,17 +339,19 @@ struct GuideCatalogServiceTests {
         #expect(third.keys.count == 6)
     }
 
-    @Test func scanCacheKeyIgnoresFavouritesWhileTheFilterIsOff() async throws {
+    @Test func scanCacheKeyAlwaysReadsFavouritesForThePinnedCount() async throws {
         let (service, _) = try makeService()
         _ = await service.scan(baseFilter())
-        // Starring a channel changes favouriteKeys, but with
-        // the favourites filter off the scan never reads
-        // them — the key is unchanged and the scan is
-        // reused, not re-run.
+        // Dec 10, 2026: Favorites is a category, and every
+        // scan carries its pinned count — so starring IS a
+        // true input now, even with another category
+        // selected. The re-scan filters the held light
+        // rows, not the store, and the count moves.
         var starred = baseFilter()
         starred.favoriteKeys = ["a"]
-        let reused = await service.scan(starred)
-        #expect(reused.fromCache == true)
+        let rescanned = await service.scan(starred)
+        #expect(rescanned.fromCache == false)
+        #expect(rescanned.favoritesCount == 1)
         // With the filter ON, the favourite set is a true
         // input: changing it re-scans.
         var on = baseFilter()
