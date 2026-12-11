@@ -552,15 +552,7 @@ struct OnDemandContentViewV2: View {
     }
 
     private func toggleFavorite(_ channel: ChannelRow) {
-        if let existing = favorites.first(where: { $0.contentKey == channel.key }) {
-            modelContext.delete(existing)
-        } else {
-            modelContext.insert(FavoriteV2(
-                key: channel.key, name: channel.name,
-                tvgId: channel.tvgId,
-                streamURL: channel.primaryStreamURL))
-        }
-        try? modelContext.save()
+        FavoritesProfileV2.toggle(channel, context: modelContext)
     }
 
     // MARK: Body
@@ -604,6 +596,7 @@ struct OnDemandContentViewV2: View {
                         model: searchModel,
                         query: searchText.trimmingCharacters(in: .whitespaces),
                         favoriteKeys: Set(favorites.map(\.contentKey)),
+                        onToggleFavorite: { toggleFavorite($0) },
                         onSelectChannel: { selectedChannel = $0 },
                         onSelectFilm: { selectedFilm = $0 })
                 }

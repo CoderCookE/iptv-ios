@@ -246,6 +246,9 @@ struct GuideGridViewV2: View {
                 .frame(width: rowWidth, alignment: .topLeading)
                 .frame(maxHeight: .infinity, alignment: .topLeading)
                 .clipped()
+                // Lines are drawn, never pressed: the
+                // overlay sits over every row's star.
+                .allowsHitTesting(false)
             }
         }
         .scrollPosition(id: $topRowID)
@@ -432,26 +435,22 @@ struct GuideGridViewV2: View {
                     .frame(height: rowHeight, alignment: .leading)
                 }
                 .buttonStyle(.plain)
-                // Favourite star: its own button beside
-                // the row tap area, so tapping it never
-                // opens the details. Filled yellow when
-                // favourited, outline when not. The row
-                // is 76pt tall, so a 36pt target fits
-                // with room to spare and is easy to hit.
-                Button {
+                // The star (FavoriteStarButtonV2): its own
+                // 48pt-wide, full-row-height button beside
+                // the row tap, layout priority over the
+                // name so a narrow column truncates the
+                // name and never the target. It was 36pt
+                // at a clipped column edge under a drag
+                // gesture, with a toggle that trusted a
+                // captured list (Eric, Dec 11, 2026: the
+                // star should add to favorites).
+                FavoriteStarButtonV2(
+                    channelName: channel.name,
+                    isFavorite: favoriteKeys.contains(channel.key),
+                    height: rowHeight
+                ) {
                     onToggleFavorite(channel)
-                } label: {
-                    Image(systemName: favoriteKeys.contains(channel.key) ? "star.fill" : "star")
-                        .font(.title3)
-                        .foregroundStyle(favoriteKeys.contains(channel.key) ? Color.yellow : Color.secondary)
-                        .frame(width: 36, height: 36)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel(favoriteKeys.contains(channel.key)
-                    ? "Remove \(channel.name) from Favorites"
-                    : "Add \(channel.name) to Favorites")
-                .padding(.trailing, 4)
             }
             Divider()
         }

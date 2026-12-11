@@ -119,16 +119,12 @@ enum TVChannelSurface {
     static func toggleFavorite(
         _ row: ChannelRow, favorites: [FavoriteV2], context: ModelContext
     ) {
-        if let existing = favorites.first(where: { $0.contentKey == row.key }) {
-            context.delete(existing)
-        } else {
-            context.insert(FavoriteV2(
-                key: row.key,
-                name: row.name,
-                tvgId: row.tvgId,
-                streamURL: row.primaryStreamURL))
-        }
-        try? context.save()
+        // The one toggle, read fresh by composite key
+        // (FavoritesProfileV2); the passed list stays in
+        // the signature for the callers that already hold
+        // it, and is never the truth a write trusts.
+        _ = favorites
+        FavoritesProfileV2.toggle(row, context: context)
     }
 }
 

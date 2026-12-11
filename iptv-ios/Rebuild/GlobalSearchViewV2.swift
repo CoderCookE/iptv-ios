@@ -28,6 +28,7 @@ struct GlobalSearchViewV2: View {
     @ObservedObject var model: GlobalSearchModelV2
     let query: String
     let favoriteKeys: Set<String>
+    let onToggleFavorite: (ChannelRow) -> Void
     let onSelectChannel: (ChannelRow) -> Void
     let onSelectFilm: (FilmRow) -> Void
 
@@ -138,10 +139,23 @@ struct GlobalSearchViewV2: View {
         } else {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(Array(results.liveRows.enumerated()), id: \.element.key) { index, row in
-                    Button { onSelectChannel(row) } label: {
-                        channelRow(row, preferred: index < results.livePreferredCount)
+                    // The star beside the row, not inside
+                    // its button: search showed a filled
+                    // star nobody could press, and no star
+                    // at all on the channels worth adding.
+                    HStack(spacing: 0) {
+                        Button { onSelectChannel(row) } label: {
+                            channelRow(row, preferred: index < results.livePreferredCount)
+                        }
+                        .buttonStyle(.plain)
+                        FavoriteStarButtonV2(
+                            channelName: row.name,
+                            isFavorite: favoriteKeys.contains(row.key)
+                        ) {
+                            onToggleFavorite(row)
+                        }
                     }
-                    .buttonStyle(.plain)
+                    .padding(.trailing, 4)
                     Divider().padding(.leading, 76)
                 }
             }
@@ -230,11 +244,6 @@ struct GlobalSearchViewV2: View {
                     Text(row.name)
                         .font(.subheadline.weight(.semibold))
                         .lineLimit(1)
-                    if favoriteKeys.contains(row.key) {
-                        Image(systemName: "star.fill")
-                            .font(.caption)
-                            .foregroundStyle(.yellow)
-                    }
                 }
                 Text(channelDetail(row, preferred: preferred))
                     .font(.caption)
