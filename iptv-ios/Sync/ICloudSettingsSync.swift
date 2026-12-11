@@ -107,11 +107,31 @@ final class ICloudSettingsSync: ObservableObject {
     @Published private(set) var lastPushAt: Date?
     @Published private(set) var lastPullAt: Date?
     @Published private(set) var syncDetail: String?
+    /// What the profile gate's sync actually saw (Dec 11,
+    /// 2026 fresh-install profiles): who was local, whether
+    /// iCloud's profiles were already here, arrived during
+    /// the bounded wait, or had not arrived when it ran
+    /// out, and who the picker settled on. Persisted, so
+    /// the next fresh install is provable from Settings
+    /// instead of remembered from the couch.
+    @Published private(set) var gateSyncNote: String? =
+        UserDefaults.standard.string(forKey: ICloudSettingsSync.gateSyncNoteKey)
+    private static let gateSyncNoteKey = "sync.profileGateNote.v2"
+    /// The gate's wait ran out on a seed-only device:
+    /// profiles may still be on their way, and the picker
+    /// says so until a reconcile sees the cloud's.
+    @Published private(set) var profilesMayStillArrive = false
 
     private var context: ModelContext?
     private var started = false
     private var applyingRemote = false
     private var pushTask: Task<Void, Never>?
+    /// The last profile reconcile withheld a seed-only
+    /// write (InitialProfileSyncV2): the active-profile
+    /// key is withheld with it, or a fresh install would
+    /// still overwrite the household's active profile
+    /// with its seed before the first download lands.
+    private var seedOnlyWriteWithheld = false
 
     private init() {}
 
@@ -219,6 +239,13 @@ final class ICloudSettingsSync: ObservableObject {
             Task { @MainActor in self?.pushSoon() }
         }
         Task {
+            // Ask before reading (Dec 11, 2026): the first
+            // reconcile used to read whatever the local KVS
+            // cache happened to hold and only synchronize
+            // on the push after it. synchronize() requests
+            // the download; didChangeExternally above folds
+            // in whatever lands after this read.
+            _ = NSUbiquitousKeyValueStore.default.synchronize()
             await pullFromCloud(policy: .launch)
             pushAll()
         }
@@ -235,6 +262,150 @@ final class ICloudSettingsSync: ObservableObject {
                 self.pushAll()
             }
         }
+    }
+
+    /// Sync, in the profile gate, before the picker
+    /// settles (Dec 11, 2026, Eric's fresh iPhone
+    /// install: playlists synced, the gate showed only
+    /// Default, "the Eric profile does eventually show
+    /// up"). On iPhone sync used to start in ContentView,
+    /// after a profile was picked, so a first launch
+    /// could never offer a synced profile; the TV started
+    /// it beside its gate and never had the bug. Both
+    /// gates call this now.
+    ///
+    /// A device with real profiles does not wait at all:
+    /// one profile reconcile (user-scale rows, plus the
+    /// parent PIN the gate may need) and the picker shows,
+    /// with the external-change observer start() installed
+    /// folding in anything later, live, through the
+    /// picker's own query. A seed-only device waits up to
+    /// InitialProfileSyncV2's cap for KVS's first
+    /// delivery, polling the local cache the daemon fills;
+    /// past the cap the picker shows Default, says profiles
+    /// may still arrive, and updates in place when they do.
+    /// Sources, favorites and history stay on start()'s
+    /// background reconcile - the gate waits for who, never
+    /// for the catalog's setup.
+    func startForProfileGate(context: ModelContext) async {
+        start(context: context)
+        let fresh = ModelContext(context.container)
+        let began = Date()
+        let before = profileNames(context: fresh)
+        _ = NSUbiquitousKeyValueStore.default.synchronize()
+        var remote = cloudProfileRecords()
+        let rows = (try? fresh.fetch(FetchDescriptor<ViewingProfileV2>())) ?? []
+        var cloudState = remote.isEmpty
+            ? "iCloud held no profiles" : "iCloud profiles were already here"
+        var timedOut = false
+        if InitialProfileSyncV2.shouldWait(
+            local: localProfileFacts(rows: rows, remote: remote, context: fresh),
+            cloudHasProfiles: !remote.isEmpty) {
+            while remote.isEmpty,
+                  Date().timeIntervalSince(began) < InitialProfileSyncV2.waitCapSeconds {
+                try? await Task.sleep(nanoseconds:
+                    UInt64(InitialProfileSyncV2.pollSeconds * 1_000_000_000))
+                if Task.isCancelled { break }
+                remote = cloudProfileRecords()
+            }
+            let waited = String(
+                format: "%.1f", Date().timeIntervalSince(began))
+            if remote.isEmpty {
+                timedOut = true
+                cloudState = "iCloud profiles had not arrived within \(waited)s"
+            } else {
+                cloudState = "iCloud profiles arrived after \(waited)s"
+            }
+        }
+        ProfileStoreV2.saveCurrentSettings(context: fresh)
+        reconcileParentPin()
+        let result = reconcileProfiles(context: fresh)
+        if timedOut { profilesMayStillArrive = true }
+        let after = profileNames(context: fresh)
+        // The background reconcile start() spawned may have
+        // done the retiring during the wait; the note says
+        // what happened, not which call did it.
+        let retired = result.retiredSeededDefault
+            || (before == ["Default"] && !after.contains("Default"))
+        let note = "Profile gate sync "
+            + began.formatted(date: .abbreviated, time: .standard)
+            + ": local [\(before.joined(separator: ", "))], \(cloudState)"
+            + (retired ? ", retired the untouched seeded Default" : "")
+            + "; showing [\(after.joined(separator: ", "))]."
+        gateSyncNote = note
+        UserDefaults.standard.set(note, forKey: Self.gateSyncNoteKey)
+        refreshAvailability()
+    }
+
+    private func profileNames(context: ModelContext) -> [String] {
+        ((try? context.fetch(FetchDescriptor<ViewingProfileV2>())) ?? [])
+            .sorted { $0.createdAt < $1.createdAt }.map(\.name)
+    }
+
+    /// The profiles dictionary iCloud holds right now, as
+    /// records. Empty means the key is absent or empty -
+    /// a store nobody synced to, or a first download that
+    /// has not landed; KVS does not say which.
+    private func cloudProfileRecords() -> [SyncedProfileRecordV2] {
+        let now = Date().timeIntervalSince1970
+        var remote: [SyncedProfileRecordV2] = []
+        if let dict = NSUbiquitousKeyValueStore.default
+            .dictionary(forKey: Self.profilesKey) {
+            for (id, entry) in dict {
+                guard let entry = entry as? [String: String],
+                      let name = entry["name"] else { continue }
+                remote.append(SyncedProfileRecordV2(
+                    id: id, name: name,
+                    settingsJSON: entry["settings"] ?? "",
+                    createdAt: Double(entry["createdAt"] ?? "") ?? now,
+                    updatedAt: Double(entry["updatedAt"] ?? "") ?? 0))
+            }
+        }
+        return remote
+    }
+
+    private func decodedSettings(_ json: String) -> ProfileSettings {
+        guard !json.isEmpty, let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode(
+                ProfileSettings.self, from: data)
+        else { return ProfileSettings() }
+        return decoded
+    }
+
+    /// LocalProfileFactsV2 for every local row: the
+    /// untouched-seed questions, answered from the rows
+    /// themselves. Activity is the three per-profile
+    /// tables; a kids parent can be named by a local row
+    /// or by a cloud profile not inserted yet, so both
+    /// are read.
+    private func localProfileFacts(
+        rows: [ViewingProfileV2], remote: [SyncedProfileRecordV2],
+        context: ModelContext
+    ) -> [LocalProfileFactsV2] {
+        let parentIds = Set(
+            rows.map(\.settings.parentProfileId)
+                + remote.map { decodedSettings($0.settingsJSON).parentProfileId }
+        ).subtracting([""])
+        return rows.map { row in
+            LocalProfileFactsV2(
+                id: row.id, name: row.name,
+                settingsAreFactoryDefaults: row.settings == ProfileSettings(),
+                hasActivity: hasActivity(profileId: row.id, context: context),
+                isKidsParent: parentIds.contains(row.id),
+                seededOnThisDevice:
+                    ProfileStoreV2.seededDefaultProfileId == row.id)
+        }
+    }
+
+    private func hasActivity(profileId: String, context: ModelContext) -> Bool {
+        let wanted = profileId
+        let favorites = (try? context.fetchCount(FetchDescriptor<FavoriteV2>(
+            predicate: #Predicate { $0.profileId == wanted }))) ?? 0
+        let watched = (try? context.fetchCount(FetchDescriptor<RecentlyWatchedV2>(
+            predicate: #Predicate { $0.profileId == wanted }))) ?? 0
+        let resumes = (try? context.fetchCount(FetchDescriptor<ResumePositionV2>(
+            predicate: #Predicate { $0.profileId == wanted }))) ?? 0
+        return favorites + watched + resumes > 0
     }
 
     /// Re-derive status from the KVS store itself (see
@@ -388,7 +559,8 @@ final class ICloudSettingsSync: ObservableObject {
         reconcileParentPin()
         let profiles = reconcileProfiles(context: fresh)
         SetupSyncEngineV2.synchronize(context: fresh)
-        if let activeId = ProfileStoreV2.activeProfileId {
+        if !seedOnlyWriteWithheld,
+           let activeId = ProfileStoreV2.activeProfileId {
             NSUbiquitousKeyValueStore.default.set(
                 activeId, forKey: Self.activeProfileKey)
         }
@@ -433,22 +605,12 @@ final class ICloudSettingsSync: ObservableObject {
 
     private func reconcileProfiles(
         context: ModelContext
-    ) -> (applied: Int, sent: Int) {
+    ) -> (applied: Int, sent: Int, retiredSeededDefault: Bool) {
         let store = NSUbiquitousKeyValueStore.default
         let now = Date().timeIntervalSince1970
-        let tombstones = mergedProfileTombstones()
-        var remote: [SyncedProfileRecordV2] = []
-        if let dict = store.dictionary(forKey: Self.profilesKey) {
-            for (id, entry) in dict {
-                guard let entry = entry as? [String: String],
-                      let name = entry["name"] else { continue }
-                remote.append(SyncedProfileRecordV2(
-                    id: id, name: name,
-                    settingsJSON: entry["settings"] ?? "",
-                    createdAt: Double(entry["createdAt"] ?? "") ?? now,
-                    updatedAt: Double(entry["updatedAt"] ?? "") ?? 0))
-            }
-        }
+        var tombstones = mergedProfileTombstones()
+        let remote = cloudProfileRecords()
+        if !remote.isEmpty { profilesMayStillArrive = false }
         let remoteById = Dictionary(
             remote.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var stamps = stampMap(Self.localProfileStampsKey)
@@ -465,6 +627,29 @@ final class ICloudSettingsSync: ObservableObject {
                 },
                 now: now)
             return record
+        }
+        // The seeded Default retires when real synced
+        // profiles arrive and nobody ever used it
+        // (SeededDefaultV2 - the rules and the safety
+        // cases live there). Tombstoned, not just dropped:
+        // a seed that already traveled would otherwise
+        // walk back in from the other device's next push.
+        // A used Default is never a candidate, so entering
+        // it, starring a channel or saving a toggle keeps
+        // it whole beside the synced profiles.
+        let facts = localProfileFacts(rows: rows, remote: remote, context: context)
+        let retiring = facts.first { fact in
+            guard let record = local.first(where: { $0.id == fact.id })
+            else { return false }
+            return SeededDefaultV2.shouldRetire(
+                fact, localContentHash: record.contentHash,
+                remote: remote, tombstones: tombstones)
+        }
+        if let retiring {
+            tombstones[retiring.id] = now
+            UserDefaults.standard.set(
+                tombstones, forKey: ProfileTombstonesV2.localKey)
+            store.set(tombstones, forKey: Self.profileTombstonesKey)
         }
         let merged = SyncMergeV2.mergeProfiles(
             local: local, remote: remote, tombstones: tombstones)
@@ -500,6 +685,31 @@ final class ICloudSettingsSync: ObservableObject {
         }
         try? context.save()
         saveStampMap(stamps, key: Self.localProfileStampsKey)
+        let retiredSeed = retiring.map { !keepIds.contains($0.id) } ?? false
+        if retiredSeed, ProfileStoreV2.seededDefaultProfileId == retiring?.id {
+            ProfileStoreV2.seededDefaultProfileId = nil
+        }
+        // The active id must name a profile that exists:
+        // a retired seed (or a profile another device
+        // deleted) leaves it dangling, and the picker and
+        // preload would fall back silently. The cloud's
+        // active profile wins when it is here - a fresh
+        // install should land on who the household last
+        // watched as - else the oldest standard profile.
+        // Its settings are applied, so the preload behind
+        // the picker warms that profile, not the seed's
+        // factory toggles.
+        if !records.isEmpty,
+           ProfileStoreV2.activeProfileId.map({ !keepIds.contains($0) }) ?? true {
+            let cloudActive = store.string(forKey: Self.activeProfileKey)
+            let chosen = records.first { $0.id == cloudActive }
+                ?? records.first {
+                    decodedSettings($0.settingsJSON).kind == .standard
+                }
+                ?? records[0]
+            ProfileStoreV2.activeProfileId = chosen.id
+            ProfileStoreV2.apply(decodedSettings(chosen.settingsJSON))
+        }
         var dict: [String: [String: String]] = [:]
         for record in records {
             dict[record.id] = [
@@ -509,13 +719,23 @@ final class ICloudSettingsSync: ObservableObject {
                 "updatedAt": String(record.updatedAt),
             ]
         }
+        seedOnlyWriteWithheld = InitialProfileSyncV2.withholdsSeedOnlyWrite(
+            local: facts, cloudHasProfiles: !remote.isEmpty)
+        if seedOnlyWriteWithheld {
+            // Nothing written, on purpose (see
+            // InitialProfileSyncV2): the untouched seed is
+            // not worth a whole-key conflict with a first
+            // download that may still be on its way.
+            syncDetail = "Profiles in iCloud: none seen yet. This device has only its untouched Default, which is not pushed until it is used or another profile exists, so it can never overwrite profiles still on their way here."
+            return (applied, 0, retiredSeed)
+        }
         store.set(dict, forKey: Self.profilesKey)
         // Proof, in Eric's own diagnostics: the names the
         // payload actually holds, and when each last changed.
         syncDetail = "Profiles in iCloud: " + records.map {
             "\($0.name) (changed \(Date(timeIntervalSince1970: $0.updatedAt).formatted(date: .abbreviated, time: .standard)))"
         }.joined(separator: ", ") + ". If another device still shows an old name, iCloud has not delivered it there yet - its Sync screen shows when it last received."
-        return (applied, sent)
+        return (applied, sent, retiredSeed)
     }
 
     private func reconcileToggles() -> Int {

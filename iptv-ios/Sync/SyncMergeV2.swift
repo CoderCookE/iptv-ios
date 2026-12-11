@@ -170,3 +170,132 @@ nonisolated enum ParentPinSyncV2 {
         return record.isEmpty ? nil : (record, stamp)
     }
 }
+
+/// Fresh install, profiles last (Eric, Dec 11, 2026
+/// 08:53-08:55 EST: a fresh iPhone install synced the
+/// playlists in but the profile gate showed only
+/// Default; "the Eric profile does eventually show
+/// up"). Sync was never broken and the merge above was
+/// never the problem: on iPhone nothing started
+/// ICloudSettingsSync until ContentView's task, which
+/// runs only AFTER a profile is picked, so the gate
+/// could not show a synced profile on a first launch
+/// no matter how long he waited at it. Entering the
+/// seeded Default was what started sync; one reconcile
+/// then inserted the profiles and the playlists
+/// together (profiles first), and the playlists only
+/// LOOKED first because the Guide he was standing in
+/// re-queries live while the picker was already behind
+/// him. The TV never had it: its root starts sync
+/// beside the gate and the gate's query refreshes.
+///
+/// The fix has three parts, and this file holds the
+/// decisions so the tests can pin them: sync starts in
+/// the gate (ICloudSettingsSync.startForProfileGate),
+/// a device that looks fresh waits a bounded beat for
+/// iCloud's first delivery before the picker settles,
+/// and the seeded Default retires when real synced
+/// profiles arrive and nobody ever used it.
+///
+/// What "untouched" means, from the actual model: still
+/// named Default, settings still the factory
+/// ProfileSettings (no kind, PIN, approvals, source
+/// switches, hidden categories or toggle ever saved
+/// into it - the seed snapshots an empty UserDefaults,
+/// which is the factory settings exactly), no
+/// favorites, recently-watched or resume rows under
+/// its id, and no kids profile naming it as parent.
+/// Anything else is a used profile and is kept whole,
+/// duplicate-looking or not: an extra card is a
+/// nuisance, a deleted profile is data loss.
+nonisolated struct LocalProfileFactsV2: Equatable, Sendable {
+    var id: String
+    var name: String
+    var settingsAreFactoryDefaults: Bool
+    var hasActivity: Bool
+    var isKidsParent: Bool
+    /// This device seeded it (the marker
+    /// ensureDefaultProfile writes), as opposed to a
+    /// Default the household already knows.
+    var seededOnThisDevice: Bool
+
+    var isUntouchedDefault: Bool {
+        name == "Default" && settingsAreFactoryDefaults
+            && !hasActivity && !isKidsParent
+    }
+}
+
+nonisolated enum SeededDefaultV2 {
+    /// Retire this local Default now that the cloud's
+    /// profiles are in hand? Only when a synced profile
+    /// other than itself actually survives the merge
+    /// (a tombstoned cloud leaves the seed standing -
+    /// never zero profiles), and only when the seed is
+    /// provably ours to retire: either iCloud has never
+    /// seen it, or this device seeded it and the cloud
+    /// copy is byte-for-byte the untouched row. A
+    /// Default that traveled before the marker existed,
+    /// or one another device edited, is kept: it may be
+    /// a profile the household means to have, and
+    /// deleting it would tombstone it everywhere.
+    static func shouldRetire(
+        _ facts: LocalProfileFactsV2,
+        localContentHash: String,
+        remote: [SyncedProfileRecordV2],
+        tombstones: [String: Double]
+    ) -> Bool {
+        guard facts.isUntouchedDefault else { return false }
+        let survivingOthers = remote.filter { record in
+            record.id != facts.id
+                && (tombstones[record.id] ?? -1) < record.updatedAt
+        }
+        guard !survivingOthers.isEmpty else { return false }
+        guard let cloudCopy = remote.first(where: { $0.id == facts.id })
+        else { return true }
+        return facts.seededOnThisDevice
+            && cloudCopy.contentHash == localContentHash
+    }
+}
+
+/// The gate's bounded wait for iCloud's first delivery.
+/// KVS downloads on the system's schedule, not the
+/// app's: synchronize() asks, didChangeExternally
+/// answers whenever it answers. A device with real
+/// profiles never waits - it shows them and the live
+/// observers fold in whatever arrives later. A device
+/// with nothing but the untouched seed waits up to the
+/// cap, because Default-only is exactly what a fresh
+/// install with a full iCloud store looks like for the
+/// first seconds; past the cap the picker shows anyway
+/// and updates live when the profiles land. Never a
+/// hostage, on either platform.
+nonisolated enum InitialProfileSyncV2 {
+    nonisolated static let waitCapSeconds: Double = 4
+    nonisolated static let pollSeconds: Double = 0.2
+
+    /// Nothing here but the seed (or nothing at all),
+    /// and iCloud has not produced profiles yet.
+    static func shouldWait(
+        local: [LocalProfileFactsV2], cloudHasProfiles: Bool
+    ) -> Bool {
+        guard !cloudHasProfiles else { return false }
+        return local.isEmpty
+            || (local.count == 1 && local[0].isUntouchedDefault)
+    }
+
+    /// A seed-only device writes nothing to the profiles
+    /// key while the cloud side is empty. The empty seed
+    /// has nothing worth syncing, and writing it before
+    /// KVS's first download lands puts a Default-only
+    /// dictionary in a whole-key conflict with the
+    /// household's real profiles - the one write in this
+    /// engine that could lose them. The moment the seed
+    /// is used (renamed, a toggle saved, a favorite) or
+    /// a second profile exists, it syncs normally.
+    static func withholdsSeedOnlyWrite(
+        local: [LocalProfileFactsV2], cloudHasProfiles: Bool
+    ) -> Bool {
+        shouldWait(local: local, cloudHasProfiles: cloudHasProfiles)
+            && !local.isEmpty
+    }
+}
