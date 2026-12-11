@@ -459,8 +459,8 @@ struct TVSearchView: View {
                 ForEach(rows.prefix(shown)) { film in
                     Button { selectedFilm = film } label: {
                         TVFilmCard(
-                            title: film.title, year: film.year,
-                            posterURL: film.posterURL)
+                            title: film.cardTitle, year: film.year,
+                            posterURL: film.posterURL, detail: film.cardDetail)
                     }
                     .buttonStyle(TVPosterButtonStyle())
                 }

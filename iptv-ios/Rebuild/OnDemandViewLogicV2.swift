@@ -289,7 +289,7 @@ nonisolated enum TmdbLibraryMatchV2 {
             guard (row.kind == "tv") == (title.resolvedMediaKind == "tv") else { return false }
             guard row.year == title.year || row.year == 0 || title.year == 0
             else { return false }
-            return normalized(row.title) == wanted
+            return normalized(row.matchTitle) == wanted
         }
     }
 
@@ -338,7 +338,7 @@ nonisolated enum TmdbLibraryMatchV2 {
     static func index(rows: [FilmRow]) -> [String: [FilmRow]] {
         var out: [String: [FilmRow]] = [:]
         for row in rows {
-            out["\(row.kind)|\(normalized(row.title))", default: []].append(row)
+            out["\(row.kind)|\(normalized(row.matchTitle))", default: []].append(row)
         }
         return out
     }
@@ -950,6 +950,6 @@ enum FilmDetailLogicV2 {
 
     /// The RelatedFilmsService target for a film.
     static func relatedTarget(for film: FilmRow) -> RelatedTargetV2 {
-        RelatedTargetV2(key: film.key, kind: film.kind, group: film.group, year: film.year)
+        RelatedTargetV2(key: film.key, kind: film.kind, group: film.group, year: film.year, showKey: film.showKey)
     }
 }

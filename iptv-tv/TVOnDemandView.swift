@@ -65,6 +65,7 @@ final class TVOnDemandServices {
     let archive: ArchiveSourceService
     let dedupe: DedupeService
     let playback: PlaybackService
+    let series: SeriesGroupingService
 
     init(container: ModelContainer) {
         related = RelatedFilmsService(container: container)
@@ -72,6 +73,7 @@ final class TVOnDemandServices {
         archive = ArchiveSourceService(container: container)
         dedupe = DedupeService(container: container)
         playback = PlaybackService(container: container)
+        series = SeriesGroupingService(container: container)
     }
 }
 
@@ -149,6 +151,7 @@ struct TVOnDemandView: View {
     @State private var services: TVOnDemandServices
 
     @AppStorage(AppSettingsKey.moviesOrTV) private var moviesOrTV: String = "movies"
+    @ObservedObject private var seriesGrouping = SeriesGroupingCenterV2.shared
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
     /// Kids profiles never see adult categories, whatever
@@ -380,6 +383,13 @@ struct TVOnDemandView: View {
                     }
                 }
             }
+            if moviesOrTV == "tv",
+               let line = seriesGrouping.status.line(
+                   isRunning: seriesGrouping.isRunning) {
+                Text(line)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             HStack(spacing: 20) {
                 Button { moviesOrTV = "movies" } label: {
                     Label("Movies", systemImage: moviesOrTV == "tv"
@@ -483,8 +493,8 @@ struct TVOnDemandView: View {
                     ForEach(rows) { film in
                         Button { selectedFilm = film } label: {
                             TVFilmCard(
-                                title: film.title, year: film.year,
-                                posterURL: film.posterURL)
+                                title: film.cardTitle, year: film.year,
+                                posterURL: film.posterURL, detail: film.cardDetail)
                         }
                         .buttonStyle(TVPosterButtonStyle())
                     }
@@ -553,8 +563,8 @@ struct TVOnDemandView: View {
                     ForEach(model.gridRows) { film in
                         Button { selectedFilm = film } label: {
                             TVFilmCard(
-                                title: film.title, year: film.year,
-                                posterURL: film.posterURL)
+                                title: film.cardTitle, year: film.year,
+                                posterURL: film.posterURL, detail: film.cardDetail)
                         }
                         .buttonStyle(TVPosterButtonStyle())
                         .onAppear { model.gridRowAppeared(film.key) }
@@ -754,6 +764,7 @@ struct TVFilmCard: View {
     var title: String
     var year: Int
     var posterURL: String
+    var detail: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -771,7 +782,7 @@ struct TVFilmCard: View {
                 .font(.system(size: 23, weight: .semibold))
                 .lineLimit(2)
                 .frame(width: Self.width, height: 60, alignment: .topLeading)
-            Text(year > 0 ? String(year) : " ")
+            Text([year > 0 ? String(year) : nil, detail].compactMap { $0 }.joined(separator: " · ").isEmpty ? " " : [year > 0 ? String(year) : nil, detail].compactMap { $0 }.joined(separator: " · "))
                 .font(.system(size: 19))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)

@@ -417,6 +417,10 @@ struct TVRootView: View {
         // profile shows none of it until a parent approves
         // it - sample rows are not an exemption.
         _ = await SampleSeedService(container: container).seedIfEmpty()
+        // Series grouping: background and resumable, never
+        // a gate; TV flips to show cards whole when the
+        // first pass completes (SeriesGroupingV2).
+        SeriesGroupingCenterV2.shared.start(container: container)
         // iCloud settings sync (Key-Value Storage, Apple
         // only, no server). Start after the default
         // profile exists so the first push has a profile

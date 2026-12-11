@@ -225,6 +225,11 @@ struct ProfileGateView: View {
         // with the preload's slug snapshot could leave
         // the samples out of the first warm entirely.
         _ = await SampleSeedService(container: rebuildContainer).seedIfEmpty()
+        // Series grouping (Dec 10, 2026): background,
+        // resumable, never a gate on entry. First launch
+        // with a catalog stamps it page by page while TV
+        // stays episodes; the flip is whole.
+        SeriesGroupingCenterV2.shared.start(container: rebuildContainer)
         let holder = AppPreloadV2(container: rebuildContainer)
         preloadV2 = holder
         startV2Preload(holder)

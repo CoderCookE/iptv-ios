@@ -1041,6 +1041,9 @@ final class GuideLoadRunner: ObservableObject {
     /// waiting on. See PlaylistCategoriesV2 for why this
     /// is a boundary recount and not chunk increments.
     private func refreshCategoryBookkeeping(slug: String, stamp: Date) {
+        // The series reconcile rides the same boundary:
+        // unstamped new rows, affected shows recounted.
+        SeriesGroupingCenterV2.shared.start(container: container)
         let context = ModelContext(container)
         guard let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
             predicate: #Predicate { $0.slug == slug })))?.first

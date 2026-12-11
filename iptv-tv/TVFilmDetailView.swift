@@ -69,6 +69,17 @@ struct TVFilmDetailView: View {
     @State private var tmdbError: String?
     @AppStorage(AppSettingsKey.showTmdbDetails) private var showTmdbDetails = true
     @AppStorage(AppSettingsKey.showWhereToWatch) private var showWhereToWatch = true
+    @State private var showingShow = true
+    @State private var episodeRows: [FilmRow] = []
+    @State private var episodeResumes: [String: Double] = [:]
+    @State private var episodesLoaded = false
+    @State private var selectedSeason: Int?
+
+    private var isShow: Bool {
+        showingShow && film.isEpisode && SeriesGroupingStateV2.isReady()
+    }
+    private var detailTitle: String { isShow ? film.showTitle : film.title }
+    private var seasons: [ShowSeasonV2] { SeriesGroupingLogicV2.seasons(episodeRows) }
 
     init(
         film: FilmRow,
@@ -102,7 +113,29 @@ struct TVFilmDetailView: View {
         ScrollView(.vertical, showsIndicators: false) {
             VStack(alignment: .leading, spacing: 36) {
                 header
-                if didLoad && !playableSources.isEmpty {
+                if isShow {
+                    episodesSection
+                } else if film.isEpisode && SeriesGroupingStateV2.isReady() {
+                    Button { showingShow = true } label: {
+                        Label("All episodes of \(film.showTitle)",
+                              systemImage: "list.bullet")
+                    }
+                    if didLoad && !playableSources.isEmpty {
+                        playRow
+                    } else if didLoad {
+                        Button { } label: {
+                            Text("No source for this title can play in this app.")
+                                .font(.title3)
+                        }
+                    } else {
+                        Button { } label: {
+                            HStack(spacing: 14) {
+                                ProgressView()
+                                Text("Loading sources…")
+                            }
+                        }
+                    }
+                } else if didLoad && !playableSources.isEmpty {
                     playRow
                 } else if didLoad {
                     // A focus stop: a detail with nothing to
@@ -125,7 +158,7 @@ struct TVFilmDetailView: View {
                 if showTmdbDetails, let details = tmdbDetails {
                     tmdbDetailsSection(details)
                 }
-                if !sources.isEmpty {
+                if !isShow, !sources.isEmpty {
                     sourcesSection
                 }
                 if showWhereToWatch {
@@ -138,7 +171,7 @@ struct TVFilmDetailView: View {
             .padding(.horizontal, 64)
             .padding(.vertical, 32)
         }
-        .task(id: film.key) { await load() }
+        .task(id: film.key + (showingShow ? "|show" : "|film")) { await load() }
     }
 
     // MARK: - Header
@@ -163,7 +196,7 @@ struct TVFilmDetailView: View {
                     cornerRadius: 14,
                     placeholderSystemImage: "film")
                 VStack(alignment: .leading, spacing: 14) {
-                    Text(film.title)
+                    Text(detailTitle)
                         .font(.largeTitle)
                         .bold()
                     if !film.group.isEmpty {
@@ -251,6 +284,85 @@ struct TVFilmDetailView: View {
             }
         }
         .focusSection()
+    }
+
+
+    // MARK: - Episodes
+
+    /// Seasons, then episodes; every state focusable
+    /// (the navigation law), quality variants are rows
+    /// inside their episode, resume said on the row.
+    @ViewBuilder
+    private var episodesSection: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(film.cardDetail.map { "Episodes · \($0)" } ?? "Episodes")
+                .font(.title2).bold()
+            if !episodesLoaded {
+                Button { } label: {
+                    HStack(spacing: 14) {
+                        ProgressView()
+                        Text("Loading episodes…")
+                    }
+                }
+            } else if seasons.isEmpty {
+                Button { } label: {
+                    Text("No episodes from the sources switched on for this profile.")
+                        .font(.title3)
+                }
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 18) {
+                        ForEach(seasons) { season in
+                            Button {
+                                selectedSeason = season.season
+                            } label: {
+                                Label("Season \(season.season)",
+                                      systemImage: selectedSeason == season.season
+                                          ? "checkmark.circle.fill" : "tv")
+                            }
+                        }
+                    }
+                    .padding(.vertical, 12)
+                }
+                .focusSection()
+                ForEach(seasons.first { $0.season == selectedSeason }?.episodes
+                        ?? seasons[0].episodes) { episode in
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(episode.title.isEmpty
+                             ? episode.label
+                             : "\(episode.label) · \(episode.title)")
+                            .font(.title3).bold()
+                        ForEach(episode.variants) { variant in
+                            Button {
+                                film = variant
+                                showingShow = false
+                            } label: {
+                                HStack(spacing: 18) {
+                                    Image(systemName: variant.isPlayable
+                                          ? "play.circle.fill"
+                                          : "exclamationmark.circle")
+                                    Text(episode.variants.count > 1
+                                         ? variant.title
+                                         : (variant.isPlayable ? "Play" : "No playable source"))
+                                        .font(.title3).lineLimit(2)
+                                    Spacer()
+                                    if let resume = episodeResumes[variant.key] {
+                                        Text("Resume \(OnDemandFormatV2.durationLabel(seconds: resume) ?? "")")
+                                            .font(.callout).bold()
+                                    }
+                                    if variant.key == film.key, !film.isCatalogCard {
+                                        Text("Your search").font(.callout).bold()
+                                    }
+                                }
+                                .padding(18)
+                            }
+                            .buttonStyle(TVRowButtonStyle())
+                        }
+                    }
+                }
+                .focusSection()
+            }
+        }
     }
 
     // MARK: - Sources
@@ -406,10 +518,11 @@ struct TVFilmDetailView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 32) {
                     ForEach(related) { relatedFilm in
-                        Button { film = relatedFilm } label: {
+                        Button { film = relatedFilm; showingShow = true } label: {
                             TVFilmCard(
-                                title: relatedFilm.title, year: relatedFilm.year,
-                                posterURL: relatedFilm.posterURL)
+                                title: relatedFilm.cardTitle, year: relatedFilm.year,
+                                posterURL: relatedFilm.posterURL,
+                                detail: relatedFilm.cardDetail)
                         }
                         .buttonStyle(TVPosterButtonStyle())
                     }
@@ -440,6 +553,17 @@ struct TVFilmDetailView: View {
         tmdbLoaded = false
         tmdbError = nil
 
+        if isShow {
+            let result = await services.series.episodes(
+                showKey: film.showKey, enabledSourceIds: enabledSourceIds)
+            guard !Task.isCancelled else { return }
+            episodeRows = result.rows
+            episodeResumes = result.resumes
+            episodesLoaded = true
+            selectedSeason = result.rows.contains { $0.key == film.key }
+                ? film.season : seasons.first?.season
+            didLoad = true
+        }
         let sourceResult = await catalog.sources(forFilmKey: film.key)
         guard !Task.isCancelled else { return }
         sources = sourceResult.sources
@@ -473,9 +597,9 @@ struct TVFilmDetailView: View {
 
     private func loadTmdb() async {
         async let detailsFetch = services.tmdb.details(
-            title: film.title, year: film.year, mediaKind: mediaKind)
+            title: detailTitle, year: film.year, mediaKind: mediaKind)
         async let providersFetch = services.tmdb.watchProviders(
-            title: film.title, year: film.year, mediaKind: mediaKind)
+            title: detailTitle, year: film.year, mediaKind: mediaKind)
         let details = await detailsFetch
         let providers = await providersFetch
         guard !Task.isCancelled else { return }
@@ -494,7 +618,7 @@ struct TVFilmDetailView: View {
     /// one match rule.
     private func tmdbRelatedKeys() async -> [String] {
         let recommendations = await services.tmdb.recommendations(
-            title: film.title, year: film.year, mediaKind: mediaKind)
+            title: detailTitle, year: film.year, mediaKind: mediaKind)
         guard !recommendations.isEmpty else { return [] }
         let filter = FilmLoadFilterV2(
             sourceIds: enabledSourceIds, mode: film.kind,

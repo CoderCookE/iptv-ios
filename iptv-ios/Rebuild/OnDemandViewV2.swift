@@ -88,6 +88,7 @@ final class OnDemandServicesV2: ObservableObject {
     /// page, the same reason global search holds its own.
     let matchCatalog: FilmCatalogService
     let related: RelatedFilmsService
+    let series: SeriesGroupingService
     /// The TMDB service for this tab's surfaces (M9):
     /// the film detail's Where to watch / TMDB sections
     /// and the TMDB rails read through it. Its own
@@ -134,6 +135,7 @@ final class OnDemandServicesV2: ObservableObject {
         catalog = FilmCatalogService(container: container)
         matchCatalog = FilmCatalogService(container: container)
         related = RelatedFilmsService(container: container)
+        series = SeriesGroupingService(container: container)
         tmdb = TmdbServiceV2(container: container)
         enrichment = preload?.enrichmentService ?? EnrichmentService(container: container)
         importedPlaybackService = playback?.service ?? PlaybackService(container: container)
@@ -362,6 +364,7 @@ struct OnDemandContentViewV2: View {
     /// already on screen (said in the grid header; the
     /// rows and the scroll stay exactly where they are).
     @State private var catalogUpdating = false
+    @ObservedObject private var seriesGrouping = SeriesGroupingCenterV2.shared
 
     // MARK: Inputs as values
 
@@ -991,7 +994,7 @@ struct OnDemandContentViewV2: View {
                     ForEach(rows) { film in
                         Button { selectedFilm = film } label: {
                             FilmCardV2(
-                                title: film.title, year: film.year,
+                                title: film.cardTitle, year: film.year,
                                 posterURL: film.posterURL,
                                 rating: ratings[film.key])
                         }
@@ -1100,12 +1103,13 @@ struct OnDemandContentViewV2: View {
                     ForEach(rows) { film in
                         Button { selectedFilm = film } label: {
                             FilmCardV2(
-                                title: film.title, year: film.year,
-                                posterURL: film.posterURL)
+                                title: film.cardTitle, year: film.year,
+                                posterURL: film.posterURL, detail: film.cardDetail)
                         }
                         .buttonStyle(.plain)
                         .contextMenu {
-                            if film.isPlayable, services.playback != nil {
+                            if film.isPlayable, services.playback != nil,
+                               !(film.isEpisode && seriesGrouping.status.ready) {
                                 Button { playLibraryFilm(film) } label: {
                                     Label("Play", systemImage: "play.fill")
                                 }
@@ -1123,6 +1127,14 @@ struct OnDemandContentViewV2: View {
 
     private var gridSection: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if moviesOrTV == "tv",
+               let line = seriesGrouping.status.line(
+                   isRunning: seriesGrouping.isRunning) {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            }
             if catalogUpdating {
                 Text("New titles are loading in the background — your place here is kept, and the list grows when they land.")
                     .font(.caption)
@@ -1135,7 +1147,7 @@ struct OnDemandContentViewV2: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             }
-            Text("All titles")
+            Text(moviesOrTV == "tv" && seriesGrouping.status.ready ? "All shows" : "All titles")
                 .font(.headline)
                 .padding(.horizontal)
             if gridRows.isEmpty {
@@ -1148,8 +1160,8 @@ struct OnDemandContentViewV2: View {
                     ForEach(gridRows) { film in
                         Button { selectedFilm = film } label: {
                             FilmCardV2(
-                                title: film.title, year: film.year,
-                                posterURL: film.posterURL)
+                                title: film.cardTitle, year: film.year,
+                                posterURL: film.posterURL, detail: film.cardDetail)
                         }
                         .buttonStyle(.plain)
                     }
@@ -1743,6 +1755,8 @@ struct FilmCardV2: View {
     /// The cached TMDB rating, shown when the rail is
     /// the rating rail (M9d); nil everywhere else.
     var rating: Double? = nil
+    /// "3 seasons · 28 episodes" on a show card.
+    var detail: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1759,6 +1773,12 @@ struct FilmCardV2: View {
                 Text(String(year))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
+            }
+            if let detail {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             if let rating {
                 Text("★ \(String(format: "%.1f", rating))")

@@ -371,9 +371,10 @@ actor SeriesGroupingService {
     }
 
     /// One show's episodes, visible-source and kids
-    /// checked here so no detail can leak: a show approval
-    /// shows every episode, an episode approval only that
-    /// episode, adult groups never reach a kids profile.
+    /// checked here so no detail can leak: kids approval
+    /// is per title (no show-level approval), so a kids
+    /// episode list is exactly the approved episodes, and
+    /// adult groups never reach a kids profile.
     /// Playback toggles do not hide episodes - an unplayable
     /// episode is badged in the list, not missing from it.
     func episodes(
@@ -607,17 +608,25 @@ final class SeriesGroupingCenterV2: ObservableObject {
     @Published private(set) var status = SeriesGroupingStateV2.status()
     @Published private(set) var isRunning = false
     private var task: Task<Void, Never>?
+    private var rerunRequested = false
 
     func start(container: ModelContainer) {
-        guard task == nil else { return }
+        if task != nil {
+            // A load landed beside the pass: one follow-up,
+            // so its tail rows are never left unstamped.
+            rerunRequested = true
+            return
+        }
         isRunning = true
         // The shared centre outlives the pass by design.
         task = Task {
             let service = SeriesGroupingService(container: container)
-            let done = await service.run { update in
-                self.status = update
-            }
-            self.status = done
+            repeat {
+                self.rerunRequested = false
+                self.status = await service.run { update in
+                    self.status = update
+                }
+            } while self.rerunRequested
             self.isRunning = false
             self.task = nil
         }

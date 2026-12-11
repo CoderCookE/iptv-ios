@@ -41,6 +41,7 @@ struct RelatedFilmRowV2: Equatable, Sendable {
     var year: Int
     var group: String
     var posterURL: String
+    var showKey: String = ""
 }
 
 /// The presented film, as the rule's target (v1's
@@ -50,6 +51,7 @@ struct RelatedTargetV2: Equatable, Sendable {
     var kind: String
     var group: String
     var year: Int
+    var showKey: String = ""
 }
 
 /// The pure rule, exactly the one FilmDetailView used to
@@ -66,6 +68,8 @@ enum RelatedFilmsV2 {
         _ candidate: RelatedFilmRowV2, kind: String, to target: RelatedTargetV2
     ) -> Bool {
         guard candidate.key != target.key, kind == target.kind else { return false }
+        // A show is not related to itself.
+        if !target.showKey.isEmpty, candidate.showKey == target.showKey { return false }
         if candidate.group == target.group { return true }
         if target.year > 0, candidate.year > 0,
            abs(candidate.year - target.year) <= 10 { return true }
@@ -143,6 +147,7 @@ actor RelatedFilmsService {
         var group: String
         var posterURL: String
         var kind: String
+        var showKey: String
 
         init(_ film: FilmV2) {
             key = film.key
@@ -151,12 +156,13 @@ actor RelatedFilmsService {
             group = film.group
             posterURL = film.posterURL
             kind = film.kind
+            showKey = film.showKey
         }
 
         var row: RelatedFilmRowV2 {
             RelatedFilmRowV2(
                 key: key, title: title, year: year,
-                group: group, posterURL: posterURL)
+                group: group, posterURL: posterURL, showKey: showKey)
         }
     }
 
@@ -179,10 +185,17 @@ actor RelatedFilmsService {
         var offset = 0
         while true {
             if Task.isCancelled { return result }
-            var descriptor = FetchDescriptor<FilmV2>(
-                sortBy: [SortDescriptor(\.key)])
+            // Grouped: cards only, so related walks shows
+            // and movies instead of every episode, and a
+            // show appears once.
+            var descriptor = SeriesGroupingStateV2.isReady()
+                ? FetchDescriptor<FilmV2>(
+                    predicate: #Predicate { $0.isCatalogCard == true },
+                    sortBy: [SortDescriptor(\.key)])
+                : FetchDescriptor<FilmV2>(
+                    sortBy: [SortDescriptor(\.key)])
             descriptor.propertiesToFetch = [
-                \.key, \.title, \.year, \.group, \.posterURL, \.kind,
+                \.key, \.title, \.year, \.group, \.posterURL, \.kind, \.showKey,
             ]
             descriptor.fetchLimit = Self.pageSize
             descriptor.fetchOffset = offset
@@ -194,7 +207,12 @@ actor RelatedFilmsService {
             let visible = visibleFilmKeys(
                 forPageKeys: page.map(\.key), enabled: enabledSourceIds,
                 in: context)
-            for film in page where visible.contains(film.key) {
+            // Kids approved-only holds here too (it did
+            // not before grouping touched this pass).
+            let restriction = KidsRestrictionV2.current()
+            for film in page where visible.contains(film.key)
+                && restriction.allowsFilm(film.key, showKey: film.showKey)
+                && !(restriction.isKids && AdultCategoryV2.isAdult(film.group)) {
                 let value = film.row
                 if tmdbKeys.contains(film.key) {
                     result.matchesByKey[film.key] = value

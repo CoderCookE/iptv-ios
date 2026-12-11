@@ -266,8 +266,8 @@ struct GlobalSearchViewV2: View {
                 ForEach(rows.prefix(shown)) { film in
                     Button { onSelectFilm(film) } label: {
                         FilmCardV2(
-                            title: film.title, year: film.year,
-                            posterURL: film.posterURL)
+                            title: film.cardTitle, year: film.year,
+                            posterURL: film.posterURL, detail: film.cardDetail)
                     }
                     .buttonStyle(.plain)
                 }

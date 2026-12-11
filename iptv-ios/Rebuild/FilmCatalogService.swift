@@ -146,10 +146,20 @@ extension FilmLoadFilterV2 {
     /// belongs to an enabled source, matches the mode, is
     /// not Adult-hidden, and passes every playback toggle.
     /// Clause for clause v1's FilmLoadFilter.passes.
-    fileprivate func passes(_ row: FilmLightRow, enabledSlugs: Set<String>) -> Bool {
+    fileprivate func passes(_ row: FilmLightRow, enabledSlugs: Set<String>,
+                            browse: Bool = true) -> Bool {
         // Kids first: approved titles only, in grid,
         // search, rails' match and related alike.
         guard kidsRestriction.allowsFilm(row.key, showKey: row.showKey) else { return false }
+        // Browse is one card per show once grouping is
+        // ready. Kids is per-title (no show approval -
+        // Eric, Dec 10, 2026): approved episodes pass
+        // here and the paging/rail walks keep one card
+        // per show among them. Search passes browse:
+        // false and groups its hits itself.
+        if browse, seriesGrouped, mode == "tv", !row.isCatalogCard {
+            guard kidsRestriction.isKids else { return false }
+        }
         guard categoryVisible(row, enabledSlugs: enabledSlugs) else { return false }
         guard row.kind == mode else { return false }
         if !adultVisible, AdultCategoryV2.isAdult(row.group) { return false }
@@ -244,6 +254,10 @@ struct FilmRow: Equatable, Hashable, Sendable, Identifiable {
         let episodes = showEpisodeCount == 1 ? "1 episode" : "\(showEpisodeCount) episodes"
         return showSeasonCount > 0 ? "\(seasons) · \(episodes)" : episodes
     }
+    /// TMDB matching is at show level for an episode,
+    /// grouped or not: TMDB has never heard of "S01 E04"
+    /// as a title.
+    var matchTitle: String { isEpisode ? showTitle : title }
     var episodeLabel: String {
         String(format: "S%02d E%02d", season, episode)
     }
@@ -454,9 +468,10 @@ actor FilmCatalogService {
         // An explicit scanPageSize below the start (the
         // tests' seam) is honoured exactly, as before.
         var rawLimit = min(scanPageSize, max(limit * 2, 500))
+        var seenKidsShows: Set<String> = []
         while slice.keys.count < limit {
             if Task.isCancelled { break }
-            let rows = rawPage(context: context, offset: scanned, limit: rawLimit, kind: filter.mode)
+            let rows = rawPage(context: context, offset: scanned, limit: rawLimit, kind: filter.mode, filter: filter)
             guard !rows.isEmpty else {
                 slice.nextOffset = scanned
                 slice.isExhausted = true
@@ -477,7 +492,12 @@ actor FilmCatalogService {
                 // catalog's toggle count, as page(...) has
                 // always reported it.
                 if filter.passes(row, enabledSlugs: hasSource) {
-                    if genre == nil || row.hasGenre(genre ?? "") {
+                    // Kids: one card per show among the
+                    // approved episodes (per-title approval).
+                    let duplicateShow = filter.kidsRestriction.isKids
+                        && filter.seriesGrouped && !row.showKey.isEmpty
+                        && !seenKidsShows.insert(row.showKey).inserted
+                    if !duplicateShow, genre == nil || row.hasGenre(genre ?? "") {
                         slice.keys.append(row.key)
                     }
                 } else if filter.isToggleHidden(row, enabledSlugs: hasSource) {
@@ -513,7 +533,8 @@ actor FilmCatalogService {
     /// per-row offset bookkeeping above relies on. The
     /// title index (L3) carries the sort.
     private func rawPage(
-        context: ModelContext, offset: Int, limit: Int, kind: String? = nil
+        context: ModelContext, offset: Int, limit: Int, kind: String? = nil,
+        filter: FilmLoadFilterV2? = nil
     ) -> [FilmLightRow] {
         probe.record()
         // The mode is a PREDICATE, not a Swift clause over
@@ -524,7 +545,26 @@ actor FilmCatalogService {
         // 1.17M rows per page, and published nothing until
         // the end). [kind, title] is a stored index.
         var descriptor: FetchDescriptor<FilmV2>
-        if let kind {
+        // Grouped TV browse predicates on the card stamp
+        // (the kind+card+title+key index), so paging and
+        // the rail scan walk shows, not a million episodes
+        // to skip them. Kids keeps legacy approved episodes
+        // reachable beside the cards; passes() decides.
+        let grouped = filter?.seriesGrouped == true && kind == "tv"
+        let approved = filter?.kidsRestriction.isKids == true
+            ? (filter?.kidsRestriction.approvedFilmKeys ?? []) : []
+        if let kind, grouped, approved.isEmpty {
+            descriptor = FetchDescriptor<FilmV2>(
+                predicate: #Predicate { $0.kind == kind && $0.isCatalogCard == true },
+                sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        } else if let kind, grouped {
+            descriptor = FetchDescriptor<FilmV2>(
+                predicate: #Predicate {
+                    $0.kind == kind
+                        && ($0.isCatalogCard == true || approved.contains($0.key))
+                },
+                sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        } else if let kind {
             descriptor = FetchDescriptor<FilmV2>(
                 predicate: #Predicate { $0.kind == kind },
                 sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
@@ -594,15 +634,19 @@ actor FilmCatalogService {
         var accumulator = FilmRailAccumulatorV2(perRailLimit: perRailLimit)
         var hidden = 0
         var offset = 0
+        var seenKidsShows: Set<String> = []
         while !Task.isCancelled {
-            let rows = rawPage(context: context, offset: offset, limit: scanPageSize, kind: filter.mode)
+            let rows = rawPage(context: context, offset: offset, limit: scanPageSize, kind: filter.mode, filter: filter)
             if rows.isEmpty { break }
             let visible = enabledSlugsByKey(
                 forPageKeys: rows.map(\.key), enabled: filter.sourceIds,
                 in: context)
             for row in rows {
                 let hasSource = visible[row.key] ?? []
-                if filter.passes(row, enabledSlugs: hasSource) {
+                if filter.passes(row, enabledSlugs: hasSource),
+                   !(filter.kidsRestriction.isKids && filter.seriesGrouped
+                     && !row.showKey.isEmpty
+                     && !seenKidsShows.insert(row.showKey).inserted) {
                     accumulator.add(FilmRailScanRowV2(
                         key: row.key, title: row.title,
                         year: row.year, genreKeys: row.genreKeys))
@@ -716,6 +760,7 @@ actor FilmCatalogService {
             .filter { Int($0) == nil || $0.count != 4 }
             .max { $0.count < $1.count }
         var offset = 0
+        var seenShows: Set<String> = []
         while result.keys.count < limit {
             if Task.isCancelled { break }
             var descriptor: FetchDescriptor<FilmV2>
@@ -756,9 +801,15 @@ actor FilmCatalogService {
                     tokens: tokens, haystack: haystack)
                 else { continue }
                 let hasSource = visible[row.key] ?? []
-                guard filter.passes(row, enabledSlugs: hasSource),
+                guard filter.passes(row, enabledSlugs: hasSource, browse: false),
                       !filter.isToggleHidden(row, enabledSlugs: hasSource)
                 else { continue }
+                // One hit per show, the first matching
+                // episode kept: a show search returns the
+                // show, an episode-title search still finds
+                // it and the detail opens at that episode.
+                if filter.seriesGrouped, !row.showKey.isEmpty,
+                   !seenShows.insert(row.showKey).inserted { continue }
                 result.keys.append(row.key)
                 if result.keys.count >= limit { break }
             }
@@ -801,6 +852,7 @@ actor FilmCatalogService {
             // through the whole-catalog index.
             predicate: #Predicate {
                 wanted.contains($0.title) || wanted.contains($0.nameSearch)
+                    || wanted.contains($0.showTitle) || wanted.contains($0.showNameSearch)
             }))) ?? []
         let visible = enabledSlugsByKey(
             forPageKeys: rows.map(\.key), enabled: filter.sourceIds,

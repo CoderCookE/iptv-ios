@@ -45,6 +45,20 @@ struct FilmDetailViewV2: View {
     /// Tapping a related film replaces the sheet's film
     /// (the parent owns the selection).
     var onSelectFilm: (FilmRow) -> Void
+    /// A grouped episode opens its show, unless this
+    /// sheet IS the episode (picked from the show).
+    var opensAsShow: Bool = true
+    @State private var episodeRows: [FilmRow] = []
+    @State private var episodeResumes: [String: Double] = [:]
+    @State private var episodesLoaded = false
+    @State private var selectedSeason: Int?
+    @State private var selectedEpisode: FilmRow?
+
+    private var isShow: Bool {
+        opensAsShow && film.isEpisode && SeriesGroupingStateV2.isReady()
+    }
+    private var detailTitle: String { isShow ? film.showTitle : film.title }
+    private var seasons: [ShowSeasonV2] { SeriesGroupingLogicV2.seasons(episodeRows) }
 
     @State private var sources: [FilmSourceRow] = []
     @State private var related: [FilmRow] = []
@@ -91,13 +105,19 @@ struct FilmDetailViewV2: View {
                     if showTmdbDetails, let details = tmdbDetails {
                         tmdbDetailsSection(details)
                     }
-                    if services.playback != nil,
-                       sources.contains(where: { !$0.engineRaw.isEmpty }) {
-                        playRow
-                    }
-                    ApproveForKidsV2(key: film.key, isFilm: true)
-                    if !sources.isEmpty {
-                        sourcesSection
+                    if isShow {
+                        episodesSection
+                    } else {
+                        if services.playback != nil,
+                           sources.contains(where: { !$0.engineRaw.isEmpty }) {
+                            playRow
+                        }
+                        // Per-title approval only: episodes are
+                        // approved one by one, never a show.
+                        ApproveForKidsV2(key: film.key, isFilm: true)
+                        if !sources.isEmpty {
+                            sourcesSection
+                        }
                     }
                     if showWhereToWatch {
                         whereToWatchSection
@@ -108,7 +128,7 @@ struct FilmDetailViewV2: View {
                 }
                 .padding()
             }
-            .navigationTitle(film.title)
+            .navigationTitle(detailTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -117,6 +137,13 @@ struct FilmDetailViewV2: View {
             }
         }
         .task(id: film.key) { await load() }
+        .sheet(item: $selectedEpisode) { episode in
+            FilmDetailViewV2(
+                film: episode, services: services,
+                enabledSourceIds: enabledSourceIds,
+                onSelectFilm: { selectedEpisode = $0 },
+                opensAsShow: false)
+        }
     }
 
     private var header: some View {
@@ -127,8 +154,13 @@ struct FilmDetailViewV2: View {
                 cornerRadius: 8,
                 placeholderSystemImage: "film")
             VStack(alignment: .leading, spacing: 6) {
-                Text(film.title)
+                Text(detailTitle)
                     .font(.title3.weight(.semibold))
+                if isShow, let detail = film.cardDetail {
+                    Text(detail)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
                 if !film.group.isEmpty {
                     Text(film.group)
                         .font(.subheadline)
@@ -183,6 +215,72 @@ struct FilmDetailViewV2: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
+            }
+        }
+    }
+
+
+    @ViewBuilder
+    private var episodesSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Episodes")
+                .font(.headline)
+            if !episodesLoaded {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Loading episodes…")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+            } else if seasons.isEmpty {
+                Text("No episodes from the sources switched on for this profile.")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(seasons) { season in
+                            Button("Season \(season.season)") {
+                                selectedSeason = season.season
+                            }
+                            .buttonStyle(.bordered)
+                            .tint(selectedSeason == season.season
+                                  ? Color.accentColor : Color.secondary)
+                        }
+                    }
+                }
+                ForEach(seasons.first { $0.season == selectedSeason }?.episodes
+                        ?? seasons[0].episodes) { episode in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(episode.title.isEmpty
+                             ? episode.label
+                             : "\(episode.label) · \(episode.title)")
+                            .font(.subheadline.weight(.semibold))
+                        ForEach(episode.variants) { variant in
+                            Button { selectedEpisode = variant } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: variant.isPlayable
+                                          ? "play.circle" : "exclamationmark.circle")
+                                    Text(episode.variants.count > 1
+                                         ? variant.title
+                                         : (variant.isPlayable ? "Play" : "No playable source"))
+                                        .font(.subheadline)
+                                        .lineLimit(2)
+                                    Spacer()
+                                    if let resume = episodeResumes[variant.key] {
+                                        Text("Resume \(OnDemandFormatV2.durationLabel(seconds: resume) ?? "")")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                    if variant.key == film.key, !film.isCatalogCard {
+                                        Text("Your search")
+                                            .font(.caption.weight(.semibold))
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    Divider()
+                }
             }
         }
     }
@@ -331,7 +429,7 @@ struct FilmDetailViewV2: View {
                 .font(.subheadline)
             Spacer()
             if let link = WatchProviderLinksV2.link(
-                for: entry.provider, title: film.title,
+                for: entry.provider, title: detailTitle,
                 tmdbId: tmdbDetails?.id, mediaKind: mediaKind) {
                 Link(link.isTmdbFallback ? "Open via TMDB" : "Open",
                      destination: link.url)
@@ -348,7 +446,7 @@ struct FilmDetailViewV2: View {
                     ForEach(related) { relatedFilm in
                         Button { onSelectFilm(relatedFilm) } label: {
                             FilmCardV2(
-                                title: relatedFilm.title, year: relatedFilm.year,
+                                title: relatedFilm.cardTitle, year: relatedFilm.year,
                                 posterURL: relatedFilm.posterURL)
                         }
                         .buttonStyle(.plain)
@@ -365,6 +463,17 @@ struct FilmDetailViewV2: View {
     /// full rows through byKeys so a tap can open the
     /// same sheet for the related film.
     private func load() async {
+        if isShow {
+            let result = await services.series.episodes(
+                showKey: film.showKey, enabledSourceIds: enabledSourceIds)
+            guard !Task.isCancelled else { return }
+            episodeRows = result.rows
+            episodeResumes = result.resumes
+            episodesLoaded = true
+            // A search hit opens at its own season.
+            selectedSeason = result.rows.contains { $0.key == film.key }
+                ? film.season : seasons.first?.season
+        }
         let sourceResult = await services.catalog.sources(forFilmKey: film.key)
         guard !Task.isCancelled else { return }
         sources = sourceResult.sources
@@ -414,9 +523,9 @@ struct FilmDetailViewV2: View {
     private func loadTmdb() async {
         guard hasTmdbKey else { tmdbLoaded = true; return }
         async let detailsFetch = services.tmdb.details(
-            title: film.title, year: film.year, mediaKind: mediaKind)
+            title: detailTitle, year: film.year, mediaKind: mediaKind)
         async let providersFetch = services.tmdb.watchProviders(
-            title: film.title, year: film.year, mediaKind: mediaKind)
+            title: detailTitle, year: film.year, mediaKind: mediaKind)
         let details = await detailsFetch
         let providers = await providersFetch
         guard !Task.isCancelled else { return }
@@ -437,7 +546,7 @@ struct FilmDetailViewV2: View {
     /// is the library-only one, exactly as before.
     private func tmdbRelatedKeys() async -> [String] {
         let recommendations = await services.tmdb.recommendations(
-            title: film.title, year: film.year, mediaKind: mediaKind)
+            title: detailTitle, year: film.year, mediaKind: mediaKind)
         guard !recommendations.isEmpty else { return [] }
         let filter = FilmLoadFilterV2(
             sourceIds: enabledSourceIds, mode: film.kind,
