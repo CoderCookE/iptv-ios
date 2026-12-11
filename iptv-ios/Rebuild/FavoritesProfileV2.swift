@@ -117,7 +117,41 @@ enum FavoritesProfileV2 {
     }
 }
 
+/// Where the Guide lands (Eric, Dec 11, 2026 00:15
+/// EST: "when the app loads we should default to
+/// favorites in the guide if there are any"). Decided
+/// once, at the one door every cold launch and profile
+/// switch already passes through - switchProfile, after
+/// the profile's settings are applied and before the
+/// preload starts, so the warmed rows ARE the landing
+/// rows (the preload builder reads the same default)
+/// and All never flashes first. A manual category pick
+/// afterwards is the session's, untouched by tab
+/// returns and data ticks, because nothing re-runs
+/// this. Kids get their own stars when they have marked
+/// any approved channels, and otherwise the approved
+/// list whole - approvals are not favorites and are
+/// never renamed into them. Favorites also outrank a
+/// Settings default category: Eric asked for the
+/// landing, and the category is one pick away.
+nonisolated enum GuideLandingV2 {
+    static func favoritesOnly(hasFavorites: Bool) -> Bool { hasFavorites }
+}
+
 extension FavoritesProfileV2 {
+    /// Land this profile's Guide on Favorites when it has
+    /// any, on its ordinary default when it has none.
+    /// One bounded count, never the table.
+    @MainActor
+    static func landOnFavorites(profileId: String, context: ModelContext) {
+        let wanted = profileId
+        let count = (try? context.fetchCount(FetchDescriptor<FavoriteV2>(
+            predicate: #Predicate { $0.profileId == wanted }))) ?? 0
+        UserDefaults.standard.set(
+            GuideLandingV2.favoritesOnly(hasFavorites: count > 0),
+            forKey: AppSettingsKey.favoritesOnly)
+    }
+
     /// Star or unstar one channel for the CURRENT
     /// profile, the one toggle every surface calls
     /// (Eric, Dec 11, 2026 00:12 EST: "Click the star in

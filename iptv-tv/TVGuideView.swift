@@ -157,6 +157,7 @@ struct TVGuideView: View {
     @StateObject private var windowStore = GuideWindowStoreV2()
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
+    @AppStorage(AppSettingsKey.activeProfileId) private var activeProfileIdRaw: String = ""
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
     /// Kids profiles never see adult categories, whatever
@@ -415,6 +416,12 @@ struct TVGuideView: View {
                            channelName: sourcePickerName) { chosen in
                 presenter.play(data: chosen)
             }
+        }
+        .onChange(of: activeProfileIdRaw) { _, _ in
+            // A new profile lands on its Favorites (or its
+            // default), never the last profile's Recently
+            // Viewed session state.
+            recentlyViewedOnly = false
         }
         .task(id: owedGuideKey) { await runner.fetchOwedGuides() }
         .task(id: derivedKey) { await rebuildGuide() }

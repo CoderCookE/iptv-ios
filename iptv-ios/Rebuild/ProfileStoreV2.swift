@@ -413,6 +413,8 @@ enum ProfileStoreV2 {
                 // Kind and approvals must be true even on
                 // the re-choose-yourself path.
                 apply(current.settings)
+                FavoritesProfileV2.landOnFavorites(
+                    profileId: newProfile.id, context: context)
                 try? context.save()
                 NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
                 return
@@ -420,6 +422,8 @@ enum ProfileStoreV2 {
         }
         activeProfileId = newProfile.id
         apply(newProfile.settings)
+        FavoritesProfileV2.landOnFavorites(
+            profileId: newProfile.id, context: context)
         try? context.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }

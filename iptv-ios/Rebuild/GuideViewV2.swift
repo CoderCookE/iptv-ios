@@ -1189,6 +1189,12 @@ struct GuideContentViewV2: View {
                 }
                 await searchModel.run(query: searchText, inputs: searchInputs)
             }
+            .onChange(of: activeProfileIdRaw) { _, _ in
+                // A new profile lands on its Favorites (or
+                // its default); the last profile's Recently
+                // Viewed is session state, not a landing.
+                recentlyViewedOnly = false
+            }
             .onChange(of: gridResetSignature) { _, _ in
                 gridResetRequest += 1
             }

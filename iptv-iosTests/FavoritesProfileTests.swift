@@ -175,3 +175,10 @@ struct FavoritesProfileTests {
         #expect(out.firstIndex(of: "mine-theirs")! > 0)
     }
 }
+
+@Suite struct GuideLandingTests {
+    @Test func favoritesWhenThereAreAnyDefaultWhenThereAreNone() {
+        #expect(GuideLandingV2.favoritesOnly(hasFavorites: true))
+        #expect(!GuideLandingV2.favoritesOnly(hasFavorites: false))
+    }
+}
