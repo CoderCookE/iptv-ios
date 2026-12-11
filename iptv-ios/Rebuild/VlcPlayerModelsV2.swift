@@ -72,6 +72,35 @@ import UIKit
 /// watchdogs cancel before this, and the proxy session
 /// retires asynchronously with its grace period, so stop
 /// was the one synchronous wait left.
+/// Decode, honestly (Dec 11, 2026, Web Young: fine on
+/// iPhone, frozen-jumpy on the Apple TV). No option in
+/// this app ever disabled hardware decoding, and VLC 3
+/// activates VideoToolbox by default on both kits - so
+/// the iPhone almost certainly hardware-decodes this
+/// stream, and the AppleTV5,3 cannot if it is HEVC: the
+/// A8 has no HEVC hardware decoder at any resolution,
+/// so libvlc falls back to software on two 2015 cores,
+/// beside our proxy, in Debug. Ten-second segments make
+/// every stall a long one. Frame dropping is also a VLC
+/// default; stated explicitly here on low-memory
+/// devices with deinterlace off, because defaults in a
+/// binary kit are not something to assume twice. This
+/// makes software decode less bad, never smooth - the
+/// real fix is native-first routing, and for HEVC on an
+/// A8 there is no smooth player in this app.
+enum VlcDecodeV2 {
+    @MainActor
+    static func apply(_ media: VLCMedia) -> String {
+        guard BulkMemoryGuardV2.isLowMemory() else {
+            return "hardware decoding by VLC default (VideoToolbox), software only where the chip has none"
+        }
+        media.addOption(":skip-frames")
+        media.addOption(":drop-late-frames")
+        media.addOption(":deinterlace=0")
+        return "low-memory device: VideoToolbox where the chip allows (an A8 has no HEVC hardware), skip/drop late frames, deinterlace off"
+    }
+}
+
 enum VlcTeardownV2 {
     private final class Box: @unchecked Sendable {
         let player: VLCMediaPlayer
@@ -361,6 +390,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         bufferMonitor = monitor
         let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
         media.addOption(":network-caching=\(caching)")
+        recordStep("Decode", VlcDecodeV2.apply(media))
         recordStep("Buffer", "VLC cache \(caching / 1000)s - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false).note); VLC takes a new cache size from the next opening, not mid-film")
         monitor.start(
             playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },
@@ -951,6 +981,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         bufferMonitor = monitor
         let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
         media.addOption(":network-caching=\(caching)")
+        recordStep("Decode", VlcDecodeV2.apply(media))
         recordStep("Buffer", "VLC cache \(caching / 1000)s - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).note); VLC takes a new cache size from the next opening")
         monitor.start(
             playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },

@@ -60,8 +60,16 @@ enum LivePlaybackRouting {
     /// them in order within the one engine (each player falls
     /// through its own origins the same way).
     static func engine(forOrigins origins: [StreamOrigin]) -> PlaybackEngine {
-        guard let first = origins.first else { return .avPlayer }
-        return engine(forURL: first.url)
+        // VLC only when EVERY origin is raw .ts (Dec 11,
+        // 2026, Web Young jumpy on the A8): one HLS or
+        // extensionless origin anywhere means the native
+        // player - hardware decode - gets the channel
+        // first, and the bounded fallback still hands a
+        // real failure to VLC. The B1 probe never routed
+        // anything; it is advisory, after playback starts.
+        guard !origins.isEmpty else { return .avPlayer }
+        return origins.allSatisfy { engine(forURL: $0.url) == .vlc }
+            ? .vlc : .avPlayer
     }
 }
 

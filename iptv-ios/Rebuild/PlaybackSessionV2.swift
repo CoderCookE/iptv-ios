@@ -50,7 +50,16 @@ enum PlaybackSessionV2 {
     nonisolated static func engine(
         sources: [FilmPlaySourceV2], preferredSourceURL: String?
     ) -> PlaybackEngine? {
-        for source in ordered(sources, preferredSourceURL: preferredSourceURL) {
+        let tryOrder = ordered(sources, preferredSourceURL: preferredSourceURL)
+        // A named source decides; otherwise native first
+        // whenever any source routes there (Dec 11, 2026):
+        // hardware decode beats rank, especially on an A8
+        // where VLC software decode is a slideshow.
+        if preferredSourceURL == nil,
+           tryOrder.contains(where: { $0.engine == .avPlayer }) {
+            return .avPlayer
+        }
+        for source in tryOrder {
             if let engine = source.engine { return engine }
         }
         return nil

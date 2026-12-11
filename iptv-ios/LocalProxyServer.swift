@@ -1136,8 +1136,19 @@ final class LocalProxyServer {
             // player that went away (seek, stop, a superseded
             // attempt) stops the upstream download with it.
             var clientGone = false
+            var sniffBytes = Data()
             do {
                 for try await chunk in opened.stream.chunks {
+                    // Codec from the segment the player
+                    // actually asked for, not only a prefetch
+                    // that may never land (Dec 11, 2026: the
+                    // Web Young log had no codec line at all).
+                    if let sessionId, sniffBytes.count < 262_144 {
+                        sniffBytes.append(chunk.prefix(262_144 - sniffBytes.count))
+                        if sniffBytes.count >= 262_144 {
+                            logCodecOnce(sessionId: sessionId, data: sniffBytes, url: url)
+                        }
+                    }
                     if await !sendBytes(chunk, on: connection) {
                         clientGone = true
                         break
@@ -1154,6 +1165,9 @@ final class LocalProxyServer {
                 ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil,
                                        bytes: 0,
                                        note: "upstream stream ended early: \(error.localizedDescription)")
+            }
+            if let sessionId, !sniffBytes.isEmpty {
+                logCodecOnce(sessionId: sessionId, data: sniffBytes, url: url)
             }
             if clientGone {
                 opened.stream.cancel()
