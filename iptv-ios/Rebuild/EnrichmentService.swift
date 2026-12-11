@@ -148,6 +148,13 @@ actor EnrichmentService {
         var outcome = EnrichmentOutcomeV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
         guard await tmdb.hasKey else { return outcome }
+        // One bulk job at a time (BulkWorkGateV2): this
+        // scan holds whole-catalog arrays, so it never
+        // overlaps dedupe or series grouping.
+        guard await BulkWorkGateV2.shared.acquire("enrichment") else {
+            return outcome
+        }
+        defer { BulkWorkGateV2.shared.release("enrichment") }
 
         // Light scan of the whole catalog.
         let context = ModelContext(container)

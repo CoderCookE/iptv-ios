@@ -25,6 +25,7 @@
 // own configuration name, "iptv-v2". The rebuild replaces
 // the store; it never migrates v1's in place.
 
+import Darwin
 import Foundation
 import SwiftData
 
@@ -135,5 +136,96 @@ actor RebuildStore {
             favorites: count(FavoriteV2.self),
             resumePositions: count(ResumePositionV2.self),
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
+    }
+}
+
+/// One background bulk job on the store at a time
+/// (Dec 10, 2026 performance audit, Eric's Apple TV
+/// log: AppleTV5,3 - A8, 2 CPUs, 1.97 GB - at 67% CPU
+/// for 135 seconds and 1,193 -> 1,379 MB footprint,
+/// two concurrency threads deep in SwiftData at User
+/// Initiated QoS). The catalog passes were independent
+/// stampedes: series grouping, dedupe (single-flight
+/// per INSTANCE, and there are several instances) and
+/// enrichment could all walk 1.17M rows at once, each
+/// holding its own whole-catalog arrays, on a box with
+/// two cores. This gate is the minimum honest scheduler:
+/// dedupe and enrichment hold it for their pass, series
+/// grouping takes it one page at a time so a forty-
+/// minute backfill never starves a post-load dedupe,
+/// and whoever waits sleeps - no store, no CPU. Playlist
+/// and guide loads deliberately do not take it yet:
+/// they are what Eric is waiting on, and making a load
+/// queue behind a backfill page inverts the priority;
+/// the backfill's rests are their protection until the
+/// scheduler slice in docs/REBUILD.md.
+nonisolated final class BulkWorkGateV2: @unchecked Sendable {
+    static let shared = BulkWorkGateV2()
+    private let lock = NSLock()
+    private var holder: String?
+
+    func tryAcquire(_ name: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard holder == nil else { return false }
+        holder = name
+        return true
+    }
+
+    func release(_ name: String) {
+        lock.lock()
+        if holder == name { holder = nil }
+        lock.unlock()
+    }
+
+    func currentHolder() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return holder
+    }
+
+    /// Wait, sleeping, until the gate is ours or the
+    /// task is cancelled. False = cancelled, do no work.
+    func acquire(_ name: String) async -> Bool {
+        while !Task.isCancelled {
+            if tryAcquire(name) { return true }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        return false
+    }
+}
+
+/// The app's resident memory, for the diagnostics lines
+/// Eric can read on the couch instead of us arguing
+/// from first principles. mach_task_basic_info's
+/// resident size - close kin to the footprint the
+/// system logs quote, and cheap enough to read when a
+/// settings screen appears.
+nonisolated enum AppMemoryV2 {
+    static func residentBytes() -> Int64? {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<mach_task_basic_info>.size
+                / MemoryLayout<integer_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(
+                to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_,
+                          task_flavor_t(MACH_TASK_BASIC_INFO),
+                          $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return nil }
+        return Int64(info.resident_size)
+    }
+
+    static func line() -> String? {
+        guard let bytes = residentBytes() else { return nil }
+        let megabytes = bytes / (1024 * 1024)
+        var text = "App memory right now: \(megabytes.formatted()) MB."
+        if let holder = BulkWorkGateV2.shared.currentHolder() {
+            text += " Background work running: \(holder)."
+        }
+        return text
     }
 }

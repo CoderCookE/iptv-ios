@@ -254,6 +254,15 @@ actor DedupeService {
         probe.record()
         var outcome = FilmDedupeOutcomeV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        // The whole-catalog identity scan never runs
+        // beside grouping or enrichment again (the
+        // Dec 10 TV log had two store threads and
+        // 1.4 GB). Per-instance single-flight was not
+        // enough: several instances exist.
+        guard await BulkWorkGateV2.shared.acquire("dedupe") else {
+            return outcome
+        }
+        defer { BulkWorkGateV2.shared.release("dedupe") }
         let context = ModelContext(container)
 
         // Light scan: identity fields only, and NO SORT.

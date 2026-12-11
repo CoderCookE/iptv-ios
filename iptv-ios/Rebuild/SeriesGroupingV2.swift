@@ -556,17 +556,26 @@ actor SeriesGroupingService {
         var sweeps = 0
         while true {
             while !Task.isCancelled, SeriesGroupingStateV2.isEnabled() {
+                // One bulk job at a time, taken per page:
+                // a dedupe or enrichment pass that starts
+                // beside the backfill waits at most one
+                // page, then the backfill sleeps here
+                // until that pass is done.
+                guard await BulkWorkGateV2.shared.acquire("series grouping")
+                else { return status }
                 let started = Date()
                 let outcome: PageOutcome
                 do {
                     outcome = try runOnePage(
                         firstPass: !status.ready, pageSize: pace.pageSize)
                 } catch {
+                    BulkWorkGateV2.shared.release("series grouping")
                     status.errorMessage = error.localizedDescription
                     SeriesGroupingStateV2.save(status)
                     await progress(status)
                     return status
                 }
+                BulkWorkGateV2.shared.release("series grouping")
                 if outcome.rows == 0 { break }
                 if !status.ready { status.processed += outcome.stamped }
                 status.skippedRows += outcome.skipped
@@ -1140,6 +1149,11 @@ struct SeriesGroupingSettingsSectionV2: View {
             Text(detailLine)
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+            if let memory = AppMemoryV2.line() {
+                Text(memory)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
             if center.status.pausedAfterCrash, enabled {
                 Button("Resume grouping") {
                     center.resume(container: container)
