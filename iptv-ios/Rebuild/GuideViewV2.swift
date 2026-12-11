@@ -71,6 +71,7 @@ import SwiftUI
 /// store that genuinely grew).
 @MainActor
 final class GuideServicesV2: ObservableObject {
+    let container: ModelContainer
     let catalog: GuideCatalogService
     let center: GuideLoadCenter
     let runner: GuideLoadRunner
@@ -102,6 +103,7 @@ final class GuideServicesV2: ObservableObject {
 
     init(container: ModelContainer, preload: AppPreloadV2? = nil) {
         self.preload = preload
+        self.container = container
         catalog = GuideCatalogService(container: container)
         if let preload {
             center = preload.loadCenter
@@ -180,9 +182,13 @@ struct GuideContentViewV2: View {
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @Query(sort: \FavoriteV2.createdAt) private var favorites: [FavoriteV2]
+    @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
 
     @ObservedObject var services: GuideServicesV2
     @ObservedObject var runner: GuideLoadRunner
+    /// The global search (Dec 10, 2026), on this tab's
+    /// own catalog so Live filters the held light rows.
+    @StateObject private var searchModel: GlobalSearchModelV2
     @ObservedObject var center: GuideLoadCenter
 
     /// The host's playback centre (M7), when the host
@@ -197,12 +203,18 @@ struct GuideContentViewV2: View {
         self._runner = ObservedObject(wrappedValue: services.runner)
         self._center = ObservedObject(wrappedValue: services.center)
         self.playback = playback
+        _searchModel = StateObject(wrappedValue: GlobalSearchModelV2(
+            container: services.container, guide: services.catalog))
     }
 
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
+    /// The film toggles the global search's Movies/TV
+    /// sections honour, same keys On Demand reads.
+    @AppStorage(AppSettingsKey.localOnly) private var localOnly: Bool = false
+    @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly: Bool = false
     /// Defaults the Guide opens with, set in Settings.
     /// "" means no default; "xx" means channels with no
     /// country.
@@ -233,6 +245,11 @@ struct GuideContentViewV2: View {
     @State private var sampleSeedMessage: String?
     @State private var isSeedingSamples = false
     @State private var selectedChannel: ChannelRow?
+    /// A film picked from global search, and the On Demand
+    /// services its detail needs — built on first pick, on
+    /// the shared preload/playback, never at Guide launch.
+    @State private var selectedFilm: FilmRow?
+    @State private var filmServices: OnDemandServicesV2?
     /// The mini-player's collapse state (M7): the slot
     /// reads it, the expand-on-new-session rule writes
     /// it; a scroll feed would write it too (see
@@ -292,6 +309,8 @@ struct GuideContentViewV2: View {
     /// it, so a shorter list than Settings' explains
     /// itself (Eric, Dec 10).
     @State private var derivedCategoriesHiddenByFilters = 0
+    /// The Favorites category's count, from the scan.
+    @State private var derivedFavoritesCount = 0
     /// The stage-1 scan's key list for the current
     /// filter. The grid pages over THIS — visibleChannels
     /// holds only the pages fetched so far — so a rebuild
@@ -320,25 +339,10 @@ struct GuideContentViewV2: View {
     /// the same bare-empty defect On Demand had, in the
     /// tab whose preload usually hides it.
     @State private var hasRebuiltOnce = false
-    /// Normalised channel ids whose programme titles
-    /// match the current search query, from the service's
-    /// bounded search — empty unless a search is typed.
-    /// Bumped via searchProgrammesEpoch so a finished
-    /// search re-runs the rebuild.
-    @State private var searchProgrammeTvgKeys: Set<String> = []
-    @State private var searchProgrammesEpoch = 0
     /// The filter signature the cache was last built for,
     /// so a rebuild triggered by a filter change can
     /// restart the grid at its first row.
     @State private var lastDerivedFilterSignature = ""
-    /// The grid's top row before a search, restored on
-    /// cancel (Dec 10, 2026): the category, toggles and
-    /// held rows were never touched by searching — the
-    /// scan pauses the narrowing filters, it does not
-    /// clear them — but the rebuild reset the grid to its
-    /// first row, so cancelling landed at the top of the
-    /// category instead of where Eric was.
-    @State private var preSearchTopRowID: String?
 
     // MARK: Inputs as values
 
@@ -378,14 +382,20 @@ struct GuideContentViewV2: View {
         GuideFilterV2(
             slugs: livePlaylists.map(\.slug),
             country: settingsCountry,
-            category: selectedCategory,
+            // Favorites IS a category: while it is selected
+            // there is no named category beside it.
+            category: favoritesOnly ? nil : selectedCategory,
             favoritesOnly: favoritesOnly,
             favoriteKeys: Array(favoriteKeys),
             onlyGuideData: onlyGuideData,
             hideUnplayable: hideUnplayable,
             adultVisible: adultVisible,
-            searchQuery: searchText.trimmingCharacters(in: .whitespaces),
-            programmeTvgKeys: searchProgrammeTvgKeys,
+            // Browse never carries the query (Dec 10, 2026):
+            // global search is an overlay on its own model,
+            // so the grid underneath — category, scroll,
+            // time offset — is exactly where Cancel lands.
+            searchQuery: "",
+            programmeTvgKeys: [],
             hiddenCategories: HiddenCategoriesV2.names(
                 GuideProfileSelection.settings(of: activeProfile).hiddenCategories,
                 kind: .live)
@@ -394,8 +404,9 @@ struct GuideContentViewV2: View {
 
     private var filterSignature: String {
         GuideFilterSignatureV2.build(
-            country: settingsCountry, category: selectedCategory,
-            searchText: searchText, favoritesOnly: favoritesOnly,
+            country: settingsCountry,
+            category: favoritesOnly ? nil : selectedCategory,
+            searchText: "", favoritesOnly: favoritesOnly,
             onlyGuideData: onlyGuideData, adultVisible: adultVisible,
             hideUnplayable: hideUnplayable)
     }
@@ -406,7 +417,8 @@ struct GuideContentViewV2: View {
     /// excluded there).
     private var gridResetSignature: String {
         GuideFilterSignatureV2.gridReset(
-            country: settingsCountry, category: selectedCategory,
+            country: settingsCountry,
+            category: favoritesOnly ? nil : selectedCategory,
             favoritesOnly: favoritesOnly, onlyGuideData: onlyGuideData,
             adultVisible: adultVisible, hideUnplayable: hideUnplayable)
     }
@@ -424,7 +436,7 @@ struct GuideContentViewV2: View {
     /// a finished programme search.
     private var derivedKey: String {
         "\(services.refreshEpoch)|\(services.loadProgressTick)|\(services.guideTick)"
-            + "|\(searchProgrammesEpoch)|\(filterSignature)"
+            + "|\(filterSignature)"
             + "|\(favorites.count)|"
             // Slug AND load stamp: a load that landed
             // without this session's signals (another
@@ -551,6 +563,7 @@ struct GuideContentViewV2: View {
         derivedGuideDataBlockedCount = result.guideDataBlockedCount
         derivedGuideDataCount = result.guideDataCount
         derivedCategoriesHiddenByFilters = result.categoriesHiddenByFilters
+        derivedFavoritesCount = result.favoritesCount
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
         derivedCountries = countryCounts.keys.sorted { a, b in
@@ -572,19 +585,8 @@ struct GuideContentViewV2: View {
         // A rebuild triggered by a filter change restarts
         // the Guide at its first row.
         if filterSignature != lastDerivedFilterSignature {
-            let searching = !searchText
-                .trimmingCharacters(in: .whitespaces).isEmpty
-            if searching, preSearchTopRowID == nil {
-                preSearchTopRowID = topRowID
-            }
             lastDerivedFilterSignature = filterSignature
-            if !searching, let saved = preSearchTopRowID {
-                preSearchTopRowID = nil
-                topRowID = visibleChannels.contains { $0.key == saved }
-                    ? saved : visibleChannels.first?.key
-            } else {
-                topRowID = visibleChannels.first?.key
-            }
+            topRowID = visibleChannels.first?.key
         }
         // Default category seeding retries from here:
         // the counts just stored are what it reads.
@@ -626,9 +628,9 @@ struct GuideContentViewV2: View {
     /// wording lives in GuideActiveFilterText).
     private var activeFilterDescriptions: [String] {
         GuideActiveFilterText.descriptions(
-            searchText: searchText,
+            searchText: "",
             country: settingsCountry,
-            category: selectedCategory,
+            category: favoritesOnly ? nil : selectedCategory,
             favoritesOnly: favoritesOnly,
             onlyGuideData: onlyGuideData,
             adultVisible: adultVisible,
@@ -657,39 +659,65 @@ struct GuideContentViewV2: View {
         didSeedDefaultFilters = true
     }
 
-    /// Search-by-programme-title support: while a query
-    /// is typed, run ONE bounded search — programmes in
-    /// the -2h/+14h window, title matching the query —
-    /// and keep the matching channels' ids for the
-    /// rebuild. The service returns ProgrammeV2 channel
-    /// ids, which are stored in the same normalisation
-    /// as ChannelV2.tvgKey, so they feed the filter's
-    /// programmeTvgKeys directly. Runs only from
-    /// .task(id: searchText), debounced, and never at
-    /// launch (the query starts empty).
-    private func updateSearchProgrammeMatches() async {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            if !searchProgrammeTvgKeys.isEmpty {
-                searchProgrammeTvgKeys = []
-                searchProgrammesEpoch += 1
-            }
-            return
+    // MARK: Global search inputs
+
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// The film filter the search sections run under: On
+    /// Demand's own construction (enabled VOD playlists
+    /// plus archive sources, its toggles, hidden VOD
+    /// categories); the model stamps each kind in.
+    private var searchFilmFilter: FilmLoadFilterV2 {
+        let profile = activeProfile
+        let settings = GuideProfileSelection.settings(of: profile)
+        var sourceIds = Set(playlists.filter {
+            GuideProfileSelection.isPlaylistEnabled($0, profile: profile)
+                && $0.kind.isVod
+        }.map(\.slug))
+        sourceIds.formUnion(archiveSources
+            .filter { settings.sourceEnabled[$0.id] ?? $0.isEnabled }
+            .map(\.id))
+        return FilmLoadFilterV2(
+            sourceIds: sourceIds, mode: "movies", localOnly: localOnly,
+            hideWebmOnly: hideWebmOnly, hideUnplayable: hideUnplayable,
+            adultVisible: adultVisible,
+            hiddenCategories: HiddenCategoriesV2.names(
+                settings.hiddenCategories, kind: .vod))
+    }
+
+    private var searchInputs: GlobalSearchInputsV2 {
+        GlobalSearchInputsV2(
+            origin: GlobalSearchOriginV2(
+                section: .live,
+                liveCategory: favoritesOnly ? nil : selectedCategory,
+                favoritesFirst: favoritesOnly),
+            guideFilter: guideFilter,
+            filmFilter: searchFilmFilter,
+            refreshEpoch: services.refreshEpoch,
+            refreshCompleted: services.loadProgressTick + services.guideTick)
+    }
+
+    /// What a search run keys on: the text, the context it
+    /// was typed in, and the filters/sources/signals the
+    /// sections read. User-scale strings only.
+    private var searchKey: String {
+        searchText + "|\(selectedCategory ?? "-")|\(favoritesOnly)"
+            + "|\(favorites.count)|\(services.refreshEpoch)"
+            + "|\(guideFilter.slugs.joined(separator: ","))"
+            + "|\(searchFilmFilter.signature)"
+            + "|\(adultVisible)|\(hideUnplayable)"
+            + "|hidden:" + HiddenCategoriesV2.signature(guideFilter.hiddenCategories)
+    }
+
+    private func openSearchFilm(_ film: FilmRow) {
+        if filmServices == nil {
+            filmServices = OnDemandServicesV2(
+                container: services.container,
+                preload: services.preload, playback: playback)
         }
-        do {
-            try await Task.sleep(nanoseconds: 300_000_000)
-        } catch {
-            return
-        }
-        let now = Date()
-        let result = await services.catalog.searchProgrammes(
-            query: query,
-            windowStart: now.addingTimeInterval(-2 * 3600),
-            windowEnd: now.addingTimeInterval(14 * 3600))
-        if result.channelIds != searchProgrammeTvgKeys {
-            searchProgrammeTvgKeys = result.channelIds
-            searchProgrammesEpoch += 1
-        }
+        selectedFilm = film
     }
 
     // MARK: Load surfaces' reads
@@ -743,21 +771,6 @@ struct GuideContentViewV2: View {
             }
             VStack(spacing: 0) {
                 loadStatusBar
-                if !searchText.trimmingCharacters(in: .whitespaces).isEmpty {
-                    // The search contract, on screen (Dec 10,
-                    // 2026): a query searches every enabled
-                    // source by name, category and programme,
-                    // with the narrowing filters paused — said,
-                    // never silent, with the real count.
-                    Text(hasRebuiltOnce
-                        ? "Searching all channels by name, category and programme — category and guide filters paused · \(matchingCount.formatted()) match\(matchingCount == 1 ? "" : "es")"
-                        : "Searching all channels by name, category and programme — category and guide filters paused")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                }
                 if livePlaylists.isEmpty, playlists.contains(where: { $0.kind.isLive }) {
                     // Stored channels, every live source
                     // switched off for this profile — never
@@ -869,6 +882,19 @@ struct GuideContentViewV2: View {
                 }
             }
           }
+            .overlay {
+                // Global search covers the Guide it never
+                // touches: grid, category and scroll stay
+                // in the hierarchy underneath.
+                if isSearching {
+                    GlobalSearchViewV2(
+                        model: searchModel,
+                        query: searchText.trimmingCharacters(in: .whitespaces),
+                        favoriteKeys: favoriteKeys,
+                        onSelectChannel: { selectedChannel = $0 },
+                        onSelectFilm: { openSearchFilm($0) })
+                }
+            }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 // The mini-player slot (M7): pinned
                 // above the tab bar while a live AVPlayer
@@ -906,7 +932,7 @@ struct GuideContentViewV2: View {
             .searchable(
                 text: $searchText,
                 placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Search channels and programmes")
+                prompt: "Search Live, Movies and TV Shows")
             .toolbar(.visible, for: .tabBar)
             .toolbar(.visible, for: .navigationBar)
             .toolbar {
@@ -914,16 +940,18 @@ struct GuideContentViewV2: View {
                     Button {
                         showingCategoryDrawer.toggle()
                     } label: {
-                        Label(selectedCategory ?? "Categories", systemImage: "line.3.horizontal.decrease")
+                        Label(favoritesOnly ? "Favorites" : selectedCategory ?? "Categories", systemImage: "line.3.horizontal.decrease")
                             .labelStyle(.iconOnly)
                     }
                     .accessibilityLabel(
-                        selectedCategory.map { "Categories, \($0) selected" }
+                        favoritesOnly ? "Categories, Favorites selected"
+                            : selectedCategory.map { "Categories, \($0) selected" }
                             ?? "Categories")
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
-                        Toggle("Favorites only", isOn: $favoritesOnly)
+                        // No Favorites toggle: Favorites is a
+                        // category in the panel now (Dec 10).
                         Toggle("Only guide data", isOn: $onlyGuideData)
                         Toggle("Show adult channels", isOn: $adultVisible)
                         Toggle("Hide channels with no playable source", isOn: $hideUnplayable)
@@ -997,8 +1025,18 @@ struct GuideContentViewV2: View {
                 }
                 await rebuildDerived()
             }
-            .task(id: searchText) {
-                await updateSearchProgrammeMatches()
+            .task(id: searchKey) {
+                guard isSearching else {
+                    searchModel.clear()
+                    return
+                }
+                do {
+                    try await Task.sleep(
+                        nanoseconds: GlobalSearchConstantsV2.debounceNanoseconds)
+                } catch {
+                    return
+                }
+                await searchModel.run(query: searchText, inputs: searchInputs)
             }
             .onChange(of: gridResetSignature) { _, _ in
                 gridResetRequest += 1
@@ -1014,10 +1052,19 @@ struct GuideContentViewV2: View {
                     toggleFavorite(channel)
                 }
             }
+            .sheet(item: $selectedFilm) { film in
+                if let filmServices {
+                    FilmDetailViewV2(
+                        film: film, services: filmServices,
+                        enabledSourceIds: searchFilmFilter.sourceIds,
+                        onSelectFilm: { selectedFilm = $0 })
+                }
+            }
         }
     }
 
     private var emptyTitle: String {
+        if favoritesOnly, favorites.isEmpty { return "No favorites yet" }
         if runner.loadError != nil { return "Couldn't load channels" }
         if onlyGuideData, derivedGuideDataBlockedCount > 0 { return epgLoadingSlugs.isEmpty ? "No guide data to show" : "Guide data is loading" }
         if emptyStateKind == .loadGuideData { return "Guide data hasn't loaded yet" }
@@ -1026,6 +1073,12 @@ struct GuideContentViewV2: View {
     }
 
     private var emptyReason: String {
+        if let favorites = GuideFavoritesCategoryV2.emptyMessage(
+            favoritesSelected: favoritesOnly,
+            storedFavorites: favorites.count,
+            starHowTo: "Tap the star on any channel row (or in its detail)") {
+            return favorites
+        }
         if let loadError = runner.loadError {
             return loadError
         }
@@ -1095,7 +1148,23 @@ struct GuideContentViewV2: View {
                     HStack {
                         Text("All categories")
                         Spacer()
-                        if selectedCategory == nil {
+                        if selectedCategory == nil, !favoritesOnly {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                // Favorites, pinned (Dec 10, 2026), shown
+                // even at zero so the star can be learned;
+                // its count predicts the tap.
+                Button {
+                    selectFavorites()
+                } label: {
+                    HStack {
+                        Label("Favorites", systemImage: "star.fill")
+                        Spacer()
+                        Text("\(derivedFavoritesCount)")
+                            .foregroundStyle(.secondary)
+                        if favoritesOnly {
                             Image(systemName: "checkmark")
                         }
                     }
@@ -1109,7 +1178,7 @@ struct GuideContentViewV2: View {
                             Spacer()
                             Text("\(category.count)")
                                 .foregroundStyle(.secondary)
-                            if selectedCategory == category.name {
+                            if selectedCategory == category.name, !favoritesOnly {
                                 Image(systemName: "checkmark")
                             }
                         }
@@ -1132,7 +1201,18 @@ struct GuideContentViewV2: View {
     /// Apply a drawer pick (nil = All categories) and
     /// close.
     private func selectCategory(_ name: String?) {
-        selectedCategory = name
+        let state = GuideFavoritesCategoryV2.state(
+            pickingFavorites: false, category: name)
+        selectedCategory = state.category
+        favoritesOnly = state.favoritesOnly
+        showingCategoryDrawer = false
+    }
+
+    private func selectFavorites() {
+        let state = GuideFavoritesCategoryV2.state(
+            pickingFavorites: true, category: nil)
+        selectedCategory = state.category
+        favoritesOnly = state.favoritesOnly
         showingCategoryDrawer = false
     }
 

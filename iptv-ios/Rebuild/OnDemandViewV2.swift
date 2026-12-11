@@ -70,6 +70,7 @@ import SwiftUI
 /// the content view's catalog key can key on them.
 @MainActor
 final class OnDemandServicesV2: ObservableObject {
+    let container: ModelContainer
     let catalog: FilmCatalogService
     let related: RelatedFilmsService
     /// The TMDB service for this tab's surfaces (M9):
@@ -113,6 +114,7 @@ final class OnDemandServicesV2: ObservableObject {
 
     init(container: ModelContainer, preload: AppPreloadV2?, playback: PlaybackCenterV2? = nil) {
         self.preload = preload
+        self.container = container
         self.playback = playback
         catalog = FilmCatalogService(container: container)
         related = RelatedFilmsService(container: container)
@@ -195,15 +197,23 @@ struct OnDemandContentViewV2: View {
     private var resumeRows: [ResumePositionV2]
     @Query(sort: \ImportedVideoV2.importedAt, order: .reverse)
     private var importedVideos: [ImportedVideoV2]
+    @Query(sort: \FavoriteV2.createdAt) private var favorites: [FavoriteV2]
 
     @ObservedObject var services: OnDemandServicesV2
     @ObservedObject var runner: GuideLoadRunner
     @ObservedObject var dedupeCompletion: FilmDedupeCompletionV2
+    /// The global search (Dec 10, 2026): its own guide
+    /// service (held across queries) and per-kind film
+    /// services, so no section queues behind this tab's
+    /// catalog rebuild.
+    @StateObject private var searchModel: GlobalSearchModelV2
 
     init(services: OnDemandServicesV2) {
         self.services = services
         self._runner = ObservedObject(wrappedValue: services.runner)
         self._dedupeCompletion = ObservedObject(wrappedValue: services.dedupeCompletion)
+        _searchModel = StateObject(wrappedValue: GlobalSearchModelV2(
+            container: services.container))
     }
 
     @AppStorage(AppSettingsKey.moviesOrTV) private var moviesOrTV: String = "movies"
@@ -239,17 +249,10 @@ struct OnDemandContentViewV2: View {
     /// launch read "No titles match your filters" over
     /// 1.17M stored films.
     @State private var loadedCatalogKey: String?
-    /// The query whose search last finished, so an
-    /// in-flight search reads as loading, not as the
-    /// previous query's empty answer.
-    @State private var finishedSearchQuery: String?
     /// Titles published so far while a large catalog is
     /// still paging in (nil at rest) — browsable first,
     /// honest about the rest.
     @State private var catalogPagingCount: Int?
-    /// Search results (keys resolved to rows) — nil when
-    /// no search is typed, so the grid reads heldRows.
-    @State private var searchRows: [FilmRow]?
     /// The frozen rails (see the file header).
     @State private var railsFreeze = RailFreezeV2<OnDemandRailsV2>()
     /// The catalog key the rails were last frozen for; a
@@ -278,6 +281,8 @@ struct OnDemandContentViewV2: View {
     /// kind, an enablement or the profile moves.
     @State private var hiddenStoredSources: [OnDemandHiddenSourceV2] = []
     @State private var selectedFilm: FilmRow?
+    /// A channel picked from global search.
+    @State private var selectedChannel: ChannelRow?
     /// The TMDB sheet's request (M9d): the tapped TMDB
     /// title plus the library row it matched, resolved
     /// at tap time through the boundary-built index.
@@ -355,9 +360,6 @@ struct OnDemandContentViewV2: View {
             }.joined(separator: ",")
     }
 
-    private var fullKey: String {
-        catalogKey + "|q:" + searchText
-    }
 
     private var hiddenGenreRails: Set<String> { HiddenRailSet.decode(hiddenGenreRailsRaw) }
     private var hiddenDecadeRails: Set<String> { HiddenRailSet.decode(hiddenDecadeRailsRaw) }
@@ -408,25 +410,69 @@ struct OnDemandContentViewV2: View {
         importedVideos.map(ImportedVideoValueV2.init)
     }
 
-    /// While a query is typed the grid is the search's —
-    /// empty (and honestly "Searching…") until it lands,
-    /// never the held catalog standing in for an answer
-    /// (Dec 10, 2026). Cancelling returns the held rows,
-    /// rails, mode and filters exactly as they were: search
-    /// never touched any of them, it only hid the rails.
-    private var gridRows: [FilmRow] {
-        isSearching ? (searchRows ?? []) : heldRows
-    }
-    /// Where the catalog was scrolled to when search began
-    /// (Dec 10, 2026 — Eric: "the search also defaults
-    /// back to all titles after you cancel out of it": the
-    /// mode, filters, held rows and rails were in fact
-    /// preserved, but the rails leaving the hierarchy
-    /// collapsed the scroll to the All titles grid, which
-    /// is what a reset looks like from the couch).
+    /// Browse is always the held catalog (Dec 10, 2026):
+    /// global search is an overlay on its own model, so
+    /// rails, mode, filters and scroll stay in the
+    /// hierarchy underneath and Cancel lands exactly
+    /// where Eric was — no saved scroll to restore, and
+    /// nothing that can miss.
+    private var gridRows: [FilmRow] { heldRows }
     @State private var catalogScroll = ScrollPosition()
-    @State private var preSearchScroll: ScrollPosition?
-    private var isSearching: Bool { !searchText.isEmpty }
+    private var isSearching: Bool {
+        !searchText.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    // MARK: Global search inputs
+
+    /// The guide filter the Live section runs under: the
+    /// Guide's own construction minus its narrowing
+    /// (paused under a search anyway) — enabled live
+    /// slugs, favourites, adult/playable switches, hidden
+    /// live categories.
+    private var searchGuideFilter: GuideFilterV2 {
+        let profile = activeProfile
+        return GuideFilterV2(
+            slugs: playlists.filter {
+                GuideProfileSelection.isPlaylistEnabled($0, profile: profile)
+                    && $0.kind.isLive
+            }.map(\.slug),
+            favoriteKeys: favorites.map(\.key),
+            hideUnplayable: hideUnplayable,
+            adultVisible: adultVisible,
+            hiddenCategories: HiddenCategoriesV2.names(
+                GuideProfileSelection.settings(of: profile).hiddenCategories,
+                kind: .live))
+    }
+
+    private var searchInputs: GlobalSearchInputsV2 {
+        GlobalSearchInputsV2(
+            origin: GlobalSearchOriginV2(
+                section: moviesOrTV == "tv" ? .tvShows : .movies),
+            guideFilter: searchGuideFilter,
+            filmFilter: filmFilter,
+            refreshEpoch: services.refreshEpoch,
+            refreshCompleted: services.loadTick)
+    }
+
+    private var searchKey: String {
+        searchText + "|\(moviesOrTV)|\(favorites.count)"
+            + "|\(services.refreshEpoch)|\(filmFilter.signature)"
+            + "|\(searchGuideFilter.slugs.joined(separator: ","))"
+            + "|hidden:" + HiddenCategoriesV2.signature(
+                searchGuideFilter.hiddenCategories)
+    }
+
+    private func toggleFavorite(_ channel: ChannelRow) {
+        if let existing = favorites.first(where: { $0.key == channel.key }) {
+            modelContext.delete(existing)
+        } else {
+            modelContext.insert(FavoriteV2(
+                key: channel.key, name: channel.name,
+                tvgId: channel.tvgId,
+                streamURL: channel.primaryStreamURL))
+        }
+        try? modelContext.save()
+    }
 
     // MARK: Body
 
@@ -453,30 +499,24 @@ struct OnDemandContentViewV2: View {
                             .foregroundStyle(.secondary)
                             .padding(.horizontal)
                     }
-                    if !isSearching && playlists.isEmpty && archiveSources.isEmpty {
+                    if playlists.isEmpty && archiveSources.isEmpty {
                         noSourcesEmptyState
                     } else {
-                        if !isSearching {
-                            railsSections
-                        }
+                        railsSections
                         gridSection
                     }
                 }
                 .padding(.vertical)
             }
             .scrollPosition($catalogScroll)
-            .onChange(of: isSearching) { _, searching in
-                if searching {
-                    preSearchScroll = catalogScroll
-                } else if let saved = preSearchScroll {
-                    preSearchScroll = nil
-                    // After the rails are back in the
-                    // hierarchy, or the position has no
-                    // content to land on.
-                    Task { @MainActor in
-                        await Task.yield()
-                        catalogScroll = saved
-                    }
+            .overlay {
+                if isSearching {
+                    GlobalSearchViewV2(
+                        model: searchModel,
+                        query: searchText.trimmingCharacters(in: .whitespaces),
+                        favoriteKeys: Set(favorites.map(\.key)),
+                        onSelectChannel: { selectedChannel = $0 },
+                        onSelectFilm: { selectedFilm = $0 })
                 }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -512,7 +552,7 @@ struct OnDemandContentViewV2: View {
             .searchable(
                 text: $searchText,
                 placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Search titles")
+                prompt: "Search Live, Movies and TV Shows")
             .toolbar(.visible, for: .tabBar)
             .toolbar(.visible, for: .navigationBar)
             .refreshable {
@@ -523,6 +563,17 @@ struct OnDemandContentViewV2: View {
                     film: film, services: services,
                     enabledSourceIds: filmFilter.sourceIds,
                     onSelectFilm: { selectedFilm = $0 })
+            }
+            .sheet(item: $selectedChannel) { channel in
+                ChannelDetailViewV2(
+                    channel: channel,
+                    isFavorite: favorites.contains { $0.key == channel.key },
+                    vpnOnly: playlists.first(where: { $0.slug == channel.playlistSlug })?.vpnOnly ?? false,
+                    service: searchModel.guide,
+                    playback: services.playback
+                ) {
+                    toggleFavorite(channel)
+                }
             }
             .sheet(item: $tmdbSheet) { request in
                 TmdbTitleSheetV2(
@@ -537,7 +588,19 @@ struct OnDemandContentViewV2: View {
         }
         .task(id: catalogKey) { await rebuildCatalog() }
         .task(id: hiddenSourceCheckKey) { await checkHiddenStoredSources() }
-        .task(id: fullKey) { await runSearch() }
+        .task(id: searchKey) {
+            guard isSearching else {
+                searchModel.clear()
+                return
+            }
+            do {
+                try await Task.sleep(
+                    nanoseconds: GlobalSearchConstantsV2.debounceNanoseconds)
+            } catch {
+                return
+            }
+            await searchModel.run(query: searchText, inputs: searchInputs)
+        }
         .onChange(of: services.refreshEpoch) { _, epoch in
             // A finished load flow that included film
             // sources is followed by a dedupe pass (the
@@ -874,9 +937,7 @@ struct OnDemandContentViewV2: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             }
-            Text(isSearching
-                ? "Results in \(moviesOrTV == "tv" ? "TV Shows" : "Movies")\(searchRows.map { " · \($0.count.formatted())" } ?? "")"
-                : "All titles")
+            Text("All titles")
                 .font(.headline)
                 .padding(.horizontal)
             if gridRows.isEmpty {
@@ -897,7 +958,7 @@ struct OnDemandContentViewV2: View {
                 }
                 .padding(.horizontal)
             }
-            if toggleHiddenCount > 0 && !isSearching {
+            if toggleHiddenCount > 0 {
                 Text("\(toggleHiddenCount) titles hidden by your filters")
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -915,9 +976,8 @@ struct OnDemandContentViewV2: View {
     private var catalogState: OnDemandCatalogStateV2 {
         OnDemandCatalogStateV2.decide(
             rowCount: gridRows.count,
-            isSearching: isSearching,
-            searchFinished: finishedSearchQuery
-                == searchText.trimmingCharacters(in: .whitespaces),
+            isSearching: false,
+            searchFinished: true,
             sourcesExist: !playlists.isEmpty || !archiveSources.isEmpty,
             enabledFilmSourceCount: filmFilter.sourceIds.count,
             missingSourceCount: missingPlaylists.count,
@@ -935,7 +995,7 @@ struct OnDemandContentViewV2: View {
         case .loading:
             HStack(spacing: 10) {
                 ProgressView()
-                Text(isSearching ? "Searching…" : "Loading your library…")
+                Text("Loading your library…")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -1253,35 +1313,6 @@ struct OnDemandContentViewV2: View {
         }.value
         guard !Task.isCancelled else { return }
         railsFreeze.refresh { early }
-    }
-
-    /// Search re-filters only: the service finds the
-    /// matching keys under the current filter, and the
-    /// rows resolve through byKeys. An empty query clears
-    /// back to the held catalog.
-    private func runSearch() async {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        guard !query.isEmpty else {
-            searchRows = nil
-            finishedSearchQuery = nil
-            return
-        }
-        // Debounced (Dec 10, 2026): every keystroke used
-        // to start its own catalog search in the service
-        // actor, queueing behind the last. The task is
-        // keyed on the text, so a newer keystroke cancels
-        // this sleep and only the settled query searches.
-        do {
-            try await Task.sleep(nanoseconds: 250_000_000)
-        } catch {
-            return
-        }
-        let result = await services.catalog.search(filter: filmFilter, query: query)
-        guard !Task.isCancelled else { return }
-        let rows = await services.catalog.byKeys(result.keys)
-        guard !Task.isCancelled else { return }
-        searchRows = rows.rows
-        finishedSearchQuery = query
     }
 
     // MARK: Continue Watching actions

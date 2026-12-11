@@ -1964,7 +1964,9 @@ struct SettingsContentViewV2: View {
 
     private var guideSection: some View {
         Section("Guide") {
-            Toggle("Favorites only", isOn: $favoritesOnly)
+            // No Favorites toggle (Dec 10, 2026): Favorites
+            // is a category in the Guide panel, and the
+            // stored flag is simply that selection.
             Toggle("Only guide data", isOn: $onlyGuideData)
             Toggle("Show adult playlists", isOn: $adultVisible)
             Picker("Country", selection: $defaultGuideCountry) {
