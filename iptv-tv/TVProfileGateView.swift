@@ -520,15 +520,18 @@ struct TVProfileGateView: View {
 /// highlighted, because effectively nothing looked it.
 struct TVProfileCardButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Card(configuration: configuration)
+        TVProfileCardBody(
+            label: configuration.label, isPressed: configuration.isPressed)
     }
+}
 
-    private struct Card: View {
-        let configuration: Configuration
-        @Environment(\.isFocused) private var isFocused
+private struct TVProfileCardBody<Label: View>: View {
+    let label: Label
+    let isPressed: Bool
+    @Environment(\.isFocused) private var isFocused
 
-        var body: some View {
-            configuration.label
+    var body: some View {
+        label
                 .background(
                     RoundedRectangle(cornerRadius: 28)
                         .fill(isFocused ? Color.white.opacity(0.18)
@@ -538,9 +541,8 @@ struct TVProfileCardButtonStyle: ButtonStyle {
                         .strokeBorder(isFocused ? Color.white : Color.clear,
                                       lineWidth: 6))
                 .scaleEffect(isFocused ? 1.08 : 1.0)
-                .opacity(configuration.isPressed ? 0.7 : 1.0)
+                .opacity(isPressed ? 0.7 : 1.0)
                 .animation(.easeInOut(duration: 0.15), value: isFocused)
-        }
     }
 }
 

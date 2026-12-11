@@ -1422,8 +1422,7 @@ struct SettingsContentViewV2: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
-                    if let activeProfile,
-                       !KidsParentV2.kids(of: activeProfile, in: profiles).isEmpty,
+                    if !KidsParentV2.kids(of: activeProfile, in: profiles).isEmpty,
                        !activeProfile.settings.isPinLocked {
                         Text("Suggested: a PIN on your profile keeps kids from switching into it. Optional — the profile PIN below locks entry to this profile; the parent-control PIN is separate and guards kids settings.")
                             .font(.caption).foregroundStyle(.secondary)
