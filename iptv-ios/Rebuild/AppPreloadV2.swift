@@ -630,6 +630,10 @@ final class AppPreloadV2: ObservableObject {
         // counts and the Cancel, and a load nobody asked
         // for still never starts by itself.
         await loadRunner.resumeInterruptedLoads()
+        // Guides that never loaded or went stale (Dec 10,
+        // 2026): before dedupe, because programmes on
+        // screen outrank a background walk.
+        await loadRunner.refreshStaleGuides()
         let dedupe = dedupeService
         let enrichment = enrichmentService
         let warmMode = UserDefaults.standard.string(

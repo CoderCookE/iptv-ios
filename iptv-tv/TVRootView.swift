@@ -359,6 +359,7 @@ struct TVRootView: View {
         // which the missing load below excludes, and the
         // one-time heal of a pre-checkpoint partial store.
         await runner.resumeInterruptedLoads()
+        await runner.refreshStaleGuides()
         if loadGate.shouldLoad(forKey: "loadMissing") {
             let targets = livePlaylists
             runner.startLoad(

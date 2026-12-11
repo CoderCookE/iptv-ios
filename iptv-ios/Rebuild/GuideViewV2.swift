@@ -471,9 +471,41 @@ struct GuideContentViewV2: View {
     /// refetches the window once and the programmes
     /// appear.
     private var epgLoadingSlugs: Set<String> {
-        Set(center.progressBySlug.compactMap { slug, progress in
-            progress.stage == .loadingGuide ? slug : nil
-        })
+        GuideEpgLoadingV2.loadingSlugs(
+            states: livePlaylists.map { playlist in
+                GuideEpgStateV2(
+                    slug: playlist.slug,
+                    hasGuide: !playlist.epgURL.isEmpty
+                        || XtreamURL.derivedGuideURL(
+                            playlistURL: playlist.url,
+                            authUsername: playlist.authUsername) != nil,
+                    loaded: playlist.epgLastFetchedAt != nil,
+                    failed: playlist.epgLastFetchError != nil)
+            },
+            downloading: Set(center.progressBySlug.compactMap { slug, progress in
+                progress.stage == .loadingGuide ? slug : nil
+            }))
+    }
+
+    /// The guide verdict line (Dec 10, 2026): matched
+    /// count, and every playlist still loading, failed or
+    /// guide-less by name - Unknown rows with no verdict
+    /// above them is how a never-fetched EPG hid.
+    private var guideVerdict: String? {
+        func hasGuide(_ playlist: PlaylistV2) -> Bool {
+            !playlist.epgURL.isEmpty
+                || XtreamURL.derivedGuideURL(
+                    playlistURL: playlist.url,
+                    authUsername: playlist.authUsername) != nil
+        }
+        return GuideEpgLoadingV2.verdict(
+            matched: derivedGuideDataCount, total: totalLiveChannels,
+            loading: livePlaylists
+                .filter { epgLoadingSlugs.contains($0.slug) }.map(\.name),
+            failed: livePlaylists
+                .filter { $0.epgLastFetchError != nil }.map(\.name),
+            guideLess: livePlaylists
+                .filter { !hasGuide($0) }.map(\.name))
     }
 
     /// Slugs of playlists that are VPN-only with no VPN
@@ -865,6 +897,14 @@ struct GuideContentViewV2: View {
                         }
                     }
                 } else {
+                    if let verdict = guideVerdict {
+                        Text(verdict)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 4)
+                    }
                     if let refreshMessage = runner.refreshMessage {
                         Text(refreshMessage)
                             .font(.caption)

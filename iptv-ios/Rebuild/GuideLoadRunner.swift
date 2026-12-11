@@ -743,6 +743,7 @@ final class GuideLoadRunner: ObservableObject {
     /// both flows: an ingest over zero channels would
     /// store nothing yet stamp the guide as loaded.
     private func runGuidePhase(targets: [PlaylistV2], force: Bool) async {
+        for playlist in targets { healDerivedGuideURL(playlist) }
         let eligible = targets.filter { playlist in
             guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
                   let facts = freshFacts(slug: playlist.slug),
@@ -864,6 +865,76 @@ final class GuideLoadRunner: ObservableObject {
         let films = (try? context.fetchCount(FetchDescriptor<FilmSourceV2>(
             predicate: #Predicate { $0.sourceSlug == slug }))) ?? 0
         return (channels, films)
+    }
+
+    /// Give an Xtream playlist the guide address its
+    /// panel implies, when it has none (Dec 10, 2026 -
+    /// see XtreamURL.derivedGuideURL for the never-fetched
+    /// EPG). Only an empty guide URL heals: one Eric or a
+    /// config set is never overwritten.
+    private func healDerivedGuideURL(_ playlist: PlaylistV2) {
+        guard playlist.epgURL.isEmpty, playlist.kind.isLive,
+              let derived = XtreamURL.derivedGuideURL(
+                playlistURL: playlist.url,
+                authUsername: playlist.authUsername)
+        else { return }
+        playlist.epgURL = derived
+        let context = ModelContext(container)
+        let slug = playlist.slug
+        if let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            predicate: #Predicate { $0.slug == slug })))?.first,
+           row.epgURL.isEmpty {
+            row.epgURL = derived
+            try? context.save()
+        }
+    }
+
+    /// Guides on launch (Dec 10, 2026, Eric: "we also
+    /// don't seem to ever go and fetch the EPG data").
+    /// The audit: the guide phase ran only inside a tapped
+    /// missing load or a full refresh, iOS launch resumed
+    /// interruptions and nothing else, and an Xtream
+    /// playlist had no guide address at all - so a stored
+    /// catalog meant no EPG, ever, and rows said Unknown
+    /// because Loading was keyed on a download that never
+    /// started. Now: derive what is derivable, then fetch
+    /// every enabled live guide that has never loaded or
+    /// is over six hours old, favourites first inside the
+    /// ingest as built. The service's 30-minute throttle
+    /// still stands; failures stamp the row and the Guide
+    /// names them. Called post-entry on iPhone and in the
+    /// TV launch sequence, after interrupted loads.
+    func refreshStaleGuides(now: Date = Date()) async {
+        let context = ModelContext(container)
+        let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        for playlist in playlists { healDerivedGuideURL(playlist) }
+        let stale = playlists.filter { playlist in
+            playlist.kind.isLive && playlist.isEnabled
+                && !playlist.epgURL.isEmpty
+                && playlist.lastFetchedAt != nil
+                && (playlist.epgLastFetchedAt.map {
+                        now.timeIntervalSince($0) > 6 * 3_600
+                    } ?? true)
+        }
+        guard !stale.isEmpty else { return }
+        await epg.pruneStaleProgrammes()
+        for playlist in favoritesFirst(stale) {
+            if Task.isCancelled { break }
+            await loadGuide(playlist, force: false)
+        }
+        onLoadsFinished?()
+    }
+
+    /// One playlist's guide, now, forced - the playlist
+    /// detail's Refresh guide. Derivation first, so an
+    /// Xtream row that never had an address gets one.
+    func refreshGuide(_ playlist: PlaylistV2) async {
+        healDerivedGuideURL(playlist)
+        guard !playlist.epgURL.isEmpty else { return }
+        await epg.pruneStaleProgrammes()
+        await loadGuide(playlist, force: true)
+        onLoadsFinished?()
     }
 
     /// The samples' Adult → XXX Adult heal (Dec 10,

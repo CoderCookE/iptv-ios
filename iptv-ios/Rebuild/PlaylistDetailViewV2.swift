@@ -150,6 +150,18 @@ struct PlaylistDetailViewV2: View {
                         refreshNow()
                     }
                     .disabled(isRefreshing)
+                    if playlist.kind.isLive {
+                        Button("Refresh guide (EPG)") {
+                            let runner = runner
+                            let playlist = playlist
+                            Task { await runner.refreshGuide(playlist) }
+                        }
+                        if playlist.epgURL.isEmpty {
+                            Text("No guide address stored - an Xtream panel's is derived from its playlist address when the guide refreshes.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                     if let refreshMessage {
                         Text(refreshMessage)
                             .font(.subheadline)

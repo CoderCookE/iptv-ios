@@ -198,6 +198,57 @@ enum XtreamURL {
         return components.url ?? url
     }
 
+    /// The guide address an Xtream playlist implies
+    /// (Dec 10, 2026, Eric: "we also don't seem to ever go
+    /// and fetch the EPG data" - he was right: nothing in
+    /// v2 ever derived one, the add form never asked, and
+    /// the guide phase skips a playlist with no guide URL,
+    /// so Riverman's EPG had no address to fetch and every
+    /// row said Unknown forever. Samples worked because
+    /// the catalogue carries their guide URLs). A get.php
+    /// playlist's panel serves xmltv.php beside it, same
+    /// sign-in; a bare server with a username implies the
+    /// same. Credentials ride only as the playlist address
+    /// itself already carries them - a password in its
+    /// query copies across (sync sanitises both), a
+    /// Keychain sign-in stays in the Keychain and
+    /// completingQueryCredentials puts it back at fetch
+    /// time. Never logged, like every address here.
+    static func derivedGuideURL(
+        playlistURL: String, authUsername: String = ""
+    ) -> String? {
+        guard let url = URL(string: playlistURL.trimmingCharacters(
+                in: .whitespacesAndNewlines)),
+              url.host != nil,
+              var components = URLComponents(
+                url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        let items = components.queryItems ?? []
+        func value(_ name: String) -> String? {
+            items.first {
+                $0.name.lowercased() == name && !($0.value?.isEmpty ?? true)
+            }?.value
+        }
+        let last = url.lastPathComponent.lowercased()
+        if last == "get.php" || last == "player_api.php" {
+            components.path = String(components.path.dropLast(last.count))
+                + "xmltv.php"
+        } else if isBareServer(url) {
+            components.path = "/xmltv.php"
+        } else {
+            return nil
+        }
+        guard let username = value("username")
+                ?? (authUsername.isEmpty ? nil : authUsername)
+        else { return nil }
+        var query = [URLQueryItem(name: "username", value: username)]
+        if let password = value("password") {
+            query.append(URLQueryItem(name: "password", value: password))
+        }
+        components.queryItems = query
+        return components.url?.absoluteString
+    }
+
     /// `host` or `host:port` — the only part of a URL that ever goes
     /// into a log or an error message.
     static func hostDescription(_ url: URL) -> String {

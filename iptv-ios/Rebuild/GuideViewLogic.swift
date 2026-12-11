@@ -253,12 +253,19 @@ enum GuideActiveFilterText {
 /// playlist's guide is still downloading (v1:
 /// GuideProgrammeRowDisplay):
 ///   - programmes in the window            → .blocks
-///   - none, guide still downloading       → .loading ("Loading…")
-///   - none, covered but empty in window   → .unknown ("Unknown")
-///   - none, playlist has no guide at all  → .unknown ("Unknown")
-/// The last two are the same display, as they have
-/// always been: the row cannot (and does not) distinguish
-/// them.
+///   - none, guide downloading or still owed → .loading
+///   - none, covered but empty in window   → .unknown
+///   - none, no guide / guide failed       → .unknown
+/// Dec 10, 2026 (Eric: "always show Unknown, I thought
+/// we agreed Loading if the guide data just wasn't
+/// available yet"): Loading was keyed only on a download
+/// in flight, and for an Xtream playlist with no derived
+/// guide address no download ever started. A guide that
+/// is configured, never loaded and not failed is OWED -
+/// its rows say Loading…, and the launch refresh makes
+/// that true within seconds. Failed and guide-less stay
+/// Unknown on the row and are named in the verdict line
+/// above the grid, where a reason fits.
 enum GuideProgrammeRowDisplayV2: Equatable {
     case blocks
     case loading
@@ -276,6 +283,50 @@ enum GuideProgrammeRowDisplayV2: Equatable {
         case .loading: return "Loading…"
         case .unknown, .blocks: return "Unknown"
         }
+    }
+}
+
+/// One playlist's guide state, as values the views hand
+/// the decision below.
+struct GuideEpgStateV2: Equatable, Sendable {
+    var slug: String
+    /// A guide address exists or one is derivable.
+    var hasGuide: Bool
+    var loaded: Bool
+    var failed: Bool
+}
+
+enum GuideEpgLoadingV2 {
+    /// Slugs whose rows say Loading…: downloading now, or
+    /// owed a first guide that has not failed.
+    static func loadingSlugs(
+        states: [GuideEpgStateV2], downloading: Set<String>
+    ) -> Set<String> {
+        downloading.union(states.compactMap {
+            $0.hasGuide && !$0.loaded && !$0.failed ? $0.slug : nil
+        })
+    }
+
+    /// The verdict above the grid: what the guide actually
+    /// did, in one line - matched count first, then the
+    /// playlists still loading, failed, or guide-less by
+    /// name. Nil only when there is nothing to report.
+    static func verdict(
+        matched: Int, total: Int,
+        loading: [String], failed: [String], guideLess: [String]
+    ) -> String? {
+        guard total > 0 else { return nil }
+        var parts = ["Guide matched \(matched.formatted()) of \(total.formatted()) channels"]
+        if !loading.isEmpty {
+            parts.append("loading \(loading.joined(separator: ", "))…")
+        }
+        if !failed.isEmpty {
+            parts.append("guide failed for \(failed.joined(separator: ", ")) (Settings has the reason)")
+        }
+        if !guideLess.isEmpty {
+            parts.append("no guide for \(guideLess.joined(separator: ", "))")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

@@ -213,9 +213,20 @@ struct TVGuideView: View {
     /// say "a load is running somewhere"; the centre is
     /// injected since M11a.)
     private var epgLoadingSlugs: Set<String> {
-        Set(center.progressBySlug.compactMap { slug, progress in
-            progress.stage == .loadingGuide ? slug : nil
-        })
+        GuideEpgLoadingV2.loadingSlugs(
+            states: livePlaylists.map { playlist in
+                GuideEpgStateV2(
+                    slug: playlist.slug,
+                    hasGuide: !playlist.epgURL.isEmpty
+                        || XtreamURL.derivedGuideURL(
+                            playlistURL: playlist.url,
+                            authUsername: playlist.authUsername) != nil,
+                    loaded: playlist.epgLastFetchedAt != nil,
+                    failed: playlist.epgLastFetchError != nil)
+            },
+            downloading: Set(center.progressBySlug.compactMap { slug, progress in
+                progress.stage == .loadingGuide ? slug : nil
+            }))
     }
 
     /// VPN-only playlists with no VPN detected. On tvOS

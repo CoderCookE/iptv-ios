@@ -372,4 +372,38 @@ struct TmdbRailsScrollHistoryTests {
         #expect(RebuildInfo.milestone.contains("M11"))
         #expect(RebuildInfo.versionLabel.contains(RebuildInfo.buildStamp))
     }
+
+    // MARK: - The EPG that never fetched
+
+    @Test func xtreamGuideAddressIsDerivedAndRowsLoadHonestly() {
+        // Invented panel, invented sign-in.
+        let derived = XtreamURL.derivedGuideURL(
+            playlistURL: "http://panel.example:8080/get.php?username=invented&type=m3u_plus&output=m3u8")
+        #expect(derived == "http://panel.example:8080/xmltv.php?username=invented")
+        let bare = XtreamURL.derivedGuideURL(
+            playlistURL: "https://panel.example", authUsername: "invented")
+        #expect(bare == "https://panel.example/xmltv.php?username=invented")
+        // A plain M3U implies no guide; no username, no guess.
+        #expect(XtreamURL.derivedGuideURL(
+            playlistURL: "https://x.example/list.m3u") == nil)
+        #expect(XtreamURL.derivedGuideURL(
+            playlistURL: "http://panel.example/get.php?type=m3u_plus") == nil)
+
+        // Owed a first guide: Loading. Failed or guide-less:
+        // Unknown on the row, named in the verdict.
+        let states = [
+            GuideEpgStateV2(slug: "river", hasGuide: true, loaded: false, failed: false),
+            GuideEpgStateV2(slug: "bad", hasGuide: true, loaded: false, failed: true),
+            GuideEpgStateV2(slug: "none", hasGuide: false, loaded: false, failed: false),
+            GuideEpgStateV2(slug: "done", hasGuide: true, loaded: true, failed: false),
+        ]
+        #expect(GuideEpgLoadingV2.loadingSlugs(states: states, downloading: [])
+            == ["river"])
+        let verdict = GuideEpgLoadingV2.verdict(
+            matched: 900, total: 1000, loading: ["Riverman"],
+            failed: ["Bad"], guideLess: ["Loose"])
+        #expect(verdict?.contains("900") == true)
+        #expect(verdict?.contains("Riverman") == true)
+        #expect(verdict?.contains("failed") == true)
+    }
 }
