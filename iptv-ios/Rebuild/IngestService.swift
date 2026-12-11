@@ -494,11 +494,14 @@ actor FilmIngestSession {
     /// Film keys that carried this playlist's sources
     /// before the refresh — prepare()'s bulk slug fetch;
     /// finish()'s stale candidates come from here.
-    private var slugFilmKeys = Set<String>()
+    /// Hashes, not keys (KeyHashV2): a million Strings
+    /// here and a million in seen was a quarter of the
+    /// TV's memory before the payload.
+    private var slugFilmHashes = Set<UInt64>()
     /// Full source lists for films this session has read or
     /// written, keyed by film key.
     private var sourcesByKey: [String: [FilmSourceV2]] = [:]
-    private var seen = Set<String>()
+    private var seen = Set<UInt64>()
     private(set) var added = 0
     private(set) var updated = 0
     private(set) var removed = 0
@@ -538,9 +541,10 @@ actor FilmIngestSession {
     /// the stored keys are read fresh (they include the
     /// committed chunks, which is exactly what the diff
     /// wants), only the load's own memory is restored.
-    func restore(seenKeys: Set<String>, state: IngestSessionCheckpointV2) {
+    func restore(seenKeys: Set<String>, seenHashes: Set<UInt64> = [],
+                 state: IngestSessionCheckpointV2) {
         noteExecutor()
-        seen = seenKeys
+        seen = seenHashes.union(seenKeys.map(KeyHashV2.hash))
         added = state.added
         updated = state.updated
         processed = state.processed
@@ -561,9 +565,26 @@ actor FilmIngestSession {
         var descriptor = FetchDescriptor<FilmSourceV2>(
             predicate: #Predicate { $0.sourceSlug == slug })
         descriptor.propertiesToFetch = [\.filmKey]
-        slugFilmKeys = Set(((try? context.fetch(descriptor)) ?? []).map(\.filmKey))
-        wasIncremental = !slugFilmKeys.isEmpty
-        return slugFilmKeys.count
+        // Paged, a fresh context per page: one fetch of a
+        // million light models in one context was its own
+        // spike, before the set it built.
+        slugFilmHashes = []
+        var offset = 0
+        while true {
+            var page = descriptor
+            page.fetchLimit = 50_000
+            page.fetchOffset = offset
+            let keys: [String] = autoreleasepool {
+                let pageContext = ModelContext(container)
+                return ((try? pageContext.fetch(page)) ?? []).map(\.filmKey)
+            }
+            if keys.isEmpty { break }
+            for key in keys { slugFilmHashes.insert(KeyHashV2.hash(key)) }
+            offset += keys.count
+            if keys.count < 50_000 { break }
+        }
+        wasIncremental = !slugFilmHashes.isEmpty
+        return slugFilmHashes.count
     }
 
     /// This chunk's existing films and their full source
@@ -616,7 +637,7 @@ actor FilmIngestSession {
             try Task.checkCancellation()
             let end = min(start + IngestConstants.batchSize, parsed.count)
             for entry in parsed[start..<end] {
-                let firstSight = seen.insert(entry.key).inserted
+                let firstSight = seen.insert(KeyHashV2.hash(entry.key)).inserted
                 if let existing = byKey[entry.key] {
                     if mergeSlugSources(existing, entry, replaceSlugSources: firstSight) {
                         updated += 1
@@ -650,7 +671,39 @@ actor FilmIngestSession {
     /// applied (see ChannelIngestSession).
     func finish() async throws -> IngestDiffCounts {
         noteExecutor()
-        let staleKeys = slugFilmKeys.subtracting(seen).sorted()
+        // Exact stale keys, re-read from the store in
+        // pages: hashes decide who is a candidate, only
+        // a real key is ever deleted, and the array held
+        // is the stale set itself, not the catalog.
+        var staleKeys: [String] = []
+        if !slugFilmHashes.subtracting(seen).isEmpty {
+            let slug = slug
+            var descriptor = FetchDescriptor<FilmSourceV2>(
+                predicate: #Predicate { $0.sourceSlug == slug })
+            descriptor.propertiesToFetch = [\.filmKey]
+            var found = Set<UInt64>()
+            var offset = 0
+            while true {
+                var page = descriptor
+                page.fetchLimit = 50_000
+                page.fetchOffset = offset
+                let keys: [String] = autoreleasepool {
+                    let pageContext = ModelContext(container)
+                    return ((try? pageContext.fetch(page)) ?? []).map(\.filmKey)
+                }
+                if keys.isEmpty { break }
+                for key in keys {
+                    let hash = KeyHashV2.hash(key)
+                    if slugFilmHashes.contains(hash), !seen.contains(hash),
+                       found.insert(hash).inserted {
+                        staleKeys.append(key)
+                    }
+                }
+                offset += keys.count
+                if keys.count < 50_000 { break }
+            }
+            staleKeys.sort()
+        }
         for start in stride(from: 0, to: staleKeys.count, by: IngestConstants.batchSize) {
             try Task.checkCancellation()
             context = ModelContext(container)
@@ -1249,7 +1302,8 @@ actor IngestService {
             await channelSession?.restore(
                 seenKeys: plan.seenChannelKeys, state: plan.marker.channels)
             await filmSession?.restore(
-                seenKeys: plan.seenFilmKeys, state: plan.marker.films)
+                seenKeys: plan.seenFilmKeys,
+                seenHashes: plan.seenFilmHashes, state: plan.marker.films)
             storedChannels = plan.marker.channels.storedAtStart ?? storedChannels
             storedFilms = plan.marker.films.storedAtStart ?? storedFilms
         }

@@ -1770,3 +1770,26 @@ nonisolated enum PlaylistFileV2 {
         return head.range(of: Data("#EXTM3U".utf8)) != nil
     }
 }
+
+/// A catalog key as 64 bits (Dec 10, 2026 jetsam): the
+/// film session's seen and stored sets were a million
+/// Strings each - plausibly 120 MB or more apiece in
+/// Swift sets - beside the payload. Hashes are about
+/// 20-30 MB a set at that scale. FNV-1a, stable, the
+/// dedupe group hash's sibling. Collision arithmetic:
+/// 1.2M keys in 64 bits is roughly a 4-in-100-million
+/// chance of any collision, and the failure shapes are
+/// benign by construction - a stale row kept one more
+/// refresh, or a first sighting merged as a second -
+/// because finish() deletes only exact keys it re-read
+/// from the store, never a hash.
+nonisolated enum KeyHashV2 {
+    nonisolated static func hash(_ key: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in key.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return hash
+    }
+}

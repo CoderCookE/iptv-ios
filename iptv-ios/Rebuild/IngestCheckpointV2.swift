@@ -502,15 +502,62 @@ nonisolated struct IngestCheckpointStoreV2: Sendable {
     /// restarts the load - minus the whole-file String
     /// that used to be the price of resuming.
     func resumeFile(for marker: IngestCheckpointV2)
-        -> (url: URL, channelKeys: Set<String>, filmKeys: Set<String>)? {
+        -> (url: URL, channelKeys: Set<String>, filmHashes: Set<UInt64>)? {
         let url = payloadURL(slug: marker.slug)
         guard marker.hasPayload,
               PlaylistFileV2.byteCount(of: url) == marker.payloadBytes,
               marker.byteOffset >= 0,
               marker.byteOffset <= marker.payloadBytes,
-              let seen = seenKeys(slug: marker.slug, bytes: marker.seenBytes)
+              let seen = seenForResume(slug: marker.slug, bytes: marker.seenBytes)
         else { return nil }
-        return (url, seen.channels, seen.films)
+        return (url, seen.channels, seen.filmHashes)
+    }
+
+    /// The seen file, read line by line in windows, film
+    /// keys hashed as they pass: resuming a million-entry
+    /// load must not rebuild the million-String set the
+    /// load itself no longer holds, nor read the seen
+    /// file whole. Channels stay exact strings - tens of
+    /// thousands, and their session diffs by key.
+    private func seenForResume(slug: String, bytes: Int)
+        -> (channels: Set<String>, filmHashes: Set<UInt64>)? {
+        if bytes == 0 { return ([], []) }
+        let url = seenURL(slug: slug)
+        guard PlaylistFileV2.byteCount(of: url) >= bytes,
+              let handle = try? FileHandle(forReadingFrom: url)
+        else { return nil }
+        defer { try? handle.close() }
+        if PlaylistFileV2.byteCount(of: url) > bytes,
+           let writer = try? FileHandle(forWritingTo: url) {
+            try? writer.truncate(atOffset: UInt64(bytes))
+            try? writer.close()
+        }
+        var channels = Set<String>()
+        var filmHashes = Set<UInt64>()
+        var buffer = Data()
+        var remaining = bytes
+        func take(_ line: Data) -> Bool {
+            if line.isEmpty { return true }
+            guard let chunk = try? JSONDecoder().decode(
+                SeenChunk.self, from: line) else { return false }
+            channels.formUnion(chunk.c)
+            for key in chunk.f { filmHashes.insert(KeyHashV2.hash(key)) }
+            return true
+        }
+        while remaining > 0 {
+            guard let window = try? handle.read(
+                upToCount: min(1024 * 1024, remaining)),
+                !window.isEmpty else { return nil }
+            remaining -= window.count
+            buffer.append(window)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                let line = Data(buffer[..<newline])
+                buffer = Data(buffer.dropFirst(newline + 1))
+                guard take(line) else { return nil }
+            }
+        }
+        guard take(buffer) else { return nil }
+        return (channels, filmHashes)
     }
 
     // MARK: Seen keys
@@ -625,6 +672,10 @@ nonisolated struct IngestCheckpointPlanV2: Sendable {
     var resumed: Bool = false
     var seenChannelKeys: Set<String> = []
     var seenFilmKeys: Set<String> = []
+    /// The production resume's film keys, hashed in the
+    /// streaming seen read; seenFilmKeys above is the
+    /// text/test path and is hashed on restore.
+    var seenFilmHashes: Set<UInt64> = []
     /// Test seam: stop as if the app died, right after the
     /// checkpoint that reaches this many entries — rows
     /// committed, marker moved, no cleanup of any kind.

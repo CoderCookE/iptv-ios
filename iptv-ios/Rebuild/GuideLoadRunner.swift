@@ -491,7 +491,7 @@ final class GuideLoadRunner: ObservableObject {
                                 store: checkpoints, marker: marker,
                                 resumed: true,
                                 seenChannelKeys: inputs.channelKeys,
-                                seenFilmKeys: inputs.filmKeys)
+                                seenFilmHashes: inputs.filmHashes)
                             note = marker.entriesDone > 0
                                 ? "Resumed at \(marker.entriesDone.formatted()) of \(marker.entriesTotal.formatted()) entries — no re-download"
                                 : "Picked up the kept file from the start — no re-download"
