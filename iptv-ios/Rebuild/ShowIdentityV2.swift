@@ -33,12 +33,35 @@
 // them (enrichment slice - a matched TMDB id outranks
 // the title key, never the reverse).
 //
-// Deliberately not read: 1x04 (resolutions and ratios
-// wear that shape), bare "Episode 4" with no season (a
-// season guessed is a season wrong), and the group
-// label (panels put genre and country there as often as
-// the show). Each can join when a real catalog shows it
-// is needed, with its fixture.
+// Version 2 (Dec 11, 2026, Eric: "I can run the regroup
+// manually" - the versioned re-stamp the first cut said
+// these rules had to wait for, SeriesRegroupV2.swift):
+// the word forms (Season 1 Episode 4, Season 01, Ep. 4,
+// S1 Ep 4, S01EP04, Season 1 E04), 1x04 read carefully,
+// S01.E04 / S01_E04, and bare Episode N only behind a
+// separator. 1x04's care is arithmetic, not a denylist:
+// one or two season digits (1920x1080 and 1280x720 have
+// four), two or three episode digits (16x9, 4x4 and 24x7
+// have one), season at most 60, no letter or digit glued
+// to either side. Bare Episode N needs the separator
+// ("Great Show - Episode 5") because the space-only shape
+// is also a movie title ("Star Wars Episode 4") and half
+// the specials ever listed; it lands in Season 1, the one
+// season this rule ever assumes, said here plainly: a
+// panel numbering a second season bare will see those
+// rows as Season 1 variants - playable, in the show, not
+// lost - which beats a card per episode. Strongest shape
+// wins regardless of position, so a resolution later in
+// a title can never outrank its S01E04.
+//
+// Still deliberately not read: the group label (panels
+// put genre and country there as often as the show, so
+// "E04 with the season in the group" is a guess wearing
+// a uniform), bare E04, absolute anime numbers ("Great
+// Show - 105"), dates ("2024.01.15", daily shows),
+// Part/Vol, Season N with no episode, and space-only
+// Episode N. Each can join a version 3 when a real
+// catalog shows it is needed, with its fixture.
 
 import Foundation
 
@@ -67,6 +90,14 @@ nonisolated struct EpisodeIdentityV2: Equatable, Sendable {
 }
 
 nonisolated enum ShowIdentityV2 {
+
+    /// Which rule set stamped a catalog. The manual
+    /// regroup (SeriesRegroupV2.swift) records the
+    /// version it completed, so a future rule change is
+    /// a new version and a new button press, never a
+    /// silent re-walk. 1 = SxxExx only; 2 = the word
+    /// forms, 1x04, and separator bare Episode N.
+    nonisolated static let version = 2
 
     /// Trailing words that are a listing's quality, not
     /// the show's name.
@@ -120,70 +151,212 @@ nonisolated enum ShowIdentityV2 {
 
     // MARK: - The marker scan
 
+    /// One marker as character offsets into the
+    /// lowercased title.
+    private nonisolated struct Marker {
+        var start: Int
+        var end: Int
+        var season: Int
+        var episode: Int
+    }
+
     private static func marker(
         in title: String
     ) -> (range: Range<String.Index>, season: Int, episode: Int)? {
-        let lower = title.lowercased()
-        var i = lower.startIndex
-        while i < lower.endIndex {
-            // A word-ish boundary: "S01E04" inside a longer
-            // word is that word, not a marker.
-            let boundary = i == lower.startIndex
-                || !lower[lower.index(before: i)].isLetter
-            if boundary, lower[i] == "s" {
-                var j = lower.index(after: i)
-                var seasonDigits = 0
-                while j < lower.endIndex, isDigit(lower[j]), seasonDigits < 2 {
-                    j = lower.index(after: j)
-                    seasonDigits += 1
-                }
-                if seasonDigits >= 1 {
-                    var k = j
-                    if k < lower.endIndex, lower[k] == " " {
-                        k = lower.index(after: k)
-                    }
-                    if k < lower.endIndex, lower[k] == "e" {
-                        var m = lower.index(after: k)
-                        var episodeDigits = 0
-                        while m < lower.endIndex, isDigit(lower[m]),
-                              episodeDigits < 3 {
-                            m = lower.index(after: m)
-                            episodeDigits += 1
-                        }
-                        if episodeDigits >= 1,
-                           let season = Int(lower[lower.index(after: i)..<j]),
-                           let episode = Int(lower[lower.index(after: k)..<m]) {
-                            // The prefix/suffix are cut from the
-                            // original by character offset into
-                            // the lowercased copy. Lowercasing
-                            // almost always preserves the
-                            // character count - almost is not a
-                            // bounds check, and one exotic panel
-                            // title must not be able to crash a
-                            // million-row pass at the same page
-                            // every launch (Dec 10, 2026 crash
-                            // audit). Out of range = no marker,
-                            // the row stays its own card.
-                            guard let start = title.index(
-                                    title.startIndex,
-                                    offsetBy: lower.distance(
-                                        from: lower.startIndex, to: i),
-                                    limitedBy: title.endIndex),
-                                  let end = title.index(
-                                    title.startIndex,
-                                    offsetBy: lower.distance(
-                                        from: lower.startIndex, to: m),
-                                    limitedBy: title.endIndex),
-                                  start <= end
-                            else { return nil }
-                            return (start..<end, season, episode)
-                        }
-                    }
-                }
-            }
-            i = lower.index(after: i)
+        let chars = Array(title.lowercased())
+        // Strongest shape first, not earliest: a title
+        // carrying both its S01E04 and a 1x04-shaped
+        // decoration groups by the shape that cannot be
+        // a resolution.
+        guard let found = sMarker(chars) ?? wordMarker(chars)
+                ?? xMarker(chars) ?? bareEpisodeMarker(chars)
+        else { return nil }
+        // The prefix/suffix are cut from the original by
+        // character offset into the lowercased copy.
+        // Lowercasing almost always preserves the
+        // character count - almost is not a bounds check,
+        // and one exotic panel title must not be able to
+        // crash a million-row pass at the same page every
+        // launch (Dec 10, 2026 crash audit). Out of
+        // range = no marker, the row stays its own card.
+        guard let start = title.index(
+                title.startIndex, offsetBy: found.start,
+                limitedBy: title.endIndex),
+              let end = title.index(
+                title.startIndex, offsetBy: found.end,
+                limitedBy: title.endIndex),
+              start <= end
+        else { return nil }
+        return (start..<end, found.season, found.episode)
+    }
+
+    /// S01E04, S01 E04, s1 e4, S00, and (v2) one dot,
+    /// dash or underscore between the halves. The
+    /// original rule, digit caps included: rows grouped
+    /// under it stay grouped exactly as they were.
+    private static func sMarker(_ chars: [Character]) -> Marker? {
+        for i in chars.indices where chars[i] == "s" {
+            // A word-ish boundary: "S01E04" inside a
+            // longer word is that word, not a marker.
+            guard i == 0 || !chars[i - 1].isLetter,
+                  let season = cappedDigits(chars, from: i + 1, max: 2)
+            else { continue }
+            var k = season.end
+            if k < chars.count, " .-_".contains(chars[k]) { k += 1 }
+            guard k < chars.count, chars[k] == "e",
+                  let episode = cappedDigits(chars, from: k + 1, max: 3)
+            else { continue }
+            return Marker(start: i, end: episode.end,
+                          season: season.value, episode: episode.value)
         }
         return nil
+    }
+
+    /// The word forms (v2): "Season 1 Episode 4",
+    /// "Season 01, Ep. 4", "Season 1 E04", "S1 Ep 4",
+    /// "S01EP04". A "Season" with no episode after it is
+    /// a box set, not an episode, and never matches.
+    private static func wordMarker(_ chars: [Character]) -> Marker? {
+        for i in chars.indices {
+            if let after = word("season", in: chars, at: i) {
+                let digitsAt = skip(chars, from: after, " :")
+                guard let season = boundedDigits(chars, from: digitsAt, max: 2),
+                      season.value <= 99
+                else { continue }
+                let next = skip(chars, from: season.end, " ,-–—|:/._")
+                if let episode = episodePart(chars, at: next, bareE: true) {
+                    return Marker(start: i, end: episode.end,
+                                  season: season.value,
+                                  episode: episode.value)
+                }
+            } else if chars[i] == "s", i == 0 || !chars[i - 1].isLetter,
+                      let season = boundedDigits(chars, from: i + 1, max: 2) {
+                let next = skip(chars, from: season.end, " .-_,")
+                if let episode = episodePart(chars, at: next, bareE: false) {
+                    return Marker(start: i, end: episode.end,
+                                  season: season.value,
+                                  episode: episode.value)
+                }
+            }
+        }
+        return nil
+    }
+
+    /// "Episode 4", "Ep. 4", "EP04" - and, after a spelled
+    /// season only, "E04". The number is bounded: a
+    /// fourth digit means this was never an episode
+    /// number this app can store (the episode code is
+    /// season * 1000 + episode).
+    private static func episodePart(
+        _ chars: [Character], at i: Int, bareE: Bool
+    ) -> (value: Int, end: Int)? {
+        if let after = word("episode", in: chars, at: i)
+            ?? word("ep", in: chars, at: i) {
+            return boundedDigits(
+                chars, from: skip(chars, from: after, " :."), max: 3)
+        }
+        if bareE, i < chars.count, chars[i] == "e" {
+            return boundedDigits(chars, from: i + 1, max: 3)
+        }
+        return nil
+    }
+
+    /// 1x04 (v2), with the arithmetic that keeps
+    /// resolutions and ratios out (see the header): one
+    /// or two season digits, season at most 60, two or
+    /// three episode digits, nothing glued to either
+    /// side. "The 100 1x04" and "9-1-1 2x03" group;
+    /// "1920x1080", "16x9" and "Flex1x01" cannot.
+    private static func xMarker(_ chars: [Character]) -> Marker? {
+        for i in chars.indices where isDigit(chars[i]) {
+            guard i == 0 || (!chars[i - 1].isLetter && !isDigit(chars[i - 1])),
+                  let season = boundedDigits(chars, from: i, max: 2),
+                  season.value <= 60,
+                  season.end < chars.count, chars[season.end] == "x",
+                  let episode = boundedDigits(
+                    chars, from: season.end + 1, max: 3),
+                  episode.end - (season.end + 1) >= 2,
+                  episode.end == chars.count
+                    || (!chars[episode.end].isLetter
+                        && !isDigit(chars[episode.end]))
+            else { continue }
+            return Marker(start: i, end: episode.end,
+                          season: season.value, episode: episode.value)
+        }
+        return nil
+    }
+
+    /// Bare Episode N (v2), only behind a separator and
+    /// only into Season 1 (see the header for why both).
+    /// The full word, never "Ep": behind a separator with
+    /// no season anywhere, two letters are not enough
+    /// evidence to move a row into a show.
+    private static func bareEpisodeMarker(_ chars: [Character]) -> Marker? {
+        for i in chars.indices {
+            guard let after = word("episode", in: chars, at: i) else { continue }
+            var before = i - 1
+            while before >= 0, chars[before] == " " { before -= 1 }
+            guard before >= 0, "-–—|:(•".contains(chars[before]),
+                  let episode = boundedDigits(
+                    chars, from: skip(chars, from: after, " :"), max: 3),
+                  episode.value >= 1,
+                  episode.end == chars.count
+                    || !chars[episode.end].isLetter
+            else { continue }
+            return Marker(start: i, end: episode.end,
+                          season: 1, episode: episode.value)
+        }
+        return nil
+    }
+
+    /// A whole word at one offset: letters on neither
+    /// side, so "seasons" and "episode" inside a longer
+    /// word are that word. Returns the offset after it.
+    private static func word(
+        _ wanted: String, in chars: [Character], at i: Int
+    ) -> Int? {
+        let letters = Array(wanted)
+        guard i == 0 || !chars[i - 1].isLetter,
+              i + letters.count <= chars.count,
+              Array(chars[i..<(i + letters.count)]) == letters
+        else { return nil }
+        let end = i + letters.count
+        guard end == chars.count || !chars[end].isLetter else { return nil }
+        return end
+    }
+
+    private static func skip(
+        _ chars: [Character], from i: Int, _ set: String
+    ) -> Int {
+        var k = i
+        while k < chars.count, set.contains(chars[k]) { k += 1 }
+        return k
+    }
+
+    /// Up to `max` digits, stopping there - the original
+    /// SxxExx caps, kept so grouped rows never move.
+    private static func cappedDigits(
+        _ chars: [Character], from i: Int, max: Int
+    ) -> (value: Int, end: Int)? {
+        var end = i
+        while end < chars.count, end - i < max, isDigit(chars[end]) {
+            end += 1
+        }
+        guard end > i, let value = Int(String(chars[i..<end])) else { return nil }
+        return (value, end)
+    }
+
+    /// One to `max` digits and NOT one more: the v2
+    /// shapes refuse a longer run instead of truncating
+    /// it into a wrong number.
+    private static func boundedDigits(
+        _ chars: [Character], from i: Int, max: Int
+    ) -> (value: Int, end: Int)? {
+        var end = i
+        while end < chars.count, isDigit(chars[end]) { end += 1 }
+        guard end > i, end - i <= max,
+              let value = Int(String(chars[i..<end])) else { return nil }
+        return (value, end)
     }
 
     private static func trailingYear(
