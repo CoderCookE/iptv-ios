@@ -232,7 +232,8 @@ struct TVGuideView: View {
                             playlistURL: playlist.url,
                             authUsername: playlist.authUsername) != nil,
                     loaded: playlist.epgLastFetchedAt != nil,
-                    failed: playlist.epgLastFetchError != nil)
+                    failed: playlist.epgLastFetchError != nil,
+                    refetchOwed: playlist.epgRefetchOwed)
             },
             downloading: Set(center.progressBySlug.compactMap { slug, progress in
                 progress.stage == .loadingGuide ? slug : nil
@@ -318,6 +319,10 @@ struct TVGuideView: View {
                 }
                 .padding(.horizontal, 48)
             }
+        }
+        .task(id: livePlaylists.filter(\.epgRefetchOwed)
+            .map(\.slug).joined(separator: ",")) {
+            await runner.fetchOwedGuides()
         }
         .task(id: derivedKey) {
             // No sources, no scan: the empty state above

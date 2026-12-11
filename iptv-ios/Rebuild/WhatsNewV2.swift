@@ -27,6 +27,7 @@ nonisolated enum WhatsNewV2 {
         WhatsNewEntryV2(date: "December 10, 2026 — evening", lines: [
             "Apple TV samples work like the iPhone now: a fresh TV starts with Free-TV and the Internet Archive films already in Sources, the empty Guide and On Demand screens offer the same Load sample sources button, and the full 51-source sample list is in Settings → Sources → Sample sources on both.",
             "Search has a Programming section now: programmes from the guide matching by title or description, on now first, with the channel and times. Channels are just channels - a programme match no longer shows up as an unexplained channel.",
+            "The guide no longer syncs categories no profile shows - faster guide loads and a smaller store, and the line above the guide says how many were skipped. Show a category again and its guide loads right away.",
             "Kids profiles are approved-only now: approve movies and channels from their cards in your own profile, and a kids profile sees nothing else - not in search, not in history. A parent PIN can lock the way out.",
             "Your profile shows in the corner now, with Switch profile to log out back to Who is watching. New kids profiles: adult categories are locked off everywhere - guide, On Demand and search.",
             "The first loading screen is one calm status area now, no overlapping or repeated text, and the version line has its own space at the bottom. Profile pictures are big and centred on the Who is watching screen.",

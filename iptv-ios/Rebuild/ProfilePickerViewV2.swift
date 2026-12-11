@@ -333,6 +333,15 @@ struct ApproveForKidsV2: View {
                 : settings.approvedChannelKeys + [key]
         }
         profile.settings = settings
+        // A newly approved channel owes its guide: the
+        // last EPG load may have skipped its category.
+        if !isFilm, settings.approvedChannelKeys.contains(key),
+           let slug = FavoritesScopeV2.slug(ofChannelKey: key),
+           let playlist = (try? modelContext.fetch(
+               FetchDescriptor<PlaylistV2>(
+                   predicate: #Predicate { $0.slug == slug })))?.first {
+            playlist.epgRefetchOwed = true
+        }
         try? modelContext.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }

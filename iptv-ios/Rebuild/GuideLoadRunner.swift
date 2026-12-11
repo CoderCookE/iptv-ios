@@ -913,13 +913,40 @@ final class GuideLoadRunner: ObservableObject {
             playlist.kind.isLive && playlist.isEnabled
                 && !playlist.epgURL.isEmpty
                 && playlist.lastFetchedAt != nil
-                && (playlist.epgLastFetchedAt.map {
+                && (playlist.epgRefetchOwed
+                    || (playlist.epgLastFetchedAt.map {
                         now.timeIntervalSince($0) > 6 * 3_600
-                    } ?? true)
+                    } ?? true))
         }
         guard !stale.isEmpty else { return }
         await epg.pruneStaleProgrammes()
         for playlist in favoritesFirst(stale) {
+            if Task.isCancelled { break }
+            await loadGuide(playlist, force: false)
+        }
+        onLoadsFinished?()
+    }
+
+    /// Guides owed a refetch (a category shown again, a
+    /// kids approval - epgRefetchOwed), fetched now. The
+    /// Guides call this when the owed set changes, so
+    /// re-showing a category in Settings and walking back
+    /// to the Guide is the whole flow; launch's stale
+    /// refresh carries the same flag for a change made on
+    /// another device. The ingest itself refuses a source
+    /// no profile wants, and clears the flag on success.
+    func fetchOwedGuides() async {
+        let context = ModelContext(container)
+        let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        for playlist in playlists { healDerivedGuideURL(playlist) }
+        let owed = playlists.filter {
+            $0.epgRefetchOwed && $0.kind.isLive
+                && !$0.epgURL.isEmpty && $0.lastFetchedAt != nil
+        }
+        guard !owed.isEmpty else { return }
+        await epg.pruneStaleProgrammes()
+        for playlist in favoritesFirst(owed) {
             if Task.isCancelled { break }
             await loadGuide(playlist, force: false)
         }

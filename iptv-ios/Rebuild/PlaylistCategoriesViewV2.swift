@@ -164,6 +164,18 @@ struct PlaylistCategoriesViewV2: View {
     private func save() {
         guard let profile else { return }
         var settings = profile.settings
+        // A live category shown again owes its guide
+        // (Dec 10, 2026): the last EPG load may have
+        // skipped it because no profile could see it, so
+        // its rows say Loading... and the Guide fetches,
+        // instead of Unknown until the guide goes stale.
+        let before = HiddenCategoriesV2.names(
+            settings.hiddenCategories, kind: .live)[playlist.slug] ?? []
+        let after = HiddenCategoriesV2.names(
+            stored, kind: .live)[playlist.slug] ?? []
+        if !before.subtracting(after).isEmpty {
+            playlist.epgRefetchOwed = true
+        }
         settings.hiddenCategories = stored
         profile.settings = settings
         try? modelContext.save()

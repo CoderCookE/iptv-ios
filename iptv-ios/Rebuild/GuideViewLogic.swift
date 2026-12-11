@@ -294,6 +294,10 @@ struct GuideEpgStateV2: Equatable, Sendable {
     var hasGuide: Bool
     var loaded: Bool
     var failed: Bool
+    /// A refetch is owed (a category shown again, a kids
+    /// approval) - Loading... even though a guide loaded
+    /// before, never Unknown forever.
+    var refetchOwed: Bool = false
 }
 
 enum GuideEpgLoadingV2 {
@@ -303,7 +307,7 @@ enum GuideEpgLoadingV2 {
         states: [GuideEpgStateV2], downloading: Set<String>
     ) -> Set<String> {
         downloading.union(states.compactMap {
-            $0.hasGuide && !$0.loaded && !$0.failed ? $0.slug : nil
+            $0.hasGuide && !$0.failed && (!$0.loaded || $0.refetchOwed) ? $0.slug : nil
         })
     }
 
@@ -315,7 +319,7 @@ enum GuideEpgLoadingV2 {
         matched: Int, total: Int,
         loading: [String], failed: [String], guideLess: [String],
         guideListed: Int = 0, withoutGuideId: Int = 0,
-        matchedByNameOrVariant: Int = 0
+        matchedByNameOrVariant: Int = 0, skippedHidden: Int = 0
     ) -> String? {
         guard total > 0 else { return nil }
         var parts = ["Guide matched \(matched.formatted()) of \(total.formatted()) channels"]
@@ -331,6 +335,12 @@ enum GuideEpgLoadingV2 {
         }
         if withoutGuideId > 0 {
             parts.append("\(withoutGuideId.formatted()) of yours carry no guide id")
+        }
+        if skippedHidden > 0 {
+            // The denominator stays every channel in the
+            // enabled sources; what changed is named, not
+            // hidden inside a smaller total.
+            parts.append("\(skippedHidden.formatted()) in categories no profile shows, guide skipped")
         }
         if matchedByNameOrVariant > 0 {
             parts.append("\(matchedByNameOrVariant.formatted()) matched by name or id spelling")

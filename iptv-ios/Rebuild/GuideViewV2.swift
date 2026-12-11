@@ -489,7 +489,8 @@ struct GuideContentViewV2: View {
                             playlistURL: playlist.url,
                             authUsername: playlist.authUsername) != nil,
                     loaded: playlist.epgLastFetchedAt != nil,
-                    failed: playlist.epgLastFetchError != nil)
+                    failed: playlist.epgLastFetchError != nil,
+                    refetchOwed: playlist.epgRefetchOwed)
             },
             downloading: Set(center.progressBySlug.compactMap { slug, progress in
                 progress.stage == .loadingGuide ? slug : nil
@@ -519,6 +520,9 @@ struct GuideContentViewV2: View {
             withoutGuideId: derivedWithoutGuideIdCount,
             matchedByNameOrVariant: livePlaylists.reduce(0) {
                 $0 + $1.epgMatchedByVariantCount + $1.epgMatchedByNameCount
+            },
+            skippedHidden: livePlaylists.reduce(0) {
+                $0 + $1.epgSkippedChannelCount
             })
     }
 
@@ -1075,6 +1079,10 @@ struct GuideContentViewV2: View {
                 guard launchGate.shouldLoad(forKey: "launch") else { return }
                 seedDefaultFilters()
                 if !Task.isCancelled { launchGate.markLoaded("launch") }
+            }
+            .task(id: livePlaylists.filter(\.epgRefetchOwed)
+                .map(\.slug).joined(separator: ",")) {
+                await runner.fetchOwedGuides()
             }
             .task(id: derivedKey) {
                 // Rebuild the cached derived lists only
