@@ -209,8 +209,51 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// produced this result ran on the main thread. It must
     /// not; GuideProbeTests pin it.
     var ranOnMainThread: Bool = false
+    /// What this scan actually cost (Dec 11, 2026): the
+    /// diagnostics line's facts, so "slow to change
+    /// categories" is a number on the device, not a feel.
+    var scanMilliseconds: Int = 0
+    var heldRowsRebuilt: Bool = false
+    var baseRebuilt: Bool = false
+    /// Rows the pick touched: the catalog when the base
+    /// rebuilt, its own bucket when it did not.
+    var rowsExamined: Int = 0
 
     var matchingCount: Int { keys.count }
+}
+
+/// The last category changes, as numbers (Dec 11, 2026):
+/// selection, scan milliseconds, rows examined, and
+/// whether the catalog or only a bucket was touched.
+/// Persisted capped lines for Diagnostics - device
+/// verification of category speed is reading this, not
+/// timing a remote by feel.
+nonisolated enum GuideScanTimingV2 {
+    private nonisolated static let lock = NSLock()
+    nonisolated static func line(
+        selection: String, result: GuideScanResultV2, pageMilliseconds: Int
+    ) -> String {
+        "\(selection): scan \(result.scanMilliseconds) ms + page \(pageMilliseconds) ms, \(result.keys.count.formatted()) channels, \(result.rowsExamined.formatted()) rows examined\(result.baseRebuilt ? ", filters re-walked" : ", bucket only")\(result.heldRowsRebuilt ? ", catalog re-read" : "")\(result.fromCache ? ", exact cache" : "")"
+    }
+    nonisolated static func selection(_ filter: GuideFilterV2) -> String {
+        if !filter.searchQuery.isEmpty { return "Search" }
+        if filter.recentlyViewedOnly { return "Recently Viewed" }
+        if filter.favoritesOnly { return "Favorites" }
+        return filter.category ?? "All categories"
+    }
+    nonisolated static func note(_ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        var lines = UserDefaults.standard.stringArray(
+            forKey: "guide.scanTiming.v1") ?? []
+        let at = Date().formatted(date: .omitted, time: .standard)
+        lines.append("\(at)  \(line)")
+        UserDefaults.standard.set(
+            Array(lines.suffix(16)), forKey: "guide.scanTiming.v1")
+    }
+    nonisolated static func lines() -> [String] {
+        UserDefaults.standard.stringArray(forKey: "guide.scanTiming.v1") ?? []
+    }
 }
 
 /// What a stage-1 scan's result depends on: the filter
@@ -497,6 +540,9 @@ actor GuideCatalogService {
     /// contract the result cache above already had.
     private var heldRowsKey: HeldRowsKey?
     private var heldRows: [LightChannel] = []
+    /// The selection-independent scan base (see scan()).
+    private var cachedBaseKey: ScanBaseKey?
+    private var cachedBase: ScanBase?
 
     private struct HeldRowsKey: Equatable {
         var slugs: [String]
@@ -528,8 +574,15 @@ actor GuideCatalogService {
         /// read: the cleaned name, its categories, and its
         /// guide id (GuideSearchLogicV2).
         let haystack: String
+        /// Split and classified once when the rows are held
+        /// (Dec 11, 2026 category speed) - never per pick.
+        let categories: [String]
+        let adultCategories: [String]
 
-        init(_ channel: ChannelV2) {
+        init(_ channel: ChannelV2, categories: [String],
+             adultCategories: [String]) {
+            self.categories = categories
+            self.adultCategories = adultCategories
             key = channel.key
             playlistSlug = channel.playlistSlug
             name = channel.name
@@ -583,23 +636,13 @@ actor GuideCatalogService {
             return hit
         }
 
+        let scanStarted = Date()
         let context = ModelContext(container)
         let slugs = filter.slugs
-        // No store sort (Dec 10 trace law): sorted offset
-        // pages made the store re-sort the whole set under
-        // a localised compare for EVERY page (dedupe: 140 s
-        // and counting). And no UNSORTED offset pages
-        // either, the Dec 10 categories lesson: this scan
-        // used to page 20,000 at a time with no order at
-        // all, which deduplicates a row seen twice but can
-        // silently MISS rows when the store's scan order
-        // shifts between pages — exactly what an ingest
-        // inserting underneath it does, at exactly
-        // Riverman's 26,624 channels. The channel table is
-        // tens of thousands of light rows, never the film
-        // catalog, and the matched key list is held whole
-        // anyway: one light fetch, values copied out in an
-        // autoreleasepool, order nobody needs.
+        // No store sort (Dec 10 trace law) and no unsorted
+        // offset pages either (the Dec 10 categories
+        // lesson): one light fetch, values copied out,
+        // order made once below in Swift.
         var descriptor = FetchDescriptor<ChannelV2>(
             predicate: #Predicate { slugs.contains($0.playlistSlug) }
         )
@@ -607,242 +650,313 @@ actor GuideCatalogService {
             \.key, \.playlistSlug, \.name, \.nameSearch, \.country, \.categoryKeys,
             \.hasGuideData, \.isPlayable, \.tvgKey,
         ]
-
-        // Filter values, precomputed once — the loop below
-        // is plain Swift, clause for clause v1's filter.
         let favoriteKeys = Set(filter.favoriteKeys)
         let recentOrder = Dictionary(
             filter.recentlyViewedKeys.enumerated().map { ($0.element, $0.offset) },
             uniquingKeysWith: { first, _ in first })
         let hasSearch = !filter.searchQuery.isEmpty
-        let searchTokens = GuideSearchLogicV2.tokens(filter.searchQuery)
-
-        var result = GuideScanResultV2()
-        var matched: [(name: String, key: String, preferred: Bool)] = []
-        var seenKeys = Set<String>()
-        var allCategories = Set<String>()
-        var adultCategories: Set<String> = []
-        var blockedByCategory: [String: Set<String>] = [:]
-        var categorySlugSets: [String: Set<String>] = [:]
 
         let rowsKey = HeldRowsKey(
             slugs: slugs, refreshEpoch: refreshEpoch,
             refreshCompleted: refreshCompleted)
         let lightRows: [LightChannel]
+        var heldRebuilt = false
         if heldRowsKey == rowsKey {
             lightRows = heldRows
         } else {
-            lightRows = autoreleasepool {
+            heldRebuilt = true
+            // Prepared ONCE per store change (Dec 11, 2026,
+            // Eric: TV "very slow to change categories").
+            // The Dec 10-11 accounting made every category
+            // pick re-walk every channel and, per row, split
+            // its categories and classify adult categories
+            // two or three times - AdultCategoryV2.isAdult
+            // lowercases and ICU-folds (case + diacritics)
+            // the name and builds a word set, for names that
+            // repeat across tens of thousands of rows. That
+            // is the regression: exact-"Adult" became a
+            // classifier, counts learned to explain
+            // themselves, and the A8 paid for all of it per
+            // pick. Now: categories split once, each distinct
+            // category classified once, duplicates dropped,
+            // name order made once.
+            let fetched = autoreleasepool { () -> [ChannelV2] in
                 probe.record()
-                let rows = (try? context.fetch(descriptor)) ?? []
-                return rows.map(LightChannel.init)
+                return (try? context.fetch(descriptor)) ?? []
             }
+            var adultByCategory: [String: Bool] = [:]
+            var seen = Set<String>()
+            var prepared: [LightChannel] = []
+            prepared.reserveCapacity(fetched.count)
+            for channel in fetched where seen.insert(channel.key).inserted {
+                let cats = channel.categoryKeys
+                    .split(separator: ";").map { String($0) }
+                for category in cats where adultByCategory[category] == nil {
+                    adultByCategory[category] = AdultCategoryV2.isAdult(category)
+                }
+                prepared.append(LightChannel(
+                    channel, categories: cats,
+                    adultCategories: cats.filter { adultByCategory[$0] == true }))
+            }
+            prepared.sort {
+                $0.name != $1.name ? $0.name < $1.name : $0.key < $1.key
+            }
+            lightRows = prepared
             // An empty fetch over enabled slugs is never
-            // held, for the result cache's reason below: a
-            // fetch that failed under a heavy ingest must
-            // not become the Guide's settled catalog.
+            // held: a fetch that failed under a heavy ingest
+            // must not become the Guide's settled catalog.
             if !lightRows.isEmpty || slugs.isEmpty {
                 heldRowsKey = rowsKey
                 heldRows = lightRows
             }
         }
-        for (index, row) in lightRows.enumerated()
-        where seenKeys.insert(row.key).inserted {
+
+        // The selection-independent base, cached (Dec 11,
+        // 2026). Everything a scan computes except the key
+        // list, the country counts and the guide-blocked
+        // count depends on the filters but NOT on which
+        // category (or Favorites) is picked - yet the pick
+        // was in the only cache key, so every pick re-ran
+        // the whole walk. The base walks once per true
+        // filter change and buckets row indices by category
+        // and favorites; a pick then touches its own bucket.
+        // Indices, never row copies: a few integers per
+        // channel on a 2 GB TV.
+        let baseKey = ScanBaseKey(
+            held: rowsKey, country: filter.country,
+            favoriteKeys: filter.favoriteKeys.sorted(),
+            recentlyViewedOnly: filter.recentlyViewedOnly,
+            recentlyViewedKeys: filter.recentlyViewedKeys,
+            onlyGuideData: filter.onlyGuideData,
+            hideUnplayable: filter.hideUnplayable,
+            adultVisible: filter.adultVisible,
+            searchQuery: filter.searchQuery,
+            programmeTvgKeys: filter.programmeTvgKeys,
+            hiddenCategories: filter.hiddenCategories,
+            kidsRestriction: filter.kidsRestriction)
+        let base: ScanBase
+        var baseRebuilt = false
+        if let cached = cachedBase, cachedBaseKey == baseKey {
+            base = cached
+        } else {
+            baseRebuilt = true
+            base = buildBase(
+                rows: lightRows, filter: filter,
+                favoriteKeys: favoriteKeys, recentOrder: recentOrder)
+            if !Task.isCancelled, base.template.total > 0 || slugs.isEmpty {
+                cachedBaseKey = baseKey
+                cachedBase = base
+            }
+        }
+
+        func selected(_ buckets: ScanBuckets) -> (indices: [Int], examined: Int) {
+            if hasSearch { return (buckets.all, buckets.all.count) }
+            if let category = filter.category {
+                let bucket = category.isEmpty
+                    ? [] : buckets.byCategory[category] ?? []
+                let indices = filter.favoritesOnly
+                    ? bucket.filter { favoriteKeys.contains(lightRows[$0].key) }
+                    : bucket
+                return (indices, bucket.count)
+            }
+            if filter.favoritesOnly {
+                return (buckets.favorites, buckets.favorites.count)
+            }
+            return (buckets.all, buckets.all.count)
+        }
+
+        var result = base.template
+        let eligible = selected(base.eligible)
+        for index in selected(base.base).indices {
+            result.countryCounts[lightRows[index].country, default: 0] += 1
+        }
+        result.guideDataBlockedCount = selected(base.guideBlocked).indices.count
+        var matched = eligible.indices
+        if filter.recentlyViewedOnly, !hasSearch {
+            // Recently Viewed is recency, not the alphabet;
+            // the bucket is recents-sized, never the catalog.
+            matched.sort {
+                (recentOrder[lightRows[$0].key] ?? .max)
+                    < (recentOrder[lightRows[$1].key] ?? .max)
+            }
+        } else if hasSearch {
+            // Context-first (Dec 10, 2026), a stable
+            // partition of rows already in name order.
+            let preferred = matched.filter { index in
+                filter.favoritesOnly
+                    ? favoriteKeys.contains(lightRows[index].key)
+                    : (filter.category.map {
+                        !$0.isEmpty && lightRows[index].categories.contains($0)
+                    } ?? false)
+            }
+            let preferredSet = Set(preferred)
+            result.searchPreferredCount = preferred.count
+            matched = preferred + matched.filter { !preferredSet.contains($0) }
+        }
+        result.keys = matched.map { lightRows[$0].key }
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        result.heldRowsRebuilt = heldRebuilt
+        result.baseRebuilt = baseRebuilt
+        result.rowsExamined = baseRebuilt ? lightRows.count : eligible.examined
+        result.scanMilliseconds = Int(
+            Date().timeIntervalSince(scanStarted) * 1000)
+        if !Task.isCancelled, result.total > 0 || slugs.isEmpty {
+            cachedKey = key
+            cachedResult = result
+        }
+        return result
+    }
+
+    /// Row indices for one clause set, whole and bucketed.
+    private struct ScanBuckets {
+        var all: [Int] = []
+        var byCategory: [String: [Int]] = [:]
+        var favorites: [Int] = []
+        mutating func add(_ index: Int, row: LightChannel, favorite: Bool) {
+            all.append(index)
+            for category in row.categories {
+                byCategory[category, default: []].append(index)
+            }
+            if favorite { favorites.append(index) }
+        }
+    }
+
+    private struct ScanBase {
+        var template = GuideScanResultV2()
+        /// Adult + playable + search + guide (country counts).
+        var base = ScanBuckets()
+        /// Base + recents + country (the key list's rows).
+        var eligible = ScanBuckets()
+        /// Everything but Only guide data (its blocked count).
+        var guideBlocked = ScanBuckets()
+    }
+
+    private struct ScanBaseKey: Equatable {
+        var held: HeldRowsKey
+        var country: String?
+        var favoriteKeys: [String]
+        var recentlyViewedOnly: Bool
+        var recentlyViewedKeys: [String]
+        var onlyGuideData: Bool
+        var hideUnplayable: Bool
+        var adultVisible: Bool
+        var searchQuery: String
+        var programmeTvgKeys: Set<String>
+        var hiddenCategories: [String: Set<String>]
+        var kidsRestriction: KidsRestrictionV2
+    }
+
+    /// The one whole-catalog walk, clause for clause the
+    /// scan it replaces (kids first, counts predict taps,
+    /// a search pauses the narrowing filters, recents
+    /// bypass country/guide/playable, missing categories
+    /// explained, adult categories silent) - run when a
+    /// true filter input changes, never for a category
+    /// pick. GuideCatalogServiceTests' reference filter
+    /// and the counts suites pin the semantics.
+    private func buildBase(
+        rows: [LightChannel], filter: GuideFilterV2,
+        favoriteKeys: Set<String>, recentOrder: [String: Int]
+    ) -> ScanBase {
+        let hasSearch = !filter.searchQuery.isEmpty
+        let searchTokens = GuideSearchLogicV2.tokens(filter.searchQuery)
+        var scan = ScanBase()
+        var result = GuideScanResultV2()
+        var allCategories = Set<String>()
+        var adultCategories: Set<String> = []
+        var blockedByCategory: [String: Set<String>] = [:]
+        var categorySlugSets: [String: Set<String>] = [:]
+        for (index, row) in rows.enumerated() {
             if index % 5_000 == 0, Task.isCancelled { break }
-                // Kids: approved channels only, before every
-                // count - the total, the categories and the
-                // adult accounting all describe the approved
-                // set, never the catalog behind it.
-                guard filter.kidsRestriction.allowsChannel(row.key) else { continue }
-                // Counts, over the whole base set — v1's
-                // counts pass, clause for clause.
-                result.total += 1
-                // Guide counts over the WHOLE base set, beside
-                // total (Dec 10, 2026): guideDataCount used to
-                // sit below the hidden-category continue, so
-                // the verdict's numerator and denominator
-                // described different sets.
-                if row.hasGuideData { result.guideDataCount += 1 }
-                if row.tvgKey.isEmpty { result.channelsWithoutGuideIdCount += 1 }
-                let cats = row.categoryKeys
-                    .split(separator: ";").map { String($0) }
-                allCategories.formUnion(cats)
-                for category in cats
-                where !(categorySlugSets[category]?.contains(row.playlistSlug) ?? false) {
-                    categorySlugSets[category, default: []].insert(row.playlistSlug)
+            guard filter.kidsRestriction.allowsChannel(row.key) else { continue }
+            result.total += 1
+            if row.hasGuideData { result.guideDataCount += 1 }
+            if row.tvgKey.isEmpty { result.channelsWithoutGuideIdCount += 1 }
+            let cats = row.categories
+            allCategories.formUnion(cats)
+            for category in cats
+            where !(categorySlugSets[category]?.contains(row.playlistSlug) ?? false) {
+                categorySlugSets[category, default: []].insert(row.playlistSlug)
+            }
+            if !row.adultCategories.isEmpty {
+                adultCategories.formUnion(row.adultCategories)
+                result.hasAdultChannels = true
+            }
+            let favorite = favoriteKeys.contains(row.key)
+            if let hidden = filter.hiddenCategories[row.playlistSlug],
+               !hidden.isDisjoint(with: cats),
+               !favorite, recentOrder[row.key] == nil {
+                for category in cats {
+                    blockedByCategory[category, default: []]
+                        .insert("hidden for this playlist in Settings")
                 }
-                // Adult names before every filter, hidden
-                // categories included (see the result field).
-                for category in cats where AdultCategoryV2.isAdult(category) {
-                    adultCategories.insert(category)
-                    result.hasAdultChannels = true
+                continue
+            }
+            let isAdult = !row.adultCategories.isEmpty
+            if !row.isPlayable { result.hasUnplayableChannels = true }
+            let passesAdult = filter.adultVisible || !isAdult
+            let passesRecent = hasSearch || !filter.recentlyViewedOnly
+                || recentOrder[row.key] != nil
+            let passesPlayable = filter.recentlyViewedOnly
+                || !filter.hideUnplayable || row.isPlayable
+            let passesCountry = hasSearch || filter.recentlyViewedOnly
+                || (filter.country.map { row.country == $0 } ?? true)
+            let passesSearch = !hasSearch
+                || GuideSearchLogicV2.matches(
+                    tokens: searchTokens, haystack: row.haystack)
+                || filter.programmeTvgKeys.contains(row.tvgKey)
+            let passesGuide = hasSearch || filter.recentlyViewedOnly
+                || !filter.onlyGuideData || row.hasGuideData
+            let base = passesAdult && passesPlayable
+                && passesSearch && passesGuide
+            if base { scan.base.add(index, row: row, favorite: favorite) }
+            if recentOrder[row.key] != nil {
+                result.recentlyViewedPresent += 1
+                if passesAdult {
+                    result.recentlyViewedCount += 1
+                } else {
+                    result.recentlyViewedHeldBack += 1
                 }
-                // Hidden categories (Dec 10): out of the
-                // list, the drawer counts and search alike,
-                // unless the channel is a favourite.
-                if let hidden = filter.hiddenCategories[row.playlistSlug],
-                   !hidden.isDisjoint(with: cats),
-                   !favoriteKeys.contains(row.key),
-                   recentOrder[row.key] == nil {
-                    for category in cats {
-                        blockedByCategory[category, default: []]
-                            .insert("hidden for this playlist in Settings")
-                    }
-                    continue
+            }
+            if base && passesCountry {
+                for category in cats {
+                    result.categoryCounts[category, default: 0] += 1
                 }
-                let isAdult = cats.contains(where: AdultCategoryV2.isAdult)
-                if isAdult { result.hasAdultChannels = true }
-                if !row.isPlayable { result.hasUnplayableChannels = true }
-                // ONE definition (Dec 10, Eric: counts in
-                // the categories, No Channels match in the
-                // grid): every clause is a value, the grid
-                // requires all of them, and a drawer's
-                // counts require all of them EXCEPT that
-                // drawer's own dimension - so a count
-                // predicts exactly what tapping it shows.
-                // Counts used to apply only the adult rule.
-                // "Only guide data" means hasGuideData:
-                // the playlist's guide lists this channel's
-                // id (matched EPG identity, marked at EPG
-                // ingest), not programmes in the current
-                // window - a matched channel between
-                // programmes still has guide data.
-                let passesAdult = filter.adultVisible || !isAdult
-                // A SEARCH PAUSES THE NARROWING FILTERS
-                // (Dec 10, 2026 — Eric: "what is the search
-                // even matching on it doesn't seem to match
-                // anything?"). It matched the cleaned name
-                // only, AND only inside whatever category
-                // was selected, the Settings country,
-                // favourites-only and Only-guide-data — he
-                // had just changed categories, so an obvious
-                // query searched one drawer of the catalog
-                // and said nothing about it. Now a query
-                // searches every enabled source whole; the
-                // visibility contracts still hold (hidden
-                // categories above, the adult rule,
-                // hide-unplayable, source toggles), and the
-                // surfaces say the filters are paused.
-                let passesFavourites = hasSearch || !filter.favoritesOnly
-                    || favoriteKeys.contains(row.key)
-                let passesRecent = hasSearch || !filter.recentlyViewedOnly
-                    || recentOrder[row.key] != nil
-                // A watched channel is playable by evidence:
-                // the projection flag never empties Recents.
-                let passesPlayable = filter.recentlyViewedOnly
-                    || !filter.hideUnplayable || row.isPlayable
-                let passesCountry = hasSearch || filter.recentlyViewedOnly
-                    || (filter.country.map { row.country == $0 } ?? true)
-                let passesCategory = hasSearch || (filter.category.map {
-                    IngestProjection.containsKey(row.categoryKeys, $0)
-                } ?? true)
-                let passesSearch = !hasSearch
-                    || GuideSearchLogicV2.matches(
-                        tokens: searchTokens, haystack: row.haystack)
-                    || filter.programmeTvgKeys.contains(row.tvgKey)
-                let passesGuide = hasSearch || filter.recentlyViewedOnly
-                    || !filter.onlyGuideData || row.hasGuideData
-                // Counts predict taps (the Dec 10 rule,
-                // extended to Favorites): a category count
-                // requires every clause except the
-                // category/favourites dimension — tapping a
-                // category leaves Favorites, so the
-                // favourites clause must not narrow its
-                // count — and the Favorites count is the
-                // same shape with the star in place of the
-                // category. Country counts keep the current
-                // selection, since changing country does.
-                let base = passesAdult && passesPlayable
-                    && passesSearch && passesGuide
-                if base && passesCategory && passesFavourites {
-                    result.countryCounts[row.country, default: 0] += 1
+                if favorite { result.favoritesCount += 1 }
+            }
+            if !(base && passesCountry) {
+                var reasons: [String] = []
+                if !passesPlayable { reasons.append("unplayable channels hidden") }
+                if !passesGuide { reasons.append("Only guide data (no EPG for these channels)") }
+                if !passesCountry {
+                    reasons.append(filter.country.map {
+                        $0.isEmpty
+                            ? "country: unknown only"
+                            : "country: \($0.uppercased()) (channels with no country excluded)"
+                    } ?? "the Settings country")
                 }
-                if recentOrder[row.key] != nil {
-                    // The count predicts the tap EXACTLY
-                    // (Dec 11, 2026 - it used to require the
-                    // country, guide-data and playable
-                    // clauses the selected category bypasses,
-                    // so the menu could say zero over rows, or
-                    // a number the rows never matched). Kids
-                    // already applied above; the profile
-                    // visibility rule is the one clause left.
-                    result.recentlyViewedPresent += 1
-                    if passesAdult {
-                        result.recentlyViewedCount += 1
-                    } else {
-                        result.recentlyViewedHeldBack += 1
-                    }
+                if !passesSearch { reasons.append("the search") }
+                for category in cats {
+                    blockedByCategory[category, default: []].formUnion(reasons)
                 }
-                if base && passesCountry {
-                    for category in cats {
-                        result.categoryCounts[category, default: 0] += 1
-                    }
-                    if favoriteKeys.contains(row.key) {
-                        result.favoritesCount += 1
-                    }
-                }
-                if !(base && passesCountry) {
-                    // This row counted toward no category:
-                    // name the clauses, for the adult
-                    // accounting (see the result field).
-                    var reasons: [String] = []
-                    // Adult visibility never narrates itself in
-                    // the Guide (Eric, Dec 11, 2026).
-                    if !passesPlayable { reasons.append("unplayable channels hidden") }
-                    if !passesGuide { reasons.append("Only guide data (no EPG for these channels)") }
-                    if !passesCountry {
-                        reasons.append(filter.country.map {
-                            $0.isEmpty
-                                ? "country: unknown only"
-                                : "country: \($0.uppercased()) (channels with no country excluded)"
-                        } ?? "the Settings country")
-                    }
-                    if !passesSearch { reasons.append("the search") }
-                    for category in cats {
-                        blockedByCategory[category, default: []].formUnion(reasons)
-                    }
-                }
-                guard passesAdult, passesFavourites, passesRecent,
-                      passesPlayable,
-                      passesCountry, passesCategory, passesSearch else {
-                    continue
-                }
-                if !passesGuide {
-                    result.guideDataBlockedCount += 1
-                    continue
-                }
-            // Context-first under a search (Dec 10, 2026):
-            // the category selected where the search was
-            // typed — or the favourites, when Favorites
-            // was selected — leads, name order inside each
-            // part. Browse order is untouched: with no
-            // search nothing is preferred, and Favorites
-            // itself is plain name order like every other
-            // category (star order is stored, but a guide
-            // you scan by eye wants the alphabet it has
-            // everywhere else).
-            let preferred = hasSearch && (filter.favoritesOnly
-                ? favoriteKeys.contains(row.key)
-                : (filter.category.map {
-                    IngestProjection.containsKey(row.categoryKeys, $0)
-                } ?? false))
-            matched.append((name: row.name, key: row.key, preferred: preferred))
+            }
+            if base, passesRecent, passesCountry {
+                scan.eligible.add(index, row: row, favorite: favorite)
+            } else if passesAdult, passesRecent, passesPlayable,
+                      passesCountry, passesSearch, !passesGuide {
+                scan.guideBlocked.add(index, row: row, favorite: favorite)
+            }
         }
         result.liveCategoryCount = allCategories.count
         result.categorySlugs = categorySlugSets.mapValues { $0.sorted() }
         result.adultCategoryNames = adultCategories.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
-        // Only the missing ones: a listed category needs
-        // no explanation, whatever blocked some of its rows.
         let missing = blockedByCategory
             .filter { result.categoryCounts[$0.key] == nil }
         result.adultCategoryBlockers = missing
             .filter { AdultCategoryV2.isAdult($0.key) }
             .mapValues { $0.sorted() }
-        // Adult categories are silent in the Guide's
-        // accounting too (Eric, Dec 11, 2026, twice): not
-        // counted, not reasoned about, Settings governs.
         for (name, reasons) in missing
         where !AdultCategoryV2.isAdult(name) {
             for reason in reasons {
@@ -852,34 +966,8 @@ actor GuideCatalogService {
         result.categoriesHiddenByFilters = allCategories
             .subtracting(result.categoryCounts.keys)
             .filter { !AdultCategoryV2.isAdult($0) }.count
-
-        // Name order, as the Guide has always shown; key as
-        // the tie-break so the order — and therefore the
-        // paging — is deterministic even when two channels
-        // share a name.
-        matched.sort { a, b in
-            // Recently Viewed is recency, not the alphabet.
-            if filter.recentlyViewedOnly, !hasSearch {
-                return (recentOrder[a.key] ?? .max) < (recentOrder[b.key] ?? .max)
-            }
-            if a.preferred != b.preferred { return a.preferred }
-            if a.name != b.name { return a.name < b.name }
-            return a.key < b.key
-        }
-        result.keys = matched.map(\.key)
-        result.searchPreferredCount = matched.prefix { $0.preferred }.count
-        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
-
-        // An empty scan over enabled slugs is never
-        // cached: a fetch that failed under a heavy
-        // ingest (try? above) must not become the
-        // Guide's settled opinion that 26,624 stored
-        // channels do not exist.
-        if !Task.isCancelled, result.total > 0 || slugs.isEmpty {
-            cachedKey = key
-            cachedResult = result
-        }
-        return result
+        scan.template = result
+        return scan
     }
 
     // MARK: - Stage 2: paging over the key list
@@ -928,7 +1016,15 @@ actor GuideCatalogService {
     /// shape v1's EpgLoader already fetched with. No other
     /// filter is applied here; which channels are in the set
     /// is the caller's (the catalog's) business.
-    func window(
+    /// nonisolated (Dec 11, 2026): this used to run ON
+    /// the catalog actor, so a slow 300-channel EPG
+    /// window fetch on the A8 queued the next category
+    /// pick's scan behind it - the pick waited for
+    /// programmes it was leaving. It reads no actor state
+    /// (container and probe are Sendable lets, its context
+    /// its own), so it runs on the global executor and a
+    /// scan never waits for a window again.
+    nonisolated func window(
         channelIds: [String], windowStart: Date, hoursShown: Int
     ) async -> GuideWindowResult {
         probe.record()
@@ -943,11 +1039,14 @@ actor GuideCatalogService {
         while index < uniqueIds.count {
             if Task.isCancelled { break }
             let chunk = Set(uniqueIds[index..<min(index + GuideCatalogConstants.windowChunkSize, uniqueIds.count)])
+            // No store sort (the Dec 10 trace law, and a
+            // sort can cost the channelId index its plan):
+            // groups are sorted in Swift below, dozens of
+            // programmes a channel.
             var descriptor = FetchDescriptor<ProgrammeV2>(
                 predicate: #Predicate {
-                    $0.end > windowStart && $0.start < windowEnd && chunk.contains($0.channelId)
-                },
-                sortBy: [SortDescriptor(\.start)])
+                    chunk.contains($0.channelId) && $0.end > windowStart && $0.start < windowEnd
+                })
             descriptor.propertiesToFetch = [\.channelId, \.title, \.start, \.end]
             let values: [ProgrammeRow] = autoreleasepool {
                 probe.record()
@@ -963,7 +1062,9 @@ actor GuideCatalogService {
             index += chunk.count
             if uniqueIds.count > GuideCatalogConstants.windowChunkSize { await Task.yield() }
         }
-        result.programmesByChannel = grouped
+        result.programmesByChannel = grouped.mapValues {
+            $0.sorted { $0.start < $1.start }
+        }
         result.ranOnMainThread = probe.lastRunOnMainThread ?? true
         return result
     }
