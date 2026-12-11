@@ -141,7 +141,7 @@ struct TVGuideView: View {
     }
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
-    @State private var confirmingClearRecents = false
+    @State private var showingCategories = false
     @State private var sourcePickerData: ChannelPlayDataV2?
     @State private var showingSourcePicker = false
     @State private var sourcePickerName = ""
@@ -443,6 +443,16 @@ struct TVGuideView: View {
                 presenter.play(data: chosen)
             }
         }
+        .fullScreenCover(isPresented: $showingCategories) {
+            TVGuideCategoryView(
+                categories: model.categories,
+                favoritesCount: model.favoritesCount,
+                recentsCount: model.recentlyViewedCount,
+                recentsStored: !recentRows.isEmpty,
+                current: currentCategoryPick,
+                onPick: { applyCategoryPick($0) },
+                onClearRecents: { clearRecents() })
+        }
         .onChange(of: activeProfileIdRaw) { _, _ in
             // A new profile lands on its Favorites (or its
             // default), never the last profile's Recently
@@ -587,64 +597,55 @@ struct TVGuideView: View {
         .padding(.top, 8)
     }
 
-    /// Categories with the scan's counts — the iPhone
-    /// drawer's contents in the shape a remote can walk.
+    /// Categories are a real screen now (Dec 11, 2026,
+    /// Eric: "pressing and holding the recently viewed
+    /// doesn't let me clear it"). This was a Menu with a
+    /// context menu stacked on the same control - the
+    /// Menu consumes the press, its items cannot carry
+    /// context menus, so the hold could never fire.
+    /// TVGuideCategoryView's rows are plain focusable
+    /// buttons, the shape a channel row's hold already
+    /// proves on this remote.
     private var categoryMenu: some View {
-        Menu {
-            Button("All categories") { pick(category: nil) }
-            // Favorites, pinned, even at zero; the count
-            // predicts the pick under the current filters.
-            Button("★ Favorites (\(model.favoritesCount))") {
-                let state = GuideFavoritesCategoryV2.state(
-                    pickingFavorites: true, category: nil)
-                selectedCategory = state.category
-                favoritesOnly = state.favoritesOnly
-                recentlyViewedOnly = false
-            }
-            Button("◷ Recently Viewed (\(model.recentlyViewedCount))") {
-                selectedCategory = nil
-                favoritesOnly = false
-                recentlyViewedOnly = true
-            }
-            ForEach(model.categories, id: \.name) { category in
-                Button("\(category.name) (\(category.count))") {
-                    pick(category: category.name)
-                }
-            }
+        Button {
+            showingCategories = true
         } label: {
             Label(recentlyViewedOnly ? "◷ Recently Viewed" : favoritesOnly ? "★ Favorites" : selectedCategory ?? "Categories",
                   systemImage: "line.3.horizontal.decrease")
                 .lineLimit(1)
         }
         .focused($focus, equals: .category)
-        // Hold Select on the category control while
-        // Recently Viewed is standing (Eric, Dec 11,
-        // 2026): Clear all lives here, not in an Edit
-        // menu. Unproven on tvOS until Eric holds it -
-        // a Menu and a context menu on one control is
-        // exactly the kind of thing inspection cannot
-        // settle; the fallback if it does not fire is a
-        // Clear item inside the menu.
-        .contextMenu {
-            if recentlyViewedOnly, !recentRows.isEmpty {
-                Button("Clear all Recently Viewed", role: .destructive) {
-                    confirmingClearRecents = true
-                }
-            }
+    }
+
+    /// The standing session pick, as the category
+    /// screen's value.
+    private var currentCategoryPick: TVGuideCategoryPick {
+        if recentlyViewedOnly { return .recentlyViewed }
+        if favoritesOnly { return .favorites }
+        return selectedCategory.map { .named($0) } ?? .all
+    }
+
+    /// Apply one category-screen pick to the session
+    /// state - the only writer, so the 4fb3a8ba rule
+    /// (a manual pick sticks for the session) holds.
+    private func applyCategoryPick(_ value: TVGuideCategoryPick) {
+        switch value {
+        case .all:
+            pick(category: nil)
+        case .favorites:
+            let state = GuideFavoritesCategoryV2.state(
+                pickingFavorites: true, category: nil)
+            selectedCategory = state.category
+            favoritesOnly = state.favoritesOnly
+            recentlyViewedOnly = false
+        case .recentlyViewed:
+            selectedCategory = nil
+            favoritesOnly = false
+            recentlyViewedOnly = true
+        case .named(let name):
+            pick(category: name)
         }
-        .confirmationDialog(
-            "Clear Recently Viewed?",
-            isPresented: $confirmingClearRecents,
-            titleVisibility: .visible
-        ) {
-            Button("Clear all", role: .destructive) {
-                clearRecents()
-                focus = .category
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This profile's recently viewed channels, on every device. Favorites and approvals are untouched.")
-        }
+        focus = .category
     }
 
     /// One category pick, one state (Favorites included).

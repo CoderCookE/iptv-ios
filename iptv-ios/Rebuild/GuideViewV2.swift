@@ -1365,22 +1365,21 @@ struct GuideContentViewV2: View {
                         }
                     }
                 }
+                // A real List row, so the long press can
+                // fire here (the TV's Menu could not -
+                // Dec 11, 2026). The confirmation lives on
+                // the panel below, not inside a List row:
+                // a dialog presented from a row the list
+                // may recycle is a dialog that can vanish.
                 .contextMenu {
+                    Button("Open Recently Viewed") {
+                        selectRecentlyViewed()
+                    }
                     if !recentRows.isEmpty {
                         Button("Clear all Recently Viewed", role: .destructive) {
                             confirmingClearRecents = true
                         }
                     }
-                }
-                .confirmationDialog(
-                    "Clear Recently Viewed?",
-                    isPresented: $confirmingClearRecents,
-                    titleVisibility: .visible
-                ) {
-                    Button("Clear all", role: .destructive) { clearRecents() }
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text("This profile's recently viewed channels, on every device. Favorites and approvals are untouched.")
                 }
                 ForEach(availableCategories, id: \.name) { category in
                     Button {
@@ -1430,6 +1429,19 @@ struct GuideContentViewV2: View {
         .frame(width: 280)
         .frame(maxHeight: .infinity)
         .background(Color(.systemBackground))
+        .confirmationDialog(
+            "Clear Recently Viewed?",
+            isPresented: $confirmingClearRecents,
+            titleVisibility: .visible
+        ) {
+            // Selection is not yanked: if Recently Viewed
+            // was standing, the Guide shows its honest
+            // empty state under the panel.
+            Button("Clear all", role: .destructive) { clearRecents() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This profile's recently viewed channels, on every device. Favorites and approvals are untouched.")
+        }
     }
 
     /// Apply a drawer pick (nil = All categories) and
