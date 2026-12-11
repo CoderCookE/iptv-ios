@@ -66,53 +66,66 @@ struct ProfilePreloadV2Tests {
     }
 
     @Test func coreLeashAndStartNowBothEndTheWait() async {
-        // Scheduler allowance, not the budget restated
-        // (the neverFinishingWorkCannotExtendTheBudget
-        // lesson, learned again here): landWithin is
-        // @MainActor and re-queues on the main actor
-        // after every 100ms slice, so on CI run
-        // 48834850441 (Dec 11, 2026, 776 tests, parallel
-        // @MainActor suites saturating the main thread)
-        // a 0.35s leash took 2.33s of wall clock and the
-        // old < 2 bound failed. Nothing in the loop can
-        // overrun on its own - it breaks on the first
-        // reading past the deadline and never awaits work
-        // - so each upper bound below sits far under the
-        // wait a broken leash would impose, and each lower
-        // bound pins that the budget actually held.
-        // Core owed, work never finishing: the window
-        // alone does not land it (held past 0.1 to the
-        // core cap), the core cap does - bounded, never a
-        // hang, and far under even the production 10s
-        // window a leash that ignored its arguments and
-        // fell back to the defaults would impose.
+        // Fake clock, exact slices (Dec 11, 2026): the
+        // wall-clock version of this test took 2.33s for a
+        // 0.35s leash on CI and its sibling 17.18s for
+        // 0.3s - allowances measure the scheduler. Here a
+        // broken leash fails by hundreds of slices.
+        //
+        // Core owed, work finishing only at 60 fake
+        // seconds: the window alone does not land it, the
+        // 0.35s core cap does - 4 x 100ms slices, the
+        // first reading past the cap.
         let owed = PreloadCompletionV2()
-        var started = Date()
+        let owedClock = FakePreloadClock()
+        owedClock.onSleep = { slices in
+            if slices >= 600 { owed.isDone = true }
+        }
         await PreloadBudgetV2.landWithin(
-            seconds: 0.1, completion: owed, coreSeconds: 0.35)
-        #expect(Date().timeIntervalSince(started) >= 0.3)
-        #expect(Date().timeIntervalSince(started) < 8)
+            seconds: 0.1, completion: owed, coreSeconds: 0.35,
+            clock: owedClock.clock)
+        #expect(owedClock.slices == 4)
         #expect(!owed.isDone && !owed.coreDone)
-        // Core ready: held for the window, then lands at
-        // the window, extras be damned - nowhere near the
-        // 30s core leash a wait that ignored coreDone
-        // would sit out.
+        // Core ready: lands at the 0.1s window, extras be
+        // damned - 1 slice, never the 300 a wait that
+        // ignored coreDone would sit out.
         let ready = PreloadCompletionV2()
         ready.coreDone = true
-        started = Date()
+        let readyClock = FakePreloadClock()
         await PreloadBudgetV2.landWithin(
-            seconds: 0.1, completion: ready, coreSeconds: 30)
-        #expect(Date().timeIntervalSince(started) >= 0.09)
-        #expect(Date().timeIntervalSince(started) < 10)
-        // Start now ends it at once: nowhere near the 30s
-        // window or leash a wait that ignored the skip
-        // would sit out.
+            seconds: 0.1, completion: ready, coreSeconds: 30,
+            clock: readyClock.clock)
+        #expect(readyClock.slices == 1)
+        // Core landing mid-wait: held past the window
+        // while owed, released the slice it arrives.
+        let arriving = PreloadCompletionV2()
+        let arrivingClock = FakePreloadClock()
+        arrivingClock.onSleep = { slices in
+            if slices == 7 { arriving.coreDone = true }
+        }
+        await PreloadBudgetV2.landWithin(
+            seconds: 0.1, completion: arriving, coreSeconds: 30,
+            clock: arrivingClock.clock)
+        #expect(arrivingClock.slices == 7)
+        // Start now, already pressed: zero slices.
         let skipped = PreloadCompletionV2()
         skipped.skipped = true
-        started = Date()
+        let skippedClock = FakePreloadClock()
         await PreloadBudgetV2.landWithin(
-            seconds: 30, completion: skipped, coreSeconds: 30)
-        #expect(Date().timeIntervalSince(started) < 10)
+            seconds: 30, completion: skipped, coreSeconds: 30,
+            clock: skippedClock.clock)
+        #expect(skippedClock.slices == 0)
+        // Start now pressed mid-wait ends it there, core
+        // still owed and all.
+        let pressed = PreloadCompletionV2()
+        let pressedClock = FakePreloadClock()
+        pressedClock.onSleep = { slices in
+            if slices == 2 { pressed.skipped = true }
+        }
+        await PreloadBudgetV2.landWithin(
+            seconds: 30, completion: pressed, coreSeconds: 30,
+            clock: pressedClock.clock)
+        #expect(pressedClock.slices == 2)
     }
 
     @Test func tvGuideModelAdoptsThePreloadWithoutRescanning() async throws {

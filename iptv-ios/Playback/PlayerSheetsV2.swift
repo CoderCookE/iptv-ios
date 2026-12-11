@@ -78,17 +78,26 @@ private struct PlayOpeningSheetV2: View {
     let onCancel: () -> Void
 
     var body: some View {
-        VStack(spacing: 20) {
-            ProgressView()
-                .controlSize(.large)
-            Text(opening.title.isEmpty
-                 ? "Opening…" : "Opening \(opening.title)…")
-                .font(.headline)
-                .multilineTextAlignment(.center)
-            Button("Cancel", role: .cancel) { onCancel() }
-                .buttonStyle(.bordered)
+        // Solid black like the player it becomes (Eric,
+        // Dec 11, 2026, the transparent TV shell; the
+        // phone shell had the same missing background).
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 20) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                Text(opening.title.isEmpty
+                     ? "Opening…" : "Opening \(opening.title)…")
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                Button("Cancel", role: .cancel) { onCancel() }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+            }
+            .padding(32)
         }
-        .padding(32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

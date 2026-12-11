@@ -138,6 +138,11 @@ struct SourceLoadProgressV2: Equatable, Sendable {
     var guideCovered: Int = 0
     /// Programmes stored so far in the guide stage.
     var programmesStored: Int = 0
+    /// Parse heartbeat (EpgIngestProgress): elements
+    /// checked, programmes kept, commit tier.
+    var guideElementsSeen: Int = 0
+    var guideProgrammesKept: Int = 0
+    var guideTier: Int = 0
     /// What this source already held when the load began
     /// (M11d, Eric: "I'm not sure the state we were in
     /// since we've done a bunch of builds"). nil until
@@ -180,6 +185,9 @@ struct SourceLoadSnapshotV2: Equatable, Sendable {
     var channelsTotal: Int = 0
     var guideCovered: Int = 0
     var programmesStored: Int = 0
+    var guideElementsSeen: Int = 0
+    var guideProgrammesKept: Int = 0
+    var guideTier: Int = 0
     var storedChannelsAtStart: Int? = nil
     var storedFilmsAtStart: Int? = nil
     var failureReason: String? = nil
@@ -224,6 +232,9 @@ enum SourceLoadStateV2 {
                 channelsTotal: progress.channelsTotal,
                 guideCovered: progress.guideCovered,
                 programmesStored: progress.programmesStored,
+                guideElementsSeen: progress.guideElementsSeen,
+                guideProgrammesKept: progress.guideProgrammesKept,
+                guideTier: progress.guideTier,
                 storedChannelsAtStart: progress.storedChannelsAtStart,
                 storedFilmsAtStart: progress.storedFilmsAtStart,
                 resumeText: progress.resumeText,
@@ -733,15 +744,24 @@ enum SourceLoadPresentationV2 {
             return "Loading \(noun)…"
         case .loadingGuide:
             if snap.programmesStored > 0 {
-                var base = "Loading guide… \(snap.programmesStored.formatted()) programs"
+                var base = "Loading guide… \(snap.programmesStored.formatted()) programs stored"
+                if snap.guideTier > 0 {
+                    base += " · priority \(snap.guideTier) of 4"
+                }
                 if snap.favoritesStored > 0 { base += " · favorites in" }
                 if let rate = snap.ratePerSecond {
                     base += " · " + LoadRateTrackerV2.rateText(perSecond: rate, noun: "programs")
                 }
                 return base
             }
+            if snap.guideElementsSeen > 0 {
+                // The stage that used to be silence (Dec
+                // 11, 2026): a moving count, so slow and
+                // stuck never look the same again.
+                return "Loading guide… reading programs: \(snap.guideElementsSeen.formatted()) checked, \(snap.guideProgrammesKept.formatted()) for your \(snap.guideCovered.formatted()) covered channels"
+            }
             if snap.guideCovered > 0 {
-                return "Loading guide… \(snap.guideCovered.formatted()) channels covered"
+                return "Loading guide… \(snap.guideCovered.formatted()) channels covered, reading programs"
             }
             return "Loading guide…"
         case .guidePending:

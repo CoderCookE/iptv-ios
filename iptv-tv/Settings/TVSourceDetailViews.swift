@@ -137,6 +137,20 @@ struct TVPlaylistDetailView: View {
                     Text(epgDiagnostics)
                         .foregroundStyle(playlist.epgLastFetchError == nil
                                          ? Color.secondary : Color.red)
+                    // The last attempt, stage by stage with
+                    // timestamps (Dec 11, 2026, stuck at
+                    // channels covered): download size,
+                    // parse counts, tiers, or the exact
+                    // refusal - readable from the couch.
+                    ForEach(
+                        Array(EpgAttemptLogV2.lines(
+                            slug: playlist.slug).enumerated()),
+                        id: \.offset
+                    ) { _, line in
+                        Text(line)
+                            .font(.callout.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 if let counts = SettingsStatusLogicV2.countsText(
                     isLive: playlist.kind.isLive, isVod: playlist.kind.isVod,

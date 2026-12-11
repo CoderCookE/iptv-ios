@@ -811,9 +811,9 @@ struct TVGuideView: View {
             Menu {
                 ChannelKidsMenuItemsV2(
                     key: row.key, categoryKeys: row.categoryKeys,
-                    kids: kids)
+                    kids: kids, asSubmenu: false)
             } label: {
-                Label("Approve for a kid", systemImage: "figure.child")
+                Label("Kids approvals", systemImage: "figure.child")
             }
         }
     }
