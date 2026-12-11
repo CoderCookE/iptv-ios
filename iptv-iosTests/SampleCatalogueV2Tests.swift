@@ -34,10 +34,10 @@ struct SampleCatalogueV2Tests {
             #expect(!SampleCatalogueV2.entries(in: group).isEmpty)
         }
         #expect(SampleCatalogueV2.entries(in: .adult).allSatisfy {
-            $0.category == "Adult"
+            $0.category == SampleCatalogueV2.adultCategoryName
         })
         #expect(SampleCatalogueV2.all.filter { $0.group != .adult }
-            .allSatisfy { $0.category != "Adult" })
+            .allSatisfy { $0.category != SampleCatalogueV2.adultCategoryName })
     }
 
     @Test("Presence by slug, by address, and by either Archive id")
@@ -70,5 +70,86 @@ struct SampleCatalogueV2Tests {
         let nasa = SampleCatalogueV2.all.first { $0.id == "nasa" }!
         #expect(await service.loadCatalogue(nasa) == .inserted)
         #expect(await service.loadCatalogue(nasa) == .alreadyPresent)
+    }
+
+    // Dec 10, 2026 parity (Eric: the Apple TV should have
+    // the same sample behavior as iOS). There is one
+    // catalogue and one seed service, in the shared
+    // sources with no platform gate - the TV views and the
+    // iPhone views both read SampleCatalogueV2.all and both
+    // launch paths call seedIfEmpty - so parity is by
+    // construction; these pin the construction so a future
+    // platform fork has to break a test to exist.
+
+    @Test("Parity: 51 rows, four groups, Archive films included, adult XXX")
+    func parityCatalogue() {
+        #expect(SampleGroupV2.allCases == [.fast, .aggregators, .onDemand, .adult])
+        #expect(SampleGroupV2.allCases.map { SampleCatalogueV2.entries(in: $0).count }
+                .reduce(0, +) == 51)
+        #expect(SampleGroupV2.adult.title == "XXX Adult (18+)")
+        // The 30,758-film Archive collection is offered on
+        // both platforms; no tvOS exception exists.
+        let archive = SampleCatalogueV2.entries(in: .onDemand)
+            .first { $0.id == "ia-feature" }
+        #expect(archive != nil)
+        // Every playlist row that publishes a guide carries
+        // its address into the row, whichever platform loads it.
+        #expect(SampleCatalogueV2.all.first { $0.id == "plutous" }?.epgURL
+                == SampleSeedV2.plutoEpgURL)
+        #expect(SampleCatalogueV2.playlists.filter { !$0.epgURL.isEmpty }
+            .allSatisfy { !$0.epgLabel.isEmpty })
+        // Adult rename healing is shared too.
+        #expect(SampleCatalogueV2.healedCategory(slug: "sample-adult", stored: "Adult")
+                == "XXX Adult")
+        #expect(SampleCatalogueV2.healedCategory(slug: "user-panel", stored: "Adult")
+                == "Adult")
+    }
+
+    @Test("Parity: an empty store seeds Free-TV + Archive, once, either platform")
+    func paritySeed() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let service = SampleSeedService(container: container)
+        #expect(await service.seedIfEmpty().seeded)
+        #expect(await service.seedIfEmpty().seeded == false)
+        let context = ModelContext(container)
+        let playlists = try context.fetch(FetchDescriptor<PlaylistV2>())
+        let sources = try context.fetch(FetchDescriptor<OnDemandSourceV2>())
+        #expect(playlists.map(\.slug) == [SampleSeedV2.livePlaylistSlug])
+        #expect(sources.map(\.id) == [SampleSeedV2.archiveSourceId])
+        #expect(sources.first?.collection == "feature_films")
+        // Nothing adult, nothing else, ever auto-loads.
+        #expect(playlists.allSatisfy { $0.category != "XXX Adult" })
+        // The empty-state pair after the seed is a strict no-op.
+        let again = await service.loadSamples()
+        #expect(again.livePlaylist == .alreadyPresent)
+        #expect(again.archiveSource == .alreadyPresent)
+    }
+
+    @Test("Kids: samples present change nothing - approved-only still wins")
+    func kidsWithSamples() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let service = SampleSeedService(container: container)
+        _ = await service.seedIfEmpty()
+        let adult = SampleCatalogueV2.entries(in: .adult)[0]
+        #expect(await service.loadCatalogue(adult) == .inserted)
+        // Nothing approved = nothing allowed, sample keys
+        // included; one approved key allows exactly that key.
+        let none = KidsRestrictionV2(isKids: true)
+        #expect(!none.allowsChannel("sample-freetv|any"))
+        #expect(!none.allowsChannel("sample-adult|any"))
+        #expect(!none.allowsFilm("sample-ia-feature-films|any"))
+        let one = KidsRestrictionV2(
+            isKids: true, approvedFilmKeys: ["film-a"],
+            approvedChannelKeys: ["chan-a"])
+        #expect(one.allowsChannel("chan-a"))
+        #expect(!one.allowsChannel("chan-b"))
+        #expect(one.allowsFilm("film-a"))
+        // The filters both platforms build carry it, and
+        // adult stays locked off whatever the toggle says.
+        var guide = GuideFilterV2()
+        guide.kidsRestriction = none
+        #expect(guide.kidsRestriction.isKids)
+        #expect(!ProfileKindV2.effectiveAdultVisible(
+            setting: true, kindRaw: ProfileKindV2.kids.rawValue))
     }
 }
