@@ -190,6 +190,11 @@ enum AppSettingsKey {
     /// upgrade — where a profile was already active — sets it
     /// silently instead of prompting.
     static let profileChosen = "profileChosen"
+    /// Adaptive buffer choice (AdaptiveBufferV2): "auto"
+    /// or a fixed number of seconds. Local to the device
+    /// on purpose - the A8 TV and the phone want different
+    /// answers, so this never syncs.
+    static let bufferMode = "bufferModeV2"
 }
 
 /// A hidden-rail set: the ids of the On Demand rails the user

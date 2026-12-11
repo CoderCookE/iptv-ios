@@ -1,0 +1,365 @@
+// AdaptiveBufferV2.swift
+//
+// Dynamic buffering (Eric, Dec 10, 2026, 23:27 EST:
+// "anyway we can have our buffering be a bit dynamic, so
+// if 20 seconds isn't enough we can add a little time to
+// it"; 23:29: "maybe we shoot for a smaller range like
+// 20-40 seconds?"). So 20-40, never 60.
+//
+// Steps: live 20 / 26 / 33 / 40 - each about a quarter
+// more than the last, enough to change whether a brief
+// upstream stall reaches the screen, small enough that
+// one step is not a visible jump in live delay. Films
+// keep their higher start inside the same ceiling:
+// 30 / 35 / 40 (a film has no live edge to fall behind,
+// but a bigger buffer is still a slower start and more
+// memory, so it shares the 40 cap).
+//
+// What counts as a stall is the playhead NOT ADVANCING
+// while playback is intended, after playback has really
+// started - never delegate noise. VLC reported
+// "buffering" dozens of times a second on a 4K film
+// that played fine (Dec 10); a policy keyed on that
+// would pin every host at the ceiling in a minute.
+//
+// Memory is per HOST and kind, not per channel: stalls
+// are a panel/edge property, channels on one panel share
+// it, and per-channel data is too sparse to ever learn.
+// Host only - no path, query, username or token ever
+// reaches the store (Xtream URLs carry credentials in
+// the path). UserDefaults bookkeeping, never catalog
+// rows, never synced: the right buffer on the A8 TV is
+// not the right buffer on the phone.
+//
+// Tradeoff, named in Settings too: a bigger buffer is a
+// slower start and channel change, and live runs that
+// much further behind the edge. The 40 cap IS the live
+// latency guard - playback can never drift minutes
+// behind live on this policy's account.
+//
+// Engines differ, honestly: AVPlayer's
+// preferredForwardBufferDuration is raised mid-session
+// the moment a step is earned. VLC's network-caching is
+// a start-time option, so a step earned in VLC applies
+// from the next opening, and the diagnostic says so.
+// Proxy prefetch depth follows the target within a byte
+// budget (seconds of 4K on a 2 GB Apple TV is a memory
+// claim, not a setting).
+
+import Foundation
+import SwiftUI
+
+/// The pure policy: ladders, when a stall earns a step,
+/// when a clean session gives one back.
+nonisolated enum AdaptiveBufferPolicyV2 {
+    nonisolated static let liveSteps: [Double] = [20, 26, 33, 40]
+    nonisolated static let vodSteps: [Double] = [30, 35, 40]
+    /// A playhead frozen this long, playback intended,
+    /// is one real stall.
+    nonisolated static let stallSeconds: Double = 2.5
+    /// Steps are at least this far apart, so one bad
+    /// minute cannot climb the whole ladder.
+    nonisolated static let stepCooldownSeconds: Double = 90
+    /// A clean session at least this long gives one step
+    /// back. Slow on purpose: re-earning a step costs a
+    /// stall Eric sees; holding one costs a few seconds
+    /// of delay he mostly does not.
+    nonisolated static let cleanSessionSeconds: Double = 900
+
+    static func steps(live: Bool) -> [Double] { live ? liveSteps : vodSteps }
+
+    static func seconds(step: Int, live: Bool) -> Double {
+        let ladder = steps(live: live)
+        return ladder[min(max(0, step), ladder.count - 1)]
+    }
+
+    /// One stall earns a step (Eric asked for "a little
+    /// time" when 20 is not enough, and a real 2.5 s
+    /// freeze is that evidence), subject to the cooldown
+    /// and the ceiling.
+    static func escalatedStep(
+        current: Int, live: Bool,
+        secondsSinceLastStep: Double?
+    ) -> Int? {
+        guard current < steps(live: live).count - 1 else { return nil }
+        if let secondsSinceLastStep,
+           secondsSinceLastStep < stepCooldownSeconds { return nil }
+        return current + 1
+    }
+
+    static func decayedStep(
+        current: Int, sessionSeconds: Double, stalls: Int
+    ) -> Int {
+        guard current > 0, stalls == 0,
+              sessionSeconds >= cleanSessionSeconds else { return current }
+        return current - 1
+    }
+
+    /// VLC network-caching for a step. Deliberately NOT
+    /// the AVPlayer seconds: libvlc fills this cache
+    /// before it starts, so 40 s here would be a 40 s
+    /// channel change. The ladder still moves the right
+    /// way, from tonight's proven bases.
+    static func vlcMilliseconds(step: Int, live: Bool) -> Int {
+        let ladder = live ? [5_000, 7_000, 9_000, 12_000]
+                          : [8_000, 10_000, 12_000]
+        return ladder[min(max(0, step), ladder.count - 1)]
+    }
+
+    /// Proxy prefetch for a target: segments kept follow
+    /// the seconds, total bytes never cross the platform
+    /// budget (the TV floor is 2 GB total).
+    static func prefetchSegments(targetSeconds: Double) -> Int {
+        min(8, max(4, Int(targetSeconds / 6)))
+    }
+    nonisolated static var prefetchByteBudget: Int {
+        #if os(tvOS)
+        return 48 * 1024 * 1024
+        #else
+        return 96 * 1024 * 1024
+        #endif
+    }
+
+    /// The store key: host and kind only. An unparseable
+    /// address learns nothing rather than storing the
+    /// address itself.
+    static func key(urlString: String, live: Bool) -> String? {
+        guard let host = URL(string: urlString)?.host, !host.isEmpty
+        else { return nil }
+        return (live ? "live|" : "vod|") + host.lowercased()
+    }
+}
+
+/// Playhead stall detection, pure and clock-injected.
+/// Feed it samples; it answers true exactly once per
+/// frozen episode, and only after the playhead has
+/// really advanced at least once (startup buffering is
+/// the bounded-start watchdog's job, not a stall).
+nonisolated struct StallDetectorV2: Equatable, Sendable {
+    private(set) var hasAdvanced = false
+    private(set) var stalls = 0
+    private var lastTime: Double?
+    private var frozenSince: Date?
+    private var reportedThisEpisode = false
+
+    mutating func sample(
+        playhead: Double, intendedPlaying: Bool, now: Date
+    ) -> Bool {
+        guard intendedPlaying, playhead.isFinite else {
+            frozenSince = nil
+            reportedThisEpisode = false
+            lastTime = playhead.isFinite ? playhead : lastTime
+            return false
+        }
+        defer { lastTime = playhead }
+        guard let last = lastTime else { return false }
+        // A jump either way (a seek, a resume, a live
+        // window slide) is movement, not a stall.
+        if abs(playhead - last) > 0.25 {
+            if playhead > last { hasAdvanced = true }
+            frozenSince = nil
+            reportedThisEpisode = false
+            return false
+        }
+        guard hasAdvanced else { return false }
+        if frozenSince == nil { frozenSince = now }
+        guard let frozenSince,
+              now.timeIntervalSince(frozenSince)
+                >= AdaptiveBufferPolicyV2.stallSeconds,
+              !reportedThisEpisode else { return false }
+        reportedThisEpisode = true
+        stalls += 1
+        return true
+    }
+}
+
+/// The remembered steps, plus the Settings choice.
+/// "auto" is the policy; a fixed number pins every host
+/// to that many seconds and learns nothing.
+@MainActor
+final class AdaptiveBufferCenterV2 {
+    static let shared = AdaptiveBufferCenterV2()
+    private let defaults: UserDefaults
+    private static let stepsKey = "adaptiveBufferStepsV2"
+    private static let notesKey = "adaptiveBufferNotesV2"
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    var fixedSeconds: Double? {
+        let raw = defaults.string(forKey: AppSettingsKey.bufferMode) ?? "auto"
+        return Double(raw)
+    }
+
+    private var stepsByKey: [String: Int] {
+        get { defaults.dictionary(forKey: Self.stepsKey) as? [String: Int] ?? [:] }
+        set { defaults.set(newValue, forKey: Self.stepsKey) }
+    }
+    private var notesByKey: [String: String] {
+        get { defaults.dictionary(forKey: Self.notesKey) as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: Self.notesKey) }
+    }
+
+    func step(forKey key: String?) -> Int {
+        key.flatMap { stepsByKey[$0] } ?? 0
+    }
+
+    /// The target to start with, and why, for diagnostics.
+    func target(key: String?, live: Bool) -> (seconds: Double, note: String) {
+        if let fixedSeconds {
+            return (fixedSeconds, "fixed at \(Int(fixedSeconds))s in Settings")
+        }
+        let step = step(forKey: key)
+        let seconds = AdaptiveBufferPolicyV2.seconds(step: step, live: live)
+        if step == 0 { return (seconds, "auto, the starting buffer") }
+        let why = key.flatMap { notesByKey[$0] } ?? "this host stalled before"
+        return (seconds, "auto, raised for this host: \(why)")
+    }
+
+    func vlcMilliseconds(key: String?, live: Bool) -> Int {
+        if let fixedSeconds {
+            // The fixed seconds mapped onto the VLC ladder
+            // by nearest step, for the start-delay reason
+            // in the policy.
+            let ladder = AdaptiveBufferPolicyV2.steps(live: live)
+            let step = ladder.indices.min {
+                abs(ladder[$0] - fixedSeconds) < abs(ladder[$1] - fixedSeconds)
+            } ?? 0
+            return AdaptiveBufferPolicyV2.vlcMilliseconds(step: step, live: live)
+        }
+        return AdaptiveBufferPolicyV2.vlcMilliseconds(
+            step: step(forKey: key), live: live)
+    }
+
+    /// A real stall. Returns the new target when a step
+    /// was earned, nil when the cooldown, the ceiling or
+    /// a fixed setting says no.
+    func noteStall(
+        key: String?, live: Bool, secondsSinceLastStep: Double?
+    ) -> Double? {
+        guard fixedSeconds == nil, let key else { return nil }
+        let current = step(forKey: key)
+        guard let next = AdaptiveBufferPolicyV2.escalatedStep(
+            current: current, live: live,
+            secondsSinceLastStep: secondsSinceLastStep) else { return nil }
+        var steps = stepsByKey; steps[key] = next; stepsByKey = steps
+        var notes = notesByKey
+        notes[key] = "the picture froze mid-stream, so the buffer grew"
+        notesByKey = notes
+        return AdaptiveBufferPolicyV2.seconds(step: next, live: live)
+    }
+
+    /// A session ended: a long clean one gives a step back.
+    func noteSessionEnd(key: String?, sessionSeconds: Double, stalls: Int) {
+        guard fixedSeconds == nil, let key else { return }
+        let current = step(forKey: key)
+        let next = AdaptiveBufferPolicyV2.decayedStep(
+            current: current, sessionSeconds: sessionSeconds, stalls: stalls)
+        guard next != current else { return }
+        var steps = stepsByKey
+        if next == 0 { steps[key] = nil } else { steps[key] = next }
+        stepsByKey = steps
+    }
+
+    /// Settings' honest summary: what auto has learned.
+    var learnedSummary: String {
+        let raised = stepsByKey.values.filter { $0 > 0 }.count
+        if raised == 0 {
+            return "Auto has not needed to raise any host yet."
+        }
+        return "Auto has raised the buffer for \(raised) host\(raised == 1 ? "" : "s") that stalled. A long clean session lowers it again."
+    }
+
+    func forgetLearned() {
+        stepsByKey = [:]
+        notesByKey = [:]
+    }
+}
+
+/// One session's stall watch: polls the playhead once a
+/// second (cheap, and the only witness that cannot be
+/// fooled by delegate noise), escalates through the
+/// center, and reports the session's cleanliness at the
+/// end. The model owns it and stops it with playback.
+@MainActor
+final class AdaptiveBufferMonitorV2 {
+    let key: String?
+    let live: Bool
+    private var detector = StallDetectorV2()
+    private var task: Task<Void, Never>?
+    private let startedAt = Date()
+    private var lastStepAt: Date?
+
+    init(urlString: String, live: Bool) {
+        self.key = AdaptiveBufferPolicyV2.key(urlString: urlString, live: live)
+        self.live = live
+    }
+
+    func start(
+        playhead: @escaping @MainActor () -> Double?,
+        intendedPlaying: @escaping @MainActor () -> Bool,
+        onStep: @escaping @MainActor (Double) -> Void
+    ) {
+        task?.cancel()
+        task = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard let self, !Task.isCancelled else { return }
+                guard let head = playhead() else { continue }
+                let now = Date()
+                guard self.detector.sample(
+                    playhead: head,
+                    intendedPlaying: intendedPlaying(), now: now)
+                else { continue }
+                if let seconds = AdaptiveBufferCenterV2.shared.noteStall(
+                    key: self.key, live: self.live,
+                    secondsSinceLastStep: self.lastStepAt.map {
+                        now.timeIntervalSince($0)
+                    }) {
+                    self.lastStepAt = now
+                    onStep(seconds)
+                }
+            }
+        }
+    }
+
+    func stop() {
+        task?.cancel()
+        task = nil
+        AdaptiveBufferCenterV2.shared.noteSessionEnd(
+            key: key,
+            sessionSeconds: Date().timeIntervalSince(startedAt),
+            stalls: detector.stalls)
+    }
+}
+
+/// Settings -> Playback, both platforms: Auto by
+/// default, fixed choices inside the same 20-40 range,
+/// the tradeoff in plain words, and what auto has
+/// learned. Every row is a picker or a button, so the
+/// TV screen keeps a focus stop in every state.
+struct BufferSettingsSectionV2: View {
+    @AppStorage(AppSettingsKey.bufferMode) private var bufferMode: String = "auto"
+    @State private var learned = AdaptiveBufferCenterV2.shared.learnedSummary
+
+    var body: some View {
+        Section("Buffering") {
+            Picker("Buffer ahead", selection: $bufferMode) {
+                Text("Auto (20-40 seconds)").tag("auto")
+                Text("20 seconds").tag("20")
+                Text("26 seconds").tag("26")
+                Text("33 seconds").tag("33")
+                Text("40 seconds").tag("40")
+            }
+            Text("Auto starts live at 20 seconds and films at 30. If the picture really freezes mid-stream, that host's buffer grows a step at a time, up to 40 seconds, and a long clean session lowers it again. A bigger buffer means a slower start and channel change, and live runs that much further behind - 40 is the cap, so it never drifts minutes behind. The native player takes a bigger buffer mid-stream; VLC takes it from the next opening.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Text(learned)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button("Forget what auto learned") {
+                AdaptiveBufferCenterV2.shared.forgetLearned()
+                learned = AdaptiveBufferCenterV2.shared.learnedSummary
+            }
+        }
+    }
+}

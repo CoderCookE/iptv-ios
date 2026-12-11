@@ -262,6 +262,10 @@ final class LocalProxyServer {
     /// is ONE segment at a time, same session headers,
     /// newest only - never a parallel fan-out).
     private var segmentCaches: [String: SegmentCacheV2] = [:]
+    /// Adaptive buffer target per session, seconds
+    /// (AdaptiveBufferV2): prefetch depth follows it,
+    /// bytes stay under the platform budget.
+    private var bufferTargets: [String: Double] = [:]
     private var prefetchInFlight: Set<String> = []
     /// "session|url" the player is fetching right now,
     /// so prefetch never asks a panel for a segment
@@ -408,6 +412,12 @@ final class LocalProxyServer {
         return id
     }
 
+    /// The player names its buffer target; prefetch
+    /// depth follows within the byte budget.
+    func setBufferTarget(seconds: Double, sessionId: String) {
+        queue.sync { bufferTargets[sessionId] = seconds }
+    }
+
     func endSession(_ id: String) {
         queue.async { [weak self] in
             guard let self else { return }
@@ -417,6 +427,8 @@ final class LocalProxyServer {
                 // rendition) still get answered instead of 410.
                 self.retiredSessions[id] = (session, Date())
             }
+            self.bufferTargets[id] = nil
+            self.segmentCaches[id] = nil
             self.pruneRetiredSessionsLocked()
         }
     }
@@ -1501,8 +1513,11 @@ final class LocalProxyServer {
                   fetched.3.count <= PlaybackBufferV2.prefetchMaxSegmentBytes
             else { return }
             self.queue.sync {
+                let target = self.bufferTargets[session.id]
+                    ?? PlaybackBufferV2.liveSeconds
                 self.segmentCaches[session.id, default: SegmentCacheV2(
-                    capacity: PlaybackBufferV2.prefetchSegmentsPerSession)]
+                    capacity: AdaptiveBufferPolicyV2.prefetchSegments(
+                        targetSeconds: target))]
                     .store(fetched.3, for: url)
             }
             let (host, path) = ProxyLogEntry.hostAndPath(of: url)
@@ -1647,6 +1662,15 @@ nonisolated struct SegmentCacheV2 {
         if bodies[key] == nil { order.append(key) }
         bodies[key] = data
         while order.count > capacity {
+            bodies[order.removeFirst()] = nil
+        }
+        // Bytes, not just segments: 40 s of 4K segments
+        // on a 2 GB TV is a memory claim. Oldest out
+        // until the platform budget holds; the newest
+        // segment always stays.
+        while order.count > 1,
+              bodies.values.reduce(0, { $0 + $1.count })
+                > AdaptiveBufferPolicyV2.prefetchByteBudget {
             bodies[order.removeFirst()] = nil
         }
     }

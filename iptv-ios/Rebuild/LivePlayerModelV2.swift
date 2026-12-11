@@ -108,6 +108,7 @@ final class LivePlayerModelV2: ObservableObject {
     /// late failure from a superseded item is ignored.
     private var attemptId = 0
     private var boundedStartTask: Task<Void, Never>?
+    private var bufferMonitor: AdaptiveBufferMonitorV2?
     /// Every proxy session this opening created (one per
     /// origin tried), so its diagnostics carry its own
     /// lines and no retired session's.
@@ -275,13 +276,31 @@ final class LivePlayerModelV2: ObservableObject {
         // runs up to ~20s behind the edge. This does NOT
         // fix sequence rejection (-12312); the proxy's
         // edge pin and the VLC hand-off are that answer.
-        item.preferredForwardBufferDuration = PlaybackBufferV2.liveSeconds
+        let monitor = AdaptiveBufferMonitorV2(urlString: playable.url, live: true)
+        bufferMonitor?.stop()
+        bufferMonitor = monitor
+        let buffer = AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true)
+        item.preferredForwardBufferDuration = buffer.seconds
+        proxy.setBufferTarget(seconds: buffer.seconds, sessionId: session)
+        recordStep("Buffer", "\(Int(buffer.seconds))s ahead - \(buffer.note)")
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         self.player = player
         observe(item: item, player: player)
+        monitor.start(
+            playhead: { [weak player] in player?.currentTime().seconds },
+            intendedPlaying: { [weak player] in
+                player?.timeControlStatus != .paused
+            },
+            onStep: { [weak self, weak item] seconds in
+                // AVPlayer takes the new target mid-session.
+                item?.preferredForwardBufferDuration = seconds
+                self?.recordStep(
+                    "Buffer raised",
+                    "the picture froze mid-stream, so this host now buffers \(Int(seconds))s ahead (40s is the cap, so live never drifts minutes behind)")
+            })
         player.play()
         startBoundedStart(item: item, attempt: attemptId)
     }
@@ -522,6 +541,8 @@ final class LivePlayerModelV2: ObservableObject {
 
     /// Stop playback and end the proxy session.
     func stop() {
+        bufferMonitor?.stop()
+        bufferMonitor = nil
         // Abandon the attempt: any failure still in
         // flight for it must be ignored, not acted on.
         attemptId += 1

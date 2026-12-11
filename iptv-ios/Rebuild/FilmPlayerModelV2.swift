@@ -84,6 +84,7 @@ final class FilmPlayerModelV2: ObservableObject {
     /// applied to both v2 AVPlayer models.
     private var attemptId = 0
     private var boundedStartTask: Task<Void, Never>?
+    private var bufferMonitor: AdaptiveBufferMonitorV2?
     /// A resume write is in flight to the service; the
     /// periodic observer skips a tick rather than
     /// piling writes up behind a slow store.
@@ -220,13 +221,30 @@ final class FilmPlayerModelV2: ObservableObject {
         }
         currentPlayURL = url
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = PlaybackBufferV2.vodSeconds
+        let monitor = AdaptiveBufferMonitorV2(urlString: origin.url, live: false)
+        bufferMonitor?.stop()
+        bufferMonitor = monitor
+        let buffer = AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false)
+        item.preferredForwardBufferDuration = buffer.seconds
+        proxy.setBufferTarget(seconds: buffer.seconds, sessionId: session)
+        recordStep("Buffer", "\(Int(buffer.seconds))s ahead - \(buffer.note)")
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
         self.player = player
         observe(item: item, player: player, attempt: attempt)
+        monitor.start(
+            playhead: { [weak player] in player?.currentTime().seconds },
+            intendedPlaying: { [weak player] in
+                player?.timeControlStatus != .paused
+            },
+            onStep: { [weak self, weak item] seconds in
+                item?.preferredForwardBufferDuration = seconds
+                self?.recordStep(
+                    "Buffer raised",
+                    "the picture froze mid-film, so this host now buffers \(Int(seconds))s ahead")
+            })
         player.play()
         startBoundedStart(item: item, attempt: attemptId)
     }
@@ -400,6 +418,8 @@ final class FilmPlayerModelV2: ObservableObject {
     /// before teardown, so the exit point is exact even
     /// though the write lands through the service).
     func stop() {
+        bufferMonitor?.stop()
+        bufferMonitor = nil
         // Abandon the attempt: any failure still in
         // flight for it must be ignored, not acted on.
         attemptId += 1

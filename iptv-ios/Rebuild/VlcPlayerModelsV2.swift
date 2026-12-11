@@ -181,6 +181,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     /// fire against a later one.
     private var playGeneration = 0
     private var startupTask: Task<Void, Never>?
+    private var bufferMonitor: AdaptiveBufferMonitorV2?
 
     /// The store seam: resume writes out (play data
     /// arrives ready-made).
@@ -313,7 +314,23 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         player.delegate = self
         player.drawable = drawableView
         let media = VLCMedia(url: url)
-        media.addOption(":network-caching=\(PlaybackBufferV2.vlcVodMilliseconds)")
+        let monitor = AdaptiveBufferMonitorV2(urlString: origin.url, live: false)
+        bufferMonitor?.stop()
+        bufferMonitor = monitor
+        let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
+        media.addOption(":network-caching=\(caching)")
+        recordStep("Buffer", "VLC cache \(caching / 1000)s - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false).note); VLC takes a new cache size from the next opening, not mid-film")
+        monitor.start(
+            playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },
+            intendedPlaying: { [weak self] in
+                guard let self else { return false }
+                return (self.isPlaying || self.isBuffering) && !self.isPaused
+            },
+            onStep: { [weak self] seconds in
+                self?.recordStep(
+                    "Buffer raised for next time",
+                    "the picture froze mid-film; VLC's cache is a start-time option, so this host's bigger buffer (\(Int(seconds))s target) applies from the next opening")
+            })
         media.delegate = self
         player.media = media
         mediaPlayer = player
@@ -398,6 +415,8 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     /// keeps the resume point — the same contract as
     /// the AVPlayer film player.
     func stop() {
+        bufferMonitor?.stop()
+        bufferMonitor = nil
         probeTask?.cancel()
         probeTask = nil
         probedOriginIndex = nil
@@ -677,6 +696,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     /// Bumped on every tryOrigin / stop (watchdog guard).
     private var playGeneration = 0
     private var startupTask: Task<Void, Never>?
+    private var bufferMonitor: AdaptiveBufferMonitorV2?
 
     /// The store seam for the Recently Watched write.
     private let service: PlaybackService
@@ -760,6 +780,8 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
 
     /// Stop playback and end the proxy session.
     func stop() {
+        bufferMonitor?.stop()
+        bufferMonitor = nil
         probeTask?.cancel()
         probeTask = nil
         probedOriginIndex = nil
@@ -855,7 +877,23 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         let media = VLCMedia(url: url)
         // 5s network cache (default 1s); the 30s startup
         // watchdog still has ample room.
-        media.addOption(":network-caching=\(PlaybackBufferV2.vlcLiveMilliseconds)")
+        let monitor = AdaptiveBufferMonitorV2(urlString: playable.url, live: true)
+        bufferMonitor?.stop()
+        bufferMonitor = monitor
+        let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
+        media.addOption(":network-caching=\(caching)")
+        recordStep("Buffer", "VLC cache \(caching / 1000)s - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).note); VLC takes a new cache size from the next opening")
+        monitor.start(
+            playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },
+            intendedPlaying: { [weak self] in
+                guard let self else { return false }
+                return self.isPlaying || self.isBuffering
+            },
+            onStep: { [weak self] seconds in
+                self?.recordStep(
+                    "Buffer raised for next time",
+                    "the picture froze mid-stream; VLC's cache is a start-time option, so this host's bigger buffer (\(Int(seconds))s target, 40s cap) applies from the next opening")
+            })
         media.delegate = self
         player.media = media
         mediaPlayer = player
