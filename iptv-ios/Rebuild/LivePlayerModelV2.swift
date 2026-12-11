@@ -562,6 +562,11 @@ nonisolated enum PlaybackBufferV2 {
     static let vodSeconds: Double = 30
     /// VLC network caching, ms (libvlc default 1000).
     static let vlcLiveMilliseconds = 5_000
+    /// Left at 8 s on purpose (Dec 10, 2026 23:11: the
+    /// 4K MKV that reported buffering dozens of times a
+    /// second PLAYED FINE - delegate noise, not a cache
+    /// problem, and a bigger cache can mean a slower
+    /// start for no gain Eric asked for).
     static let vlcVodMilliseconds = 8_000
     /// Proxy prefetch: newest live segment only, this
     /// many kept per session, none bigger than this.

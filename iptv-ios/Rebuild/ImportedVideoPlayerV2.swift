@@ -325,6 +325,7 @@ final class ImportedPlayerModelV2: NSObject, ObservableObject {
     private var vlcWatchdog: Task<Void, Never>?
     private var vlcGeneration = 0
     private var vlcHasPlayed = false
+    private var stateCoalescer = PlayerStateCoalescerV2()
     private var didSeekVlcResume = false
 
     /// The startup watchdog's budget for VLC (the film
@@ -758,9 +759,9 @@ extension ImportedPlayerModelV2: VLCMediaPlayerDelegate {
         let state = (aNotification.object as? VLCMediaPlayer)?.state
         Task { @MainActor in
             guard let state else { return }
-            // Every state change is a diagnostics step
-            // (the film models' rule).
-            self.recordStep("Player state", Self.vlcStateName(state))
+            let noted = self.stateCoalescer.note(Self.vlcStateName(state))
+            for line in noted.lines { self.recordStep("Player state", line) }
+            guard noted.process else { return }
             switch state {
             case .playing:
                 self.vlcHasPlayed = true
@@ -785,7 +786,9 @@ extension ImportedPlayerModelV2: VLCMediaPlayerDelegate {
             case .error:
                 self.handleVLCFailure()
             case .opening, .buffering:
-                self.isLoading = true
+                // Not over playing video (the film models'
+                // Dec 10 spinner fix, same class here).
+                if !self.vlcHasPlayed { self.isLoading = true }
             case .stopped:
                 if !self.vlcHasPlayed, self.isLoading {
                     self.handleVLCFailure()

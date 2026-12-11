@@ -54,6 +54,63 @@ import MobileVLCKit
 import SwiftUI
 import UIKit
 
+/// Player-state floods, coalesced (Eric, Dec 10, 2026
+/// 23:11 EST: a playing 4K MKV produced hundreds of
+/// "Player state — buffering" lines, dozens a second).
+/// Each one used to append a diagnostics step, COPY the
+/// proxy log into the record and publish the whole
+/// diagnostic - CPU and SwiftUI rerenders for a state
+/// that had not changed, and a log nobody could read.
+/// Now: a change logs at once, repeats count silently,
+/// and a summary lands when the state finally moves or
+/// every ten seconds of repeats - with the playhead, so
+/// "noisy delegate, time advancing" and "actually
+/// stalled" are different lines, not a guess.
+nonisolated struct PlayerStateCoalescerV2: Equatable {
+    private(set) var lastState: String?
+    private var repeats = 0
+    private var repeatWindowStart: Date?
+    static let summarySeconds: Double = 10
+
+    /// Lines to log for this event, and whether the
+    /// caller should process it at all (a repeat of the
+    /// state already handled changes nothing).
+    mutating func note(
+        _ state: String, now: Date = Date(), playhead: Double? = nil
+    ) -> (lines: [String], process: Bool) {
+        if state != lastState {
+            var lines: [String] = []
+            if repeats > 0, let lastState {
+                lines.append(summary(state: lastState, playhead: playhead))
+            }
+            lastState = state
+            repeats = 0
+            repeatWindowStart = nil
+            lines.append(state)
+            return (lines, true)
+        }
+        repeats += 1
+        if repeatWindowStart == nil { repeatWindowStart = now }
+        if let start = repeatWindowStart,
+           now.timeIntervalSince(start) >= Self.summarySeconds {
+            let line = summary(state: state, playhead: playhead)
+            repeats = 0
+            repeatWindowStart = now
+            return ([line], false)
+        }
+        return ([], false)
+    }
+
+    private func summary(state: String, playhead: Double?) -> String {
+        let head = playhead.map {
+            ", playhead " + String(format: "%.0f", $0) + " s"
+        } ?? ""
+        return "\(state) repeated \(repeats) more times\(head) (coalesced)"
+    }
+
+    mutating func reset() { self = PlayerStateCoalescerV2() }
+}
+
 // MARK: - Film player model
 
 @MainActor
@@ -78,6 +135,10 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     /// has; this is the state a view can branch on
     /// without matching copy.
     @Published private(set) var isFinished = false
+    /// Buffering AFTER first playback: the honest
+    /// mid-film indicator, never the starting spinner.
+    @Published private(set) var isBuffering = false
+    private var stateCoalescer = PlayerStateCoalescerV2()
     /// Plain-language status, e.g. "Playing from an alternate source (2 of 3)".
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
@@ -245,6 +306,8 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         }
         currentPlayURL = url
         hasPlayed = false
+        isBuffering = false
+        stateCoalescer.reset()
         playGeneration += 1
         let player = VLCMediaPlayer()
         player.delegate = self
@@ -320,6 +383,14 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         mediaPlayer.position = fraction
         positionSeconds = target
         durationSeconds = duration
+    }
+
+    /// Scrub to an absolute place (the iPhone transport
+    /// bar): the same clamped fraction seek the skips
+    /// use, so proxy Range does the work exactly as it
+    /// does for a resume.
+    func seek(toSeconds target: Double) {
+        seek(bySeconds: target - positionSeconds)
     }
 
     /// Stop playback and end the proxy session. Saves
@@ -477,15 +548,18 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
         Task { @MainActor in
             guard let state else { return }
             let stateClass = VlcStartupPolicy.stateClass(of: state)
-            // Every state change is a diagnostics step:
-            // the "2 Guns" record had NO step after
-            // "Trying source", which left "no event
-            // fired" and "an unlogged event fired"
-            // indistinguishable.
-            self.recordStep("Player state", stateClass.rawValue)
+            // Every state CHANGE is a diagnostics step
+            // (the "2 Guns" lesson); repeats coalesce
+            // (PlayerStateCoalescerV2 - the film played
+            // fine, the log was the casualty).
+            let noted = self.stateCoalescer.note(
+                stateClass.rawValue, playhead: self.positionSeconds)
+            for line in noted.lines { self.recordStep("Player state", line) }
+            guard noted.process else { return }
             switch state {
             case .playing:
                 self.hasPlayed = true
+                self.isBuffering = false
                 self.startupTask?.cancel()
                 self.startupTask = nil
                 self.isLoading = false
@@ -528,7 +602,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
                 // starting overlay over real video, forever.
                 // A mid-film buffering indicator is its own
                 // honest state, queued; it is not this one.
-                if !self.hasPlayed { self.isLoading = true }
+                if !self.hasPlayed { self.isLoading = true } else { self.isBuffering = true }
             case .stopped:
                 if VlcStartupPolicy.isStartupFailure(stateClass, hasPlayed: self.hasPlayed) {
                     self.handleFailure()
@@ -544,6 +618,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
     nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
         Task { @MainActor in
             if self.isLoading { self.isLoading = false }
+            if self.isBuffering { self.isBuffering = false }
             self.saveResume()
             self.seekToResumeIfNeeded()
             self.publishPlayhead()
@@ -576,6 +651,8 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
     @Published private(set) var triedOrigins: Int = 0
+    @Published private(set) var isBuffering = false
+    private var stateCoalescer = PlayerStateCoalescerV2()
     @Published private(set) var diagnostic: PlayDiagnostic?
     private var currentDiagnostic: PlayDiagnostic?
 
@@ -769,6 +846,8 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         }
         currentPlayURL = url
         hasPlayed = false
+        isBuffering = false
+        stateCoalescer.reset()
         playGeneration += 1
         let player = VLCMediaPlayer()
         player.delegate = self
@@ -900,12 +979,13 @@ extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
         Task { @MainActor in
             guard let state else { return }
             let stateClass = VlcStartupPolicy.stateClass(of: state)
-            // Every state change is a diagnostics step,
-            // as in the film model.
-            self.recordStep("Player state", stateClass.rawValue)
+            let noted = self.stateCoalescer.note(stateClass.rawValue)
+            for line in noted.lines { self.recordStep("Player state", line) }
+            guard noted.process else { return }
             switch state {
             case .playing:
                 self.hasPlayed = true
+                self.isBuffering = false
                 self.startupTask?.cancel()
                 self.startupTask = nil
                 self.isLoading = false
@@ -931,7 +1011,7 @@ extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
                 // starting overlay over real video, forever.
                 // A mid-film buffering indicator is its own
                 // honest state, queued; it is not this one.
-                if !self.hasPlayed { self.isLoading = true }
+                if !self.hasPlayed { self.isLoading = true } else { self.isBuffering = true }
             case .stopped, .ended:
                 if VlcStartupPolicy.isStartupFailure(stateClass, hasPlayed: self.hasPlayed) {
                     self.handleFailure()
@@ -949,6 +1029,7 @@ extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
             // Time advancing is playback, whatever the
             // state machine last said.
             if self.isLoading { self.isLoading = false }
+            if self.isBuffering { self.isBuffering = false }
         }
     }
 }

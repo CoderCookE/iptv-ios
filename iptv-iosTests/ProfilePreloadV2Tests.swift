@@ -133,3 +133,39 @@ struct ProfilePreloadV2Tests {
         #expect(log.lines.filter { $0.contains("First Guide paint") }.count == 1)
     }
 }
+
+@Suite struct PlayerStateCoalescerTests {
+    @Test func floodCoalescesAndChangesLogAtOnce() {
+        var coalescer = PlayerStateCoalescerV2()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        #expect(coalescer.note("playing", now: start).process)
+        #expect(coalescer.note("buffering", now: start).lines == ["buffering"])
+        // Dozens a second: nothing logs, nothing processes.
+        for index in 0..<200 {
+            let noted = coalescer.note(
+                "buffering", now: start.addingTimeInterval(Double(index) / 50),
+                playhead: 42)
+            #expect(noted.lines.isEmpty && !noted.process)
+        }
+        // The state moves: the summary lands first, with
+        // the playhead that says time was advancing.
+        let moved = coalescer.note(
+            "playing", now: start.addingTimeInterval(5), playhead: 47)
+        #expect(moved.process)
+        #expect(moved.lines.count == 2)
+        #expect(moved.lines[0].contains("repeated 200"))
+        #expect(moved.lines[0].contains("47"))
+        #expect(moved.lines[1] == "playing")
+    }
+
+    @Test func longStallSummarizesEveryTenSeconds() {
+        var coalescer = PlayerStateCoalescerV2()
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        _ = coalescer.note("buffering", now: start)
+        _ = coalescer.note("buffering", now: start.addingTimeInterval(1))
+        let summary = coalescer.note(
+            "buffering", now: start.addingTimeInterval(12), playhead: 10)
+        #expect(summary.lines.count == 1)
+        #expect(!summary.process)
+    }
+}

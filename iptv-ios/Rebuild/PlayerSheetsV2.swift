@@ -425,6 +425,87 @@ struct FilmPlayerSheetV2: View {
     }
 }
 
+/// The VLC film transport (Eric, Dec 10, 2026 23:11
+/// EST: "why doesn't this Film have any controls?" -
+/// the video played fine; the sheet offered one small
+/// play/pause icon in the top bar and nothing else, no
+/// scrub, no skips, no time, while the model had seek
+/// and a playhead all along for the TV). Always on
+/// screen at the bottom, like the TV's transport line:
+/// VLC has no system controls to summon with a tap, so
+/// hiding these behind one would just move the bug.
+/// Scrubbing seeks on release through the same clamped
+/// fraction seek as the skips - proxy Range does the
+/// work, exactly as a resume does. Audio and subtitle
+/// tracks are NOT here: libvlc track selection is its
+/// own slice, named in the queue rather than faked.
+struct VlcTransportBarV2: View {
+    @ObservedObject var model: VlcFilmPlayerModelV2
+    @State private var scrubbing: Double?
+
+    private func clock(_ seconds: Double) -> String {
+        let total = max(0, Int(seconds))
+        return total >= 3600
+            ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+            : String(format: "%d:%02d", total / 60, total % 60)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            if model.isBuffering {
+                Label("Buffering…", systemImage: "hourglass")
+                    .font(.caption.weight(.semibold))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 4)
+                    .background(.black.opacity(0.65), in: Capsule())
+            }
+            HStack(spacing: 22) {
+                Button { model.seek(bySeconds: -10) } label: {
+                    Image(systemName: "gobackward.10")
+                        .font(.title3)
+                }
+                .accessibilityLabel("Back 10 seconds")
+                Button { model.togglePlayPause() } label: {
+                    Image(systemName: model.isPaused || !model.isPlaying
+                        ? "play.fill" : "pause.fill")
+                        .font(.title)
+                }
+                .accessibilityLabel(model.isPaused ? "Play" : "Pause")
+                Button { model.seek(bySeconds: 10) } label: {
+                    Image(systemName: "goforward.10")
+                        .font(.title3)
+                }
+                .accessibilityLabel("Forward 10 seconds")
+                Text(clock(scrubbing ?? model.positionSeconds))
+                    .font(.caption.monospacedDigit())
+                Slider(
+                    value: Binding(
+                        get: { scrubbing ?? min(model.positionSeconds,
+                                                max(model.durationSeconds, 1)) },
+                        set: { scrubbing = $0 }),
+                    in: 0...max(model.durationSeconds, 1)
+                ) { editing in
+                    if !editing, let target = scrubbing {
+                        model.seek(toSeconds: target)
+                        scrubbing = nil
+                    }
+                }
+                .disabled(model.durationSeconds <= 0)
+                Text(model.durationSeconds > 0
+                    ? clock(model.durationSeconds) : "--:--")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 10)
+            .background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 14)
+    }
+}
+
 // MARK: - VLC film sheet
 
 struct VlcFilmPlayerSheetV2: View {
@@ -483,6 +564,10 @@ struct VlcFilmPlayerSheetV2: View {
                 if model.isLoading {
                     ProgressView("Starting film…")
                         .foregroundStyle(.white)
+                }
+                VStack {
+                    Spacer()
+                    VlcTransportBarV2(model: model)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -595,6 +680,32 @@ struct VlcLivePlayerSheetV2: View {
                 if model.isLoading {
                     ProgressView("Starting stream…")
                         .foregroundStyle(.white)
+                }
+                // Live has no scrub, but it has controls:
+                // pause where a thumb expects it, and the
+                // buffering truth (Dec 10, 2026).
+                VStack {
+                    Spacer()
+                    HStack(spacing: 18) {
+                        Button { model.togglePlayPause() } label: {
+                            Image(systemName: model.isPlaying
+                                ? "pause.fill" : "play.fill")
+                                .font(.title)
+                        }
+                        .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+                        if model.isBuffering {
+                            Label("Buffering…", systemImage: "hourglass")
+                                .font(.caption.weight(.semibold))
+                        }
+                        Spacer()
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+                    .background(.black.opacity(0.65),
+                                in: RoundedRectangle(cornerRadius: 14))
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 14)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
