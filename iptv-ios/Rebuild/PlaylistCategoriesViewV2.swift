@@ -9,10 +9,14 @@
 // is focus-friendly on the couch and lazy on both, so
 // hundreds of rows cost what is on screen.
 //
-// Counts load in PlaylistCategoryServiceV2's actor
-// with an honest counting state - a million-title VOD
-// side takes a while the first time, then caches by
-// load stamp. Every flip saves immediately into the
+// Counts are stored bookkeeping (Dec 10, 2026, Eric:
+// "why do the categories take so long"): this screen
+// used to build a fresh service per open, so its
+// in-memory cache never survived a reopen and every
+// open re-scanned 1.17M rows behind one spinner. Now
+// an open is a file read; the one backfill shows the
+// live side first and names what it is counting, and
+// Recount is the repair. Every flip saves immediately into the
 // profile (the toggles lesson: a setting that only
 // saves on a switch away is a setting that resets),
 // and posts the profiles-changed note so sync pushes
@@ -29,6 +33,9 @@ struct PlaylistCategoriesViewV2: View {
     @State private var categories: [PlaylistCategoryV2]?
     @State private var stored: [String: [String]] = [:]
     @State private var searchText = ""
+    /// The backfill/recount in flight, and the title
+    /// count it is walking (nil at rest).
+    @State private var countingTitles: Int?
 
     private var listed: [PlaylistCategoryV2] {
         let query = searchText.trimmingCharacters(in: .whitespaces).lowercased()
@@ -41,7 +48,7 @@ struct PlaylistCategoriesViewV2: View {
             if profile == nil {
                 Text("Categories are per profile, and no profile exists yet.")
             } else if let categories {
-                if categories.isEmpty {
+                if categories.isEmpty && countingTitles == nil {
                     Text("Nothing stored for this playlist yet — load it first, then its categories will list here.")
                         .foregroundStyle(.secondary)
                 } else {
@@ -54,6 +61,19 @@ struct PlaylistCategoriesViewV2: View {
                         Text("For \(profile?.name ?? "this profile"). Hidden categories leave the Guide, On Demand and search; favourite channels still show. Show all and Hide all apply to what the search lists.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
+                        if let countingTitles {
+                            HStack(spacing: 10) {
+                                ProgressView()
+                                Text("Counting On Demand categories over \(countingTitles.formatted()) titles — once, then this screen opens instantly. The live categories below already work.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        } else {
+                            Button("Recount categories") {
+                                Task { await load(forceRecount: true) }
+                            }
+                            .font(.caption)
+                        }
                     }
                     ForEach([PlaylistCategoryKindV2.live, .vod], id: \.self) { kind in
                         let rows = listed.filter { $0.kind == kind }
@@ -72,7 +92,7 @@ struct PlaylistCategoriesViewV2: View {
                             }
                         }
                     }
-                    if listed.isEmpty {
+                    if listed.isEmpty && countingTitles == nil {
                         Text("No categories match your search.")
                             .foregroundStyle(.secondary)
                     }
@@ -89,13 +109,35 @@ struct PlaylistCategoriesViewV2: View {
         .searchable(text: $searchText, prompt: "Search categories")
         .task {
             stored = profile?.settings.hiddenCategories ?? [:]
-            let service = PlaylistCategoryServiceV2(container: modelContext.container)
-            categories = await service.categories(
-                slug: playlist.slug,
-                includeLive: playlist.kind.isLive,
-                includeVod: playlist.kind.isVod,
-                stamp: playlist.lastFetchedAt?.timeIntervalSince1970 ?? 0)
+            await load(forceRecount: false)
         }
+    }
+
+    /// Bookkeeping first (instant), else the live side
+    /// at once and the VOD count behind it, stored by
+    /// the service before it returns.
+    private func load(forceRecount: Bool) async {
+        let service = PlaylistCategoryServiceV2(container: modelContext.container)
+        let stamp = playlist.lastFetchedAt?.timeIntervalSince1970 ?? 0
+        if !forceRecount, let bookkeeping = await service.storedCategories(
+            slug: playlist.slug,
+            includeLive: playlist.kind.isLive,
+            includeVod: playlist.kind.isVod, stamp: stamp) {
+            categories = bookkeeping
+            return
+        }
+        if playlist.kind.isVod {
+            countingTitles = await service.vodSourceCount(slug: playlist.slug)
+        }
+        if playlist.kind.isLive, categories == nil {
+            categories = await service.countedSide(slug: playlist.slug, kind: .live)
+        }
+        categories = await service.categories(
+            slug: playlist.slug,
+            includeLive: playlist.kind.isLive,
+            includeVod: playlist.kind.isVod,
+            stamp: stamp, forceRecount: true)
+        countingTitles = nil
     }
 
     private func binding(for category: PlaylistCategoryV2) -> Binding<Bool> {

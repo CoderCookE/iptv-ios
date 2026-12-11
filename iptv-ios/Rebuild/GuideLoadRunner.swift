@@ -561,9 +561,11 @@ final class GuideLoadRunner: ObservableObject {
             // Stamp first, then clear: a kill between the
             // two resumes a finished file, whose finish()
             // runs again harmlessly and stamps again.
-            stamp(slug: slug, fetchedAt: Date(), error: nil)
+            let fetchedAt = Date()
+            stamp(slug: slug, fetchedAt: fetchedAt, error: nil)
             checkpoints.clear(slug: slug)
             onPlaylistLoaded?(slug)
+            refreshCategoryBookkeeping(slug: slug, stamp: fetchedAt)
             return report
         } catch is CancellationError {
             checkpoints.clear(slug: slug)
@@ -861,6 +863,33 @@ final class GuideLoadRunner: ObservableObject {
         let films = (try? context.fetchCount(FetchDescriptor<FilmSourceV2>(
             predicate: #Predicate { $0.sourceSlug == slug }))) ?? 0
         return (channels, films)
+    }
+
+    /// The category bookkeeping, recounted in the
+    /// background after a finished load (Dec 10, 2026,
+    /// Eric: "why do the categories take so long to load
+    /// in the settlings?") — so Settings opens from the
+    /// stored counts instead of scanning a million rows,
+    /// and the scan happens once per load, beside
+    /// everything else, never on a screen Eric is
+    /// waiting on. See PlaylistCategoriesV2 for why this
+    /// is a boundary recount and not chunk increments.
+    private func refreshCategoryBookkeeping(slug: String, stamp: Date) {
+        let context = ModelContext(container)
+        guard let row = (try? context.fetch(FetchDescriptor<PlaylistV2>(
+            predicate: #Predicate { $0.slug == slug })))?.first
+        else { return }
+        let includeLive = row.kind.isLive
+        let includeVod = row.kind.isVod
+        let container = container
+        Task {
+            _ = await PlaylistCategoryServiceV2(container: container)
+                .categories(
+                    slug: slug, includeLive: includeLive,
+                    includeVod: includeVod,
+                    stamp: stamp.timeIntervalSince1970,
+                    forceRecount: true)
+        }
     }
 
     /// Write one playlist row's load stamps on a fresh

@@ -41,30 +41,60 @@
 //     of them is hidden (panels put a channel in one
 //     group; the padded keys can carry more).
 //
-// Counts: an actor, background, honest loading in the
-// views. Live is one indexed-by-slug light pass (26k
-// channels is nothing). VOD walks the playlist's
-// source rows in pages and resolves groups by key
-// chunks - at 1.17M titles the first open takes a
-// while in a Debug build, so results cache in the
-// actor by slug + load stamp and the screen says it
-// is counting instead of hanging (the v1 29.8s
-// Settings lesson). Maintained-at-ingest category
-// rows are the faster future shape; this does not
-// pretend to be it.
+// Counts, and why they were slow (Eric, Dec 10, 2026,
+// "why do the categories take so long to load in the
+// settlings?"): the VOD side walks the playlist's
+// source rows in 50,000-row pages, dedupes a million
+// keys in a set, then resolves groups in 5,000-key
+// chunks - hundreds of store fetches over 1.17M rows,
+// in a Debug build - and the result cached only in the
+// actor's memory, while the screen built a FRESH actor
+// on every open. The cache therefore never survived a
+// single reopen, let alone a relaunch: every open paid
+// the whole scan, live categories hostage behind it
+// because both sides returned together.
+//
+// Now the counts are stored bookkeeping
+// (CategoryCountsStoreV2, a file beside the ingest
+// checkpoints, no schema change to Eric's store),
+// keyed by slug and validated by the playlist's load
+// stamp: a finished load recounts in the background
+// (GuideLoadRunner, after the stamp), an existing store
+// backfills once with the live side on screen first,
+// and every open after that is a file read. Clear
+// catalog nils the stamp, a refresh moves it, removing
+// the playlist orphans a small file the next load of
+// that slug overwrites - a stale stamp never renders.
+//
+// Why not incrementally at chunk commit, the obvious
+// ask: the counted thing is the FILM's stored group,
+// and films merge across playlists and chunks, dedupe
+// re-groups them, finish() deletes stale sources, and
+// favorites-first applies entries the general chunks
+// apply again. An incremental counter would need to
+// be right in every one of those paths, in Debug, at
+// a million rows, and its failure mode is counts that
+// quietly disagree with the catalog forever. A
+// boundary recount is the scan's own definition, so
+// it cannot drift from it; the screen's Recount is the
+// repair for the one real gap (dedupe landing after
+// the post-load recount can move a few films between
+// groups). The Guide sidebar does not read this: its
+// counts are filtered and combined across playlists,
+// a different question with its own held rows.
 
 import Foundation
 import SwiftData
 
 /// Which side of a playlist a category is on.
-nonisolated enum PlaylistCategoryKindV2: String, Equatable, Sendable {
+nonisolated enum PlaylistCategoryKindV2: String, Equatable, Sendable, Codable {
     case live
     case vod
     var label: String { self == .live ? "Live TV" : "On Demand" }
 }
 
 /// One category as Settings lists it.
-nonisolated struct PlaylistCategoryV2: Equatable, Sendable, Identifiable {
+nonisolated struct PlaylistCategoryV2: Equatable, Sendable, Identifiable, Codable {
     var kind: PlaylistCategoryKindV2
     var name: String
     var count: Int
@@ -137,29 +167,143 @@ nonisolated enum HiddenCategoriesV2 {
     }
 }
 
+/// One playlist's stored category bookkeeping: the
+/// counts, and the load stamp they were counted under.
+/// A record whose stamp is not the playlist's current
+/// stamp is not a cache hit, it is history.
+nonisolated struct CategoryCountsRecordV2: Equatable, Sendable, Codable {
+    var slug: String
+    var stamp: Double
+    var includeLive: Bool
+    var includeVod: Bool
+    var categories: [PlaylistCategoryV2]
+}
+
+/// The bookkeeping's file work, shaped like the ingest
+/// checkpoints: a value, a directory the tests can
+/// throw away, hashed file names so a listing names no
+/// source, atomic writes. Application Support on iOS,
+/// Caches on tvOS (a purge there degrades to one
+/// backfill, never to wrong counts).
+nonisolated struct CategoryCountsStoreV2: Sendable {
+    var directory: URL
+
+    nonisolated static func `default`(for container: ModelContainer)
+        -> CategoryCountsStoreV2 {
+        if container.configurations.allSatisfy(\.isStoredInMemoryOnly) {
+            return CategoryCountsStoreV2(
+                directory: FileManager.default.temporaryDirectory
+                    .appendingPathComponent(
+                        "CategoryCounts-" + UUID().uuidString,
+                        isDirectory: true))
+        }
+        #if os(tvOS)
+        let base = FileManager.default.urls(
+            for: .cachesDirectory, in: .userDomainMask).first
+        #else
+        let base = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first
+        #endif
+        let root = base ?? FileManager.default.temporaryDirectory
+        return CategoryCountsStoreV2(
+            directory: root.appendingPathComponent(
+                "CategoryCounts", isDirectory: true))
+    }
+
+    private func url(slug: String) -> URL {
+        directory.appendingPathComponent(
+            IngestCheckpointStoreV2.sha256Hex(slug) + ".json")
+    }
+
+    func read(slug: String) -> CategoryCountsRecordV2? {
+        guard let data = try? Data(contentsOf: url(slug: slug)) else { return nil }
+        return try? JSONDecoder().decode(CategoryCountsRecordV2.self, from: data)
+    }
+
+    func write(_ record: CategoryCountsRecordV2) {
+        try? FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(record) else { return }
+        try? data.write(to: url(slug: record.slug), options: [.atomic])
+    }
+}
+
 /// Category counts for one playlist, in an actor.
 actor PlaylistCategoryServiceV2 {
     private let container: ModelContainer
+    private let store: CategoryCountsStoreV2
     let probe = ExecutorProbe()
-    private var cache: [String: [PlaylistCategoryV2]] = [:]
 
-    init(container: ModelContainer) {
+    init(container: ModelContainer, store: CategoryCountsStoreV2? = nil) {
         self.container = container
+        self.store = store ?? .default(for: container)
+    }
+
+    /// The stored bookkeeping, when it was counted under
+    /// this exact load stamp and shape — the instant
+    /// open. Nil means backfill (first time, a load since,
+    /// a cleared catalog, a kind change).
+    func storedCategories(
+        slug: String, includeLive: Bool, includeVod: Bool, stamp: Double
+    ) -> [PlaylistCategoryV2]? {
+        probe.record()
+        guard let record = store.read(slug: slug),
+              record.slug == slug, record.stamp == stamp,
+              record.includeLive == includeLive,
+              record.includeVod == includeVod
+        else { return nil }
+        return record.categories
+    }
+
+    /// One side counted fresh, for the backfill's
+    /// live-first paint (26k channels must not wait on
+    /// 1.17M films).
+    func countedSide(
+        slug: String, kind: PlaylistCategoryKindV2
+    ) async -> [PlaylistCategoryV2] {
+        probe.record()
+        return kind == .live
+            ? await liveCategories(slug: slug)
+            : await vodCategories(slug: slug)
+    }
+
+    /// Stored source rows for the playlist, an indexed
+    /// count — what the backfill line names, so "a while"
+    /// has a number on it.
+    func vodSourceCount(slug: String) -> Int {
+        probe.record()
+        let context = ModelContext(container)
+        let wanted = slug
+        return (try? context.fetchCount(FetchDescriptor<FilmSourceV2>(
+            predicate: #Predicate { $0.sourceSlug == wanted }))) ?? 0
     }
 
     /// Live and/or VOD categories with counts, name
-    /// order inside each side. `stamp` is the playlist's
-    /// load stamp: a refresh is a different cache key.
+    /// order inside each side: the stored bookkeeping
+    /// when the stamp agrees, else one count, stored
+    /// before it returns. `forceRecount` is the repair
+    /// (the screen's Recount, and the post-load pass,
+    /// which must not read the previous load's record
+    /// under a stamp that happens to match).
     func categories(
-        slug: String, includeLive: Bool, includeVod: Bool, stamp: Double
+        slug: String, includeLive: Bool, includeVod: Bool, stamp: Double,
+        forceRecount: Bool = false
     ) async -> [PlaylistCategoryV2] {
         probe.record()
-        let cacheKey = "\(slug)|\(includeLive)|\(includeVod)|\(stamp)"
-        if let hit = cache[cacheKey] { return hit }
+        if !forceRecount, let stored = storedCategories(
+            slug: slug, includeLive: includeLive,
+            includeVod: includeVod, stamp: stamp) {
+            return stored
+        }
         var out: [PlaylistCategoryV2] = []
         if includeLive { out += await liveCategories(slug: slug) }
         if includeVod, !Task.isCancelled { out += await vodCategories(slug: slug) }
-        if !Task.isCancelled { cache[cacheKey] = out }
+        if !Task.isCancelled {
+            store.write(CategoryCountsRecordV2(
+                slug: slug, stamp: stamp,
+                includeLive: includeLive, includeVod: includeVod,
+                categories: out))
+        }
         return out
     }
 
