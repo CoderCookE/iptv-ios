@@ -104,6 +104,7 @@ struct TVSettingsDataView: View {
                     TVTmdbSettingsView(container: container)
                 }
             }
+            SeriesGroupingSettingsSectionV2(container: container)
             Section("Storage") {
                 TVSettingsFactRow(
                     label: "Library on this device",

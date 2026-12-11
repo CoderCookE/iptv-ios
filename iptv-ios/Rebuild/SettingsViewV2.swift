@@ -945,6 +945,7 @@ struct SettingsContentViewV2: View {
                     .navigationTitle("TMDB")
                 }
             }
+            SeriesGroupingSettingsSectionV2(container: modelContext.container)
             Section("Storage") {
                 LabeledContent("Library on this device",
                                value: SettingsStatusLogicV2.storageText(bytes: storageBytes))

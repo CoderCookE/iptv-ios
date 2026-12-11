@@ -1112,7 +1112,7 @@ struct OnDemandContentViewV2: View {
                         .buttonStyle(.plain)
                         .contextMenu {
                             if film.isPlayable, services.playback != nil,
-                               !(film.isEpisode && seriesGrouping.status.ready) {
+                               !(film.isEpisode && seriesGrouping.status.isGrouped) {
                                 Button { playLibraryFilm(film) } label: {
                                     Label("Play", systemImage: "play.fill")
                                 }
@@ -1121,7 +1121,7 @@ struct OnDemandContentViewV2: View {
                                 Label("Details", systemImage: "info.circle")
                             }
                             // Per title, never a show card.
-                            if !(film.isEpisode && seriesGrouping.status.ready) {
+                            if !(film.isEpisode && seriesGrouping.status.isGrouped) {
                                 ApproveForKidsV2(
                                     key: film.key, isFilm: true, showHint: false)
                             }
@@ -1155,7 +1155,7 @@ struct OnDemandContentViewV2: View {
                     .foregroundStyle(.secondary)
                     .padding(.horizontal)
             }
-            Text(moviesOrTV == "tv" && seriesGrouping.status.ready ? "All shows" : "All titles")
+            Text(moviesOrTV == "tv" && seriesGrouping.status.isGrouped ? "All shows" : "All titles")
                 .font(.headline)
                 .padding(.horizontal)
             if gridRows.isEmpty {

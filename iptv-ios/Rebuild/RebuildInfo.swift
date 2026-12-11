@@ -61,7 +61,7 @@ enum RebuildInfo {
     /// Which app-code commit this binary is — see the
     /// build-stamp rule in the file header. Bump in every
     /// commit that changes app code.
-    nonisolated static let buildStamp = "2026.12.10.22.05.09"
+    nonisolated static let buildStamp = "2026.12.10.22.07.19"
 
     /// The label the profile gate renders, e.g.
     /// "1.0 (1) · Rebuild M11 (TV icon pending) · build
