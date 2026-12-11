@@ -21,6 +21,18 @@ import Testing
 @MainActor
 struct EnrichmentProbeTests {
 
+    /// This store's own bookkeeping: the completion
+    /// fingerprint describes one store, and the standard
+    /// defaults would let another test's same-sized
+    /// catalog stamp this one done (Dec 11, 2026, first
+    /// CI run).
+    private func freshDefaults() -> UserDefaults {
+        let name = "catalog.tests.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defaults.removePersistentDomain(forName: name)
+        return defaults
+    }
+
     private func makeService(
         container: ModelContainer
     ) -> EnrichmentService {
@@ -28,7 +40,8 @@ struct EnrichmentProbeTests {
             container: container,
             fetcher: { _ in Data("{\"results\":[]}".utf8) },
             keyProvider: { "test-key" })
-        return EnrichmentService(container: container, tmdb: tmdb)
+        return EnrichmentService(
+            container: container, tmdb: tmdb, defaults: freshDefaults())
     }
 
     @Test func runRunsOffMainThread() async throws {

@@ -161,11 +161,22 @@ struct GlobalSearchFavoritesTests {
         #expect(model.results.isComplete)
         await model.run(query: "Zebra Crossing", inputs: inputs(
             GlobalSearchOriginV2(section: .live)))
-        // The exact title, the show, and the programme's
-        // channel — one query, three sections.
+        // The exact title, the show, and the programme —
+        // one query, every section. Programming is its
+        // OWN section (Dec 10, 2026, after this test was
+        // written: "programme matches no longer smuggle
+        // channels into the channel list, which is how a
+        // search for a film title used to answer with
+        // unexplained channels"), so no channel answers
+        // a query no name, category or guide id contains,
+        // and the programme arrives named, on its channel.
         #expect(model.results.movieRows.map(\.key) == ["zebra"])
         #expect(model.results.tvRows.map(\.key) == ["zebratv"])
-        #expect(model.results.liveRows.map(\.key) == ["espn"])
+        #expect(model.results.liveRows.isEmpty)
+        #expect(model.results.programming.rows.map(\.title)
+            == ["Zebra Crossing Special"])
+        #expect(model.results.programming.rows.map(\.channel.key) == ["espn"])
+        #expect(model.results.programming.matchedCount == 1)
     }
 
     @Test func categoryAndFavoritesLeadLive() async throws {

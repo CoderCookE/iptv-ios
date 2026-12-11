@@ -59,12 +59,26 @@ struct IngestProbeTests {
         // single-flight rule), and between them the
         // playlist's channels are added exactly once —
         // never twice, never interleaved into a corrupt
-        // store.
+        // store. A joiner awaits the OWNER'S report
+        // verbatim (IngestService: "joins the running
+        // refresh and awaits its report"), so the two
+        // reports are either the same value — both saying
+        // one added, which is one job described twice,
+        // not two adds — or, if the tiny job finished and
+        // cleared its registry entry before the second
+        // caller reached the actor, a second refresh that
+        // diffed against the landed row and added nothing.
+        // Summing the reports (the original assertion)
+        // counted a joined job twice and failed the first
+        // CI run, Dec 11, 2026; the store counts below are
+        // what "exactly once" means either way.
         async let first = service.refresh(input: input, text: liveText)
         async let second = service.refresh(input: input, text: liveText)
         let reports = try await [first, second]
         #expect(reports.allSatisfy { !$0.ranOnMainThread })
-        #expect(reports.reduce(0) { $0 + $1.channels.added } == 1)
+        #expect(reports.map(\.channels.added).max() == 1)
+        #expect(reports[0] == reports[1]
+            || reports.reduce(0) { $0 + $1.channels.added } == 1)
 
         let context = ModelContext(container)
         #expect(try context.fetchCount(FetchDescriptor<ChannelV2>()) == 1)

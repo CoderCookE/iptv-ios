@@ -500,12 +500,22 @@ struct FavoritesFirstTests {
 
         #expect(report.programmesStored == 5)
         #expect(box.values.first?.coverageJustMarked == true)
-        // The favourites commit: exactly the star's two
-        // programmes stored at that report, said once.
-        let favourites = box.values.filter(\.favoritesJustStored)
-        #expect(favourites.count == 1)
-        #expect(favourites.first?.programmesStored == 2)
-        #expect(favourites.first?.favoritesStored == 1)
+        // Tiered commits (Dec 10, 2026), one rebuild cue
+        // per non-empty tier. No profile is seeded here,
+        // so nobody is current: the star is tier 3 (a
+        // favourite, not the current profile's visible
+        // one) and alpha/beta tier 4. The claim this test
+        // exists for is the ORDER — the first cue carries
+        // exactly the star's two programmes even though
+        // they were last in the file, and says the
+        // favourite is in (the old tier-1-only count said
+        // zero here) — then the rest lands behind it.
+        let tiers = box.values.filter(\.tierJustStored)
+        #expect(tiers.count == 2)
+        #expect(tiers.first?.programmesStored == 2)
+        #expect(tiers.first?.favoritesStored == 1)
+        #expect(tiers.last?.programmesStored == 5)
+        #expect(tiers.last?.favoritesStored == 1)
         #expect(box.values.last?.programmesStored == 5)
         #expect(box.values.last?.favoritesStored == 1)
         let titles = try ModelContext(container)

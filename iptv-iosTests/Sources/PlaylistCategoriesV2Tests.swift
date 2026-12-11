@@ -80,8 +80,17 @@ struct PlaylistCategoriesV2Tests {
         #expect(Set(slice.keys) == ["d", "m"])
         let scan = await service.railScan(filter: filter)
         #expect(scan.totalCount == 2)
+        // Search reads title, year and GROUP together
+        // (the Dec 11 search rebuild), so "action" is not
+        // an empty answer here: Merged Film's group is
+        // Movies | Action and the film is legitimately
+        // visible through Archive, which hides nothing -
+        // the grid above just kept it. What the hidden
+        // category must guarantee is that Action Film,
+        // whose only source hides the category, is not
+        // in the answer, by group or by title.
         let found = await service.search(filter: filter, query: "action")
-        #expect(found.keys.isEmpty)
+        #expect(found.keys == ["m"])
         // The signature moves with the hidden set, so no
         // cache can repaint the old catalog.
         var shown = filter

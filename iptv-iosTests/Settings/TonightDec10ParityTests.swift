@@ -288,7 +288,13 @@ struct EpgTierTests {
 
     @Test func sequenceNote() {
         let text = "#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:61\n#EXTINF:10,\na.txt\n#EXTINF:10,\nb.txt\n"
-        #expect(LocalProxyServer.mediaSequenceNote(text) == "sequence 61, 2 segments")
+        // Enriched after this test was written: the note
+        // also carries LiveWindowV2's window/segment sizes
+        // (the -12312 photos needed to show whether the
+        // window, not just the sequence, was the problem).
+        // Two #EXTINF:10 segments, exactly.
+        #expect(LocalProxyServer.mediaSequenceNote(text)
+            == "sequence 61, 2 segments, window 20s, segments about 10.0s")
         #expect(LocalProxyServer.mediaSequenceNote("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1\nv.m3u8\n")
             == "master or unsequenced")
     }

@@ -192,7 +192,25 @@ struct PreloadHardBudgetTests {
         await PreloadBudgetV2.landWithin(seconds: 0.3, completion: completion)
         let elapsed = Date().timeIntervalSince(started)
         work.cancel()
-        #expect(elapsed < 2.0)
+        // The claim is that the wait answers to the BUDGET,
+        // never to the work: it held for the whole 0.3s
+        // (the work never finished, so an early return
+        // would be the budget not holding at all), and it
+        // came back with the 60s work still unfinished.
+        // The upper bound is a scheduler allowance, not
+        // the budget restated: landWithin is @MainActor
+        // and re-queues on the main actor after every
+        // 100ms slice, so on the first CI run (Dec 11,
+        // 2026, 755 tests, parallel @MainActor suites
+        // saturating the main thread) three slices took
+        // 2.73s of wall clock. Nothing in the loop can
+        // overrun on its own — it breaks on the first
+        // reading past the deadline and never awaits the
+        // work — so the bound that separates "budget plus
+        // a starved main actor" from "awaited the work"
+        // sits far under the work's 60s, not at 2s.
+        #expect(elapsed >= 0.3)
+        #expect(elapsed < 10.0)
         #expect(!completion.isDone)
     }
 

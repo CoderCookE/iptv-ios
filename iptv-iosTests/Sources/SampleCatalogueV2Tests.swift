@@ -23,9 +23,16 @@ struct SampleCatalogueV2Tests {
         #expect(all.first { $0.id == "freetv" }?.slug == SampleSeedV2.livePlaylistSlug)
         #expect(all.first { $0.id == "plutous" }?.slug == SampleSeedV2.plutoPlaylistSlug)
         #expect(all.first { $0.id == "ia-feature" }?.knownSourceId == "ia-feature")
-        // 41 verified playlists + the ten known On Demand.
-        #expect(SampleCatalogueV2.playlists.count == 41)
-        #expect(all.count == 51)
+        // 42 playlists + the ten known On Demand. Was 41/51
+        // until Eric's own a5ac9d8d added the IPTV XXX live
+        // sample (sample-iptvxxx) to the adult group.
+        #expect(SampleCatalogueV2.playlists.count == 42)
+        #expect(all.count == 52)
+        let iptvxxx = all.first { $0.id == "iptvxxx" }
+        #expect(iptvxxx?.slug == "sample-iptvxxx")
+        #expect(iptvxxx?.group == .adult)
+        #expect(iptvxxx?.category == SampleCatalogueV2.adultCategoryName)
+        #expect(iptvxxx?.kindRaw == "live")
     }
 
     @Test("Adult is its own group; every group has rows")
@@ -81,11 +88,11 @@ struct SampleCatalogueV2Tests {
     // construction; these pin the construction so a future
     // platform fork has to break a test to exist.
 
-    @Test("Parity: 51 rows, four groups, Archive films included, adult XXX")
+    @Test("Parity: 52 rows, four groups, Archive films included, adult XXX")
     func parityCatalogue() {
         #expect(SampleGroupV2.allCases == [.fast, .aggregators, .onDemand, .adult])
         #expect(SampleGroupV2.allCases.map { SampleCatalogueV2.entries(in: $0).count }
-                .reduce(0, +) == 51)
+                .reduce(0, +) == 52) // 51 + Eric's sample-iptvxxx (a5ac9d8d)
         #expect(SampleGroupV2.adult.title == "XXX Adult (18+)")
         // The 30,758-film Archive collection is offered on
         // both platforms; no tvOS exception exists.

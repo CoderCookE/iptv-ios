@@ -128,13 +128,18 @@ struct EpgIngestProgress: Equatable, Sendable {
     /// (FavoritesFirstV2) — carried on every report after
     /// the favourites commit, so the label never un-says it.
     var favoritesStored: Int = 0
-    /// One-shot cues for the runner to rebuild the Guide
-    /// NOW: coverage marks just changed what Guide Only
-    /// and the counts say, and the favourites' programmes
-    /// just committed, so their rows leave "Loading…"
-    /// while the rest of the guide is still inserting.
+    /// Cues for the runner to rebuild the Guide NOW:
+    /// coverage marks just changed what Guide Only and
+    /// the counts say (once), and a priority tier's
+    /// programmes just committed (once per non-empty
+    /// tier, Dec 10, 2026 tiered commits — this cue was
+    /// called favoritesJustStored from the two-phase
+    /// favourites/rest shape it replaced, which is how a
+    /// test came to expect it exactly once), so those
+    /// rows leave "Loading…" while the rest of the guide
+    /// is still inserting.
     var coverageJustMarked: Bool = false
-    var favoritesJustStored: Bool = false
+    var tierJustStored: Bool = false
 }
 
 /// The outcome of one ingest, as plain values.
@@ -654,6 +659,14 @@ actor EpgIngestService {
             // leftovers, so cleanup never blanks a row the
             // current profile is watching.
             var tierByStoredKey: [String: Int] = [:]
+            // The stars' stored keys, whatever tier each
+            // lands in: a star is only tier 1 when it is the
+            // CURRENT profile's and visible to it — another
+            // profile's star, an adult star with adult
+            // hidden, or any star when no profile is current
+            // commits in tier 3, and the load centre's
+            // "favorites in" count must still say it landed.
+            var favoriteStoredKeys: Set<String> = []
             for candidate in candidates {
                 guard let tier = EpgWantedLogicV2.tier(
                     channelKey: candidate.key,
@@ -667,6 +680,9 @@ actor EpgIngestService {
                 guard !storedKey.isEmpty else { continue }
                 tierByStoredKey[storedKey] = min(
                     tierByStoredKey[storedKey] ?? tier, tier)
+                if favoriteKeys.contains(candidate.key) {
+                    favoriteStoredKeys.insert(storedKey)
+                }
             }
             // Stream the programmes into per-tier spill
             // files (EpgStreamingV2). Nothing is deleted
@@ -707,13 +723,20 @@ actor EpgIngestService {
                             favoritesStored: favoritesStored))
                     }
                 }
-                if tier == 1 { favoritesStored = ids.count }
+                // Stars reached so far, in whichever tier
+                // they committed — not tier 1's headcount
+                // (see favoriteStoredKeys above; the old
+                // `tier == 1` rule reported zero favourites
+                // in whenever no star was the current
+                // profile's visible one).
+                favoritesStored =
+                    reachedIds.intersection(favoriteStoredKeys).count
                 // Rebuild cue per tier: current-profile rows
                 // fill first, visibly, not at the end.
                 progress?(EpgIngestProgress(
                     coveredChannels: covered, programmesStored: stored,
                     favoritesStored: favoritesStored,
-                    favoritesJustStored: true))
+                    tierJustStored: true))
             }
             if !Task.isCancelled {
                 deleteProgrammes(

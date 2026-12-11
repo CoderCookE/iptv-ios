@@ -13,12 +13,13 @@
 //   - sources are tried in the order PlaybackService
 //     returned them (stored rank order), except a
 //     source the user tapped by name goes first;
-//   - the session's engine is the FIRST source in try
-//     order that routes anywhere — a film whose best
-//     playable source is native plays through AVPlayer
-//     (keeping AirPlay and the mini-player); a film
-//     playable only through VLC formats plays through
-//     the VLC player; nil when nothing routes.
+//   - the session's engine: a source tapped by name
+//     decides when it routes anywhere; otherwise
+//     NATIVE FIRST whenever any source routes there
+//     (Dec 11, 2026, superseding first-playable-in-try-
+//     order — hardware decode beats rank, especially on
+//     an A8), then the first source in try order that
+//     routes; nil when nothing routes.
 //
 // Pure functions over Sendable values, isolation-free
 // (the BridgeTrackDescriptor pattern), so the player
@@ -45,8 +46,9 @@ enum PlaybackSessionV2 {
         return ordered
     }
 
-    /// The engine for a whole film session: the first
-    /// playable source in try order decides.
+    /// The engine for a whole film session: the named
+    /// source when it routes, else native first, else
+    /// the first playable source in try order.
     nonisolated static func engine(
         sources: [FilmPlaySourceV2], preferredSourceURL: String?
     ) -> PlaybackEngine? {
@@ -54,9 +56,21 @@ enum PlaybackSessionV2 {
         // A named source decides; otherwise native first
         // whenever any source routes there (Dec 11, 2026):
         // hardware decode beats rank, especially on an A8
-        // where VLC software decode is a slideshow.
-        if preferredSourceURL == nil,
-           tryOrder.contains(where: { $0.engine == .avPlayer }) {
+        // where VLC software decode is a slideshow. The
+        // name has to NAME something routable, though: an
+        // unknown or filtered-out URL changes nothing
+        // (ordered()'s rule), and a named source no player
+        // can open decides nothing either — the first cut
+        // keyed native-first on `preferredSourceURL == nil`
+        // alone, so either one silently fell back to
+        // first-playable and could open VLC on an A8 with
+        // a native source sitting right there.
+        if let preferredSourceURL,
+           let named = tryOrder.first(where: { $0.url == preferredSourceURL }),
+           let engine = named.engine {
+            return engine
+        }
+        if tryOrder.contains(where: { $0.engine == .avPlayer }) {
             return .avPlayer
         }
         for source in tryOrder {

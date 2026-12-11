@@ -344,6 +344,18 @@ struct TVChannelListModelTests {
         await model.rebuild(
             key: "q1", filter: filter(query: "sports"),
             refreshEpoch: 0, loadProgressTick: 0)
+        // Name, categories and guide id together
+        // (GuideSearchLogicV2, Dec 10, 2026: "'movies'
+        // finds the 'USA | Movies' category even when no
+        // channel name says it") — ESPN answers "sports"
+        // through its category, which the name-only rule
+        // this test was written against did not do.
+        #expect(model.rows.map(\.name) == ["ESPN", "Sky Sports"])
+        // Every word must match, so a name word still
+        // narrows inside the category's matches.
+        await model.rebuild(
+            key: "q1b", filter: filter(query: "sky sports"),
+            refreshEpoch: 0, loadProgressTick: 0)
         #expect(model.rows.map(\.name) == ["Sky Sports"])
 
         // A programme title nobody's channel name contains:
