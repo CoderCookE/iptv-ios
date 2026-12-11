@@ -352,7 +352,7 @@ struct TVSettingsAboutView: View {
             }
             WhatsNewSectionsV2()
             Section {
-                Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
+                Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your setup syncs between your devices through iCloud; catalogs and passwords stay on each device.")
                     .foregroundStyle(.secondary)
                 Text("Sources, profiles, settings, favourites and resume positions sync with the iPhone through iCloud; passwords and the downloaded library stay per device. Diagnostics live in Playback: the proxy log has every request the local proxy made this session.")
                     .foregroundStyle(.secondary)

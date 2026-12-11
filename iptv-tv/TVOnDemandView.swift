@@ -602,7 +602,7 @@ struct TVOnDemandView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
-            Text("Sources you add here stay on this Apple TV; the iPhone's do not sync to it.")
+            Text("Sources sync between your devices through iCloud; titles download on each device, and passwords never sync.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
