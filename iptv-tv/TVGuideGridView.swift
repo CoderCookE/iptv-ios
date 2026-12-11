@@ -67,6 +67,8 @@ struct TVGuideGridView: View {
     let onPlay: (ChannelRow) -> Void
     let onToggleFavorite: (ChannelRow) -> Void
     var onPlayFrom: (ChannelRow) -> Void = { _ in }
+    var recentKeys: Set<String> = []
+    var onRemoveRecent: (ChannelRow) -> Void = { _ in }
     let onRowAppeared: (String) -> Void
 
     // Density (Dec 10, 2026 — Eric's screenshot: five
@@ -176,6 +178,11 @@ struct TVGuideGridView: View {
             Button(favoriteKeys.contains(row.key)
                 ? "Remove favorite" : "Add favorite") {
                 onToggleFavorite(row)
+            }
+            if recentKeys.contains(row.key) {
+                Button("Remove from Recently Viewed", role: .destructive) {
+                    onRemoveRecent(row)
+                }
             }
             TVApproveForKidsMenuItems(key: row.key, isFilm: false)
         }

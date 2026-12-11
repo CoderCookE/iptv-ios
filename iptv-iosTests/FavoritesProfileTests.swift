@@ -205,3 +205,14 @@ struct FavoritesProfileTests {
         #expect(!TVContinueWatchingLogic.isImported("src|film"))
     }
 }
+
+@Suite struct RecentRemovalTests {
+    @Test func focusLandsOnTheNeighbour() {
+        #expect(RecentlyViewedV2.focusAfterRemoval(
+            keys: ["a", "b", "c"], removing: "b") == "c")
+        #expect(RecentlyViewedV2.focusAfterRemoval(
+            keys: ["a", "b", "c"], removing: "c") == "b")
+        #expect(RecentlyViewedV2.focusAfterRemoval(
+            keys: ["a"], removing: "a") == nil)
+    }
+}

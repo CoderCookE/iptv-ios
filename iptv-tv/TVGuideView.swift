@@ -231,6 +231,17 @@ struct TVGuideView: View {
         for row in recentRows where row.contentKey == key { modelContext.delete(row) }
         try? modelContext.save()
     }
+    /// Hold-Select removal (Eric, Dec 11, 2026): this
+    /// profile's row only, tombstoned by the next recents
+    /// sync, focus handed to the neighbour before the
+    /// rebuild takes the row away - never nowhere.
+    private func removeRecentRow(_ row: ChannelRow) {
+        let landing = RecentlyViewedV2.focusAfterRemoval(
+            keys: model.rows.map(\.key), removing: row.key)
+        removeRecent(row.key)
+        focus = landing.map { TVGuideFocus.channel($0) } ?? .category
+        detailChannelKey = landing
+    }
     private func clearRecents() {
         for row in recentRows { modelContext.delete(row) }
         try? modelContext.save()
@@ -416,6 +427,8 @@ struct TVGuideView: View {
                     sourcePickerData = await presenter.playData(channelKey: row.key)
                 }
             },
+            recentKeys: Set(recentlyViewedKeys),
+            onRemoveRecent: { removeRecentRow($0) },
             onRowAppeared: { model.rowAppeared($0) })
     }
 

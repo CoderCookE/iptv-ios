@@ -64,6 +64,16 @@ nonisolated enum RecentlyViewedV2 {
         return emptyMessage
     }
 
+    /// Where TV focus lands when a row is removed: the
+    /// next row, else the previous, else nil (the header).
+    static func focusAfterRemoval(
+        keys: [String], removing: String
+    ) -> String? {
+        guard let index = keys.firstIndex(of: removing) else { return keys.first }
+        if index + 1 < keys.count { return keys[index + 1] }
+        return index > 0 ? keys[index - 1] : nil
+    }
+
     /// Keys past the cap, for the write path's trim.
     static func keysToTrim(
         _ rows: [(key: String, watchedAt: Date)], cap: Int = cap

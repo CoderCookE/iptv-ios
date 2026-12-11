@@ -76,6 +76,8 @@ struct GuideGridViewV2: View {
     /// last row appeared). Excluded from the Equatable
     /// comparison, like the other closures.
     let onLoadMore: () -> Void
+    var recentKeys: Set<String> = []
+    var onRemoveRecent: (ChannelRow) -> Void = { _ in }
 
     /// The grid's programme window: one background fetch
     /// per window signature, held as plain values the
@@ -435,6 +437,19 @@ struct GuideGridViewV2: View {
                     .frame(height: rowHeight, alignment: .leading)
                 }
                 .buttonStyle(.plain)
+                .contextMenu {
+                    Button("Open") { onSelect(channel) }
+                    Button(favoriteKeys.contains(channel.key)
+                        ? "Remove favorite" : "Add favorite") {
+                        onToggleFavorite(channel)
+                    }
+                    if recentKeys.contains(channel.key) {
+                        Button("Remove from Recently Viewed",
+                               role: .destructive) {
+                            onRemoveRecent(channel)
+                        }
+                    }
+                }
                 // The star (FavoriteStarButtonV2): its own
                 // 48pt-wide, full-row-height button beside
                 // the row tap, layout priority over the
@@ -524,6 +539,7 @@ extension GuideGridViewV2: Equatable {
             && lhs.resetRequest == rhs.resetRequest
             && lhs.nowRequest == rhs.nowRequest
             && lhs.favoriteKeys == rhs.favoriteKeys
+            && lhs.recentKeys == rhs.recentKeys
     }
 }
 

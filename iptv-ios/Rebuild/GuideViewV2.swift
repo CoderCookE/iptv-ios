@@ -1027,7 +1027,9 @@ struct GuideContentViewV2: View {
                                 runner.refreshAll(targets: livePlaylists)
                                 await runner.waitForCurrentJob()
                             },
-                            onLoadMore: { loadMoreGuidePage() }
+                            onLoadMore: { loadMoreGuidePage() },
+                            recentKeys: Set(recentlyViewedKeys),
+                            onRemoveRecent: { removeRecent($0.key) }
                         ))
                     }
                 }
