@@ -169,6 +169,10 @@ struct TVOnDemandView: View {
     /// defaults, and the cache keys below carry them.
     @AppStorage(AppSettingsKey.kidsApprovedChannels) private var kidsApprovedChannelsRaw: String = "[]"
     @AppStorage(AppSettingsKey.kidsApprovedFilms) private var kidsApprovedFilmsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsHiddenFilms) private var kidsHiddenFilmsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsMovieCeiling) private var kidsMovieCeilingRaw: String = ""
+    @AppStorage(AppSettingsKey.kidsTVCeiling) private var kidsTVCeilingRaw: String = ""
+    @State private var kidsHistoryAllowed: Set<String> = []
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable = true
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly = false
     @AppStorage(AppSettingsKey.localOnly) private var localOnly = false
@@ -258,7 +262,7 @@ struct TVOnDemandView: View {
             + "|\(dedupeCompletion.changedPasses)"
             + "|" + TVFilmSurface.stampSignature(
                 vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
-            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
+            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw + kidsHiddenFilmsRaw + kidsMovieCeilingRaw + kidsTVCeilingRaw
     }
 
     private var missingPlaylists: [PlaylistV2] {
@@ -279,14 +283,16 @@ struct TVOnDemandView: View {
 
     private var continueWatching: [ResumeSnapshotV2] {
         TVContinueWatchingLogic.filmEntries(resumeRows
-            .filter { $0.profileId == HistoryProfileV2.currentId() && KidsRestrictionV2.current().allowsFilm($0.contentKey) }
+            .filter { $0.profileId == HistoryProfileV2.currentId()
+                && (!KidsRestrictionV2.current().isKids
+                    || kidsHistoryAllowed.contains($0.contentKey)) }
             .map {
             ResumeSnapshotV2(
                 key: $0.contentKey, title: $0.title, year: $0.year,
                 posterURL: $0.posterURL, group: $0.group,
                 positionSeconds: $0.positionSeconds,
                 durationSeconds: $0.durationSeconds, updatedAt: $0.updatedAt)
-        }, includeImported: !isKidsProfile)
+        }, includeImported: true)
     }
 
     // MARK: - Body
@@ -342,6 +348,15 @@ struct TVOnDemandView: View {
             }
         }
         .task(id: "tmdb|" + filter.signature) { await loadTmdbRails() }
+        .task(id: "history|" + catalogKey + "|\(resumeRows.count)") {
+            kidsHistoryAllowed = KidsHistoryFenceV2.allowedKeys(
+                resumeRows.filter { $0.profileId == HistoryProfileV2.currentId() }
+                    .map(\.contentKey),
+                restriction: KidsRestrictionV2.current(), context: modelContext)
+                .union(KidsHistoryFenceV2.importedAllowedKeys(
+                    profile: ProfileStoreV2.activeProfile(profiles: profiles),
+                    isKids: isKidsProfile, context: modelContext))
+        }
         .onChange(of: railsCenter.entries) { _, _ in
             if let held = railsCenter.entry(
                 forKey: TmdbRailsCenterV2.currentKey(filter: filter)) {
@@ -530,7 +545,7 @@ struct TVOnDemandView: View {
                 tmdbRailSection(title: rail.title, titles: rail.titles)
             }
         }
-        if showImportedVideos && !isKidsProfile {
+        if showImportedVideos {
             TVImportedRailView(playback: services.playback)
         }
         if showNewlyAdded && !model.newlyAdded.isEmpty {

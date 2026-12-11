@@ -157,7 +157,9 @@ struct ProfileGateView: View {
             // PIN when one is set (Dec 10, 2026).
             if UserDefaults.standard.string(
                 forKey: AppSettingsKey.activeProfileKind)
-                == ProfileKindV2.kids.rawValue, ParentPinV2.isSet {
+                == ProfileKindV2.kids.rawValue,
+                UserDefaults.standard.bool(forKey: AppSettingsKey.kidsRequirePinToSwitch),
+                ParentPinV2.isSet {
                 pinEntry = ""
                 pinWasWrong = false
                 showingPinPrompt = true

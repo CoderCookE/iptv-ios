@@ -214,6 +214,8 @@ struct SettingsContentViewV2: View {
     @State private var showingAddProfile = false
     @State private var overrideKid: ViewingProfileV2?
     @State private var showingPinSetup = false
+    @State private var parentPinCurrentEntry = ""
+    @State private var parentPinRecovered = false
     @State private var pinSetupEntry = ""
     @State private var showingProfilePin = false
     @State private var currentPinEntry = ""
@@ -766,7 +768,7 @@ struct SettingsContentViewV2: View {
                        subtitle: importedVideos.isEmpty
                            ? "No videos imported yet"
                            : "\(importedVideos.count) imported video\(importedVideos.count == 1 ? "" : "s")") {
-                    List { importedVideosSection }
+                    List { importedVideosSection; ImportedGroupsSectionV2() }
                         .navigationTitle("YouTube & Vimeo")
                 }
                 subRow("Import config",
@@ -1376,7 +1378,8 @@ struct SettingsContentViewV2: View {
                             toKind: target.settings.kind,
                             targetLocked: target.settings.isPinLocked
                                 && target.id != activeProfile?.id,
-                            parentPinSet: ParentPinV2.isSet) != .none {
+                            parentPinSet: ParentPinV2.isSet,
+                                requirePinToSwitch: activeProfile?.settings.requirePinToSwitchProfiles ?? false) != .none {
                             NotificationCenter.default.post(
                                 name: .iptvSwitchProfileRequested, object: nil)
                         } else {
@@ -1405,8 +1408,24 @@ struct SettingsContentViewV2: View {
             }
             if activeProfileKind != ProfileKindV2.kids.rawValue {
                 Button(ParentPinV2.isSet ? "Change parent PIN…" : "Set parent PIN…") {
-                    pinSetupEntry = ""
+                    pinSetupEntry = ""; parentPinCurrentEntry = ""
+                    parentPinRecovered = false
                     showingPinSetup = true
+                }
+                if ParentPinV2.isSet {
+                    Button("Forgot the parent PIN?") {
+                        Task {
+                            if await ParentPinRecoveryV2.authenticateDevice() {
+                                pinSetupEntry = ""; parentPinCurrentEntry = ""
+                                parentPinRecovered = true
+                                showingPinSetup = true
+                            } else {
+                                profilePinMessage = "Device authentication did not pass, so the parent PIN was not reset."
+                            }
+                        }
+                    }
+                    Text("Changing it asks for the current PIN. Forgot it: Face ID or this phone's passcode resets it here, and the TV follows by sync.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
                 if let activeProfile, activeProfile.settings.kind == .standard {
                     // Approved lists live on the kids profiles;
@@ -1487,11 +1506,24 @@ struct SettingsContentViewV2: View {
             }
         }
         .alert("Parent PIN", isPresented: $showingPinSetup) {
-            SecureField("4 or more digits", text: $pinSetupEntry)
+            if ParentPinV2.isSet && !parentPinRecovered {
+                SecureField("Current parent PIN", text: $parentPinCurrentEntry)
+                    .keyboardType(.numberPad)
+            }
+            SecureField("New PIN, 4 or more digits", text: $pinSetupEntry)
                 .keyboardType(.numberPad)
             Button("Save PIN") {
-                ParentPinV2.set(pinSetupEntry)
-                pinSetupEntry = ""
+                if ParentPinRecoveryV2.changeAllowed(
+                    pinSet: ParentPinV2.isSet && !parentPinRecovered,
+                    currentMatches: ParentPinV2.verify(parentPinCurrentEntry),
+                    newPinValid: ParentPinV2.isValidShape(pinSetupEntry)) {
+                    ParentPinV2.set(pinSetupEntry)
+                    profilePinMessage = "Parent PIN saved."
+                } else {
+                    profilePinMessage = "That current PIN did not match, or the new one is under 4 digits. Nothing changed."
+                }
+                pinSetupEntry = ""; parentPinCurrentEntry = ""
+                parentPinRecovered = false
             }
             Button("Cancel", role: .cancel) { pinSetupEntry = "" }
         } message: {

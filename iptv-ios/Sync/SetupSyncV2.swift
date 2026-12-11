@@ -216,6 +216,8 @@ nonisolated struct SyncedImportedV2: SetupSyncItemV2 {
     var watchURL: String
     var playlistKey: String
     var playlistTitle: String
+    /// Optional so older documents decode (PRD #6).
+    var importedByProfileId: String? = nil
     func sameFields(as other: Self) -> Bool {
         var a = self; a.updatedAt = other.updatedAt
         return a == other
@@ -608,7 +610,8 @@ enum SetupSyncEngineV2 {
                 posterURL: SetupSyncLogicV2.sanitizedAddress(row.posterURL),
                 durationSec: row.durationSec,
                 watchURL: SetupSyncLogicV2.sanitizedAddress(row.watchURL),
-                playlistKey: row.playlistKey, playlistTitle: row.playlistTitle)
+                playlistKey: row.playlistKey, playlistTitle: row.playlistTitle,
+                importedByProfileId: row.importedByProfileId)
         }
         let i = SetupSyncLogicV2.stamp(
             current: importedItems, previous: previous?.imported,
@@ -869,12 +872,14 @@ enum SetupSyncEngineV2 {
         let imported = (try? context.fetch(FetchDescriptor<ImportedVideoV2>())) ?? []
         let importedByKey = Dictionary(uniqueKeysWithValues: imported.map { ($0.key, $0) })
         for (id, item) in doc.imported where importedByKey[id] == nil {
-            context.insert(ImportedVideoV2(
+            let row = ImportedVideoV2(
                 platform: ImportedVideoPlatform(rawValue: item.platformRaw) ?? .youtube,
                 videoId: item.videoId, title: item.title,
                 posterURL: item.posterURL, durationSec: item.durationSec,
                 watchURL: item.watchURL, playlistKey: item.playlistKey,
-                playlistTitle: item.playlistTitle, importedAt: item.updatedAt))
+                playlistTitle: item.playlistTitle, importedAt: item.updatedAt)
+            row.importedByProfileId = item.importedByProfileId ?? ""
+            context.insert(row)
             changed = true
         }
         for (key, _) in doc.tombstones where key.hasPrefix("imported|") {

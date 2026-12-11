@@ -189,7 +189,8 @@ struct ProfilePickerViewV2: View {
             fromKind: activeProfile?.settings.kind ?? .standard,
             toKind: profile.settings.kind,
             targetLocked: profile.settings.isPinLocked,
-            parentPinSet: ParentPinV2.isSet)
+            parentPinSet: ParentPinV2.isSet,
+            requirePinToSwitch: activeProfile?.settings.requirePinToSwitchProfiles ?? false)
         guard requirement != .none else { enter(profile); return }
         pendingProfile = profile
         pinRequirement = requirement
@@ -514,6 +515,25 @@ struct ApproveForKidsV2: View {
                      ? "No kids have this profile as their parent. Approval appears in the parent's profile; another adult can manage a kid from Settings → Profile with the parent-control PIN."
                      : "No kids profile yet. Add one in Settings → Profile — pick the parent first — and approval will appear here, named for each kid.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            if isFilm, !kidsProfiles.isEmpty {
+                Menu {
+                    ForEach(kidsProfiles) { profile in
+                        let hidden = profile.settings.hiddenFilmKeys.contains(key)
+                        Button {
+                            KidsApprovalV2.toggleHidden(
+                                key: key, profile: profile, context: modelContext)
+                        } label: {
+                            Label(hidden ? "Hidden from \(profile.name) - unhide"
+                                    : "Hide from \(profile.name)",
+                                  systemImage: hidden ? "eye.slash.fill" : "eye.slash")
+                        }
+                    }
+                } label: {
+                    Label("Hide for a kid", systemImage: "eye.slash")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
             }
         }
     }

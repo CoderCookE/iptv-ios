@@ -454,6 +454,15 @@ final class FilmV2 {
     /// boundaries so cards never join. Zero on non-cards.
     var showEpisodeCount: Int = 0
     var showSeasonCount: Int = 0
+    /// US certification stamped from TMDB (PRD #6):
+    /// "PG", "TV-Y7", "" = unrated/unknown. Episodes
+    /// carry their show's. Defaulted, lightweight
+    /// migration; kid screens read this stamp only.
+    var usCertification: String = ""
+    /// The parent-started ratings pass has asked TMDB
+    /// about this title (matched or not), so a resumed
+    /// pass moves on instead of re-asking forever.
+    var certificationChecked: Bool = false
     var fetchedAt: Date
 
     init(
@@ -842,6 +851,9 @@ final class ImportedVideoV2 {
     /// member.
     var playlistTitle: String
     var importedAt: Date
+    /// Who imported it (PRD #6). "" = legacy: on for
+    /// standard profiles, off for kids. Defaulted.
+    var importedByProfileId: String = ""
 
     var platform: ImportedVideoPlatform {
         get { ImportedVideoPlatform(rawValue: platformRaw) ?? .youtube }

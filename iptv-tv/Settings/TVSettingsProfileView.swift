@@ -148,7 +148,8 @@ struct TVSettingsProfileView: View {
                 toKind: profile.settings.kind,
                 targetLocked: profile.settings.isPinLocked
                     && profile.id != activeProfile?.id,
-                parentPinSet: ParentPinV2.isSet) != .none {
+                parentPinSet: ParentPinV2.isSet,
+                                requirePinToSwitch: activeProfile?.settings.requirePinToSwitchProfiles ?? false) != .none {
                 NotificationCenter.default.post(
                     name: .iptvSwitchProfileRequested, object: nil)
                 return
@@ -499,6 +500,7 @@ struct TVKidsParentPinView: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
 
     @State private var parentPinEntry = ""
+    @State private var parentPinCurrentEntry = ""
     @State private var message: String?
     @State private var overrideKid: ViewingProfileV2?
 
@@ -534,11 +536,24 @@ struct TVKidsParentPinView: View {
                          ? "Parent PIN is set. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device."
                          : "No parent PIN yet. It gates leaving Kids and can unlock or reset any profile PIN, and it is the same on every device.")
                         .font(.callout).foregroundStyle(.secondary)
-                    TextField("Parent PIN, 4 or more digits", text: $parentPinEntry)
-                    Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
-                        ParentPinV2.set(parentPinEntry); parentPinEntry = ""
-                        message = "Parent PIN saved on this TV."
+                    if ParentPinV2.isSet {
+                        TextField("Current parent PIN", text: $parentPinCurrentEntry)
                     }
+                    TextField("New parent PIN, 4 or more digits", text: $parentPinEntry)
+                    Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
+                        if ParentPinRecoveryV2.changeAllowed(
+                            pinSet: ParentPinV2.isSet,
+                            currentMatches: ParentPinV2.verify(parentPinCurrentEntry),
+                            newPinValid: ParentPinV2.isValidShape(parentPinEntry)) {
+                            ParentPinV2.set(parentPinEntry)
+                            message = "Parent PIN saved. It syncs to your other devices."
+                        } else {
+                            message = "That current PIN did not match. Nothing changed."
+                        }
+                        parentPinEntry = ""; parentPinCurrentEntry = ""
+                    }
+                    Text("Forgot it? Apple TV has no Face ID or passcode prompt an app can call, so reset it on the phone - Settings, Profile, Forgot the parent PIN - and this TV follows by sync.")
+                        .font(.callout).foregroundStyle(.secondary)
                     .disabled(!ParentPinV2.isValidShape(parentPinEntry))
                     if let message {
                         Text(message).font(.callout).foregroundStyle(.secondary)

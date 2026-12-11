@@ -236,6 +236,14 @@ extension KidsApprovalV2 {
         _ settings: ProfileSettings, for profile: ViewingProfileV2,
         context: ModelContext
     ) {
+        // One state per title, enforced at the one write:
+        // every approval path (detail, all-kids, copy,
+        // category snapshot) removes a hide; hiding
+        // already removed the approval before it got here.
+        var settings = settings
+        settings.hiddenFilmKeys = settings.hiddenFilmKeys.filter {
+            !settings.approvedFilmKeys.contains($0)
+        }
         profile.settings = settings
         if ProfileStoreV2.activeProfileId == profile.id {
             let defaults = UserDefaults.standard
@@ -246,6 +254,11 @@ extension KidsApprovalV2 {
             }
             store(settings.approvedFilmKeys, AppSettingsKey.kidsApprovedFilms)
             store(settings.approvedChannelKeys, AppSettingsKey.kidsApprovedChannels)
+            store(settings.hiddenFilmKeys, AppSettingsKey.kidsHiddenFilms)
+            defaults.set(settings.movieCeiling, forKey: AppSettingsKey.kidsMovieCeiling)
+            defaults.set(settings.tvCeiling, forKey: AppSettingsKey.kidsTVCeiling)
+            defaults.set(settings.requirePinToSwitchProfiles,
+                         forKey: AppSettingsKey.kidsRequirePinToSwitch)
         }
         try? context.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
@@ -499,6 +512,7 @@ struct KidsApprovedContentViewV2: View {
         List {
             headerSection
             parentSection
+            ParentControlsKidSectionV2(profile: profile)
             addSection
             resultsSection
             if addKind == .channels { snapshotSection } else { filmSnapshotSection }

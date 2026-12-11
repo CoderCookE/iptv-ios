@@ -334,7 +334,8 @@ struct TVProfileGateView: View {
             fromKind: active?.settings.kind ?? .standard,
             toKind: profile.settings.kind,
             targetLocked: profile.settings.isPinLocked,
-            parentPinSet: ParentPinV2.isSet)
+            parentPinSet: ParentPinV2.isSet,
+            requirePinToSwitch: active?.settings.requirePinToSwitchProfiles ?? false)
         guard requirement != .none else { choose(profile); return }
         pendingProfile = profile
         pinRequirement = requirement

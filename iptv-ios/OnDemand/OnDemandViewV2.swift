@@ -255,6 +255,10 @@ struct OnDemandContentViewV2: View {
     private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
     @AppStorage(AppSettingsKey.kidsApprovedChannels) private var kidsApprovedChannelsRaw: String = "[]"
     @AppStorage(AppSettingsKey.kidsApprovedFilms) private var kidsApprovedFilmsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsHiddenFilms) private var kidsHiddenFilmsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsMovieCeiling) private var kidsMovieCeilingRaw: String = ""
+    @AppStorage(AppSettingsKey.kidsTVCeiling) private var kidsTVCeilingRaw: String = ""
+    @State private var kidsHistoryAllowed: Set<String> = []
     @AppStorage(AppSettingsKey.activeProfileId) private var activeProfileIdRaw: String = ""
     @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails: Bool = true
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
@@ -440,7 +444,7 @@ struct OnDemandContentViewV2: View {
             return playlist.slug + "@" + String(stamp)
         }
         parts.append(stamps.joined(separator: ","))
-        parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw)
+        parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw + kidsHiddenFilmsRaw + kidsMovieCeilingRaw + kidsTVCeilingRaw)
         return parts.joined(separator: "|")
     }
 
@@ -478,8 +482,11 @@ struct OnDemandContentViewV2: View {
         // This profile's history only (Dec 10, 2026), and
         // a kids profile only its approved titles in it.
         let restriction = KidsRestrictionV2.current()
+        let importedOn = Set(importedValues.map(\.key))
         return ContinueWatchingBuilderV2.entries(resumeRows
-            .filter { $0.profileId == HistoryProfileV2.currentId() && restriction.allowsFilm($0.contentKey) }
+            .filter { $0.profileId == HistoryProfileV2.currentId()
+                && (!restriction.isKids || kidsHistoryAllowed.contains($0.contentKey)
+                    || importedOn.contains($0.contentKey)) }
             .map {
             ResumeSnapshotV2(
                 key: $0.contentKey, title: $0.title, year: $0.year,
@@ -496,7 +503,13 @@ struct OnDemandContentViewV2: View {
     /// conversion is a render-time map, not a catalog
     /// walk.
     private var importedValues: [ImportedVideoValueV2] {
-        importedVideos.map(ImportedVideoValueV2.init)
+        let profile = activeProfile
+        return importedVideos.map(ImportedVideoValueV2.init).filter {
+            ImportedEnablementV2.isEnabled(
+                explicit: profile?.settings.importedGroupEnabled[$0.groupKey],
+                importedByProfileId: $0.importedByProfileId,
+                profileId: profile?.id, isKids: isKidsProfile)
+        }
     }
 
     /// Browse is always the held catalog (Dec 10, 2026):
@@ -678,6 +691,12 @@ struct OnDemandContentViewV2: View {
             }
         }
         .task(id: catalogKey) { requestCatalogRebuild() }
+        .task(id: "history|" + catalogKey + "|\(resumeRows.count)") {
+            kidsHistoryAllowed = KidsHistoryFenceV2.allowedKeys(
+                resumeRows.filter { $0.profileId == HistoryProfileV2.currentId() }
+                    .map(\.contentKey),
+                restriction: KidsRestrictionV2.current(), context: modelContext)
+        }
         .task(id: tmdbRailsKey) { await loadTmdbRails() }
         .onChange(of: railsCenter.entries) { _, _ in
             // A background revalidate landed: swap whole,
@@ -912,7 +931,7 @@ struct OnDemandContentViewV2: View {
                     railSection(rail)
                 }
             }
-            if showImportedVideos && !importedValues.isEmpty && !isKidsProfile {
+            if showImportedVideos && !importedValues.isEmpty {
                 importedVideosSection
             }
             if showHighestRated && !rails.highestRated.isEmpty {

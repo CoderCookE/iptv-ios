@@ -48,6 +48,19 @@ struct TVApproveForKidsView: View {
                                 ? "checkmark.circle.fill" : "figure.child")
                     }
                 }
+                if isFilm {
+                    ForEach(kidsProfiles) { profile in
+                        let hidden = profile.settings.hiddenFilmKeys.contains(key)
+                        Button {
+                            KidsApprovalV2.toggleHidden(
+                                key: key, profile: profile, context: modelContext)
+                        } label: {
+                            Label(hidden ? "Hidden from \(profile.name) - unhide"
+                                    : "Hide from \(profile.name)",
+                                  systemImage: hidden ? "eye.slash.fill" : "eye.slash")
+                        }
+                    }
+                }
                 if KidsApprovalLogicV2.showsAllKids(kidsCount: kidsProfiles.count) {
                     let all = kidsProfiles.allSatisfy {
                         (isFilm ? $0.settings.approvedFilmKeys
