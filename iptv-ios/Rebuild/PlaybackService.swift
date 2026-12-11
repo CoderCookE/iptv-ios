@@ -74,6 +74,8 @@ struct ChannelPlayDataV2: Equatable, Sendable {
     var vpnOnly: Bool = false
     /// Origins in rank order, auth resolved.
     var origins: [StreamOrigin] = []
+    /// Eric picked the first origin himself (Play from...).
+    var manualOrigin: Bool = false
     var ranOnMainThread: Bool = false
 }
 
@@ -160,6 +162,10 @@ actor PlaybackService {
             return StreamOrigin(url: origin.url, referer: headers.referer,
                                 userAgent: headers.userAgent, authorization: authorization)
         }
+        // Last worked on this device first (OriginChoiceV2).
+        result.origins = OriginChoiceV2.ordered(
+            result.origins,
+            firstHash: OriginChoiceV2.rememberedHash(channelKey: channel.key))
         return result
     }
 

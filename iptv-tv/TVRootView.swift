@@ -199,6 +199,14 @@ final class TVPlaybackPresenter: ObservableObject {
         }
     }
 
+    func playData(channelKey: String) async -> ChannelPlayDataV2 {
+        await service.channelPlayData(channelKey: channelKey)
+    }
+    func play(data: ChannelPlayDataV2) {
+        generation += 1
+        selection = .live(data)
+    }
+
     /// Play a film: fetch its play data under the
     /// caller's enabled set (the tab's filter set — the
     /// same set the catalog was loaded with), route it,

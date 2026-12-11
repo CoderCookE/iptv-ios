@@ -63,6 +63,9 @@ struct TVPlayerView: View {
     @State private var handedToVlc = false
     @State private var fallbackNote: String?
     @State private var showDetails = false
+    @State private var showingSources = false
+    @State private var overrideData: ChannelPlayDataV2?
+    private var activeData: ChannelPlayDataV2 { overrideData ?? data }
 
     var body: some View {
         if handedToVlc {
@@ -184,10 +187,27 @@ struct TVPlayerView: View {
                 }
             }
             .buttonStyle(.borderedProminent)
+            if activeData.origins.count > 1 {
+                Button("Try another source") { showingSources = true }
+            }
             Button("Details") { showDetails = true }
             Button("Back") { dismiss() }
         }
         .foregroundStyle(.white)
+        .sheet(isPresented: $showingSources) {
+            NavigationStack {
+                OriginPickerV2(data: activeData, diagnostic: viewModel.diagnostic) { chosen in
+                    overrideData = chosen
+                    failureBaseline = viewModel.terminalStreamFailures
+                    handedToVlc = false
+                    Task {
+                        await viewModel.play(
+                            data: chosen,
+                            vpnDetected: VpnMonitor.shared.isVpnDetected)
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showDetails) {
             NavigationStack {
                 DiagnosticsTextViewV2(

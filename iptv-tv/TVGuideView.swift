@@ -139,6 +139,8 @@ struct TVGuideView: View {
     @Query private var favorites: [FavoriteV2]
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
+    @State private var sourcePickerData: ChannelPlayDataV2?
+    @State private var showingSourcePicker = false
     @EnvironmentObject private var runner: GuideLoadRunner
     @EnvironmentObject private var center: GuideLoadCenter
     @EnvironmentObject private var signals: TVLoadSignals
@@ -385,6 +387,12 @@ struct TVGuideView: View {
             focus: $focus,
             onPlay: { presenter.play(channelKey: $0.key) },
             onToggleFavorite: { toggleFavorite($0) },
+            onPlayFrom: { row in
+                Task {
+                    sourcePickerData = await presenter.playData(channelKey: row.key)
+                    showingSourcePicker = true
+                }
+            },
             onRowAppeared: { model.rowAppeared($0) })
     }
 
@@ -392,6 +400,15 @@ struct TVGuideView: View {
 
     var body: some View {
         Group { guideContent }
+        .sheet(isPresented: $showingSourcePicker) {
+            if let sourcePickerData {
+                NavigationStack {
+                    OriginPickerV2(data: sourcePickerData) { chosen in
+                        presenter.play(data: chosen)
+                    }
+                }
+            }
+        }
         .task(id: owedGuideKey) { await runner.fetchOwedGuides() }
         .task(id: derivedKey) { await rebuildGuide() }
         .task(id: windowKey) { await loadWindow() }

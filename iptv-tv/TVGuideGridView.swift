@@ -66,6 +66,7 @@ struct TVGuideGridView: View {
     @FocusState.Binding var focus: TVGuideFocus?
     let onPlay: (ChannelRow) -> Void
     let onToggleFavorite: (ChannelRow) -> Void
+    var onPlayFrom: (ChannelRow) -> Void = { _ in }
     let onRowAppeared: (String) -> Void
 
     // Density (Dec 10, 2026 — Eric's screenshot: five
@@ -170,6 +171,7 @@ struct TVGuideGridView: View {
         .contextMenu {
             if !locked {
                 Button("Play") { onPlay(row) }
+                Button("Play from…") { onPlayFrom(row) }
             }
             Button(favoriteKeys.contains(row.key)
                 ? "Remove favorite" : "Add favorite") {

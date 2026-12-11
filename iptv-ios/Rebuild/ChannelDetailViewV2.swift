@@ -145,13 +145,22 @@ struct ChannelDetailViewV2: View {
                         }
                     }
                 }
-                if let playData, playData.origins.count > 1 {
-                    Section("All sources (\(playData.origins.count))") {
-                        ForEach(Array(playData.origins.enumerated()), id: \.offset) { _, origin in
-                            Text(origin.url)
-                                .font(.caption)
-                                .lineLimit(2)
-                                .textSelection(.enabled)
+                if let playData, playData.origins.count > 1, let playback {
+                    Section("Play from… (\(playData.origins.count) sources)") {
+                        ForEach(Array(playData.origins.enumerated()), id: \.offset) { index, origin in
+                            Button {
+                                playback.startChannel(
+                                    data: OriginChoiceV2.choosing(playData, origin: origin))
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(OriginChoiceV2.line(index: index, origin: origin))
+                                    if index == 0 {
+                                        Text("Last worked on this device - Play starts here")
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+                            .disabled(isVpnLocked)
                         }
                     }
                 }

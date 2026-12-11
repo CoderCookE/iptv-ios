@@ -205,6 +205,7 @@ struct LivePlayerSheetV2: View {
     @ObservedObject var model: LivePlayerModelV2
     let data: ChannelPlayDataV2
     @State private var stopped = false
+    @State private var showingSources = false
 
     init(center: PlaybackCenterV2, data: ChannelPlayDataV2) {
         self.center = center
@@ -287,6 +288,15 @@ struct LivePlayerSheetV2: View {
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
+                if data.origins.count > 1 {
+                    Button {
+                        showingSources = true
+                    } label: {
+                        Label("Try another source", systemImage: "list.bullet")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                }
             }
             if let diagnostic = model.diagnostic {
                 PlaybackDetailsV2(diagnostic: diagnostic)
@@ -312,6 +322,14 @@ struct LivePlayerSheetV2: View {
             }
         }
         .padding()
+        .sheet(isPresented: $showingSources) {
+            NavigationStack {
+                OriginPickerV2(data: data, diagnostic: model.diagnostic) { chosen in
+                    stopped = false
+                    center.startChannel(data: chosen)
+                }
+            }
+        }
     }
 }
 

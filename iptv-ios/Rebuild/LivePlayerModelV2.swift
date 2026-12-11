@@ -186,7 +186,10 @@ final class LivePlayerModelV2: ObservableObject {
         sessionTagsThisOpening = []
         currentDiagnostic = PlayDiagnostic(
             channelName: data.channelName, sessionId: "", startedAt: Date())
-        recordStep("Play started", "\(origins.count) origin\(origins.count == 1 ? "" : "s")")
+        recordStep("Play started", "\(origins.count) origin\(origins.count == 1 ? "" : "s")"
+            + (data.manualOrigin
+               ? " - manual choice: \(origins.first?.host ?? "?") first, picked by Eric"
+               : " - last-worked origin first"))
         guard await LocalProxyServer.shared.start() != nil else {
             isLoading = false
             recordStep("Local proxy failed to start", "")
@@ -366,6 +369,11 @@ final class LivePlayerModelV2: ObservableObject {
                         self.isLoading = false
                         self.isPlaying = true
                         self.recordStep("Player ready — playing", "origin \(self.originIndex + 1) of \(self.origins.count)")
+                        if self.origins.indices.contains(self.originIndex) {
+                            OriginChoiceV2.remember(
+                                channelKey: self.currentKey,
+                                originURL: self.origins[self.originIndex].url)
+                        }
                         self.finishDiagnostic(errorChain: "", failingURL: "")
                         if self.originIndex > 0 {
                             self.statusMessage = "Playing via alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
