@@ -275,87 +275,95 @@ struct TVGuideView: View {
             + "|\(epgLoadingSlugs.sorted().joined(separator: ","))"
     }
 
+    /// Typed, out of body (Dec 10, 2026 compile fix:
+    /// the body mega-expression timed the type checker
+    /// out at line 280 on Eric's Mac). Same identity,
+    /// same values - only the expression is broken up.
+    private var owedGuideKey: String {
+        let owed: [String] = livePlaylists.filter(\.epgRefetchOwed).map(\.slug)
+        let profile: String = ProfileStoreV2.activeProfileId ?? ""
+        return owed.joined(separator: ",") + "|" + profile
+    }
+
+    private func rebuildGuide() async {
+        guard !livePlaylists.isEmpty else { return }
+        let filter = TVGuideFilterLogic.filter(
+            slugs: livePlaylists.map(\.slug),
+            category: favoritesOnly ? nil : selectedCategory,
+            favoritesOnly: favoritesOnly,
+            favoriteKeys: Array(favoriteKeys),
+            adultVisible: adultVisible,
+            defaultCountry: defaultGuideCountry,
+            onlyGuideData: onlyGuideData,
+            hiddenCategories: hiddenLiveCategories)
+        let tick: Int = signals.loadProgressTick + signals.guideTick
+        await model.rebuild(
+            key: derivedKey, filter: filter,
+            refreshEpoch: signals.refreshEpoch,
+            loadProgressTick: tick, loadInFlight: loadInFlight)
+        ensureFocus()
+    }
+
+    private func loadWindow() async {
+        guard !model.rows.isEmpty else { return }
+        let signature = GuideWindowSignatureV2(
+            channelIds: model.rows.map(\.tvgKey),
+            windowStart: windowStart,
+            hoursShown: TVGuideGridMath.fetchedHours,
+            epgLoadingSlugs: epgLoadingSlugs,
+            channelsVersion: model.channelsVersion)
+        await windowStore.loadIfNeeded(signature, service: model.catalog)
+    }
+
+    @ViewBuilder private var guideContent: some View {
+        if livePlaylists.isEmpty {
+            TVEmptySourcesView(
+                sourcesSwitchedOff: playlists.contains { $0.kind.isLive },
+                isSeeding: isSeedingSamples,
+                message: sampleSeedMessage,
+                onAddSource: { showingAddSource = true },
+                onLoadSamples: { loadSampleSources() },
+                onLoadPluto: { loadPlutoSample() })
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                header
+                if !model.hasLoadedOnce {
+                    loadingState
+                } else if model.rows.isEmpty {
+                    emptyState
+                } else {
+                    detailStrip
+                    guideGrid
+                    footer
+                }
+            }
+            .padding(.horizontal, 48)
+        }
+    }
+
+    private var guideGrid: some View {
+        TVGuideGridView(
+            rows: model.rows,
+            windowStore: windowStore,
+            windowStart: windowStart,
+            hourOffset: hourOffset,
+            now: now,
+            epgLoadingSlugs: epgLoadingSlugs,
+            vpnLockedSlugs: vpnLockedSlugs,
+            favoriteKeys: favoriteKeys,
+            focus: $focus,
+            onPlay: { presenter.play(channelKey: $0.key) },
+            onToggleFavorite: { toggleFavorite($0) },
+            onRowAppeared: { model.rowAppeared($0) })
+    }
+
     // MARK: - Body
 
     var body: some View {
-        Group {
-            if livePlaylists.isEmpty {
-                TVEmptySourcesView(
-                    // Stored live playlists, every one switched
-                    // off for this profile, is not "no sources"
-                    // - the iPhone says so, and offering the
-                    // samples there would re-load a disabled
-                    // Free-TV row and change nothing on screen.
-                    sourcesSwitchedOff: playlists.contains { $0.kind.isLive },
-                    isSeeding: isSeedingSamples,
-                    message: sampleSeedMessage,
-                    onAddSource: { showingAddSource = true },
-                    onLoadSamples: { loadSampleSources() },
-                    onLoadPluto: { loadPlutoSample() })
-            } else {
-                VStack(alignment: .leading, spacing: 8) {
-                    header
-                    if !model.hasLoadedOnce {
-                        loadingState
-                    } else if model.rows.isEmpty {
-                        emptyState
-                    } else {
-                        detailStrip
-                        TVGuideGridView(
-                            rows: model.rows,
-                            windowStore: windowStore,
-                            windowStart: windowStart,
-                            hourOffset: hourOffset,
-                            now: now,
-                            epgLoadingSlugs: epgLoadingSlugs,
-                            vpnLockedSlugs: vpnLockedSlugs,
-                            favoriteKeys: favoriteKeys,
-                            focus: $focus,
-                            onPlay: { presenter.play(channelKey: $0.key) },
-                            onToggleFavorite: { toggleFavorite($0) },
-                            onRowAppeared: { model.rowAppeared($0) })
-                        footer
-                    }
-                }
-                .padding(.horizontal, 48)
-            }
-        }
-        .task(id: livePlaylists.filter(\.epgRefetchOwed)
-            .map(\.slug).joined(separator: ",")
-            + "|" + (ProfileStoreV2.activeProfileId ?? "")) {
-            await runner.fetchOwedGuides()
-        }
-        .task(id: derivedKey) {
-            // No sources, no scan: the empty state above
-            // needs nothing from the catalog.
-            guard !livePlaylists.isEmpty else { return }
-            await model.rebuild(
-                key: derivedKey,
-                filter: TVGuideFilterLogic.filter(
-                    slugs: livePlaylists.map(\.slug),
-                    category: favoritesOnly ? nil : selectedCategory,
-                    favoritesOnly: favoritesOnly,
-                    favoriteKeys: Array(favoriteKeys),
-                    adultVisible: adultVisible,
-                    defaultCountry: defaultGuideCountry,
-                    onlyGuideData: onlyGuideData,
-                    hiddenCategories: hiddenLiveCategories),
-                refreshEpoch: signals.refreshEpoch,
-                loadProgressTick: signals.loadProgressTick + signals.guideTick,
-                loadInFlight: loadInFlight)
-            ensureFocus()
-        }
-        .task(id: windowKey) {
-            guard !model.rows.isEmpty else { return }
-            await windowStore.loadIfNeeded(
-                GuideWindowSignatureV2(
-                    channelIds: model.rows.map(\.tvgKey),
-                    windowStart: windowStart,
-                    hoursShown: TVGuideGridMath.fetchedHours,
-                    epgLoadingSlugs: epgLoadingSlugs,
-                    channelsVersion: model.channelsVersion),
-                service: model.catalog)
-        }
+        Group { guideContent }
+        .task(id: owedGuideKey) { await runner.fetchOwedGuides() }
+        .task(id: derivedKey) { await rebuildGuide() }
+        .task(id: windowKey) { await loadWindow() }
         .task {
             // Re-render now/next and the now line about
             // once a minute; the window rolls with the hour

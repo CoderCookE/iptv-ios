@@ -154,6 +154,14 @@ struct GuideViewV2: View {
     /// sheet without Play, no mini-player).
     var playback: PlaybackCenterV2? = nil
 
+    /// Typed, out of body (type-checker timeout class,
+    /// Dec 10, 2026 - TV Guide hit it first).
+    private var owedGuideKey: String {
+        let owed: [String] = livePlaylists.filter(\.epgRefetchOwed).map(\.slug)
+        let profile: String = ProfileStoreV2.activeProfileId ?? ""
+        return owed.joined(separator: ",") + "|" + profile
+    }
+
     var body: some View {
         Group {
             if let services {
@@ -1080,9 +1088,7 @@ struct GuideContentViewV2: View {
                 seedDefaultFilters()
                 if !Task.isCancelled { launchGate.markLoaded("launch") }
             }
-            .task(id: livePlaylists.filter(\.epgRefetchOwed)
-                .map(\.slug).joined(separator: ",")
-                + "|" + (ProfileStoreV2.activeProfileId ?? "")) {
+            .task(id: owedGuideKey) {
                 await runner.fetchOwedGuides()
             }
             .task(id: derivedKey) {
