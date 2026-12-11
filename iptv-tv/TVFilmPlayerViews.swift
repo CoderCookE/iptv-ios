@@ -193,7 +193,16 @@ struct TVVlcFilmPlayerView: View {
         // nothing else focusable over a playing film, so
         // there is no trap to fall into — Menu still
         // dismisses the cover, as it does everywhere.
-        .focusable()
+        // The error and finished screens own the remote
+        // (Dec 11, 2026, the VLC live force-quit): a
+        // focusable surface eating moves over buttons is
+        // a trap, whatever the comment above once said.
+        .focusable((viewModel.errorMessage == nil || viewModel.isPlaying)
+            && !viewModel.isFinished)
+        .onExitCommand {
+            viewModel.stop()
+            dismiss()
+        }
         .onMoveCommand { direction in
             transportWake += 1
             switch direction {

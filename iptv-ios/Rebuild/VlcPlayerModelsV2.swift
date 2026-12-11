@@ -262,6 +262,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         preferredSourceURL: String? = nil
     ) async {
         stop()
+        let generation = playGeneration
         lastPlayData = data
         lastResumeFrom = resumeFrom
         lastPreferredSourceURL = preferredSourceURL
@@ -298,6 +299,9 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
             errorMessage = "The local proxy couldn't start, so the film can't be relayed."
             return
         }
+        // Exit during the await wins: a retry the user
+        // already left never starts behind the Guide.
+        guard generation == playGeneration else { return }
         recordStep("Local proxy running", "")
         if drawableView == nil {
             pendingPlay = true
@@ -802,6 +806,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     /// state is the caller's).
     func play(data: ChannelPlayDataV2, vpnDetected: Bool) async {
         stop()
+        let generation = playGeneration
         lastPlayData = data
         origins = data.origins
         originIndex = 0
@@ -827,6 +832,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             errorMessage = "The local proxy couldn't start, so the stream can't be relayed."
             return
         }
+        guard generation == playGeneration else { return }
         recordStep("Local proxy running", "")
         if drawableView == nil {
             pendingPlay = true

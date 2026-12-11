@@ -60,6 +60,7 @@ struct TVVlcPlayerView: View {
     @State private var handedToAv = false
     @State private var hintShown = true
     @State private var hintWake = 0
+    @State private var exiting = false
 
     var body: some View {
         if handedToAv {
@@ -115,7 +116,17 @@ struct TVVlcPlayerView: View {
         // The surface holds focus so the remote reaches
         // these; every press also wakes the hint for its
         // four seconds (TransientOverlayV2).
-        .focusable()
+        // NOT focusable over the error screen (Eric,
+        // Dec 11, 2026, force quit after a failed video):
+        // the surface held focus and onMoveCommand ate
+        // every remote move, so Retry, Details and Back
+        // were unreachable behind it.
+        .focusable(viewModel.errorMessage == nil || viewModel.isPlaying)
+        .onExitCommand {
+            exiting = true
+            viewModel.stop()
+            dismiss()
+        }
         .onMoveCommand { _ in hintWake += 1 }
         .onTapGesture { hintWake += 1 }
         .onPlayPauseCommand {
@@ -127,7 +138,7 @@ struct TVVlcPlayerView: View {
             // The iPhone contract on the TV (Dec 11, 2026):
             // one fresh VLC retry, then the native player,
             // then the error with its Details.
-            guard allowFallback, let failureBaseline else { return }
+            guard allowFallback, !exiting, let failureBaseline else { return }
             switch LiveFallbackV2.step(
                 terminalFailuresThisOpening: count - failureBaseline) {
             case .retrySamePlayer:
