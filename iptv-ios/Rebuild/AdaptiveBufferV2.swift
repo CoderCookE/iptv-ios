@@ -6,14 +6,14 @@
 // it"; 23:29: "maybe we shoot for a smaller range like
 // 20-40 seconds?"). So 20-40, never 60.
 //
-// Steps: live 20 / 26 / 33 / 40 - each about a quarter
+// Steps (25-45 since Dec 11, 2026; originally 20/26/33/40): live 25 / 31 / 38 / 45 - each about a quarter
 // more than the last, enough to change whether a brief
 // upstream stall reaches the screen, small enough that
 // one step is not a visible jump in live delay. Films
 // keep their higher start inside the same ceiling:
-// 30 / 35 / 40 (a film has no live edge to fall behind,
+// 35 / 40 / 45 (a film has no live edge to fall behind,
 // but a bigger buffer is still a slower start and more
-// memory, so it shares the 40 cap).
+// memory, so it shares the 45 cap).
 //
 // What counts as a stall is the playhead NOT ADVANCING
 // while playback is intended, after playback has really
@@ -52,8 +52,15 @@ import SwiftUI
 /// The pure policy: ladders, when a stall earns a step,
 /// when a clean session gives one back.
 nonisolated enum AdaptiveBufferPolicyV2 {
-    nonisolated static let liveSteps: [Double] = [20, 26, 33, 40]
-    nonisolated static let vodSteps: [Double] = [30, 35, 40]
+    // 25-45 (Eric, Dec 11, 2026 01:10 EST: "update the
+    // default buffer to 25 -> 45"; was 20-40). Same step
+    // COUNT, deliberately: learning is stored as a step
+    // index per host, so migration is the ladder itself --
+    // a host at the old 20 start is at 25, a host that
+    // earned the old 40 ceiling is at 45 (never lowered),
+    // nothing reset, no stored value rewritten.
+    nonisolated static let liveSteps: [Double] = [25, 31, 38, 45]
+    nonisolated static let vodSteps: [Double] = [35, 40, 45]
     /// A playhead frozen this long, playback intended,
     /// is one real stall.
     nonisolated static let stallSeconds: Double = 2.5
@@ -109,12 +116,18 @@ nonisolated enum AdaptiveBufferPolicyV2 {
 
     /// VLC network-caching for a step. Deliberately NOT
     /// the AVPlayer seconds: libvlc fills this cache
-    /// before it starts, so 40 s here would be a 40 s
+    /// before it starts, so 45 s here would be a 45 s
     /// channel change. The ladder still moves the right
     /// way, from tonight's proven bases.
     static func vlcMilliseconds(step: Int, live: Bool) -> Int {
-        let ladder = live ? [5_000, 7_000, 9_000, 12_000]
-                          : [8_000, 10_000, 12_000]
+        // Raised with the 25-45 range but capped well
+        // under it (15s live, 16s film): network-caching
+        // is memory libvlc holds and time it spends
+        // filling, and 45s of a high-bitrate stream on a
+        // 2 GB A8 is a memory claim and a slow channel
+        // change. Diagnostics show target and cache both.
+        let ladder = live ? [6_000, 9_000, 12_000, 15_000]
+                          : [10_000, 13_000, 16_000]
         return ladder[min(max(0, step), ladder.count - 1)]
     }
 
@@ -218,7 +231,12 @@ final class AdaptiveBufferCenterV2 {
 
     var fixedSeconds: Double? {
         let raw = defaults.string(forKey: AppSettingsKey.bufferMode) ?? "auto"
-        return Double(raw)
+        guard let value = Double(raw) else { return nil }
+        // A fixed choice from the 20-40 era maps to the
+        // same ladder step in 25-45; anything else clamps
+        // into the range. Read defensively, never reset.
+        let migrated: [Double: Double] = [20: 25, 26: 31, 33: 38, 40: 45]
+        return migrated[value] ?? min(45, max(25, value))
     }
 
     private var stepsByKey: [String: Int] {
@@ -366,7 +384,7 @@ final class AdaptiveBufferMonitorV2 {
 }
 
 /// Settings -> Playback, both platforms: Auto by
-/// default, fixed choices inside the same 20-40 range,
+/// default, fixed choices inside the same 25-45 range,
 /// the tradeoff in plain words, and what auto has
 /// learned. Every row is a picker or a button, so the
 /// TV screen keeps a focus stop in every state.
@@ -377,13 +395,13 @@ struct BufferSettingsSectionV2: View {
     var body: some View {
         Section("Buffering") {
             Picker("Buffer ahead", selection: $bufferMode) {
-                Text("Auto (20-40 seconds)").tag("auto")
-                Text("20 seconds").tag("20")
-                Text("26 seconds").tag("26")
-                Text("33 seconds").tag("33")
-                Text("40 seconds").tag("40")
+                Text("Auto (25-45 seconds)").tag("auto")
+                Text("25 seconds").tag("25")
+                Text("31 seconds").tag("31")
+                Text("38 seconds").tag("38")
+                Text("45 seconds").tag("45")
             }
-            Text("Auto starts live at 20 seconds and films at 30. If the picture really freezes mid-stream, that host's buffer grows a step at a time, up to 40 seconds, and a long clean session lowers it again. A bigger buffer means a slower start and channel change, and live runs that much further behind - 40 is the cap, so it never drifts minutes behind. The native player takes a bigger buffer mid-stream; VLC takes it from the next opening.")
+            Text("Auto starts live at 25 seconds and films at 35. If the picture really freezes mid-stream, that host's buffer grows a step at a time, up to 45 seconds, and a long clean session lowers it again. A channel that only publishes a short live window gets what the window can hold, and the playback record says so. A bigger buffer means a slower start and channel change, and live runs that much further behind - 45 is the cap, so it never drifts minutes behind. The native player takes a bigger buffer mid-stream; VLC caches less on purpose (up to 15 seconds live, so channel changes stay quick) and takes a new size from the next opening.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
             Text(learned)
@@ -394,13 +412,19 @@ struct BufferSettingsSectionV2: View {
                 learned = AdaptiveBufferCenterV2.shared.learnedSummary
             }
         }
+        .onAppear {
+            // A fixed tag from the 20-40 era has no picker
+            // row anymore; show its migrated step.
+            let migrated = ["20": "25", "26": "31", "33": "38", "40": "45"]
+            if let new = migrated[bufferMode] { bufferMode = new }
+        }
     }
 }
 
 /// The live playlist window, and the buffer it can honestly
 /// hold (Eric, Dec 10, 2026 23:48 EST, US ABC New York on
 /// the Apple TV: 6 segments, same sequence re-served).
-/// Six 6-second segments is a 36-second window, so a 40s
+/// Six 6-second segments is a 36-second window, so a 45s
 /// adaptive target asks AVPlayer for more future than the
 /// panel publishes - it can never be satisfied, and the
 /// player sits permanently short of its own goal. The

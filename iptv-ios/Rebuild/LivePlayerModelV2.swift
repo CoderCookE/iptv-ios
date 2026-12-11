@@ -313,6 +313,7 @@ final class LivePlayerModelV2: ObservableObject {
                 // a 6-segment window cannot hold a 40s goal.
                 let durations = LocalProxyServer.shared
                     .liveSegmentDurations(sessionId: session)
+                let target = seconds
                 let seconds = LiveWindowV2.clamped(
                     target: seconds, durations: durations)
                 item?.preferredForwardBufferDuration = seconds
@@ -320,7 +321,7 @@ final class LivePlayerModelV2: ObservableObject {
                     seconds: seconds, sessionId: session)
                 self?.recordStep(
                     "Buffer raised",
-                    "the picture froze mid-stream, so this host now buffers \(Int(seconds))s ahead, clamped to the published window (\(LiveWindowV2.note(durations: durations)))")
+                    "the picture froze mid-stream, so this host's target is \(Int(target))s and it now buffers \(Int(seconds))s ahead\(seconds < target ? " - the published window allows no more" : "") (\(LiveWindowV2.note(durations: durations)))")
                 if let diagnostic = self?.diagnostic {
                     LastDiagnosticsV2.publish(diagnostic)
                 }
@@ -675,16 +676,16 @@ nonisolated enum LiveFallbackV2 {
 /// wrong on one of them). Revisit if Eric feels the
 /// live delay.
 nonisolated enum PlaybackBufferV2 {
-    static let liveSeconds: Double = 20
-    static let vodSeconds: Double = 30
+    static let liveSeconds: Double = 25
+    static let vodSeconds: Double = 35
     /// VLC network caching, ms (libvlc default 1000).
-    static let vlcLiveMilliseconds = 5_000
+    static let vlcLiveMilliseconds = 6_000
     /// Left at 8 s on purpose (Dec 10, 2026 23:11: the
     /// 4K MKV that reported buffering dozens of times a
     /// second PLAYED FINE - delegate noise, not a cache
     /// problem, and a bigger cache can mean a slower
     /// start for no gain Eric asked for).
-    static let vlcVodMilliseconds = 8_000
+    static let vlcVodMilliseconds = 10_000
     /// Proxy prefetch: newest live segment only, this
     /// many kept per session, none bigger than this.
     static let prefetchSegmentsPerSession = 4

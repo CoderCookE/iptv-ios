@@ -480,7 +480,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
         media.addOption(":network-caching=\(caching)")
         recordStep("Decode", VlcDecodeV2.apply(media))
-        recordStep("Buffer", "VLC cache \(caching / 1000)s - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false).note); VLC takes a new cache size from the next opening, not mid-film")
+        recordStep("Buffer", "VLC cache \(caching / 1000)s of a \(Int(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false).seconds))s learned target (capped below it) - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false).note); VLC takes a new cache size from the next opening, not mid-film")
         monitor.start(
             playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },
             intendedPlaying: { [weak self] in
@@ -1084,7 +1084,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
         media.addOption(":network-caching=\(caching)")
         recordStep("Decode", VlcDecodeV2.apply(media))
-        recordStep("Buffer", "VLC cache \(caching / 1000)s - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).note); VLC takes a new cache size from the next opening")
+        recordStep("Buffer", "VLC cache \(caching / 1000)s of a \(Int(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).seconds))s learned target (VLC cache is capped below the target so starts stay quick) - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).note); VLC takes a new cache size from the next opening")
         monitor.start(
             playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },
             intendedPlaying: { [weak self] in
@@ -1094,7 +1094,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             onStep: { [weak self] seconds in
                 self?.recordStep(
                     "Buffer raised for next time",
-                    "the picture froze mid-stream; VLC's cache is a start-time option, so this host's bigger buffer (\(Int(seconds))s target, 40s cap) applies from the next opening")
+                    "the picture froze mid-stream; VLC's cache is a start-time option, so this host's bigger buffer (\(Int(seconds))s target, 45s cap) applies from the next opening")
             })
         media.delegate = self
         player.media = media

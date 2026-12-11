@@ -1,5 +1,5 @@
 // AdaptiveBufferTests.swift
-// The 20-40s adaptive buffer policy and stall detector,
+// The 25-45s adaptive buffer policy and stall detector,
 // pure values driven with an injected clock.
 
 import Foundation
@@ -7,11 +7,11 @@ import Testing
 @testable import iptv_ios
 
 @Suite struct AdaptiveBufferTests {
-    @Test func laddersStayInsideTwentyToForty() {
-        #expect(AdaptiveBufferPolicyV2.liveSteps == [20, 26, 33, 40])
-        #expect(AdaptiveBufferPolicyV2.vodSteps == [30, 35, 40])
-        #expect(AdaptiveBufferPolicyV2.seconds(step: 99, live: true) == 40)
-        #expect(AdaptiveBufferPolicyV2.seconds(step: -1, live: false) == 30)
+    @Test func laddersStayInsideTwentyFiveToFortyFive() {
+        #expect(AdaptiveBufferPolicyV2.liveSteps == [25, 31, 38, 45])
+        #expect(AdaptiveBufferPolicyV2.vodSteps == [35, 40, 45])
+        #expect(AdaptiveBufferPolicyV2.seconds(step: 99, live: true) == 45)
+        #expect(AdaptiveBufferPolicyV2.seconds(step: -1, live: false) == 35)
     }
     @Test func escalationRespectsCooldownAndCeiling() {
         #expect(AdaptiveBufferPolicyV2.escalatedStep(current: 0, live: true, secondsSinceLastStep: nil) == 1)
@@ -52,8 +52,8 @@ import Testing
         #expect(!d.sample(playhead: 600, intendedPlaying: true, now: start.addingTimeInterval(61)))
     }
     @Test func vlcCacheMovesTheRightWayWithoutTheStartDelay() {
-        #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 0, live: true) == 5000)
-        #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 3, live: true) == 12000)
-        #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 0, live: false) == 8000)
+        #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 0, live: true) == 6000)
+        #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 3, live: true) == 15000)
+        #expect(AdaptiveBufferPolicyV2.vlcMilliseconds(step: 0, live: false) == 10000)
     }
 }

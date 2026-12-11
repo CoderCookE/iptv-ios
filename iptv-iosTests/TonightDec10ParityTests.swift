@@ -310,8 +310,8 @@ struct EpgTierTests {
     }
 
     @Test func bufferDefaults() {
-        #expect(PlaybackBufferV2.liveSeconds == 20)
-        #expect(PlaybackBufferV2.vlcLiveMilliseconds == 5_000)
+        #expect(PlaybackBufferV2.liveSeconds == 25)
+        #expect(PlaybackBufferV2.vlcLiveMilliseconds == 6_000)
         #expect(PlaybackBufferV2.prefetchSegmentsPerSession == 4)
     }
 }
