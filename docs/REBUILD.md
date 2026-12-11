@@ -3444,3 +3444,209 @@ evidence. RelatedFilmsService's walk remains in the
 tree, uncalled by detail, pending deletion with its
 tests. Not compiled here; TV focus (episode row +
 Sources, recommendations re-landing) needs the remote.
+
+## Dec 11, 2026 morning — episode details, manual regroup
+
+Eric, 07:36 EST: "we also want the episode details to
+show up?" and "I can run the regroup manually".
+
+Identity version 2 (`ShowIdentityV2.version`): the word
+forms (Season 1 Episode 4, Season 01, Ep. 4, Season 1
+E04, S1 Ep 4, S01EP04), S01.E04/S01_E04, 1x04 by
+arithmetic (one/two season digits so 1920x1080 cannot,
+two/three episode digits so 16x9/4x4/24x7 cannot, season
+at most 60, nothing glued to either side), and bare
+Episode N only behind a separator, into Season 1 — the
+one season ever assumed, said in the header, because
+space-only is "Star Wars Episode 4". Still out: the
+group label (genre and country live there), bare E04,
+absolute numbers, dates, Part/Vol, Season N alone. The
+SxxExx caps are untouched so grouped rows never move;
+strongest shape wins regardless of position. Rules were
+simulated in a faithful Python port over 46 titles
+before push, and the fixtures are tests.
+
+The regroup is a button (Settings → Data → Series
+grouping, both platforms, confirmation first), never a
+launch pass. Ungrouped TV rows only: a full re-stamp
+could move rows between shows under rules not in force
+when their card and Continue Watching were built, and
+version 2 can only newly help rows version 1 left
+showless. The backfill's machinery: persisted
+(title, key) cursor, standard pace (1,000-row TV pages,
+2,000 phone, rest at least the page's cost), bulk gate
+per page, playback waited out, fresh context, one
+page's shows, the same bookkeeping (an existing show
+keeps its card and gains counts in the same save; a new
+show is created once across pages). Cancel keeps the
+checkpoint; an older-rules checkpoint is not resumable.
+Refused plainly until grouping is ready, while it runs,
+with grouping off, and in safe mode. Counts
+before/checked/grouped/new shows/joined existing, and
+remaining as a fresh count at the end.
+
+Episode details: no season endpoint existed.
+`/tv/<id>/season/<n>` carries a season whole, so one
+call per season opened, 30-day cache, stale fallback,
+shared throttle, no negative-caching a missing season.
+The id is the header's own match and
+`TmdbDetailsV2.isTVDetails` refuses a movie-fallback
+match (a film's id at a TV endpoint is another show).
+Matching keeps only shown episode numbers — the kids
+rule by construction — and drops another season's rows.
+Rows get the w300 still through the bounded poster
+cache, TMDB's title (except its "Episode 4"
+placeholder), air date, runtime, rating, overview
+(full on phone and on the episode's own screen, four
+lines in the TV list). The heading is not a control, so
+TV focus gains no stops. Local first; no key, no match,
+missing specials, switch off = the panel title exactly
+as before.
+
+## The workflow rule — main is always good
+
+Eric, Dec 11, 2026 07:59 EST: "we want main to be always
+been good, everything is a feature branch and PR off
+that". From the rebuild merge on:
+
+- `main` is stable. **No direct pushes to `main`, ever**
+  — not for features, not for fixes, not for docs-only
+  "quick ones".
+- Every feature and every fix gets its own branch off
+  `main` and a pull request back to `main`.
+- A PR merges only when CI is green **and** Eric has
+  compiled and tested it (device-only behavior is still
+  device-only; CI does not have a remote or a panel).
+- Small, compile-complete commits inside the branch, as
+  before; the PR is the gate, not an excuse for one giant
+  commit.
+- Tests are never weakened to go green. A red test is
+  either a real bug or a wrong fixture, and the PR says
+  which.
+
+Mechanics, verified Dec 11, 2026: `main` was still
+`4624f202`, the commit `rebuild` branched from, so the
+rebuild PR (#1, draft) is clean with nothing to
+reconcile. `v1-frozen` is a branch at that SHA, created
+before any merge, because the connected GitHub app can
+create branches, PRs and merges but has no tag creation
+(and `create_branch` takes a source branch, not a SHA —
+hence freezing first). Merge with a merge commit, not
+squash or rebase: the SHAs Eric tested stay the SHAs in
+history. Branch protection on `main` (require PR +
+passing CI) is a repo-settings step for Eric; the
+connector cannot set it, and the rule above holds
+whether or not GitHub is enforcing it yet.
+
+CI: `iptv-ios-ci` is a shared scheme of its own (only
+`iptv-tv` was shared, and inventing a shared `iptv-ios`
+could shadow Eric's scheme, launch configuration
+included). The workflow — Linux static checks, then
+macos-26, pods cached, unit suite on a discovered iPhone
+simulator, tvOS build, signing off in CI only, no
+secrets — is staged at `docs/ci-workflow.yml` because
+the connected GitHub app was refused writing
+`.github/workflows/` (403, "Resource not accessible by
+integration": the app has no workflows permission). It
+becomes CI by moving it to `.github/workflows/ci.yml`
+from a Mac or the GitHub UI, or by granting the app that
+permission. Triggers as staged include `rebuild` pushes
+so the workflow can be proven before the merge; after
+the merge that line goes, per the header in the file.
+Private repo, macOS minutes at a large multiple: static
+job first, concurrency cancels the run in flight, pods
+cached.
+
+## Next feature branch — delta loads (design, not built)
+
+Eric, Dec 11, 2026 07:39 EST: "if we can figure out a
+way to do the loads as a delta that would be ideal";
+07:42, agreed it comes **after** the merge, as the first
+feature branch. Nothing here is built; this is the audit
+and the shape, so the branch starts from facts.
+
+What already diffs, audited in `IngestService.swift`:
+the payload downloads to disk and parses in chunks; the
+sessions insert new entries, update changed ones in
+place, delete only stale rows in `finish()`, with
+added/updated/removed counts, checkpoints, and hash
+sets for seen/slug keys. Unchanged rows are not
+rewritten. So "delta" is not the write side — that
+landed in M2. The remaining costs of a refresh are:
+the whole download (no validators are stored or sent),
+the whole parse, a full-model fetch of every existing
+film and its sources per chunk, a field compare plus
+`recomputeRollUps` for every existing film whether it
+changed or not, a save per chunk, and downstream passes
+whose completion stamps a load can invalidate whole.
+There is also **no delete-collapse guard today**: a
+truncated or half-empty panel response that still looks
+like a playlist would have its missing rows deleted in
+`finish()`. That guard is worth having even if nothing
+else ships.
+
+Slices, in order, each its own commit on the branch:
+
+1. **Validators and the delete guard.** Conditional GET
+   (If-None-Match / If-Modified-Since where the panel
+   sent them; HEAD is refused by too many panels to lead
+   with), 304 = nothing to do, validators + byte count +
+   last-success stored per playlist. URLSession already
+   negotiates gzip unless a header override says
+   otherwise — verify, don't re-add. Delete guard: if
+   the parsed count collapses against the last
+   successful load (starting point: under 60%, or a
+   Content-Length mismatch), refuse the deletes, keep
+   the adds/updates, and say why in plain language;
+   a manual load can override explicitly, an automatic
+   one never can. Panels do legitimately drop
+   categories, so the threshold is a collapse detector,
+   not a change limiter.
+2. **Entry content hashes.** A stored 64-bit hash per
+   source/origin record, over exactly the normalized
+   fields ingest would write (after the existing auth
+   stripping, so credential rotation does not churn the
+   catalog, and no URL is ever logged). `prepare()`
+   already pages keys light; it extends to key+hash into
+   a sorted flat array of hash pairs (a Swift dictionary
+   of 1.17M entries is tens of megabytes of overhead on
+   a 2 GB box; pairs are ~19 MB and binary-searched —
+   measure on device). A chunk entry whose hash matches
+   is skipped before any model fetch; an all-unchanged
+   chunk does not save. Identity stays what it is (film:
+   title+year merge key; channel: slug+tvg-id/name) —
+   the hash decides "changed?", never "which row?", so a
+   collision can at worst skip one update until the next
+   full compare, and the design should keep a periodic
+   or manual full-compare door for exactly that.
+   Cross-chunk duplicates and multi-playlist films are
+   the sharp edges: the hash is per playlist source, and
+   a film another playlist also carries must still merge
+   when this playlist's part changes.
+3. **Downstream owed work, not whole passes.** The load
+   reports changed/new/removed keys (bounded, or owed
+   markers where the set is large): grouping already
+   reconciles unstamped + affected shows only; dedupe
+   and enrichment should take candidates instead of
+   losing a completion stamp whole; EPG re-match only
+   when channels changed.
+4. **Policy and the payoff UI.** Manual delta refresh
+   first. Proposed automatic policy, for Eric to veto:
+   on by default, a launch check when the last
+   successful load is over 24 hours old, background,
+   standing down during playback like every bulk pass,
+   never deleting on a collapse. Progress and result in
+   the counts that already exist — "312 new, 40 changed,
+   18 gone" — plus diagnostics: last delta duration,
+   bytes, whether validators hit, against the last full
+   load. Checkpoint/resume semantics carry over; an
+   interrupted delta is safe to re-run by construction,
+   same as the diff sessions today.
+
+Risks to design against on the branch: volatile URL
+parts (tokens in query strings would make every entry
+"changed" — the hash input needs the same normalization
+audit the stored URL got), hash collisions (above),
+delete safety (slice 1, first), and SwiftData paged
+updates on the A8, which is why the hash index is flat
+and the chunk sizes stay the memory-scaled ones.
