@@ -834,7 +834,7 @@ struct GuideContentViewV2: View {
                 && $0.kind.isVod
         }.map(\.slug))
         sourceIds.formUnion(archiveSources
-            .filter { settings.sourceEnabled[$0.id] ?? $0.isEnabled }
+            .filter { ProfileStoreV2.isSourceEnabled($0, profile: profile) }
             .map(\.id))
         return FilmLoadFilterV2(
             sourceIds: sourceIds, mode: "movies", localOnly: localOnly,
@@ -935,6 +935,11 @@ struct GuideContentViewV2: View {
                     } description: {
                         Text("Your playlists and their channels are still stored — this profile has every live source switched off. Turn one on in Settings → Sources.")
                     }
+                } else if livePlaylists.isEmpty, isKidsProfile {
+                    // Samples are a Settings door; Settings is
+                    // behind the parent PIN here (Dec 11, 2026).
+                    KidsEmptyApprovalViewV2()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if livePlaylists.isEmpty {
                     ContentUnavailableView {
                         Label("No playlists yet", systemImage: "tv")

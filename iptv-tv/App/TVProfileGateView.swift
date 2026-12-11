@@ -66,6 +66,8 @@ struct TVProfileGateView: View {
     @State private var approveNowNeedsPin = false
     @State private var newParentId = ""
     @State private var suggestedParentPin = ""
+    /// The household's first parent PIN (ParentControlsV2).
+    @State private var newParentPin = ""
     @FocusState private var focusedId: String?
     @Namespace private var gateFocusScope
 
@@ -213,14 +215,10 @@ struct TVProfileGateView: View {
                 .padding(.vertical, 24)
                 }
                 .focusSection()
-                if profiles.contains(where: { $0.settings.kind == .kids }),
-                   !ParentPinV2.isSet {
-                    Button("Set a parent PIN on this TV") {
-                        pinEntry = ""
-                        pinMessage = "Choose a PIN of at least 4 digits. It stays on this TV."
-                        settingPin = true
-                    }
-                }
+                // No free-standing "set a parent PIN" button
+                // (Dec 11, 2026): setup is asked when an
+                // adult profile opens (pick), not offered to
+                // whoever is holding the remote.
                 if icloudSync.profilesMayStillArrive {
                     Text("Still checking iCloud for your profiles - they will appear here when they arrive.")
                         .font(.system(size: 24))
@@ -318,6 +316,20 @@ struct TVProfileGateView: View {
     }
 
     private func pick(_ profile: ViewingProfileV2) {
+        // The legacy household (Dec 11, 2026): kids exist,
+        // no parent PIN does, and an adult profile is being
+        // opened - set the PIN first, then pick again. A
+        // kids profile is never asked; approved content
+        // stays frictionless and setup is not a kid's door.
+        if ParentControlsV2.adultEntryNeedsPinSetup(
+            targetKind: profile.settings.kind,
+            hasKids: profiles.contains { $0.settings.kind == .kids },
+            parentPinSet: ParentPinV2.isSet) {
+            pinEntry = ""
+            pinMessage = "This household has a kids profile and no parent PIN yet. Choose at least 4 digits - it locks Settings and the way out of a kids profile. Then pick your profile again."
+            settingPin = true
+            return
+        }
         let requirement = ProfilePinV2.requirement(
             fromKind: active?.settings.kind ?? .standard,
             toKind: profile.settings.kind,
@@ -373,6 +385,14 @@ struct TVProfileGateView: View {
                     profiles: profiles, parentId: $newParentId,
                     suggestedParentPin: $suggestedParentPin)
                     .frame(width: 900, alignment: .leading)
+                if !ParentPinV2.isSet {
+                    Text("A kids profile needs a parent PIN: it locks Settings and the way out of the kids profile, and gates approving content. One PIN for the household, synced as a salted hash.")
+                        .font(.system(size: 24)).foregroundStyle(.secondary)
+                        .frame(width: 900, alignment: .leading)
+                    SecureField("Parent PIN, at least 4 digits (required)",
+                                text: $newParentPin)
+                        .frame(width: 700)
+                }
             }
             Text(newKind == .kids
                  ? "Only titles and channels the parent approves, one by one. Adult categories are locked off. It starts empty — approving content is the next step, right after this."
@@ -410,6 +430,14 @@ struct TVProfileGateView: View {
             addMessage = "The suggested parent profile PIN is exactly 4 digits, or leave it empty."
             return
         }
+        if newKind == .kids, !ParentControlsV2.kidCreationAllowed(
+            parentPinSet: ParentPinV2.isSet, offeredPin: newParentPin) {
+            addMessage = "A kids profile needs a parent PIN of at least 4 digits."
+            return
+        }
+        if newKind == .kids, !ParentPinV2.isSet {
+            ParentPinV2.set(newParentPin)
+        }
         let profile: ViewingProfileV2
         if newKind == .kids {
             guard let parent = KidsParentV2.standards(profiles)
@@ -426,6 +454,8 @@ struct TVProfileGateView: View {
             var settings = ProfileStoreV2.newProfileSettings(
                 kind: .standard, preserving: active)
             settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
+            settings = ProfileStoreV2.copyingSourceSwitches(
+                settings, from: active, context: modelContext)
             profile.settings = settings
             modelContext.insert(profile)
             try? modelContext.save()

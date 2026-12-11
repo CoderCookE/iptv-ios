@@ -359,7 +359,10 @@ struct TVOnDemandView: View {
 
     @ViewBuilder
     private var content: some View {
-        if !hasAnyFilmSource {
+        if !hasAnyFilmSource, isKidsProfile {
+            KidsEmptyApprovalViewV2()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if !hasAnyFilmSource {
             noSourcesState
         } else {
             ScrollView(.vertical, showsIndicators: false) {

@@ -128,11 +128,15 @@ struct SettingsViewV2: View {
     var preload: AppPreloadV2? = nil
 
     var body: some View {
-        Group {
-            if let services {
-                SettingsContentViewV2(services: services)
-            } else {
-                ProgressView()
+        // Whole tab behind the parent PIN in a kids
+        // profile (ParentGatedSettingsV2, Dec 11, 2026).
+        ParentGatedSettingsV2 {
+            Group {
+                if let services {
+                    SettingsContentViewV2(services: services)
+                } else {
+                    ProgressView()
+                }
             }
         }
         .task {

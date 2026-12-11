@@ -165,14 +165,26 @@ struct ProfilePickerViewV2: View {
                 SecureField("4 or more digits", text: $parentPinEntry)
                     .keyboardType(.numberPad)
                 Button("Save") { ParentPinV2.set(parentPinEntry); parentPinEntry = "" }
-                Button("Later", role: .cancel) { parentPinEntry = "" }
+                Button("Cancel", role: .cancel) { parentPinEntry = "" }
             } message: {
-                Text("It gates leaving Kids and can unlock any profile. It syncs as a salted hash, never the PIN itself.")
+                Text("This household has a kids profile and no parent PIN yet. It locks Settings and the way out of a kids profile, gates approving content, and can unlock any profile. It syncs as a salted hash, never the PIN itself. Save it, then pick your profile again.")
             }
         }
     }
 
     private func choose(_ profile: ViewingProfileV2) {
+        // The legacy household (Dec 11, 2026): kids exist,
+        // no parent PIN does, an adult profile is opening -
+        // set the PIN first, then pick again. A kids
+        // profile is never asked.
+        if ParentControlsV2.adultEntryNeedsPinSetup(
+            targetKind: profile.settings.kind,
+            hasKids: profiles.contains { $0.settings.kind == .kids },
+            parentPinSet: ParentPinV2.isSet) {
+            parentPinEntry = ""
+            showingParentPinSetup = true
+            return
+        }
         let requirement = ProfilePinV2.requirement(
             fromKind: activeProfile?.settings.kind ?? .standard,
             toKind: profile.settings.kind,

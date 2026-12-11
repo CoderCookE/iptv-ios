@@ -85,6 +85,11 @@ struct ProfileGateView: View {
     @State private var showingPinPrompt = false
     @State private var pinEntry = ""
     @State private var pinWasWrong = false
+    /// The same throttle every PIN door carries: three
+    /// wrong tries, 30 seconds (Dec 11, 2026 - this alert
+    /// was the one unthrottled door left).
+    @State private var pinWrongAttempts = 0
+    @State private var pinPausedUntil: Date?
 
     var body: some View {
         Group {
@@ -165,10 +170,21 @@ struct ProfileGateView: View {
             SecureField("PIN", text: $pinEntry)
                 .keyboardType(.numberPad)
             Button("Switch profile") {
-                if ParentPinV2.verify(pinEntry) {
+                if let pinPausedUntil, pinPausedUntil > Date() {
+                    pinWasWrong = true
+                    showingPinPrompt = true
+                } else if ParentPinV2.isSet, ParentPinV2.verify(pinEntry) {
+                    pinWrongAttempts = 0
                     entered = false
                     enteringProfileName = nil
                 } else {
+                    pinWrongAttempts += 1
+                    let pause = ProfilePinV2.pauseSeconds(
+                        wrongAttempts: pinWrongAttempts)
+                    if pause > 0 {
+                        pinPausedUntil = Date().addingTimeInterval(Double(pause))
+                        pinWrongAttempts = 0
+                    }
                     pinWasWrong = true
                     showingPinPrompt = true
                 }
@@ -177,7 +193,7 @@ struct ProfileGateView: View {
             Button("Cancel", role: .cancel) { pinEntry = "" }
         } message: {
             Text(pinWasWrong
-                ? "That PIN was not right. Try again."
+                ? "That PIN was not right. Three wrong tries pause entry for 30 seconds."
                 : "Leaving a kids profile needs the parent PIN.")
         }
     }

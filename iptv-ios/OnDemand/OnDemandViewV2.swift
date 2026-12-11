@@ -413,7 +413,7 @@ struct OnDemandContentViewV2: View {
         let settings = GuideProfileSelection.settings(of: activeProfile)
         var sourceIds = Set(vodPlaylists.map(\.slug))
         sourceIds.formUnion(archiveSources
-            .filter { settings.sourceEnabled[$0.id] ?? $0.isEnabled }
+            .filter { ProfileStoreV2.isSourceEnabled($0, profile: activeProfile) }
             .map(\.id))
         return FilmLoadFilterV2(
             sourceIds: sourceIds, mode: moviesOrTV, localOnly: localOnly,
@@ -745,7 +745,13 @@ struct OnDemandContentViewV2: View {
     /// playlists; Settings' Load missing titles for
     /// Archive sources — this tab's bar is
     /// playlist-shaped, as the header records).
+    @ViewBuilder
     private var noSourcesEmptyState: some View {
+        if isKidsProfile {
+            // Samples are a Settings door; Settings is
+            // behind the parent PIN here (Dec 11, 2026).
+            KidsEmptyApprovalViewV2()
+        } else {
         VStack(alignment: .leading, spacing: 8) {
             Text("No sources yet")
                 .font(.headline)
@@ -760,6 +766,7 @@ struct OnDemandContentViewV2: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)
+        }
     }
 
     private func loadSampleSources() {
