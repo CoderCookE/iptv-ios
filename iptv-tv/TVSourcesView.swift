@@ -256,7 +256,7 @@ struct TVSourcesView: View {
         if playlist.authKind != .none {
             parts.append("Sign-in saved: \(playlist.authKind.label)")
         }
-        if playlist.vpnOnly { parts.append("VPN only · locked on this TV") }
+        if playlist.vpnOnly { parts.append("VPN only") }
         if !playlistEnabled(playlist) { parts.append("Off") }
         if center.progress(for: playlist.slug) != nil {
             parts.append("Loading…")

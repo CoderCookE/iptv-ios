@@ -90,7 +90,7 @@ import SystemConfiguration
 /// How one tunnel interface was classified. See the file header
 /// for what each signal means and why neither is conclusive
 /// on its own.
-enum VpnInterfaceClassification: Equatable {
+nonisolated enum VpnInterfaceClassification: Equatable {
     /// Named in the system proxy settings' scope, or carrying a
     /// tunnel-assigned IPv4 address — evidence of a real,
     /// managed VPN tunnel.
@@ -109,7 +109,7 @@ enum VpnInterfaceClassification: Equatable {
 
 /// The three states the VPN section can be in. The green dot
 /// means `.managedVpn` only — never Private Relay alone.
-enum VpnState: Equatable {
+nonisolated enum VpnState: Equatable {
     /// No tunnel interfaces at all.
     case none
     /// Tunnel interfaces are up, but none looks like a managed
@@ -123,7 +123,7 @@ enum VpnState: Equatable {
 /// actually observed about it: its type, the addresses assigned
 /// to it right now, which signal(s) spotted it, and how it was
 /// classified (managed VPN vs system tunnel) and why.
-struct VpnInterfaceDetail: Identifiable, Equatable {
+nonisolated struct VpnInterfaceDetail: Identifiable, Equatable {
     var id: String { name }
     let name: String
     /// "utun", "tun", "ipsec", or "ppp".
@@ -523,22 +523,28 @@ final class VpnMonitor: ObservableObject {
 }
 
 #else
-// tvOS stub — same public surface the shared code uses (both
-// player view models gate on it), always "no VPN detected".
-// Apple TV has no VPN of its own to detect, and no API that
-// could report one.
+// tvOS (Dec 10, 2026 - Eric, real Apple TV: "the VPN
+// detection on the AppleTV version doesn't seem to do
+// anything"). It literally did nothing: this was a stub,
+// refresh() empty, always .none, written when "Apple TV
+// has no VPN" was true. tvOS 17+ has system VPN apps and
+// our target is 26, so detection is real now, with the
+// signals tvOS allows: getifaddrs tunnel interfaces and
+// tunnel-assigned IPv4, refreshed on path change, a slow
+// timer, and Check again. What tvOS does NOT give us:
+// NetworkExtension config visibility or the iOS scoped-
+// proxy discriminator, so a VPN that assigns no tunnel
+// IPv4 reads as a system tunnel, and the UI says "cannot
+// tell" rather than a confident off. Detection and
+// status only - no routing, no evasion, interface names
+// stay on device, nothing synced or proxy-logged.
 @MainActor
 final class VpnMonitor: ObservableObject {
     static let shared = VpnMonitor()
-
     static let vpnRestrictedMessage = "This source is restricted to VPN — connect to a VPN to play it"
-
     @Published private(set) var vpnState: VpnState = .none
-
-    var isVpnDetected: Bool { false }
-
-    var isPrivateRelayOnly: Bool { false }
-
+    var isVpnDetected: Bool { vpnState == .managedVpn }
+    var isPrivateRelayOnly: Bool { vpnState == .relayOnly }
     @Published private(set) var detectedInterfaces: [String] = []
     @Published private(set) var interfaceDetails: [VpnInterfaceDetail] = []
     @Published private(set) var managedConfigNames: [String] = []
@@ -546,9 +552,126 @@ final class VpnMonitor: ObservableObject {
     @Published private(set) var lastChecked: Date?
     @Published private(set) var pathSummary = "Unknown"
     @Published private(set) var pathInterfaceNames: [String] = []
+    private var pathMonitor: NWPathMonitor?
+    private var timer: Timer?
 
-    private init() {}
+    private init() {
+        evaluate()
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            Task { @MainActor in
+                self?.pathSummary = path.status == .satisfied
+                    ? "Connected" : "No connection"
+                self?.pathInterfaceNames = path.availableInterfaces.map(\.name).sorted()
+                self?.evaluate()
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "iptv.vpnmonitor.tv"))
+        pathMonitor = monitor
+        timer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.evaluate() }
+        }
+    }
 
-    func refresh() {}
+    func refresh() {
+        guard !isChecking else { return }
+        isChecking = true
+        evaluate()
+        lastChecked = Date()
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            self.isChecking = false
+        }
+    }
+
+    private func evaluate() {
+        let details = VpnInterfaceScanV2.details()
+        if interfaceDetails != details {
+            interfaceDetails = details
+            detectedInterfaces = details.map(\.name)
+            lastChecked = Date()
+        }
+        let state = VpnClassificationV2.state(details: details)
+        if vpnState != state { vpnState = state }
+    }
 }
 #endif // os(iOS)
+
+
+/// Pure VPN classification, shared wording (Dec 10,
+/// 2026): a tunnel-assigned IPv4 is managed-VPN
+/// evidence; a tunnel without one is a system tunnel
+/// we cannot call; none seen is none seen - never a
+/// confident "off" from a check that cannot see all.
+nonisolated enum VpnClassificationV2 {
+    static let prefixes = ["utun", "tun", "ppp", "ipsec"]
+    static func isTunnel(_ name: String) -> Bool {
+        prefixes.contains { name.hasPrefix($0) }
+    }
+    static func isTunnelIPv4(_ address: String) -> Bool {
+        !address.hasPrefix("169.254.") && address != "0.0.0.0"
+            && !address.contains(":")
+    }
+    static func state(details: [VpnInterfaceDetail]) -> VpnState {
+        if details.contains(where: { $0.classification == .managedVpn }) {
+            return .managedVpn
+        }
+        return details.isEmpty ? .none : .relayOnly
+    }
+    static func statusLine(_ state: VpnState) -> String {
+        switch state {
+        case .managedVpn: return "VPN-like tunnel active"
+        case .relayOnly: return "Tunnel interfaces up, none clearly a VPN - cannot tell"
+        case .none: return "No VPN tunnel seen"
+        }
+    }
+}
+
+/// getifaddrs tunnel scan (the tvOS detector's eyes;
+/// iOS keeps its richer scoped-proxy + NetworkExtension
+/// evaluation above).
+nonisolated enum VpnInterfaceScanV2 {
+    static func details() -> [VpnInterfaceDetail] {
+        var names: [String] = []
+        var addresses: [String: [String]] = [:]
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return [] }
+        defer { freeifaddrs(ifaddr) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            defer { cursor = current.pointee.ifa_next }
+            let name = String(cString: current.pointee.ifa_name)
+            guard (current.pointee.ifa_flags & UInt32(IFF_UP)) != 0,
+                  VpnClassificationV2.isTunnel(name) else { continue }
+            if !names.contains(name) { names.append(name) }
+            guard let addr = current.pointee.ifa_addr else { continue }
+            let family = addr.pointee.sa_family
+            guard family == sa_family_t(AF_INET) || family == sa_family_t(AF_INET6)
+            else { continue }
+            let length = family == sa_family_t(AF_INET)
+                ? socklen_t(MemoryLayout<sockaddr_in>.size)
+                : socklen_t(MemoryLayout<sockaddr_in6>.size)
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            if getnameinfo(addr, length, &buffer, socklen_t(buffer.count),
+                           nil, 0, NI_NUMERICHOST) == 0 {
+                let address = String(cString: buffer)
+                if !addresses[name, default: []].contains(address) {
+                    addresses[name, default: []].append(address)
+                }
+            }
+        }
+        return names.sorted().map { name in
+            let addrs = addresses[name] ?? []
+            let ipv4 = addrs.first { VpnClassificationV2.isTunnelIPv4($0) }
+            let kind = VpnClassificationV2.prefixes.first { name.hasPrefix($0) } ?? "tun"
+            return VpnInterfaceDetail(
+                name: name, kind: kind, kindLabel: "Tunnel",
+                addresses: addrs, seenViaTunnelScan: true,
+                seenViaProxySettings: false,
+                classification: ipv4 == nil ? .systemTunnel : .managedVpn,
+                classificationReason: ipv4.map {
+                    "Carries a tunnel-assigned IPv4 address (\($0))"
+                } ?? "No tunnel IPv4 address - a system tunnel, or a VPN this check cannot see")
+        }
+    }
+}

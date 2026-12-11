@@ -312,3 +312,16 @@ struct EpgTierTests {
         #expect(PlaybackBufferV2.prefetchSegmentsPerSession == 4)
     }
 }
+
+@Suite struct VpnClassificationTests {
+    @Test func prefixesAndAddresses() {
+        #expect(VpnClassificationV2.isTunnel("utun4"))
+        #expect(VpnClassificationV2.isTunnel("ipsec0"))
+        #expect(!VpnClassificationV2.isTunnel("en0"))
+        #expect(VpnClassificationV2.isTunnelIPv4("10.2.0.2"))
+        #expect(!VpnClassificationV2.isTunnelIPv4("169.254.1.1"))
+        #expect(!VpnClassificationV2.isTunnelIPv4("fe80::1"))
+        #expect(VpnClassificationV2.state(details: []) == .none)
+        #expect(VpnClassificationV2.statusLine(.relayOnly).contains("cannot tell"))
+    }
+}

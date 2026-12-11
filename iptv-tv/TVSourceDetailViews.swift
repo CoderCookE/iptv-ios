@@ -204,7 +204,7 @@ struct TVPlaylistDetailView: View {
             } header: {
                 Text("VPN")
             } footer: {
-                Text("This Apple TV cannot detect a VPN — tvOS has no API that reports one — so a VPN-only source stays locked here. The flag syncs with the source through iCloud; on the iPhone, where detection works, it does its job.")
+                Text("Detection looks for a VPN tunnel interface on this Apple TV (Settings → Playback → VPN shows what it sees). The flag syncs with the source through iCloud.")
             }
             Section {
                 Button("Clear downloaded catalog", role: .destructive) {

@@ -54,14 +54,8 @@ struct TVSettingsPlaybackView: View {
             Section("Diagnostics") {
                 TVSettingsSubRow(
                     title: "VPN",
-                    subtitle: "Not detectable on Apple TV") {
-                    List {
-                        Section {
-                            TVInfoRow(text: "tvOS has no API that reports whether a VPN is connected, and this Apple TV has no VPN of its own to detect. A source marked VPN-only therefore stays locked here — the row and the Guide say so instead of failing silently in the player.")
-                            TVInfoRow(text: "The VPN-only flag itself is still yours to set on a source's detail screen, and it syncs with the source definition through iCloud — on the iPhone, where detection works, it does its job.")
-                        }
-                    }
-                    .navigationTitle("VPN")
+                    subtitle: VpnClassificationV2.statusLine(VpnMonitor.shared.vpnState)) {
+                    TVVpnStatusView()
                 }
                 TVSettingsSubRow(
                     title: "Proxy log",
@@ -363,3 +357,38 @@ struct TVSettingsAboutView: View {
 }
 
 #endif // os(tvOS)
+
+
+/// VPN status on the TV (Dec 10, 2026): real interface
+/// detection now, honest states, Check again always
+/// focusable. Detection only; names stay on device.
+struct TVVpnStatusView: View {
+    @ObservedObject private var vpn = VpnMonitor.shared
+    var body: some View {
+        List {
+            Section("Status") {
+                TVInfoRow(text: VpnClassificationV2.statusLine(vpn.vpnState))
+                if let checked = vpn.lastChecked {
+                    TVInfoRow(text: "Last checked \(checked.formatted(date: .omitted, time: .standard)) · \(vpn.pathSummary)")
+                }
+                Button(vpn.isChecking ? "Checking…" : "Check again") {
+                    vpn.refresh()
+                }
+            }
+            Section("Tunnel interfaces") {
+                if vpn.interfaceDetails.isEmpty {
+                    TVInfoRow(text: "None seen. A tvOS VPN app that is connected should bring one up; if yours is on and this stays empty, tvOS is hiding it from apps and VPN-only sources will stay locked here.")
+                } else {
+                    ForEach(vpn.interfaceDetails) { detail in
+                        TVInfoRow(text: "\(detail.name) · \(detail.classification.label) · \(detail.classificationReason)")
+                    }
+                }
+            }
+            Section {
+                TVInfoRow(text: "A tunnel with its own IPv4 address counts as a VPN and unlocks VPN-only sources. A tunnel without one cannot be called either way from inside an app on tvOS - this screen says so rather than guessing. The VPN-only flag syncs with the source through iCloud.")
+            }
+        }
+        .navigationTitle("VPN")
+        .onAppear { vpn.refresh() }
+    }
+}
