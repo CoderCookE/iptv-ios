@@ -2156,3 +2156,65 @@ lands (film keys are title identity today, so an episode is
 approved as itself), PIN on approve/delete, device-auth PIN
 reset, per-profile history. Sequence: series grouping next (it
 changes what a title is), then kids slice three on top of it.
+
+## Onto Eric's own devices: direct install, then internal TestFlight (Dec 10, 2026)
+
+Eric, Dec 10 evening: *"I want to get this on test flight, so I
+can try it on my apple tv"*, then *"I have a paid developer
+account, but right now I just want to test on my own devices."*
+The full runbook is **`docs/TESTFLIGHT.md`**; this is the record
+of what the audit found and decided, so a future session does
+not re-derive it.
+
+Internal only is the easy case — no beta review, screenshots,
+age rating or privacy questionnaire — and for one TV a direct
+Xcode install (pair in Devices and Simulators, same Wi-Fi,
+Developer Mode if the TV asks) is minutes against TestFlight's
+record + archive + processing. Direct first also registers the
+Apple TV with the team, which automatic signing may demand
+before making tvOS profiles for an archive. TestFlight is the
+repeatable path (all devices, crash reports, no Mac at install
+time) at the price of builds expiring after 90 days, against a
+year for a development profile.
+
+Audit of `eac73d1a`: automatic signing with the team already in
+the project, `1.0 (1)`, 26.0 both platforms, shared KVS
+entitlements, no app group or extensions (static Top Shelf is
+fine), no usage-string APIs beyond the network. Fixed from here,
+**without touching `project.pbxproj`** — Eric's checkout carries
+the generated icons and the TV app-icon lines the repo still
+lacks, and a project edit from Atlas would collide with exactly
+that: `iptv-ios/PrivacyInfo.xcprivacy` (one manifest, both
+targets via the synchronised group; UserDefaults `CA92.1` and
+file-metadata `C617.1` for the store-size line, the only
+required-reason categories our code touches — VLCKit may yet
+draw its own ITMS-91053, read the mail rather than pre-declare)
+and `NSLocalNetworkUsageDescription` in the shared plist (the
+loopback proxy never triggers it; LAN config import and LAN
+sources do). Deliberately not added: background-audio mode (no
+`AVAudioSession` exists to keep that promise) and
+`ITSAppUsesNonExemptEncryption` (ours is HTTPS + SHA-256, but
+VLCKit bundles its own TLS/crypto — the compliance answer is
+Eric's in App Store Connect, and the first build will wait as
+Missing Compliance until he gives it).
+
+Open, and Eric's: **one bundle ID or two** (`codercooke.iptv-ios`
+/ `codercooke.iptv-tv` today = two App Store Connect records,
+unmergeable later; unifying is cheapest now, before the TV has
+device data, and is one field in Xcode — not a repo edit from
+here, same collision reason); committing the icon PNGs and TV
+brand assets from the Mac, until which the repo cannot build
+what the Mac builds and "checkout the project file and pull" is
+unsafe; making the iCloud key-value capability real on the App
+ID(s), watching that Xcode's capability UI does not rewrite the
+TV entitlements to the TV's own bundle ID and silently split
+the shared store; build numbers by leaving Xcode's Manage
+Version and Build Number on, so the repo stays at `(1)` and the
+`RebuildInfo` stamp remains the answer to "which build is
+this?". Samples including Adult and ATS arbitrary loads are
+unchanged — his devices, his Dec 10 calls. What external
+TestFlight or the App Store would force (samples out, 5.2.3
+generic-player shape, ATS justification, TMDB attribution,
+reviewer-with-no-sources) is listed at the end of
+`docs/TESTFLIGHT.md` and is a separate decision for a separate
+day.
