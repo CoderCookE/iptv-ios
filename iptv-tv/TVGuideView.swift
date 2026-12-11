@@ -482,6 +482,9 @@ struct TVGuideView: View {
         .onAppear {
             ProfilePreloadLogV2.shared.noteFirstPaint(
                 rows: model.rows.count, surface: "Guide")
+            // Back from a player: focus re-lands on a row
+            // if the cover took it with it (Dec 11, 2026).
+            ensureFocus()
         }
         .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
     }

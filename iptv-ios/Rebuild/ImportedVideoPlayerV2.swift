@@ -696,8 +696,7 @@ final class ImportedPlayerModelV2: NSObject, ObservableObject {
         cancellables.removeAll()
         avPlayer?.pause()
         avPlayer = nil
-        vlcPlayer?.stop()
-        vlcPlayer?.delegate = nil
+        VlcTeardownV2.stopOffMain(vlcPlayer)
         vlcPlayer = nil
         isPlaying = false
         isLoading = false

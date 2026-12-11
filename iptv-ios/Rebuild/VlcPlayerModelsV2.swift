@@ -54,6 +54,44 @@ import MobileVLCKit
 import SwiftUI
 import UIKit
 
+/// libvlc teardown, never on the main thread (Eric,
+/// Dec 11, 2026 00:33 EST: "coming out of VLC apps on
+/// the Apple TV, causes some sort of hang"). Every model
+/// called mediaPlayer.stop() synchronously in onDisappear,
+/// delegate still attached: libvlc stop joins its input
+/// and decoder threads and can block for seconds on a
+/// network stream, worse on the A8, with state callbacks
+/// landing in a model mid-teardown. Now the delegate and
+/// drawable detach on main (no callback can reach dead
+/// state, the view is free), the model forgets the player
+/// at once, and stop itself runs on a background queue
+/// that holds the player until libvlc is done - the UI
+/// dismisses instantly, nothing leaks, and a new player
+/// is a new object either way. Resume writes already ran
+/// through the service actor, the buffer monitor and
+/// watchdogs cancel before this, and the proxy session
+/// retires asynchronously with its grace period, so stop
+/// was the one synchronous wait left.
+enum VlcTeardownV2 {
+    private final class Box: @unchecked Sendable {
+        let player: VLCMediaPlayer
+        init(_ player: VLCMediaPlayer) { self.player = player }
+    }
+
+    @MainActor
+    static func stopOffMain(_ player: VLCMediaPlayer?) {
+        guard let player else { return }
+        player.delegate = nil
+        player.media?.delegate = nil
+        player.drawable = nil
+        let box = Box(player)
+        DispatchQueue.global(qos: .userInitiated).async {
+            box.player.stop()
+            box.player.media = nil
+        }
+    }
+}
+
 /// Player-state floods, coalesced (Eric, Dec 10, 2026
 /// 23:11 EST: a playing 4K MKV produced hundreds of
 /// "Player state — buffering" lines, dozens a second).
@@ -431,8 +469,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         startupTask?.cancel()
         startupTask = nil
         saveResume(force: true)
-        mediaPlayer?.stop()
-        mediaPlayer?.delegate = nil
+        VlcTeardownV2.stopOffMain(mediaPlayer)
         mediaPlayer = nil
         isPlaying = false
         isPaused = false
@@ -549,7 +586,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         recordStep("Source \(originIndex + 1) failed (VLC)", failedHost)
         currentDiagnostic?.originAttempts.append(
             DiagnosticOriginAttempt(index: originIndex, host: failedHost, result: "failed: VLC player error"))
-        mediaPlayer?.stop()
+        VlcTeardownV2.stopOffMain(mediaPlayer)
         mediaPlayer = nil
         if originIndex + 1 < origins.count {
             statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failedHost)) didn't play — trying the next one…"
@@ -817,8 +854,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         playGeneration += 1
         startupTask?.cancel()
         startupTask = nil
-        mediaPlayer?.stop()
-        mediaPlayer?.delegate = nil
+        VlcTeardownV2.stopOffMain(mediaPlayer)
         mediaPlayer = nil
         isPlaying = false
         isLoading = false
@@ -1020,7 +1056,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         currentDiagnostic?.originAttempts.append(
             DiagnosticOriginAttempt(index: originIndex, host: failedHost,
                                     result: "failed: \(detail ?? "VLC player error")"))
-        mediaPlayer?.stop()
+        VlcTeardownV2.stopOffMain(mediaPlayer)
         mediaPlayer = nil
         if originIndex + 1 < origins.count {
             statusMessage = "Source \(originIndex + 1) of \(origins.count) (\(failedHost)) didn't play — trying the next one…"
