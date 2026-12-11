@@ -602,12 +602,7 @@ struct LaunchLibraryGateV2<Content: View>: View {
         Group {
             switch state {
             case .ready(let container):
-                content(container)
-                    .safeAreaInset(edge: .top, spacing: 0) {
-                        if safety.isSafeMode {
-                            SafeModeBannerV2()
-                        }
-                    }
+                readyContent(container)
             case .opening:
                 openingScreen
             case .failed(let message):
@@ -620,6 +615,48 @@ struct LaunchLibraryGateV2<Content: View>: View {
                 safety.noteCleanBackground()
             }
         }
+    }
+
+    /// The real UI, and how safe mode meets it per
+    /// platform (Dec 10, 2026, 22:27 EST, Eric on the
+    /// actual Apple TV: "your safe load showed up, but it
+    /// was quite ugly and hard to get to the buttons").
+    /// Root cause, from the code: the banner was a
+    /// safeAreaInset ABOVE the tvOS TabView - outside the
+    /// tab bar's focus world entirely, with no focus
+    /// section, no default focus and iPhone-sized type.
+    /// On tvOS the system tab bar is the top of the focus
+    /// order; up from content lands on the tabs and the
+    /// focus engine has no promised path past them to a
+    /// sibling inset, so the buttons were visible and
+    /// effectively unreachable. Fighting that with focus
+    /// sections around a TabView is unprovable without a
+    /// device, so TV does the thing that cannot miss: a
+    /// calm full screen before the tabs exist, whose only
+    /// focusable things are its three buttons, focus
+    /// starting on Resume - the same shape as Who is
+    /// watching, which Eric already uses. Resume there
+    /// unpauses before the root mounts, so the launch
+    /// sequence simply runs normally; Not now mounts the
+    /// root still paused, its stretches held for the
+    /// Settings -> Data Resume. iPhone keeps a card above
+    /// the UI, because touch has no focus engine to lose.
+    @ViewBuilder
+    private func readyContent(_ container: ModelContainer) -> some View {
+        #if os(tvOS)
+        if safety.showsNotice {
+            SafeModeTVScreenV2()
+        } else {
+            content(container)
+        }
+        #else
+        content(container)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if safety.showsNotice {
+                    SafeModeBannerV2()
+                }
+            }
+        #endif
     }
 
     /// Open off the main actor. Detached, deliberately:
@@ -755,56 +792,193 @@ struct LaunchLibraryGateV2<Content: View>: View {
     }
 }
 
-/// Safe mode, said plainly, with the way out on it.
-/// Sits above the real UI on both platforms, so the
-/// Guide, Settings and the series grouping switch are
-/// all reachable under it.
+#if os(tvOS)
+/// Safe mode on the TV: one calm screen, three buttons,
+/// focus already on Resume (see readyContent for why a
+/// banner above a TabView cannot be trusted with a
+/// remote). House focus treatment, the profile gate's
+/// own style: white ring, 1.08 scale, nothing subtle at
+/// ten feet. Focus re-lands on a loop until the engine
+/// takes it, exactly as the gate learned to do; Menu is
+/// Not now, never out of the app; and whichever button
+/// leaves this screen, Who is watching mounts next with
+/// its own default focus, so focus is never nowhere.
+struct SafeModeTVScreenV2: View {
+    @ObservedObject private var safety = LaunchSafetyCenterV2.shared
+    @State private var showingDiagnostics = false
+    @FocusState private var focused: Action?
+    @Namespace private var focusScope
+
+    private enum Action: Hashable {
+        case resume, notNow, diagnostics
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 28) {
+                    HStack(spacing: 20) {
+                        Image(systemName: "pause.circle")
+                            .font(.system(size: 44, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Text(SafeModeNoticeV2.title)
+                            .font(.system(size: 48, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    Text(SafeModeNoticeV2.explanation(
+                        assessment: safety.assessment,
+                        heldJobs: BulkJobHoldV2.heldJobs))
+                        .font(.system(size: 28))
+                        .foregroundStyle(.white.opacity(0.85))
+                    Text(SafeModeNoticeV2.heldLine)
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 18) {
+                        actionButton(
+                            .resume, icon: "play.fill",
+                            title: "Resume background work",
+                            detail: "Grouping, cleanup and automatic loads start again, at half speed.") {
+                            safety.resumeBackgroundWork()
+                        }
+                        actionButton(
+                            .notNow, icon: "tv",
+                            title: "Not now - just watch",
+                            detail: "Everything stays paused. Resume any time in Settings, Data.") {
+                            safety.dismissNoticeForNow()
+                        }
+                        actionButton(
+                            .diagnostics, icon: "wrench.and.screwdriver",
+                            title: showingDiagnostics
+                                ? "Hide diagnostics" : "Diagnostics",
+                            detail: "Which job stopped, what is on hold, and memory.") {
+                            showingDiagnostics.toggle()
+                        }
+                    }
+                    .focusSection()
+                    if showingDiagnostics {
+                        Text(safety.diagnosticsText)
+                            .font(.system(size: 22, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Menu also keeps everything paused and goes to Who is watching.")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: 1080, alignment: .leading)
+                .padding(.horizontal, 90)
+                .padding(.vertical, 70)
+            }
+        }
+        .focusScope(focusScope)
+        .task {
+            // The profile gate's lesson: an assignment made
+            // before the focus engine is ready is dropped
+            // silently, so land it again until it sticks.
+            for _ in 0..<6 {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                if Task.isCancelled { return }
+                if focused != nil { break }
+                focused = .resume
+            }
+        }
+        .onExitCommand {
+            safety.dismissNoticeForNow()
+        }
+    }
+
+    private func actionButton(
+        _ action: Action, icon: String, title: String,
+        detail: String, run: @escaping () -> Void
+    ) -> some View {
+        Button(action: run) {
+            HStack(spacing: 24) {
+                Image(systemName: icon)
+                    .font(.system(size: 32, weight: .semibold))
+                    .frame(width: 48)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title)
+                        .font(.system(size: 31, weight: .semibold))
+                        .foregroundStyle(.white)
+                    Text(detail)
+                        .font(.system(size: 23))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 32)
+            .padding(.vertical, 22)
+            .frame(width: 860, alignment: .leading)
+        }
+        .buttonStyle(TVProfileCardButtonStyle())
+        .focused($focused, equals: action)
+        .prefersDefaultFocus(action == .resume, in: focusScope)
+    }
+}
+#else
+/// Safe mode on the iPhone: a calm card above the real
+/// UI, not an orange alarm slab - what stopped, what is
+/// held, Resume first, Not now and Diagnostics beside
+/// it, every target at least 44 points. Not now hides
+/// the card for this launch only; the work stays held
+/// and Settings -> Data keeps the same Resume button.
 struct SafeModeBannerV2: View {
     @ObservedObject private var safety = LaunchSafetyCenterV2.shared
     @State private var showingDiagnostics = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(safety.assessment.bannerText)
-                .font(.subheadline.weight(.semibold))
-            Text("Paused: series grouping, duplicate cleanup, TMDB enrichment, and automatic guide and playlist loads. Browsing, searching and playing are unaffected.")
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "pause.circle")
+                    .foregroundStyle(.secondary)
+                Text(SafeModeNoticeV2.title)
+                    .font(.headline)
+            }
+            Text(SafeModeNoticeV2.explanation(
+                assessment: safety.assessment,
+                heldJobs: BulkJobHoldV2.heldJobs))
+                .font(.subheadline)
+            Text(SafeModeNoticeV2.heldLine)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            Button("Resume background work") {
+                safety.resumeBackgroundWork()
+            }
+            .buttonStyle(.borderedProminent)
+            .frame(maxWidth: .infinity, minHeight: 44)
             HStack(spacing: 12) {
-                Button("Resume background work") {
-                    safety.resumeBackgroundWork()
+                Button("Not now") {
+                    safety.dismissNoticeForNow()
                 }
-                .buttonStyle(.borderedProminent)
+                .buttonStyle(.bordered)
+                .frame(minHeight: 44)
                 Button(showingDiagnostics ? "Hide diagnostics" : "Diagnostics") {
                     showingDiagnostics.toggle()
                 }
                 .buttonStyle(.bordered)
+                .frame(minHeight: 44)
+                Spacer(minLength: 0)
             }
             if showingDiagnostics {
-                Text(diagnosticsText)
+                Text(safety.diagnosticsText)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
             }
         }
-        .padding(14)
+        .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.orange.opacity(0.16))
-    }
-
-    private var diagnosticsText: String {
-        var lines = [RebuildInfo.versionLabel]
-        if let previous = safety.assessment.previousStamp {
-            lines.append("Previous launch died early on build \(previous)")
-        }
-        if safety.assessment.bulkUnclean {
-            lines.append("A background pass was in flight when the last launch ended.")
-        }
-        if let memory = AppMemoryV2.line() {
-            lines.append(memory)
-        }
-        return lines.joined(separator: "\n")
+        .background(
+            RoundedRectangle(cornerRadius: 16)
+                .fill(.regularMaterial))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(Color.primary.opacity(0.12)))
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
     }
 }
+#endif
 
 // MARK: - Bulk jobs finish, and prove it
 
