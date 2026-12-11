@@ -1023,8 +1023,12 @@ actor GuideCatalogService {
     /// programmes it was leaving. It reads no actor state
     /// (container and probe are Sendable lets, its context
     /// its own), so it runs on the global executor and a
-    /// scan never waits for a window again.
-    nonisolated func window(
+    /// scan never waits for a window again. @concurrent,
+    /// not bare nonisolated: under the targets' approachable
+    /// concurrency a nonisolated async still runs on its
+    /// caller's executor (CI round 1 proved it - the probe
+    /// said main), which would have put the fetch on main.
+    @concurrent nonisolated func window(
         channelIds: [String], windowStart: Date, hoursShown: Int
     ) async -> GuideWindowResult {
         probe.record()
