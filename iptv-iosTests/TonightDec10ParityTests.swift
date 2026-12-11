@@ -1,0 +1,221 @@
+// TonightDec10ParityTests.swift
+//
+// Dec 10, 2026 evening run: Programming search, EPG
+// wanted channels, truthful KVS status, profile
+// tombstones, settings round-trips. Written on a
+// machine with no Xcode; Eric's test run is the check.
+
+import Foundation
+import SwiftData
+import Testing
+@testable import iptv_ios
+
+@Suite("Programming search")
+struct ProgrammingSearchTests {
+    private func channel(
+        _ key: String, name: String, tvg: String, cats: String = ";News;"
+    ) -> ChannelV2 {
+        ChannelV2(
+            key: key, playlistSlug: "p1", name: name, tvgId: tvg,
+            primaryStreamURL: "https://example.com/s.m3u8",
+            hasGuideData: true, isPlayable: true, categoryKeys: cats,
+            nameSearch: name.lowercased(), tvgKey: tvg, fetchedAt: Date())
+    }
+
+    @Test("Title and description match; on now first; kids and hidden hold")
+    func programming() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        context.insert(channel("p1|abc", name: "ABC", tvg: "abc"))
+        context.insert(channel("p1|nbc", name: "NBC", tvg: "nbc"))
+        context.insert(channel("p1|hid", name: "Hidden", tvg: "hid",
+                               cats: ";Secret;"))
+        // On now, title match.
+        context.insert(ProgrammeV2(
+            channelId: "abc", title: "Evening News", desc: "Today",
+            start: now.addingTimeInterval(-600),
+            end: now.addingTimeInterval(1200), fetchedAt: now))
+        // Upcoming, description-only match.
+        context.insert(ProgrammeV2(
+            channelId: "nbc", title: "Late Show",
+            desc: "The evening news team visits",
+            start: now.addingTimeInterval(3600),
+            end: now.addingTimeInterval(7200), fetchedAt: now))
+        // Hidden category: stored, never surfaced.
+        context.insert(ProgrammeV2(
+            channelId: "hid", title: "Evening News Secret", desc: "",
+            start: now.addingTimeInterval(-60),
+            end: now.addingTimeInterval(3600), fetchedAt: now))
+        // Ended: not Programming.
+        context.insert(ProgrammeV2(
+            channelId: "abc", title: "Evening News Earlier", desc: "",
+            start: now.addingTimeInterval(-7200),
+            end: now.addingTimeInterval(-3600), fetchedAt: now))
+        try context.save()
+
+        var filter = GuideFilterV2()
+        filter.slugs = ["p1"]
+        filter.hiddenCategories = ["p1": ["Secret"]]
+        filter.kidsRestriction = KidsRestrictionV2()
+        let service = GuideCatalogService(container: container)
+        let found = await service.searchProgramming(
+            query: "evening news", filter: filter, now: now)
+        #expect(found.hasGuideData)
+        #expect(found.rows.map(\.title) == ["Evening News", "Late Show"])
+        #expect(found.rows.first?.isOnNow(at: now) == true)
+        #expect(found.guideThrough != nil)
+        #expect(!found.ranOnMainThread)
+
+        // Kids, nothing approved: no Programming at all.
+        filter.kidsRestriction = KidsRestrictionV2(isKids: true)
+        let kids = await service.searchProgramming(
+            query: "evening news", filter: filter, now: now)
+        #expect(kids.rows.isEmpty)
+        // One approved channel: exactly its programme.
+        filter.kidsRestriction = KidsRestrictionV2(
+            isKids: true, approvedChannelKeys: ["p1|nbc"])
+        let approved = await service.searchProgramming(
+            query: "evening news", filter: filter, now: now)
+        #expect(approved.rows.map(\.title) == ["Late Show"])
+    }
+
+    @Test("No guide data is distinct from no matches; caps are honest")
+    func statesAndCaps() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        var filter = GuideFilterV2()
+        filter.slugs = ["p1"]
+        filter.kidsRestriction = KidsRestrictionV2()
+        let empty = await GuideCatalogService(container: container)
+            .searchProgramming(query: "news", filter: filter)
+        #expect(!empty.hasGuideData)
+        #expect(ProgrammingTextV2.emptyLine(empty).contains("No guide data yet"))
+        var capped = ProgrammingSearchResultV2()
+        capped.hasGuideData = true
+        capped.capped = true
+        #expect(ProgrammingTextV2.countLine(capped, searching: false)
+            .contains("add a word"))
+        #expect(ProgrammingSearchLogicV2.rowLimit == 100)
+        #expect(ProgrammingSearchLogicV2.anchor(["the", "shawshank"])
+            == "shawshank")
+    }
+}
+
+@Suite("EPG wanted channels")
+struct EpgWantedTests {
+    private func profile(
+        kids: Bool = false, enabled: Bool = true, adult: Bool = false,
+        hidden: Set<String> = [], approved: Set<String> = []
+    ) -> EpgProfileWantV2 {
+        EpgProfileWantV2(
+            isKids: kids, playlistEnabled: enabled, adultVisible: adult,
+            hiddenLiveCategories: hidden, approvedChannelKeys: approved)
+    }
+
+    @Test("Hidden in all skipped; visible in one, favourite, approved kept")
+    func wanted() {
+        let hidden = profile(hidden: ["Sports"])
+        #expect(!EpgWantedLogicV2.isWanted(
+            channelKey: "p|a", categories: ["Sports"],
+            profiles: [hidden, hidden], favoriteKeys: []))
+        #expect(EpgWantedLogicV2.isWanted(
+            channelKey: "p|a", categories: ["Sports"],
+            profiles: [hidden, profile()], favoriteKeys: []))
+        #expect(EpgWantedLogicV2.isWanted(
+            channelKey: "p|a", categories: ["Sports"],
+            profiles: [hidden], favoriteKeys: ["p|a"]))
+        #expect(EpgWantedLogicV2.isWanted(
+            channelKey: "p|a", categories: ["Sports"],
+            profiles: [hidden, profile(kids: true, approved: ["p|a"])],
+            favoriteKeys: []))
+        // Kids alone want nothing unapproved; adult needs
+        // a profile with adult visible.
+        #expect(!EpgWantedLogicV2.isWanted(
+            channelKey: "p|a", categories: ["News"],
+            profiles: [profile(kids: true)], favoriteKeys: []))
+        #expect(!EpgWantedLogicV2.isWanted(
+            channelKey: "p|x", categories: ["XXX Adult"],
+            profiles: [profile()], favoriteKeys: []))
+        #expect(EpgWantedLogicV2.isWanted(
+            channelKey: "p|x", categories: ["XXX Adult"],
+            profiles: [profile(), profile(adult: true)], favoriteKeys: []))
+        // Disabled everywhere: no fetch at all.
+        #expect(!EpgWantedLogicV2.playlistWanted(
+            profiles: [profile(enabled: false)], hasFavorites: false))
+        #expect(EpgWantedLogicV2.playlistWanted(
+            profiles: [profile(enabled: false)], hasFavorites: true))
+    }
+
+    @Test("Re-showing owes Loading, and the verdict names the skipped")
+    func owed() {
+        let states = [GuideEpgStateV2(
+            slug: "p1", hasGuide: true, loaded: true,
+            failed: false, refetchOwed: true)]
+        #expect(GuideEpgLoadingV2.loadingSlugs(
+            states: states, downloading: []) == ["p1"])
+        let verdict = GuideEpgLoadingV2.verdict(
+            matched: 10, total: 100, loading: [], failed: [],
+            guideLess: [], skippedHidden: 40)
+        #expect(verdict?.contains("of 100 channels") == true)
+        #expect(verdict?.contains("40 in categories no profile shows") == true)
+    }
+}
+
+@Suite("Sync status and settings")
+struct SyncStatusTests {
+    @Test("Eric's TV: no container token, KVS data present, status Working")
+    func status() {
+        #expect(KvsStatusV2.derive(KvsStatusFactsV2(
+            identityTokenPresent: false, synchronizeSucceeded: true,
+            hasStoredData: true)) == .working)
+        #expect(KvsStatusV2.derive(KvsStatusFactsV2(
+            synchronizeSucceeded: true)) == .reachableEmpty)
+        #expect(KvsStatusV2.derive(KvsStatusFactsV2(
+            identityTokenPresent: true)) == .accountPresentUnproven)
+        #expect(KvsStatusV2.derive(KvsStatusFactsV2()) == .unavailable)
+        #expect(KvsStatusV2.derive(KvsStatusFactsV2(
+            lastExternalChangeAt: Date())) == .working)
+        #expect(KvsStatusV2.usageLine(bytes: 800 * 1024)
+            .contains("Getting close"))
+    }
+
+    @Test("Profile tombstones merge, prune, and spare the last profile")
+    func tombstones() {
+        let now = Date()
+        let merged = ProfileTombstonesV2.merged(
+            ["a": now.timeIntervalSince1970,
+             "old": now.addingTimeInterval(-200 * 86_400).timeIntervalSince1970],
+            ["b": now.timeIntervalSince1970], now: now)
+        #expect(Set(merged.keys) == ["a", "b"])
+        #expect(ProfileTombstonesV2.deletable(
+            localIds: ["a", "c"], tombstones: merged) == ["a"])
+        #expect(ProfileTombstonesV2.deletable(
+            localIds: ["a"], tombstones: merged).isEmpty)
+    }
+
+    @Test("Settings round-trip; old payloads and new fields decode")
+    func roundTrip() throws {
+        var settings = ProfileSettings()
+        settings.kind = .kids
+        settings.approvedChannelKeys = ["p|a"]
+        settings.approvedFilmKeys = ["film|2020"]
+        settings.hiddenCategories = ["p": ["live|Sports", "vod|Horror"]]
+        settings.sourceEnabled = ["p": false]
+        settings.adultVisible = false
+        settings.defaultGuideCountry = "us"
+        let data = try JSONEncoder().encode(settings)
+        let back = try JSONDecoder().decode(ProfileSettings.self, from: data)
+        #expect(back == settings)
+        // A pre-kids build's payload: no kind, no approvals.
+        let old = try JSONDecoder().decode(
+            ProfileSettings.self,
+            from: Data(#"{"adultVisible":true,"onlyGuideData":true}"#.utf8))
+        #expect(old.kind == .standard)
+        #expect(old.adultVisible && old.onlyGuideData)
+        #expect(old.approvedChannelKeys.isEmpty)
+        // An empty payload is defaults, never a throw.
+        let empty = try JSONDecoder().decode(
+            ProfileSettings.self, from: Data("{}".utf8))
+        #expect(empty == ProfileSettings())
+    }
+}
