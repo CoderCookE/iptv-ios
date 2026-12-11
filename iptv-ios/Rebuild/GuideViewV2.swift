@@ -341,6 +341,8 @@ struct GuideContentViewV2: View {
     /// The Favorites category's count, from the scan.
     @State private var derivedFavoritesCount = 0
     @State private var derivedRecentlyViewedCount = 0
+    @State private var derivedRecentsPresent = 0
+    @State private var derivedRecentsHeldBack = 0
     /// The stage-1 scan's key list for the current
     /// filter. The grid pages over THIS — visibleChannels
     /// holds only the pages fetched so far — so a rebuild
@@ -693,6 +695,8 @@ struct GuideContentViewV2: View {
         derivedCategoriesHiddenByReason = result.categoriesHiddenByReason
         derivedFavoritesCount = result.favoritesCount
         derivedRecentlyViewedCount = result.recentlyViewedCount
+        derivedRecentsPresent = result.recentlyViewedPresent
+        derivedRecentsHeldBack = result.recentlyViewedHeldBack
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
         derivedCountries = countryCounts.keys.sorted { a, b in
@@ -1232,7 +1236,9 @@ struct GuideContentViewV2: View {
     }
 
     private var emptyTitle: String {
-        if recentlyViewedOnly { return "Nothing watched yet" }
+        if recentlyViewedOnly {
+            return recentRows.isEmpty ? "Nothing watched yet" : "Recently Viewed"
+        }
         if favoritesOnly, favorites.isEmpty { return "No favorites yet" }
         if runner.loadError != nil { return "Couldn't load channels" }
         if onlyGuideData, derivedGuideDataBlockedCount > 0 { return epgLoadingSlugs.isEmpty ? "No guide data to show" : "Guide data is loading" }
@@ -1242,7 +1248,13 @@ struct GuideContentViewV2: View {
     }
 
     private var emptyReason: String {
-        if recentlyViewedOnly { return RecentlyViewedV2.emptyMessage }
+        if recentlyViewedOnly {
+            return RecentlyViewedV2.empty(
+                stored: recentlyViewedKeys.count,
+                present: derivedRecentsPresent,
+                heldBack: derivedRecentsHeldBack,
+                loading: !hasRebuiltOnce)
+        }
         if let favorites = GuideFavoritesCategoryV2.emptyMessage(
             favoritesSelected: favoritesOnly,
             storedFavorites: favorites.count,

@@ -801,7 +801,13 @@ struct TVGuideView: View {
     /// active filters by name (the shared wording). The
     /// header above holds the controls that change it.
     private var emptyReason: String {
-        if recentlyViewedOnly { return RecentlyViewedV2.emptyMessage }
+        if recentlyViewedOnly {
+            return RecentlyViewedV2.empty(
+                stored: recentlyViewedKeys.count,
+                present: model.recentsPresent,
+                heldBack: model.recentsHeldBack,
+                loading: !model.hasLoadedOnce)
+        }
         if let favorites = GuideFavoritesCategoryV2.emptyMessage(
             favoritesSelected: favoritesOnly,
             storedFavorites: favorites.count,

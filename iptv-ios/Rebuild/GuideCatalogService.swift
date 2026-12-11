@@ -180,6 +180,14 @@ struct GuideScanResultV2: Equatable, Sendable {
     var favoritesCount: Int = 0
     /// Recently Viewed rows that still exist and pass.
     var recentlyViewedCount: Int = 0
+    /// Recents accounting (Dec 11, 2026): how many
+    /// stored recents exist in the switched-on sources
+    /// at all, and how many of those the profile's
+    /// visibility rule holds back - so an empty pinned
+    /// category can tell none-yet from sources-off from
+    /// filtered, instead of one shrug.
+    var recentlyViewedPresent: Int = 0
+    var recentlyViewedHeldBack: Int = 0
     /// Under a search, how many of `keys` (from the
     /// front) are the searched-from context's own — the
     /// selected category's matches, or the favourites'
@@ -706,7 +714,10 @@ actor GuideCatalogService {
                     || favoriteKeys.contains(row.key)
                 let passesRecent = hasSearch || !filter.recentlyViewedOnly
                     || recentOrder[row.key] != nil
-                let passesPlayable = !filter.hideUnplayable || row.isPlayable
+                // A watched channel is playable by evidence:
+                // the projection flag never empties Recents.
+                let passesPlayable = filter.recentlyViewedOnly
+                    || !filter.hideUnplayable || row.isPlayable
                 let passesCountry = hasSearch || filter.recentlyViewedOnly
                     || (filter.country.map { row.country == $0 } ?? true)
                 let passesCategory = hasSearch || (filter.category.map {
@@ -733,15 +744,28 @@ actor GuideCatalogService {
                 if base && passesCategory && passesFavourites {
                     result.countryCounts[row.country, default: 0] += 1
                 }
+                if recentOrder[row.key] != nil {
+                    // The count predicts the tap EXACTLY
+                    // (Dec 11, 2026 - it used to require the
+                    // country, guide-data and playable
+                    // clauses the selected category bypasses,
+                    // so the menu could say zero over rows, or
+                    // a number the rows never matched). Kids
+                    // already applied above; the profile
+                    // visibility rule is the one clause left.
+                    result.recentlyViewedPresent += 1
+                    if passesAdult {
+                        result.recentlyViewedCount += 1
+                    } else {
+                        result.recentlyViewedHeldBack += 1
+                    }
+                }
                 if base && passesCountry {
                     for category in cats {
                         result.categoryCounts[category, default: 0] += 1
                     }
                     if favoriteKeys.contains(row.key) {
                         result.favoritesCount += 1
-                    }
-                    if recentOrder[row.key] != nil {
-                        result.recentlyViewedCount += 1
                     }
                 }
                 if !(base && passesCountry) {

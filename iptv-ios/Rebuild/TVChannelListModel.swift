@@ -91,6 +91,8 @@ final class TVChannelListModel: ObservableObject {
     /// The Favorites category's count (Dec 10, 2026).
     @Published private(set) var favoritesCount = 0
     @Published private(set) var recentlyViewedCount = 0
+    @Published private(set) var recentsPresent = 0
+    @Published private(set) var recentsHeldBack = 0
     @Published private(set) var hasMorePages = false
     /// False until the first rebuild lands, so a tab can
     /// say "loading" instead of flashing an empty state
@@ -237,6 +239,8 @@ final class TVChannelListModel: ObservableObject {
         categoriesHiddenByFilters = result.categoriesHiddenByFilters
         favoritesCount = result.favoritesCount
         recentlyViewedCount = result.recentlyViewedCount
+        recentsPresent = result.recentlyViewedPresent
+        recentsHeldBack = result.recentlyViewedHeldBack
         keys = result.keys
         keysLoaded = pageKeyCount
         rows = firstPage

@@ -45,6 +45,25 @@ nonisolated enum RecentlyViewedV2 {
         return keys
     }
 
+    /// Why the pinned category is empty, in its three
+    /// honest shapes. No filter is named that the
+    /// category bypasses, and profile visibility is
+    /// respected without a banner about it (Eric,
+    /// Dec 11, 2026).
+    static func empty(
+        stored: Int, present: Int, heldBack: Int, loading: Bool
+    ) -> String {
+        if loading { return "Loading your recently viewed channels\u{2026}" }
+        if stored == 0 { return emptyMessage }
+        if present == 0 {
+            return "You have watched \(stored) channel\(stored == 1 ? "" : "s"), but none are in a switched-on source right now. Turning the source back on in Settings brings them back; the list itself is untouched."
+        }
+        if heldBack >= present {
+            return "Your recently viewed channels can't show under this profile's current settings. The list itself is untouched."
+        }
+        return emptyMessage
+    }
+
     /// Keys past the cap, for the write path's trim.
     static func keysToTrim(
         _ rows: [(key: String, watchedAt: Date)], cap: Int = cap

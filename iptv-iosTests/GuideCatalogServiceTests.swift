@@ -366,6 +366,29 @@ struct GuideCatalogServiceTests {
         #expect(second.keys == ["a", "c"])
     }
 
+    @Test func recentsLoadMostRecentFirstThroughEveryNarrowingFilter() async throws {
+        // Eric, Dec 11, 2026: the category was there and
+        // the rows were not. Watched: d (unplayable flag,
+        // no guide data, uk), b (no guide data), z (a
+        // switched-off source). Country, Only guide data
+        // and hide-unplayable all on: the rows still load,
+        // in recency order, and the count from an ordinary
+        // scan predicts them exactly.
+        let (service, _) = try makeService()
+        var filter = GuideFilterV2(
+            slugs: ["p1"], country: "us", onlyGuideData: true,
+            hideUnplayable: true, adultVisible: false,
+            recentlyViewedKeys: ["d", "b", "z"])
+        let ordinary = await service.scan(filter)
+        #expect(ordinary.recentlyViewedCount == 2)
+        #expect(ordinary.recentlyViewedPresent == 2)
+        filter.recentlyViewedOnly = true
+        let scan = await service.scan(filter)
+        #expect(scan.keys == ["d", "b"])
+        let page = await service.page(keys: scan.keys, offset: 0, limit: 10)
+        #expect(page.rows.map(\.key) == ["d", "b"])
+    }
+
     // MARK: - Programme window and search
 
     private func seedProgrammes(_ container: ModelContainer) throws {
