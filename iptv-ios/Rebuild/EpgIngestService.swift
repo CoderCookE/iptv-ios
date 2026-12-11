@@ -237,6 +237,55 @@ enum EpgGuideFetch {
         }
         return data
     }
+
+    /// The guide as a file, never memory (Dec 10, 2026
+    /// EPG streaming): the same request, session, headers
+    /// and errors as fetchData, through a download task.
+    /// Returns a temp file the caller owns and deletes.
+    @concurrent
+    nonisolated static func downloadFile(
+        urlString: String, authorization: String? = nil,
+        overrides: PlaylistHeaderOverrides = .none
+    ) async throws -> URL {
+        guard let url = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https"
+        else { throw EpgErrorV2.invalidURL }
+        var request = URLRequest(
+            url: XtreamURL.completingQueryCredentials(url, authorization: authorization),
+            timeoutInterval: 120)
+        request.setValue("IPTV-iOS/1.0", forHTTPHeaderField: "User-Agent")
+        request.setValue("*/*", forHTTPHeaderField: "Accept")
+        overrides.apply(to: &request)
+        if let authorization, !authorization.isEmpty {
+            request.setValue(authorization, forHTTPHeaderField: "Authorization")
+        }
+        let (tempURL, response): (URL, URLResponse)
+        do {
+            (tempURL, response) = try await AuthenticatedFetch.download(for: request)
+        } catch {
+            throw EpgErrorV2.requestFailed(underlying: error)
+        }
+        guard let http = response as? HTTPURLResponse else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw EpgErrorV2.requestFailed(underlying: URLError(.badServerResponse))
+        }
+        guard http.statusCode == 200 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw EpgErrorV2.badStatus(http.statusCode)
+        }
+        let size = (try? FileManager.default.attributesOfItem(
+            atPath: tempURL.path)[.size] as? NSNumber)?.intValue ?? 0
+        guard size > 0 else {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw EpgErrorV2.emptyGuide
+        }
+        // URLSession's temp file is ours only until we
+        // return; move it somewhere with our name on it.
+        let owned = FileManager.default.temporaryDirectory
+            .appendingPathComponent("epg-\(UUID().uuidString).download")
+        try FileManager.default.moveItem(at: tempURL, to: owned)
+        return owned
+    }
 }
 
 /// Which channels' EPG is worth syncing (Eric, Dec 10,
@@ -361,15 +410,13 @@ nonisolated enum EpgWantedLogicV2 {
 actor EpgIngestService {
     private let container: ModelContainer
     let probe = ExecutorProbe()
-    private let fetchData: EpgDataFetcher
+    /// Tests substitute small fixtures as Data; production
+    /// is nil and downloads to a file (EpgStreamingV2).
+    private let fetchData: EpgDataFetcher?
     private var inFlight: [String: (task: Task<EpgIngestReport, Error>, token: UUID)] = [:]
 
     init(container: ModelContainer,
-         fetchData: @escaping EpgDataFetcher = { urlString, authorization, overrides in
-             try await EpgGuideFetch.fetchData(
-                 urlString: urlString, authorization: authorization,
-                 overrides: overrides)
-         }) {
+         fetchData: EpgDataFetcher? = nil) {
         self.container = container
         self.fetchData = fetchData
     }
@@ -417,6 +464,37 @@ actor EpgIngestService {
         }
     }
 
+    /// One guide address to a plain-XML temp file:
+    /// download to disk (or the tests' fixture), gunzip
+    /// window by window when the magic bytes say so. A
+    /// corrupt gzip throws emptyGuide - yesterday's
+    /// programmes stay.
+    private func guideFile(
+        _ urlString: String, _ authorization: String?,
+        _ overrides: PlaylistHeaderOverrides
+    ) async throws -> URL {
+        let downloaded: URL
+        if let fetchData {
+            let data = try await fetchData(urlString, authorization, overrides)
+            downloaded = FileManager.default.temporaryDirectory
+                .appendingPathComponent("epg-\(UUID().uuidString).download")
+            try data.write(to: downloaded)
+        } else {
+            downloaded = try await EpgGuideFetch.downloadFile(
+                urlString: urlString, authorization: authorization,
+                overrides: overrides)
+        }
+        guard EpgFileV2.isGzip(fileURL: downloaded) else { return downloaded }
+        let plain = downloaded.appendingPathExtension("xml")
+        guard EpgFileV2.gunzip(from: downloaded, to: plain) else {
+            try? FileManager.default.removeItem(at: downloaded)
+            try? FileManager.default.removeItem(at: plain)
+            throw EpgErrorV2.emptyGuide
+        }
+        try? FileManager.default.removeItem(at: downloaded)
+        return plain
+    }
+
     private func runIngest(
         input: EpgIngestInput,
         force: Bool,
@@ -461,23 +539,34 @@ actor EpgIngestService {
                 username: input.authUsername,
                 secret: KeychainHelper.playlistSecret(forSlug: slug))
 
-            // Download + parse BOTH passes from the same
-            // bytes. The ".gz"-stripped retry triggers only
-            // when NEITHER pass found anything (v1's rule:
-            // some guides serve plain XML at the stripped
-            // address; a usable guide whose programmes all
-            // fell outside the window must not retry).
+            // The guide is a file (Dec 10, 2026 EPG
+            // streaming, EpgStreamingV2): download to disk,
+            // gunzip in windows, channel index off the head.
+            // Programmes stream later, once matching knows
+            // which channels are wanted and which tier each
+            // commits in. The ".gz"-stripped retry now keys
+            // on the channel index alone (a guide with
+            // programmes but no channels is not XMLTV; the
+            // old both-empty rule needed the whole parse in
+            // memory to ask).
             let now = Date()
-            var data = try await fetchData(input.epgURL, authorization, input.headerOverrides)
-            var guideChannels = EpgParserV2.parseChannelIndex(data: data)
-            var entries = EpgParserV2.parse(data: data, now: now)
-            if guideChannels.isEmpty && entries.isEmpty && input.epgURL.hasSuffix(".gz") {
-                data = try await fetchData(
+            var guideURL = try await guideFile(
+                input.epgURL, authorization, input.headerOverrides)
+            var guideChannels = EpgParserV2.parseChannelIndex(fileURL: guideURL)
+            if guideChannels.isEmpty && input.epgURL.hasSuffix(".gz") {
+                let retryURL = try await guideFile(
                     String(input.epgURL.dropLast(".gz".count)), authorization,
                     input.headerOverrides)
-                guideChannels = EpgParserV2.parseChannelIndex(data: data)
-                entries = EpgParserV2.parse(data: data, now: now)
+                let retryChannels = EpgParserV2.parseChannelIndex(fileURL: retryURL)
+                if retryChannels.isEmpty {
+                    try? FileManager.default.removeItem(at: retryURL)
+                } else {
+                    try? FileManager.default.removeItem(at: guideURL)
+                    guideURL = retryURL
+                    guideChannels = retryChannels
+                }
             }
+            defer { try? FileManager.default.removeItem(at: guideURL) }
             // Match the guide to this playlist's channels in
             // one pure pass (EpgMatchLogicV2: exact, then
             // unambiguous id variants, then unambiguous
@@ -574,31 +663,44 @@ actor EpgIngestService {
                 tierByStoredKey[storedKey] = min(
                     tierByStoredKey[storedKey] ?? tier, tier)
             }
-            var entriesByTier: [Int: [EpgProgrammeEntryV2]] = [:]
-            for entry in entries {
-                for storedKey in storedKeys[entry.channelId] ?? [] {
-                    var placed = entry
-                    placed.channelId = storedKey
-                    entriesByTier[tierByStoredKey[storedKey] ?? 4, default: []]
-                        .append(placed)
+            // Stream the programmes into per-tier spill
+            // files (EpgStreamingV2). Nothing is deleted
+            // until the parse has succeeded whole: a
+            // corrupt or truncated guide throws here and
+            // yesterday's programmes stay, where the old
+            // shape parsed to an empty array and then
+            // deleted every tier anyway.
+            let spill = EpgTierSpillV2()
+            defer { spill.discard() }
+            let parsed = EpgParserV2.parse(fileURL: guideURL, now: now) { batch in
+                for entry in batch {
+                    for storedKey in storedKeys[entry.channelId] ?? [] {
+                        var placed = entry
+                        placed.channelId = storedKey
+                        spill.add(placed, tier: tierByStoredKey[storedKey] ?? 4)
+                    }
                 }
             }
+            spill.finishWriting()
+            guard parsed.ok else { throw EpgErrorV2.emptyGuide }
             var stored = 0
             var favoritesStored = 0
             var reachedIds: Set<String> = []
             for tier in 1...4 {
                 if Task.isCancelled { break }
                 let ids = Set(tierByStoredKey.filter { $0.value == tier }.keys)
-                let tierEntries = entriesByTier[tier] ?? []
-                if ids.isEmpty && tierEntries.isEmpty { continue }
+                if ids.isEmpty, !FileManager.default.fileExists(
+                    atPath: spill.fileURL(tier: tier).path) { continue }
                 deleteProgrammes(forChannelIds: ids, in: context)
                 reachedIds.formUnion(ids)
-                stored = try insertProgrammes(
-                    tierEntries, fetchedAt: now, in: context,
-                    startingAt: stored) { total in
-                    progress?(EpgIngestProgress(
-                        coveredChannels: covered, programmesStored: total,
-                        favoritesStored: favoritesStored))
+                try spill.readBatches(tier: tier) { batch in
+                    stored = try insertProgrammes(
+                        batch, fetchedAt: now, in: context,
+                        startingAt: stored) { total in
+                        progress?(EpgIngestProgress(
+                            coveredChannels: covered, programmesStored: total,
+                            favoritesStored: favoritesStored))
+                    }
                 }
                 if tier == 1 { favoritesStored = ids.count }
                 // Rebuild cue per tier: current-profile rows

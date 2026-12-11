@@ -39,7 +39,7 @@ import Foundation
 import zlib
 
 /// One programme from an XMLTV guide, ready to store.
-nonisolated struct EpgProgrammeEntryV2: Equatable, Sendable {
+nonisolated struct EpgProgrammeEntryV2: Equatable, Sendable, Codable {
     /// Channel id normalised (any "@…" suffix stripped).
     var channelId: String
     var title: String
@@ -122,6 +122,45 @@ nonisolated enum EpgParserV2 {
         // the file declared is the answer.
         _ = parser.parse()
         return delegate.channels
+    }
+
+    /// The channel index from a FILE (Dec 10, 2026
+    /// EPG streaming): XMLParser over a stream, the same
+    /// head-of-file abort, the payload never in memory.
+    /// The file is plain XML by then - gunzip happened
+    /// window by window on the way to disk.
+    static func parseChannelIndex(fileURL: URL) -> [EpgGuideChannelV2] {
+        guard let stream = InputStream(url: fileURL) else { return [] }
+        let delegate = EpgChannelIndexDelegateV2()
+        let parser = XMLParser(stream: stream)
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = false
+        parser.shouldReportNamespacePrefixes = false
+        _ = parser.parse()
+        return delegate.channels
+    }
+
+    /// Programmes from a file, in batches, nothing held:
+    /// returns whether the XML parsed whole and how many
+    /// in-window programmes were handed out. A false here
+    /// means the file was corrupt or truncated - the
+    /// caller keeps yesterday's programmes rather than
+    /// blanking the Guide for a bad download.
+    static func parse(
+        fileURL: URL, now: Date = Date(), batchSize: Int = 1_000,
+        onBatch: @escaping ([EpgProgrammeEntryV2]) -> Void
+    ) -> (ok: Bool, count: Int) {
+        guard let stream = InputStream(url: fileURL) else { return (false, 0) }
+        let delegate = EpgXmlDelegateV2(now: now)
+        delegate.onBatch = onBatch
+        delegate.batchSize = max(1, batchSize)
+        let parser = XMLParser(stream: stream)
+        parser.delegate = delegate
+        parser.shouldProcessNamespaces = false
+        parser.shouldReportNamespacePrefixes = false
+        let ok = parser.parse()
+        if ok { delegate.flushBatch() }
+        return (ok, delegate.totalCount)
     }
 
     /// XMLTV timestamps look like "20261206000000 +0000" —
@@ -285,6 +324,19 @@ private nonisolated final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
     private let windowStart: Date
     private let windowEnd: Date
     private(set) var programmes: [EpgProgrammeEntryV2] = []
+    /// Streaming mode (Dec 10, 2026): batches leave as
+    /// they fill and nothing accumulates. Nil = the
+    /// in-memory parse the tests and small fixtures use.
+    var onBatch: (([EpgProgrammeEntryV2]) -> Void)?
+    var batchSize = 1_000
+    private(set) var totalCount = 0
+
+    func flushBatch() {
+        guard let onBatch, !programmes.isEmpty else { return }
+        let batch = programmes
+        programmes = []
+        onBatch(batch)
+    }
 
     private var currentChannel = ""
     private var currentStart: Date?
@@ -358,6 +410,8 @@ private nonisolated final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
                 start: start,
                 end: end
             ))
+            totalCount += 1
+            if onBatch != nil, programmes.count >= batchSize { flushBatch() }
         }
     }
 }
