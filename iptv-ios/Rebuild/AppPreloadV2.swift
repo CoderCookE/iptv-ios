@@ -633,11 +633,15 @@ final class AppPreloadV2: ObservableObject {
         // on screen awaits it — the load bar carries the
         // counts and the Cancel, and a load nobody asked
         // for still never starts by itself.
-        await loadRunner.resumeInterruptedLoads()
-        // Guides that never loaded or went stale (Dec 10,
-        // 2026): before dedupe, because programmes on
-        // screen outrank a background walk.
-        await loadRunner.refreshStaleGuides()
+        // Twice-stopped loads stay held through Resume
+        // (LaunchSafetyV2); a manual Refresh still works.
+        if !BulkJobHoldV2.isHeld(BulkJobV2.loads) {
+            await loadRunner.resumeInterruptedLoads()
+            // Guides that never loaded or went stale (Dec 10,
+            // 2026): before dedupe, because programmes on
+            // screen outrank a background walk.
+            await loadRunner.refreshStaleGuides()
+        }
         // The whole-catalog passes do not start at launch
         // any more (Dec 10, 2026 launch audit): dedupe and
         // enrichment each walk 1.17M rows and hold

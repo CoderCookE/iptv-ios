@@ -158,6 +158,9 @@ actor EnrichmentService {
         // scan holds whole-catalog arrays, so it never
         // overlaps dedupe or series grouping.
         guard !BulkWorkPauseV2.isPaused else { return outcome }
+        guard !BulkJobHoldV2.isHeld(BulkJobV2.enrichment),
+              !BulkMemoryGuardV2.defers(BulkJobV2.enrichment)
+        else { return outcome }
         guard await BulkWorkGateV2.shared.acquire("enrichment") else {
             return outcome
         }
@@ -167,8 +170,8 @@ actor EnrichmentService {
         guard BulkJobBookkeepingV2.shouldRun(
             job: "enrichment", fingerprint: fingerprintAtStart)
         else { return outcome }
-        LaunchMarkerV2.noteBulkStarted()
-        defer { LaunchMarkerV2.noteBulkFinished() }
+        LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.enrichment)
+        defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.enrichment) }
 
         // Light scan of the whole catalog, a fresh
         // context per page: one context registered all

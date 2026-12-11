@@ -97,13 +97,180 @@ nonisolated struct LaunchAssessmentV2: Equatable, Sendable {
     /// it left one - diagnostics, so "which build
     /// crashed" stops being a guess.
     var previousStamp: String?
+    /// Which bulk job was in flight when the last launch
+    /// ended (Dec 10, 2026, Eric, a minute after Resume
+    /// on the Apple TV: "welp we crashed again" - and the
+    /// marker could only say SOME bulk work was running,
+    /// which is not a diagnosis). The marker names the
+    /// job now: dedupe, enrichment or loads. Series
+    /// grouping keeps its own unclean-stop marker and its
+    /// own twice-stopped pause, and its pages are small
+    /// and checkpointed, so it is not in this marker.
+    var interruptedJob: String?
 
     var safeMode: Bool { diedEarly || bulkUnclean }
 
     var bannerText: String {
-        diedEarly
-            ? "Last launch didn't finish opening, so background work is paused. The app itself is fully usable."
-            : "Last launch didn't finish its background work, so that work is paused. The app itself is fully usable."
+        if diedEarly {
+            return "Last launch didn't finish opening, so background work is paused. The app itself is fully usable."
+        }
+        if let interruptedJob {
+            return "Last launch stopped during \(BulkJobV2.displayName(interruptedJob)), so background work is paused. The app itself is fully usable."
+        }
+        return "Last launch didn't finish its background work, so that work is paused. The app itself is fully usable."
+    }
+}
+
+/// The bulk jobs the launch marker can name, and what
+/// Eric is told they are called. One list, so the
+/// banner, Settings and the hold logic cannot drift.
+nonisolated enum BulkJobV2 {
+    static let dedupe = "dedupe"
+    static let enrichment = "enrichment"
+    static let loads = "loads"
+    static let known = [dedupe, enrichment, loads]
+
+    static func displayName(_ job: String) -> String {
+        switch job {
+        case dedupe: return "duplicate cleanup"
+        case enrichment: return "TMDB enrichment"
+        case loads: return "playlist and guide loads"
+        default: return job
+        }
+    }
+}
+
+/// How many times a job has been left mid-flight by a
+/// launch that ended - a crash, jetsam, or a force-quit,
+/// and the wording never accuses, because the marker
+/// cannot tell those apart. Two stops on the SAME build
+/// holds the job by default (Dec 10, 2026: Resume walked
+/// Eric straight back into the wall safe mode had just
+/// saved him from; a Resume button that loops is not a
+/// safety feature). The build stamp is part of the rule:
+/// a death on an older build does not count against a
+/// newer one, because the newer build may BE the fix -
+/// tonight it is - and a job held forever by a bug that
+/// no longer exists helps nobody. Safe mode still shows
+/// once after any unclean end, naming the job; only the
+/// automatic hold needs two stops on this build.
+/// Completing the job clears its count.
+nonisolated enum BulkJobDeathsV2 {
+    static let holdThreshold = 2
+
+    private static func countKey(_ job: String) -> String {
+        "bulkJob.v1.\(job).stops"
+    }
+    private static func stampKey(_ job: String) -> String {
+        "bulkJob.v1.\(job).stopsStamp"
+    }
+
+    /// Record that `job` was in flight when a launch on
+    /// `diedStamp` ended. Returns the count that applies
+    /// to the current build: zero when the death was on
+    /// another build (and any older count is cleared).
+    @discardableResult
+    static func recordStop(
+        job: String, diedStamp: String?, currentStamp: String,
+        defaults: UserDefaults = .standard
+    ) -> Int {
+        guard diedStamp == currentStamp else {
+            clear(job: job, defaults: defaults)
+            return 0
+        }
+        let count = defaults.string(forKey: stampKey(job)) == currentStamp
+            ? defaults.integer(forKey: countKey(job)) + 1 : 1
+        defaults.set(count, forKey: countKey(job))
+        defaults.set(currentStamp, forKey: stampKey(job))
+        return count
+    }
+
+    static func count(
+        job: String, currentStamp: String = RebuildInfo.buildStamp,
+        defaults: UserDefaults = .standard
+    ) -> Int {
+        defaults.string(forKey: stampKey(job)) == currentStamp
+            ? defaults.integer(forKey: countKey(job)) : 0
+    }
+
+    static func clear(job: String, defaults: UserDefaults = .standard) {
+        defaults.removeObject(forKey: countKey(job))
+        defaults.removeObject(forKey: stampKey(job))
+    }
+}
+
+/// A job held by the twice-stopped rule, readable from
+/// the service actors. Resume does NOT lift a hold - it
+/// resumes the other work - and retrying the suspect is
+/// its own explicit action in Settings -> Data, which
+/// overrides the hold for this session only: if the job
+/// finishes, its count clears; if the app stops during
+/// it again on this build, it is held again next launch.
+/// That also covers Eric force-quitting twice during a
+/// drill: one deliberate Retry, not a permanent ban.
+nonisolated enum BulkJobHoldV2 {
+    private static let lock = NSLock()
+    private static var overridden: Set<String> = []
+
+    static func isHeld(_ job: String) -> Bool {
+        lock.lock()
+        let isOverridden = overridden.contains(job)
+        lock.unlock()
+        return !isOverridden
+            && BulkJobDeathsV2.count(job: job) >= BulkJobDeathsV2.holdThreshold
+    }
+
+    static var heldJobs: [String] {
+        BulkJobV2.known.filter { isHeld($0) }
+    }
+
+    static func retryThisSession(_ job: String) {
+        lock.lock()
+        overridden.insert(job)
+        lock.unlock()
+    }
+}
+
+/// Keep the TV alive tonight (Dec 10, 2026, 22:28 EST,
+/// Eric's AppleTV5,3 - A8, 1.97 GB - crashed about a
+/// minute after Resume). Dedupe held an identity per
+/// film plus a group key per film plus group
+/// dictionaries; enrichment held the catalog twice plus
+/// lifetime claim sets. On 1.17M rows either pass is
+/// hundreds of megabytes before the screen, the store
+/// caches and Debug overhead - the TV log that evening
+/// was already 1.38 GB of 2 GB. Until a pass runs in
+/// bounded memory, a device with under 3 GB of physical
+/// memory does not run it at all: no completion stamp
+/// for work that did not run, and Settings -> Data says
+/// so plainly. Physical memory, not platform, so a 4 GB
+/// Apple TV 4K is not punished for the A8's limits and a
+/// small iPhone gets the same protection. Each pass
+/// drops this guard in the commit that bounds it; the
+/// page-size scaling stays.
+nonisolated enum BulkMemoryGuardV2 {
+    static let lowMemoryBytes: UInt64 = 3_000_000_000
+
+    static func isLowMemory(
+        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> Bool {
+        physicalMemory < lowMemoryBytes
+    }
+
+    /// Jobs still holding whole-catalog arrays. A pass
+    /// leaves this list in the commit that bounds it.
+    static let deferredJobs = [BulkJobV2.dedupe, BulkJobV2.enrichment]
+
+    static func defers(_ job: String) -> Bool {
+        isLowMemory() && deferredJobs.contains(job)
+    }
+
+    /// Light rows per scan page, by memory rather than
+    /// platform alone.
+    static func scanPageSize(
+        physicalMemory: UInt64 = ProcessInfo.processInfo.physicalMemory
+    ) -> Int {
+        isLowMemory(physicalMemory: physicalMemory) ? 10_000 : 50_000
     }
 }
 
@@ -113,6 +280,8 @@ nonisolated struct LaunchAssessmentV2: Equatable, Sendable {
 nonisolated enum LaunchMarkerV2 {
     static let markerKey = "launchSafety.v1.marker"
     static let bulkKey = "launchSafety.v1.bulkInFlight"
+    static let bulkJobKey = "launchSafety.v1.bulkJob"
+    static let bulkStampKey = "launchSafety.v1.bulkStamp"
 
     /// Read what the last launch left, then write this
     /// launch's marker and flush it - the very first
@@ -125,12 +294,23 @@ nonisolated enum LaunchMarkerV2 {
         stamp: String = RebuildInfo.buildStamp
     ) -> LaunchAssessmentV2 {
         let previous = defaults.string(forKey: markerKey)
+        let interruptedJob = defaults.bool(forKey: bulkKey)
+            ? defaults.string(forKey: bulkJobKey) : nil
+        if let interruptedJob {
+            BulkJobDeathsV2.recordStop(
+                job: interruptedJob,
+                diedStamp: defaults.string(forKey: bulkStampKey),
+                currentStamp: stamp, defaults: defaults)
+        }
         let assessment = LaunchAssessmentV2(
             diedEarly: previous != nil,
             bulkUnclean: defaults.bool(forKey: bulkKey),
-            previousStamp: previous)
+            previousStamp: previous,
+            interruptedJob: interruptedJob)
         defaults.set(stamp, forKey: markerKey)
         defaults.removeObject(forKey: bulkKey)
+        defaults.removeObject(forKey: bulkJobKey)
+        defaults.removeObject(forKey: bulkStampKey)
         defaults.synchronize()
         return assessment
     }
@@ -143,13 +323,32 @@ nonisolated enum LaunchMarkerV2 {
         defaults.synchronize()
     }
 
-    static func noteBulkStarted(defaults: UserDefaults = .standard) {
+    /// A bulk job starts: the marker names it and the
+    /// build it is running on, so a death is attributed,
+    /// not guessed at. The most recent starter wins the
+    /// marker - dedupe and enrichment hold the bulk gate,
+    /// and loads are the one flow that can overlap them,
+    /// so the newest suspect is the honest single name.
+    static func noteBulkStarted(
+        job: String, defaults: UserDefaults = .standard,
+        stamp: String = RebuildInfo.buildStamp
+    ) {
         defaults.set(true, forKey: bulkKey)
+        defaults.set(job, forKey: bulkJobKey)
+        defaults.set(stamp, forKey: bulkStampKey)
         defaults.synchronize()
     }
 
-    static func noteBulkFinished(defaults: UserDefaults = .standard) {
+    /// Only the job that owns the marker clears it: a
+    /// load finishing beside a dedupe pass must not erase
+    /// the evidence of what is still running.
+    static func noteBulkFinished(
+        job: String, defaults: UserDefaults = .standard
+    ) {
+        guard defaults.string(forKey: bulkJobKey) == job else { return }
         defaults.removeObject(forKey: bulkKey)
+        defaults.removeObject(forKey: bulkJobKey)
+        defaults.removeObject(forKey: bulkStampKey)
         defaults.synchronize()
     }
 
@@ -159,6 +358,8 @@ nonisolated enum LaunchMarkerV2 {
     static func noteCleanBackground(defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: markerKey)
         defaults.removeObject(forKey: bulkKey)
+        defaults.removeObject(forKey: bulkJobKey)
+        defaults.removeObject(forKey: bulkStampKey)
         defaults.synchronize()
     }
 }
@@ -184,6 +385,37 @@ nonisolated enum BulkWorkPauseV2 {
     }
 }
 
+/// The notice's words and visibility, pure so the tests
+/// can pin them: calm, plain, and honest about where
+/// held work lives after "Not now".
+nonisolated enum SafeModeNoticeV2 {
+    static func isVisible(isSafeMode: Bool, dismissed: Bool) -> Bool {
+        isSafeMode && !dismissed
+    }
+
+    static let title = "Background work is paused"
+
+    static func explanation(
+        assessment: LaunchAssessmentV2, heldJobs: [String]
+    ) -> String {
+        var text = assessment.bannerText
+        for job in heldJobs {
+            text += " \(capitalized(BulkJobV2.displayName(job))) stopped twice on this build, so it stays on hold even if you resume the rest - you can retry it on its own in Settings, Data."
+        }
+        return text
+    }
+
+    static let heldLine =
+        "Paused: series grouping, duplicate cleanup, TMDB enrichment, and automatic playlist and guide loads. Browsing, searching and playing are unaffected."
+
+    static let notNowLine =
+        "Not now keeps everything paused and gets out of the way. The same Resume button is in Settings, Data whenever you want it."
+
+    private static func capitalized(_ text: String) -> String {
+        text.prefix(1).uppercased() + text.dropFirst()
+    }
+}
+
 // MARK: - The centre (safe mode, deferred work, Resume)
 
 @MainActor
@@ -192,6 +424,48 @@ final class LaunchSafetyCenterV2: ObservableObject {
 
     @Published private(set) var assessment = LaunchAssessmentV2()
     @Published private(set) var isSafeMode = false
+    /// "Not now" was picked: the notice goes away for
+    /// this launch, the work stays exactly as held, and
+    /// Settings -> Data keeps the Resume button. Dismissal
+    /// is presentation, never a safety decision.
+    @Published private(set) var noticeDismissed = false
+    /// Launch stretches waiting for Resume, so Settings
+    /// can say work is held rather than merely paused.
+    @Published private(set) var heldWorkCount = 0
+
+    var showsNotice: Bool {
+        SafeModeNoticeV2.isVisible(
+            isSafeMode: isSafeMode, dismissed: noticeDismissed)
+    }
+
+    func dismissNoticeForNow() {
+        noticeDismissed = true
+    }
+
+    /// The diagnostics both notices and Settings share:
+    /// build, what stopped, what is held, memory. Reads
+    /// defaults only, never the catalog.
+    var diagnosticsText: String {
+        var lines = [RebuildInfo.versionLabel]
+        if let previous = assessment.previousStamp {
+            lines.append("Previous launch died early on build \(previous)")
+        }
+        if let job = assessment.interruptedJob {
+            lines.append("In flight when the last launch ended: \(BulkJobV2.displayName(job)) (\(job)).")
+        } else if assessment.bulkUnclean {
+            lines.append("A background pass was in flight when the last launch ended (older build, job not recorded).")
+        }
+        for job in BulkJobV2.known {
+            let stops = BulkJobDeathsV2.count(job: job)
+            if stops > 0 {
+                lines.append("\(BulkJobV2.displayName(job)): stopped \(stops) time\(stops == 1 ? "" : "s") on this build\(BulkJobHoldV2.isHeld(job) ? " - on hold" : "").")
+            }
+        }
+        if let memory = AppMemoryV2.line() {
+            lines.append(memory)
+        }
+        return lines.joined(separator: "\n")
+    }
     private var began = false
     private var libraryReady = false
     /// Work the launch sequences handed over instead of
@@ -246,6 +520,7 @@ final class LaunchSafetyCenterV2: ObservableObject {
     func runOrDefer(_ work: @escaping () -> Void) {
         if isSafeMode {
             pendingResume.append(work)
+            heldWorkCount = pendingResume.count
         } else {
             work()
         }
@@ -253,12 +528,16 @@ final class LaunchSafetyCenterV2: ObservableObject {
 
     /// Eric's Resume: unpause first (the passes check
     /// the pause themselves), then run everything the
-    /// launch held back, in order.
+    /// launch held back, in order. A twice-stopped job
+    /// stays held through this - each job checks its own
+    /// hold - so Resume is the other work, never a loop
+    /// back into the suspect.
     func resumeBackgroundWork() {
         isSafeMode = false
         BulkWorkPauseV2.setPaused(false)
         let pending = pendingResume
         pendingResume = []
+        heldWorkCount = 0
         for work in pending { work() }
     }
 }
@@ -589,6 +868,9 @@ nonisolated enum BulkJobBookkeepingV2 {
                      forKey: "bulkJob.v1.\(job).fingerprint")
         defaults.set(now.timeIntervalSince1970,
                      forKey: "bulkJob.v1.\(job).completedAt")
+        // Finishing is the proof: whatever stopped this
+        // job before, it runs to the end on this build.
+        BulkJobDeathsV2.clear(job: job, defaults: defaults)
     }
 
     static func lastCompleted(
@@ -620,12 +902,33 @@ nonisolated enum BulkJobBookkeepingV2 {
 /// rate). Refreshes while on screen; reads defaults
 /// and the gate only, never the catalog.
 struct BackgroundWorkDiagnosticsV2: View {
+    /// For the Retry buttons: a held pass is re-run from
+    /// here, deliberately, not by Resume.
+    var container: ModelContainer? = nil
+    @ObservedObject private var safety = LaunchSafetyCenterV2.shared
     @State private var tick = Date()
 
     var body: some View {
         let _ = tick
         return VStack(alignment: .leading, spacing: 6) {
             Text(runningLine)
+            if safety.isSafeMode {
+                Text(SafeModeNoticeV2.explanation(
+                    assessment: safety.assessment,
+                    heldJobs: BulkJobHoldV2.heldJobs))
+                Button("Resume background work") {
+                    safety.resumeBackgroundWork()
+                }
+            }
+            ForEach(BulkJobHoldV2.heldJobs, id: \.self) { job in
+                Text("\(BulkJobV2.displayName(job)) is on hold: the app stopped during it twice on this build. Everything else runs normally. Retrying runs just this job, now, knowing it stopped before - if it finishes, the hold is gone for good.")
+                Button("Retry \(BulkJobV2.displayName(job)) anyway") {
+                    retry(job)
+                }
+            }
+            if let guardLine {
+                Text(guardLine)
+            }
             Text(completedLine(job: "dedupe", name: "Duplicate cleanup"))
             Text(completedLine(job: "enrichment", name: "TMDB enrichment"))
             Text("Unchanged library, no pass: each job remembers what it ran against and skips until a load changes it.")
@@ -637,6 +940,39 @@ struct BackgroundWorkDiagnosticsV2: View {
                 try? await Task.sleep(for: .seconds(2))
                 tick = Date()
             }
+        }
+    }
+
+    /// Honest deferral, never a silent never: a pass
+    /// that still holds whole-catalog arrays does not run
+    /// on a small-memory device, and says why here. The
+    /// list empties as each pass is bounded.
+    private var guardLine: String? {
+        guard BulkMemoryGuardV2.isLowMemory() else { return nil }
+        let deferred = BulkMemoryGuardV2.deferredJobs
+        guard !deferred.isEmpty else { return nil }
+        let names = deferred.map { BulkJobV2.displayName($0) }
+            .joined(separator: " and ")
+        return "Deferred on this device: \(names). This device has under 3 GB of memory and that work still holds the whole catalog in memory, which is what closed the app. It is not marked done - it runs again in the build that does it in small pieces. Browsing, playing, grouping and loads are unaffected."
+    }
+
+    private func retry(_ job: String) {
+        BulkJobHoldV2.retryThisSession(job)
+        guard let container else { return }
+        Task {
+            switch job {
+            case BulkJobV2.dedupe:
+                _ = await DedupeService(container: container).run()
+            case BulkJobV2.enrichment:
+                _ = await EnrichmentService(container: container).run()
+            default:
+                // Loads: the hold only ever skipped the
+                // automatic launch loads, so lifting it is
+                // the whole retry - Refresh runs them now,
+                // and the next launch loads by itself.
+                break
+            }
+            tick = Date()
         }
     }
 

@@ -459,6 +459,11 @@ struct TVRootView: View {
         // stamped playlist whose refresh died mid-file,
         // which the missing load below excludes, and the
         // one-time heal of a pre-checkpoint partial store.
+        // Twice-stopped loads stay held through Resume
+        // (LaunchSafetyV2): the automatic loads skip,
+        // grouping and the stored Guide carry on, and a
+        // manual Refresh is still Eric's to press.
+        guard !BulkJobHoldV2.isHeld(BulkJobV2.loads) else { return }
         await runner.resumeInterruptedLoads()
         await runner.refreshStaleGuides()
         if loadGate.shouldLoad(forKey: "loadMissing") {

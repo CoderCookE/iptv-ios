@@ -283,6 +283,12 @@ actor DedupeService {
         // and Settings calls into here, so no side door
         // restarts the suspect.
         guard !BulkWorkPauseV2.isPaused else { return outcome }
+        // Twice-stopped hold and the small-memory guard
+        // (LaunchSafetyV2): neither stamps completion,
+        // both are said plainly in Settings -> Data.
+        guard !BulkJobHoldV2.isHeld(BulkJobV2.dedupe),
+              !BulkMemoryGuardV2.defers(BulkJobV2.dedupe)
+        else { return outcome }
         guard await BulkWorkGateV2.shared.acquire("dedupe") else {
             return outcome
         }
@@ -295,8 +301,8 @@ actor DedupeService {
         guard BulkJobBookkeepingV2.shouldRun(
             job: "dedupe", fingerprint: fingerprintAtStart)
         else { return outcome }
-        LaunchMarkerV2.noteBulkStarted()
-        defer { LaunchMarkerV2.noteBulkFinished() }
+        LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.dedupe)
+        defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.dedupe) }
 
         // Light scan: identity fields only, and NO SORT.
         // Eric's Dec 10 trace: this pass burned 140 s of

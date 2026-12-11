@@ -107,8 +107,17 @@ final class GuideLoadRunner: ObservableObject {
             // waits for anything (BulkWorkGateV2).
             if isLoadingMissing, !oldValue {
                 BulkWorkGateV2.shared.loadFlowStarted()
+                // Named in the launch marker too (Dec 10,
+                // 2026, the crash a minute after Resume):
+                // a resumed playlist or guide load holds a
+                // whole file, does not take the bulk gate,
+                // and was exactly as plausible a killer as
+                // the catalog passes - next time the marker
+                // says which it was.
+                LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.loads)
             } else if !isLoadingMissing, oldValue {
                 BulkWorkGateV2.shared.loadFlowEnded()
+                LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.loads)
             }
         }
     }
@@ -963,6 +972,11 @@ final class GuideLoadRunner: ObservableObject {
                     } ?? true))
         }
         guard !stale.isEmpty else { return }
+        // A stale-guide refresh is a whole-XMLTV load
+        // that never sets isLoadingMissing; the marker
+        // names it the same way.
+        LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.loads)
+        defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.loads) }
         await epg.pruneStaleProgrammes()
         for playlist in currentProfileFirst(stale) {
             if Task.isCancelled { break }
