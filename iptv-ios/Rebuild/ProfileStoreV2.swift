@@ -720,15 +720,12 @@ enum KidsApprovalV2 {
                 ? settings.approvedChannelKeys.filter { $0 != key }
                 : settings.approvedChannelKeys + [key]
         }
-        profile.settings = settings
-        if !isFilm, settings.approvedChannelKeys.contains(key),
-           let slug = FavoritesScopeV2.slug(ofChannelKey: key),
-           let playlist = (try? context.fetch(
-               FetchDescriptor<PlaylistV2>(
-                   predicate: #Predicate { $0.slug == slug })))?.first {
-            playlist.epgRefetchOwed = true
+        if !isFilm, settings.approvedChannelKeys.contains(key) {
+            oweGuide(forChannelKey: key, context: context)
         }
-        try? context.save()
-        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        // save() also rewrites the approved-key defaults
+        // when this kid is the active profile (parent mode
+        // inside a kids session, KidsApprovalV2.swift).
+        save(settings, for: profile, context: context)
     }
 }

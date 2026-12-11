@@ -114,6 +114,9 @@ struct TVFilmDetailView: View {
             VStack(alignment: .leading, spacing: 36) {
                 header
                 if isShow {
+                    Text(KidsApprovalLogicV2.showHint)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                     episodesSection
                 } else if film.isEpisode && SeriesGroupingStateV2.isReady() {
                     Button { showingShow = true } label: {
@@ -155,11 +158,14 @@ struct TVFilmDetailView: View {
                         }
                     }
                 }
-                if showTmdbDetails, let details = tmdbDetails {
-                    tmdbDetailsSection(details)
-                }
+                // Approval directly under Play, not below
+                // the cast list where nobody found it
+                // (Eric, Dec 10, 2026 21:32).
                 if !isShow {
                     TVApproveForKidsView(key: film.key, isFilm: true)
+                }
+                if showTmdbDetails, let details = tmdbDetails {
+                    tmdbDetailsSection(details)
                 }
                 if !isShow, !sources.isEmpty {
                     sourcesSection

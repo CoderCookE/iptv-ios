@@ -159,6 +159,11 @@ struct TVGuideView: View {
             setting: adultVisibleSetting, kindRaw: activeProfileKind)
     }
     private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
+    /// Observed so a parent approval (KidsApprovalV2)
+    /// moves this screen at once - the filters read these
+    /// defaults, and the cache keys below carry them.
+    @AppStorage(AppSettingsKey.kidsApprovedChannels) private var kidsApprovedChannelsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsApprovedFilms) private var kidsApprovedFilmsRaw: String = "[]"
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
 
@@ -208,6 +213,7 @@ struct TVGuideView: View {
             favoritesCount: favorites.count,
             slugs: livePlaylists.map(\.slug))
             + "|hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories)
+            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
     }
 
     private var loadInFlight: Bool {
@@ -625,6 +631,18 @@ struct TVGuideView: View {
                         }
                     }
                     Spacer(minLength: 0)
+                    // Visible, labelled, no gesture to know:
+                    // the focused channel can be approved for
+                    // a kid right here (hold Select on the row
+                    // still works too).
+                    if !isKidsProfile,
+                       profiles.contains(where: { $0.settings.kind == .kids }) {
+                        Menu {
+                            TVApproveForKidsMenuItems(key: row.key, isFilm: false)
+                        } label: {
+                            Label("Approve for a kid", systemImage: "figure.child")
+                        }
+                    }
                 }
             }
         }
@@ -653,7 +671,16 @@ struct TVGuideView: View {
         }
     }
 
+    @ViewBuilder
     private var emptyGridState: some View {
+        if isKidsProfile {
+            // Not "No channels to show" over filter copy:
+            // whose list is empty, where approval lives,
+            // and the PIN-gated parent door right here
+            // (Eric, Dec 10, 2026 21:33).
+            KidsEmptyApprovalViewV2()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
         ContentUnavailableView {
             Label("No channels to show", systemImage: "tv.slash")
         } description: {
@@ -665,6 +692,7 @@ struct TVGuideView: View {
             Button("Add source") { showingAddSource = true }
         }
         .frame(maxHeight: .infinity)
+        }
     }
 
     /// Why the grid is empty, plainly: a load error, a

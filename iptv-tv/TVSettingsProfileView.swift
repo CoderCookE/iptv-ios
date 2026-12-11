@@ -149,6 +149,28 @@ struct TVSettingsProfileView: View {
                     manageProfiles
                 }
             }
+            if profiles.contains(where: { $0.settings.kind == .kids }) {
+                Section("Kids — approved content") {
+                    if activeProfile?.settings.kind == .kids {
+                        // Inside kids: the PIN-gated door, for
+                        // this kid's list only.
+                        KidsEmptyApprovalViewV2()
+                    } else {
+                        ForEach(profiles.filter { $0.settings.kind == .kids }) { kid in
+                            TVSettingsSubRow(
+                                title: "\(kid.name) — Approved content",
+                                subtitle: KidsApprovalLogicV2.countsLine(
+                                    titles: kid.settings.approvedFilmKeys.count,
+                                    channels: kid.settings.approvedChannelKeys.count)
+                                    + " · add or remove channels and titles") {
+                                KidsApprovedContentViewV2(profile: kid)
+                            }
+                        }
+                        Text("Each kid has their own list. You can also approve from a title's screen, or hold Select on a channel in the Guide.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
+            }
             Section("What shows") {
                 TVSettingsSubRow(title: "Guide", subtitle: guideStatus) {
                     TVGuideSettingsView(container: container)
@@ -222,7 +244,7 @@ struct TVSettingsProfileView: View {
             if activeProfile?.settings.kind != .kids {
                 Section("Kids and PINs") {
                     ForEach(profiles.filter { $0.settings.kind == .kids }) { kids in
-                        Text("\(kids.name) (Kids) · \(kids.settings.approvedFilmKeys.count) titles · \(kids.settings.approvedChannelKeys.count) channels approved. Approve from a title or channel card in your own profile.")
+                        Text("\(kids.name) (Kids) · \(kids.settings.approvedFilmKeys.count) titles · \(kids.settings.approvedChannelKeys.count) channels approved. Manage it under Kids — approved content, above.")
                             .font(.callout)
                     }
                     Text(ParentPinV2.isSet
@@ -319,7 +341,7 @@ struct TVSettingsProfileView: View {
         modelContext.insert(profile)
         try? modelContext.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
-        message = "\(name) added\(newKind == .kids ? " as a Kids profile. Approve titles and channels from their cards." : ".") Pick it above or on Who is watching."
+        message = "\(name) added\(newKind == .kids ? " as a Kids profile. Next step: approve content for them under Kids — approved content on the Profile screen; their profile is empty until you do." : ".") Pick it above or on Who is watching."
         newProfileName = ""; newPin = ""; newKind = .standard
     }
 }

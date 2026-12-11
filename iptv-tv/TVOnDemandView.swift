@@ -162,6 +162,11 @@ struct TVOnDemandView: View {
             setting: adultVisibleSetting, kindRaw: activeProfileKind)
     }
     private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
+    /// Observed so a parent approval (KidsApprovalV2)
+    /// moves this screen at once - the filters read these
+    /// defaults, and the cache keys below carry them.
+    @AppStorage(AppSettingsKey.kidsApprovedChannels) private var kidsApprovedChannelsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsApprovedFilms) private var kidsApprovedFilmsRaw: String = "[]"
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable = true
     @AppStorage(AppSettingsKey.hideWebmOnly) private var hideWebmOnly = false
     @AppStorage(AppSettingsKey.localOnly) private var localOnly = false
@@ -247,6 +252,7 @@ struct TVOnDemandView: View {
             + "|\(dedupeCompletion.changedPasses)"
             + "|" + TVFilmSurface.stampSignature(
                 vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
+            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
     }
 
     private var missingPlaylists: [PlaylistV2] {
@@ -700,7 +706,9 @@ struct TVOnDemandView: View {
                 genre: selectedGenre, mode: moviesOrTV))
                 .font(.title2)
                 .bold()
-            if model.gridRows.isEmpty {
+            if model.gridRows.isEmpty && isKidsProfile {
+                KidsEmptyApprovalViewV2()
+            } else if model.gridRows.isEmpty {
                 Text(emptyMessage)
                     .font(.title3)
                     .foregroundStyle(.secondary)

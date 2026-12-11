@@ -76,6 +76,11 @@ struct TVSearchView: View {
             setting: adultVisibleSetting, kindRaw: activeProfileKind)
     }
     private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
+    /// Observed so a parent approval (KidsApprovalV2)
+    /// moves this screen at once - the filters read these
+    /// defaults, and the cache keys below carry them.
+    @AppStorage(AppSettingsKey.kidsApprovedChannels) private var kidsApprovedChannelsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsApprovedFilms) private var kidsApprovedFilmsRaw: String = "[]"
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
@@ -168,6 +173,7 @@ struct TVSearchView: View {
             + "|\(adultVisible)|\(livePlaylists.map(\.slug).joined(separator: ","))"
             + "|\(inputs.filmFilter.signature)"
             + "|hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories)
+            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
     }
 
     private var vpnLockedSlugs: Set<String> {
@@ -246,6 +252,13 @@ struct TVSearchView: View {
             } description: {
                 Text("Add a source or load a sample in the Guide, On Demand or Settings tab, then search it here.")
             }
+        } else if !TVSearchLogic.isActive(searchText) && isKidsProfile {
+            VStack(spacing: 24) {
+                Text("Search shows only approved channels and titles in a kids profile.")
+                    .font(.title3).foregroundStyle(.secondary)
+                KidsEmptyApprovalViewV2()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if !TVSearchLogic.isActive(searchText) {
             ContentUnavailableView {
                 Label("Search Live, Movies and TV Shows", systemImage: "magnifyingglass")
@@ -268,6 +281,7 @@ struct TVSearchView: View {
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 1100)
+                if isKidsProfile { KidsEmptyApprovalViewV2() }
             }
         } else {
             ScrollView(.vertical, showsIndicators: false) {

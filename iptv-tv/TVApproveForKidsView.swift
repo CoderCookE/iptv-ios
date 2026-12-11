@@ -27,7 +27,8 @@ struct TVApproveForKidsView: View {
     var body: some View {
         if activeKind != ProfileKindV2.kids.rawValue, !kidsProfiles.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Kids").font(.title2).bold()
+                Text("Approve for a kid").font(.title2).bold()
+                Text("Each kid has their own list. Approving here changes only that kid's profile.").font(.callout).foregroundStyle(.secondary)
                 ForEach(kidsProfiles) { profile in
                     let approved = (isFilm
                         ? profile.settings.approvedFilmKeys
@@ -36,15 +37,31 @@ struct TVApproveForKidsView: View {
                         toggle(profile)
                     } label: {
                         Label(
-                            approved
-                                ? "Approved for \(profile.name) — select to remove"
-                                : "Approve for \(profile.name)",
+                            KidsApprovalLogicV2.actionTitle(
+                                name: profile.name, approved: approved),
                             systemImage: approved
                                 ? "checkmark.circle.fill" : "figure.child")
                     }
                 }
+                if KidsApprovalLogicV2.showsAllKids(kidsCount: kidsProfiles.count) {
+                    let all = kidsProfiles.allSatisfy {
+                        (isFilm ? $0.settings.approvedFilmKeys
+                            : $0.settings.approvedChannelKeys).contains(key)
+                    }
+                    Button {
+                        KidsApprovalV2.setForAllKids(
+                            key: key, isFilm: isFilm, approved: !all,
+                            profiles: profiles, context: modelContext)
+                    } label: {
+                        Label(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all),
+                              systemImage: all ? "checkmark.circle.fill" : "figure.2.and.child.holdinghands")
+                    }
+                }
             }
             .focusSection()
+        } else if activeKind != ProfileKindV2.kids.rawValue {
+            Text("No kids profile yet. Add one in Settings → Profile, and approval buttons will appear here, named for each kid.")
+                .font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -68,12 +85,23 @@ struct TVApproveForKidsMenuItems: View {
                 let approved = (isFilm
                     ? profile.settings.approvedFilmKeys
                     : profile.settings.approvedChannelKeys).contains(key)
-                Button(approved
-                       ? "Remove approval for \(profile.name)"
-                       : "Approve for \(profile.name)") {
+                Button(KidsApprovalLogicV2.actionTitle(
+                    name: profile.name, approved: approved)) {
                     KidsApprovalV2.toggle(
                         key: key, isFilm: isFilm,
                         profile: profile, context: modelContext)
+                }
+            }
+            let kids = profiles.filter { $0.settings.kind == .kids }
+            if KidsApprovalLogicV2.showsAllKids(kidsCount: kids.count) {
+                let all = kids.allSatisfy {
+                    (isFilm ? $0.settings.approvedFilmKeys
+                        : $0.settings.approvedChannelKeys).contains(key)
+                }
+                Button(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all)) {
+                    KidsApprovalV2.setForAllKids(
+                        key: key, isFilm: isFilm, approved: !all,
+                        profiles: profiles, context: modelContext)
                 }
             }
         }

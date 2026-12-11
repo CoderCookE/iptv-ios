@@ -55,6 +55,8 @@ struct TVProfileGateView: View {
     @State private var wrongAttempts = 0
     @State private var pausedUntil: Date?
     @State private var loadingLine: String?
+    @State private var approveNowProfile: ViewingProfileV2?
+    @State private var approveNowNeedsPin = false
     @FocusState private var focusedId: String?
 
     private var active: ViewingProfileV2? {
@@ -78,6 +80,10 @@ struct TVProfileGateView: View {
             } else {
                 gate
             }
+        }
+        .sheet(item: $approveNowProfile) { kid in
+            KidsParentApprovalGateV2(
+                profile: kid, requiresPin: approveNowNeedsPin)
         }
     }
 
@@ -305,12 +311,15 @@ struct TVProfileGateView: View {
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
         newName = ""; newPin = ""; newKind = .standard; addMessage = nil
         addingProfile = false
-        // Lands on the gate ready to pick. First kids
-        // profile with no parent PIN here asks for one now.
-        if firstKids, !ParentPinV2.isSet {
-            pinEntry = ""
-            pinMessage = "Set the parent PIN for this TV. It gates leaving Kids and can unlock any profile."
-            settingPin = true
+        // A new kids profile's next step is approving
+        // content, offered now instead of dropping the
+        // parent into an empty profile to figure out
+        // (Eric, Dec 10, 2026 21:33). No parent PIN on
+        // this TV yet: the approval door sets one first.
+        _ = firstKids
+        if profile.settings.kind == .kids {
+            approveNowNeedsPin = !ParentPinV2.isSet
+            approveNowProfile = profile
         }
     }
 
