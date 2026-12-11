@@ -38,9 +38,8 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
   push:
-    branches: [main, rebuild]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
