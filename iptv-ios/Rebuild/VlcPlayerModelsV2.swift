@@ -355,6 +355,50 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     /// The view VLC renders into. Called by the
     /// surface's UIViewRepresentable when the view is
     /// created (the sheets reuse v1's VlcVideoSurface).
+
+    // MARK: Tracks
+
+    func trackSnapshot() -> VlcTrackSnapshotV2 {
+        VlcTracksV2.snapshot(mediaPlayer)
+    }
+    func selectAudioTrack(_ track: VlcTrackV2) {
+        mediaPlayer?.currentAudioTrackIndex = track.id
+        if let key = lastPlayData?.filmKey {
+            VlcTrackMemoryV2.remember(filmKey: key, kind: "audio", name: track.name)
+        }
+        recordStep("Audio track", track.name)
+    }
+    func selectSubtitleTrack(_ track: VlcTrackV2) {
+        mediaPlayer?.currentVideoSubTitleIndex = track.id
+        if let key = lastPlayData?.filmKey {
+            VlcTrackMemoryV2.remember(filmKey: key, kind: "subtitles", name: track.name)
+        }
+        recordStep("Subtitles", track.name)
+    }
+    /// Re-apply this film's remembered tracks once
+    /// libvlc has had a beat to discover them.
+    func applyRememberedTracksSoon() {
+        guard let key = lastPlayData?.filmKey else { return }
+        let audio = VlcTrackMemoryV2.remembered(filmKey: key, kind: "audio")
+        let subs = VlcTrackMemoryV2.remembered(filmKey: key, kind: "subtitles")
+        guard audio != nil || subs != nil else { return }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard let self, self.isPlaying else { return }
+            let snap = self.trackSnapshot()
+            if let audio, let t = snap.audio.first(where: { $0.name == audio }),
+               t.id != snap.currentAudio {
+                self.mediaPlayer?.currentAudioTrackIndex = t.id
+                self.recordStep("Audio track", "\(t.name) - remembered for this film")
+            }
+            if let subs, let t = snap.subtitles.first(where: { $0.name == subs }),
+               t.id != snap.currentSubtitle {
+                self.mediaPlayer?.currentVideoSubTitleIndex = t.id
+                self.recordStep("Subtitles", "\(t.name) - remembered for this film")
+            }
+        }
+    }
+
     func attachDrawable(_ view: UIView) {
         drawableView = view
         mediaPlayer?.drawable = view
@@ -528,6 +572,17 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     }
 
     // MARK: Transport (M11c)
+
+
+    func trackSnapshot() -> VlcTrackSnapshotV2 { VlcTracksV2.snapshot(mediaPlayer) }
+    func selectAudioTrack(_ track: VlcTrackV2) {
+        mediaPlayer?.currentAudioTrackIndex = track.id
+        recordStep("Audio track", track.name)
+    }
+    func selectSubtitleTrack(_ track: VlcTrackV2) {
+        mediaPlayer?.currentVideoSubTitleIndex = track.id
+        recordStep("Subtitles", track.name)
+    }
 
     /// Play / pause for the remote's Play/Pause button —
     /// the live VLC model's implementation, which the
@@ -760,6 +815,7 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
                 self.isPlaying = true
                 self.isPaused = false
                 self.recordStep("Player ready — playing (VLC)", "source \(self.originIndex + 1) of \(self.origins.count)")
+                self.applyRememberedTracksSoon()
                 self.finishDiagnostic(errorChain: "")
                 if self.originIndex > 0 {
                     self.statusMessage = "Playing from an alternate source (\(self.originIndex + 1) of \(self.origins.count)) — the earlier source\(self.originIndex == 1 ? "" : "s") didn't play."
@@ -1641,6 +1697,151 @@ struct VlcVideoSurface: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+// MARK: - Audio and subtitle tracks
+
+/// One VLC track as the picker shows it: libvlc's own
+/// id and name (language and all, exactly as VLCKit
+/// gives them -- inventing prettier names would lose
+/// the forced/commentary distinctions panels encode).
+nonisolated struct VlcTrackV2: Equatable, Identifiable, Sendable {
+    var id: Int32
+    var name: String
+}
+
+nonisolated struct VlcTrackSnapshotV2: Equatable, Sendable {
+    var audio: [VlcTrackV2] = []
+    var subtitles: [VlcTrackV2] = []
+    var currentAudio: Int32 = -1
+    var currentSubtitle: Int32 = -1
+    /// A picker is worth opening only when there is a
+    /// choice: more than one audio track, or any real
+    /// subtitle track beside Off.
+    var hasChoice: Bool {
+        audio.count > 1 || subtitles.contains { $0.id != -1 }
+    }
+}
+
+/// VLCKit track access, verified Dec 11, 2026 against
+/// VideoLAN's published VLCMediaPlayer.h (the 3.x API
+/// the Podfile's ~> 3.7 resolves; these properties have
+/// been stable since 2.x): inside NS_ASSUME_NONNULL,
+/// `@property (readwrite) int currentAudioTrackIndex`,
+/// `NSArray *audioTrackNames / audioTrackIndexes`,
+/// `int currentVideoSubTitleIndex` (that spelling),
+/// `NSArray *videoSubTitlesNames / videoSubTitlesIndexes`.
+/// Swift sees Int32 and untyped [Any] (NSNumber ids,
+/// NSString names), so conversion is defensive and
+/// pure below. libvlc's subtitle list normally carries
+/// -1 ("Disable") itself; Off is added only when it
+/// does not, and renamed plainly either way.
+enum VlcTracksV2 {
+    nonisolated static func tracks(
+        names: [Any], indexes: [Any], subtitles: Bool
+    ) -> [VlcTrackV2] {
+        var out: [VlcTrackV2] = []
+        for (position, raw) in indexes.enumerated() {
+            guard let id = (raw as? NSNumber)?.int32Value else { continue }
+            let name = position < names.count
+                ? (names[position] as? String) ?? "" : ""
+            out.append(VlcTrackV2(
+                id: id,
+                name: id == -1 && subtitles ? "Off"
+                    : name.isEmpty ? "Track \(position + 1)" : name))
+        }
+        if subtitles, !out.isEmpty, !out.contains(where: { $0.id == -1 }) {
+            out.insert(VlcTrackV2(id: -1, name: "Off"), at: 0)
+        }
+        return out
+    }
+
+    @MainActor
+    static func snapshot(_ player: VLCMediaPlayer?) -> VlcTrackSnapshotV2 {
+        guard let player else { return VlcTrackSnapshotV2() }
+        return VlcTrackSnapshotV2(
+            audio: tracks(names: player.audioTrackNames,
+                          indexes: player.audioTrackIndexes, subtitles: false),
+            subtitles: tracks(names: player.videoSubTitlesNames,
+                              indexes: player.videoSubTitlesIndexes, subtitles: true),
+            currentAudio: player.currentAudioTrackIndex,
+            currentSubtitle: player.currentVideoSubTitleIndex)
+    }
+}
+
+/// The picker itself, shared: read fresh when it opens
+/// (tracks arrive after playback starts and can change),
+/// current selection checked, a tap applies at once and
+/// re-reads so the check is libvlc's answer, not hope.
+/// Playback never stops for this view on either platform.
+struct VlcTrackPickerV2: View {
+    let load: @MainActor () -> VlcTrackSnapshotV2
+    let selectAudio: @MainActor (VlcTrackV2) -> Void
+    let selectSubtitle: @MainActor (VlcTrackV2) -> Void
+    @State private var snapshot = VlcTrackSnapshotV2()
+
+    var body: some View {
+        List {
+            if !snapshot.hasChoice {
+                Section {
+                    Text("This stream has one audio track and no subtitles, so there is nothing to choose. Tracks can also take a few seconds to appear after a stream starts.")
+                        .foregroundStyle(.secondary)
+                    Button("Check again") { snapshot = load() }
+                }
+            }
+            if snapshot.audio.count > 1 {
+                Section("Audio") {
+                    ForEach(snapshot.audio) { track in
+                        row(track, current: snapshot.currentAudio) {
+                            selectAudio(track); snapshot = load()
+                        }
+                    }
+                }
+            }
+            if snapshot.subtitles.contains(where: { $0.id != -1 }) {
+                Section("Subtitles") {
+                    ForEach(snapshot.subtitles) { track in
+                        row(track, current: snapshot.currentSubtitle) {
+                            selectSubtitle(track); snapshot = load()
+                        }
+                    }
+                }
+            }
+        }
+        .onAppear { snapshot = load() }
+    }
+
+    private func row(
+        _ track: VlcTrackV2, current: Int32, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 16) {
+                Image(systemName: track.id == current
+                      ? "checkmark.circle.fill" : "circle")
+                Text(track.name)
+                Spacer()
+            }
+        }
+    }
+}
+
+/// Per-film track memory: the chosen track NAME per film
+/// and kind, device-local. Names, not libvlc ids -- ids
+/// are a source's numbering and the same film from
+/// another source renumbers; a name that no longer
+/// exists simply does not apply. Live gets no memory:
+/// a channel's tracks change with the program.
+nonisolated enum VlcTrackMemoryV2 {
+    private static let key = "vlcTrackNamesByFilmV2"
+    static func remember(filmKey: String, kind: String, name: String) {
+        guard !filmKey.isEmpty else { return }
+        var all = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        all["\(kind)|\(filmKey)"] = name
+        UserDefaults.standard.set(all, forKey: key)
+    }
+    static func remembered(filmKey: String, kind: String) -> String? {
+        (UserDefaults.standard.dictionary(forKey: key) as? [String: String])?["\(kind)|\(filmKey)"]
+    }
 }
 
 #endif // os(iOS) || os(tvOS)

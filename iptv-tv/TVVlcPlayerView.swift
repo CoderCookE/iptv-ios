@@ -61,6 +61,7 @@ struct TVVlcPlayerView: View {
     @State private var hintShown = true
     @State private var hintWake = 0
     @State private var exiting = false
+    @State private var showingTracks = false
 
     var body: some View {
         if handedToAv {
@@ -95,7 +96,7 @@ struct TVVlcPlayerView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 10))
                             .padding(.bottom, 32)
                     } else {
-                        Text("Press Menu to stop and go back")
+                        Text("Down for audio & subtitles · Menu stops and goes back")
                             .font(.callout)
                             .foregroundStyle(.white.opacity(0.7))
                             .padding(.bottom, 32)
@@ -112,6 +113,13 @@ struct TVVlcPlayerView: View {
                     .tint(.white)
                     .foregroundStyle(.white)
             }
+            if showingTracks {
+                TVVlcTrackPanelV2(
+                    load: { viewModel.trackSnapshot() },
+                    selectAudio: { viewModel.selectAudioTrack($0) },
+                    selectSubtitle: { viewModel.selectSubtitleTrack($0) },
+                    onClose: { showingTracks = false })
+            }
         }
         // The surface holds focus so the remote reaches
         // these; every press also wakes the hint for its
@@ -121,13 +129,23 @@ struct TVVlcPlayerView: View {
         // the surface held focus and onMoveCommand ate
         // every remote move, so Retry, Details and Back
         // were unreachable behind it.
-        .focusable(viewModel.errorMessage == nil || viewModel.isPlaying)
+        .focusable((viewModel.errorMessage == nil || viewModel.isPlaying)
+            && !showingTracks)
         .onExitCommand {
-            exiting = true
-            viewModel.stop()
-            dismiss()
+            if showingTracks {
+                showingTracks = false
+            } else {
+                exiting = true
+                viewModel.stop()
+                dismiss()
+            }
         }
-        .onMoveCommand { _ in hintWake += 1 }
+        .onMoveCommand { direction in
+            hintWake += 1
+            if direction == .down, viewModel.isPlaying {
+                showingTracks = true
+            }
+        }
         .onTapGesture { hintWake += 1 }
         .onPlayPauseCommand {
             hintWake += 1

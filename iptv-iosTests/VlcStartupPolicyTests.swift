@@ -92,4 +92,21 @@ struct VlcStartupPolicyTests {
             originURLs: ["http://h/a.m3u8", "http://h/b.ts"])
         #expect(mixed.contains("fallback or a manual"))
     }
+
+    @Test func trackConversionIsDefensiveAndOffIsPlain() {
+        let audio = VlcTracksV2.tracks(
+            names: ["English", "Commentary"],
+            indexes: [NSNumber(value: 1), NSNumber(value: 2)], subtitles: false)
+        #expect(audio.map(\.name) == ["English", "Commentary"])
+        let subs = VlcTracksV2.tracks(
+            names: ["Disable", "English [Forced]"],
+            indexes: [NSNumber(value: -1), NSNumber(value: 3)], subtitles: true)
+        #expect(subs.first?.name == "Off")
+        let noOff = VlcTracksV2.tracks(
+            names: ["English"], indexes: [NSNumber(value: 3)], subtitles: true)
+        #expect(noOff.map(\.id) == [-1, 3])
+        #expect(VlcTracksV2.tracks(names: [], indexes: ["junk"], subtitles: false).isEmpty)
+        #expect(!VlcTrackSnapshotV2(audio: audio.prefix(1).map { $0 }).hasChoice)
+        #expect(VlcTrackSnapshotV2(audio: audio).hasChoice)
+    }
 }

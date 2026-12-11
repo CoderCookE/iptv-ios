@@ -129,6 +129,13 @@ struct TVFilmPlayerView: View {
                     .tint(.white)
                     .foregroundStyle(.white)
             }
+            if showingTracks {
+                TVVlcTrackPanelV2(
+                    load: { viewModel.trackSnapshot() },
+                    selectAudio: { viewModel.selectAudioTrack($0) },
+                    selectSubtitle: { viewModel.selectSubtitleTrack($0) },
+                    onClose: { showingTracks = false })
+            }
         }
         .task {
             // Every presentation is a fresh play (the
@@ -166,6 +173,7 @@ struct TVVlcFilmPlayerView: View {
     let play: TVFilmPlay
     @State private var transportShown = true
     @State private var transportWake = 0
+    @State private var showingTracks = false
 
     var body: some View {
         ZStack {
@@ -198,10 +206,16 @@ struct TVVlcFilmPlayerView: View {
         // focusable surface eating moves over buttons is
         // a trap, whatever the comment above once said.
         .focusable((viewModel.errorMessage == nil || viewModel.isPlaying)
-            && !viewModel.isFinished)
+            && !viewModel.isFinished && !showingTracks)
         .onExitCommand {
-            viewModel.stop()
-            dismiss()
+            // Menu closes the track panel first, playback
+            // untouched; only a second Menu leaves.
+            if showingTracks {
+                showingTracks = false
+            } else {
+                viewModel.stop()
+                dismiss()
+            }
         }
         .onMoveCommand { direction in
             transportWake += 1
@@ -210,6 +224,8 @@ struct TVVlcFilmPlayerView: View {
                 viewModel.seek(bySeconds: -TVFilmTransportLogic.skipSeconds)
             case .right:
                 viewModel.seek(bySeconds: TVFilmTransportLogic.skipSeconds)
+            case .down:
+                if viewModel.isPlaying { showingTracks = true }
             default:
                 break
             }
@@ -271,7 +287,7 @@ struct TVVlcFilmPlayerView: View {
                         .tint(.white)
                 }
                 Text(viewModel.statusMessage
-                    ?? "Left / right skip 30 seconds · Play/Pause pauses · Menu stops and saves your place")
+                    ?? "Left / right skip 30 seconds · Down for audio & subtitles · Play/Pause pauses · Menu stops and saves your place")
                     .font(.callout)
                     .foregroundStyle(.white.opacity(0.75))
                     .lineLimit(1)

@@ -531,6 +531,7 @@ struct VlcFilmPlayerSheetV2: View {
     @ObservedObject var center: PlaybackCenterV2
     @ObservedObject var model: VlcFilmPlayerModelV2
     let data: FilmPlayDataV2
+    @State private var showingTracks = false
     @State private var stopped = false
 
     init(center: PlaybackCenterV2, data: FilmPlayDataV2) {
@@ -552,8 +553,26 @@ struct VlcFilmPlayerSheetV2: View {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
             }
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+            Button("Tracks") { showingTracks = true }
+                .font(.subheadline.weight(.semibold))
         } status: {
             statusArea
+        }
+        .sheet(isPresented: $showingTracks) {
+            NavigationStack {
+                VlcTrackPickerV2(
+                    load: { model.trackSnapshot() },
+                    selectAudio: { model.selectAudioTrack($0) },
+                    selectSubtitle: { model.selectSubtitleTrack($0) })
+                .navigationTitle("Audio & subtitles")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingTracks = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
     }
 
@@ -647,6 +666,7 @@ struct VlcLivePlayerSheetV2: View {
     @ObservedObject var center: PlaybackCenterV2
     @ObservedObject var model: VlcLivePlayerModelV2
     let data: ChannelPlayDataV2
+    @State private var showingTracks = false
     @State private var stopped = false
 
     init(center: PlaybackCenterV2, data: ChannelPlayDataV2) {
@@ -668,8 +688,26 @@ struct VlcLivePlayerSheetV2: View {
                 Image(systemName: model.isPlaying ? "pause.fill" : "play.fill")
             }
             .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
+            Button("Tracks") { showingTracks = true }
+                .font(.subheadline.weight(.semibold))
         } status: {
             statusArea
+        }
+        .sheet(isPresented: $showingTracks) {
+            NavigationStack {
+                VlcTrackPickerV2(
+                    load: { model.trackSnapshot() },
+                    selectAudio: { model.selectAudioTrack($0) },
+                    selectSubtitle: { model.selectSubtitleTrack($0) })
+                .navigationTitle("Audio & subtitles")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Done") { showingTracks = false }
+                    }
+                }
+            }
+            .presentationDetents([.medium, .large])
         }
     }
 
