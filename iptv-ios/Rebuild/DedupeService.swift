@@ -153,6 +153,74 @@ nonisolated enum FilmDedupeV2 {
         }
         return entries.sorted { $0.finalKey < $1.finalKey }
     }
+
+    // MARK: Finding candidates without holding the catalog
+    //
+    // Dec 10, 2026, deferred #1 as a blocker (the TV
+    // crashed a minute after Resume; 1.38 GB of 2 GB in
+    // that evening's log). The rule above is unchanged -
+    // identity, one-known-year, survivor preference,
+    // source and genre union, resume migration, series
+    // stamps - what changes is who gets handed to it.
+    // A film can only need work if its group has another
+    // member, or it is alone and its key is not already
+    // the canonical one. The first question is answerable
+    // from one 64-bit hash per film (1.17M films, about
+    // 9 MB, sorted in place); the second is per row. So
+    // the pass scans twice and only ever holds candidates:
+    // hashes first, then the identities the hashes and
+    // the per-row test name. A hash collision can only
+    // ADD a candidate - canonicalEntries regroups by the
+    // real group key - so equivalence with the
+    // whole-catalog pass is by construction, and the
+    // tests pin it, page-straddling groups included.
+    // No raw SQLite: SwiftData light projections plus
+    // this are honestly enough, and the store's schema
+    // stays SwiftData's business.
+
+    /// FNV-1a over the group key. Stable across launches
+    /// and devices, unlike Hasher, though nothing here
+    /// persists it - stability just makes tests honest.
+    static func groupHash(title: String, kind: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in groupKey(title: title, kind: kind).utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return hash
+    }
+
+    /// Hashes seen more than once, from the sorted hash
+    /// array: one linear walk, output bounded by the
+    /// number of multi-member groups, not the catalog.
+    static func multiGroupHashes(sortedHashes: [UInt64]) -> Set<UInt64> {
+        var multi: Set<UInt64> = []
+        var index = 0
+        while index < sortedHashes.count {
+            var next = index + 1
+            while next < sortedHashes.count,
+                  sortedHashes[next] == sortedHashes[index] {
+                next += 1
+            }
+            if next - index > 1 { multi.insert(sortedHashes[index]) }
+            index = next
+        }
+        return multi
+    }
+
+    /// The key a lone film carries after the pass: its
+    /// own year is the canonical one (year 0 included -
+    /// a lone year-0 row has no known year to adopt).
+    static func singleFinalKey(title: String, year: Int) -> String {
+        FilmParserV2.mergeKey(title: normalizedTitle(title), year: year)
+    }
+
+    static func isCandidate(
+        _ film: FilmIdentity, multiHashes: Set<UInt64>
+    ) -> Bool {
+        multiHashes.contains(groupHash(title: film.title, kind: film.kind))
+            || film.key != singleFinalKey(title: film.title, year: film.year)
+    }
 }
 
 // MARK: - Outcome and completion signal
@@ -220,6 +288,9 @@ enum DedupeConstants {
     /// per batch and one at the end bounds the pass's
     /// commit count at entries/batch + 1).
     nonisolated static let saveBatchSize = 50
+    /// Entries per apply batch: rows, sources and resumes
+    /// for at most this many entries are models at once.
+    nonisolated static let applyBatchSize = 250
 }
 
 // MARK: - The service
@@ -304,98 +375,80 @@ actor DedupeService {
         LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.dedupe)
         defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.dedupe) }
 
-        // Light scan: identity fields only, and NO SORT.
-        // Eric's Dec 10 trace: this pass burned 140 s of
-        // CPU on one background thread for the whole
-        // recording and never left the scan — sorted by
-        // key, 5,000 rows at a time with an offset, the
-        // store re-sorted the whole film catalog under a
-        // localised string compare (20 s of
-        // CFStringCompareWithOptionsAndLocale as a leaf)
-        // for every page, competing with the ingest it was
-        // supposed to follow. Nothing here needs an order:
-        // identities go into groups, the survivor rule is
-        // deterministic on its own (smallest key breaks
-        // ties), and entries come back sorted by final
-        // key. Unsorted pages of 50,000 light rows.
-        var identities: [FilmDedupeV2.FilmIdentity] = []
-        var offset = 0
-        while true {
-            if Task.isCancelled { return outcome }
-            let pageStarted = Date()
-            var descriptor = FetchDescriptor<FilmV2>()
-            descriptor.propertiesToFetch = [\.key, \.title, \.year, \.kind]
-            descriptor.fetchLimit = DedupeConstants.scanPageSize
-            descriptor.fetchOffset = offset
-            let rows: [(key: String, title: String, year: Int, kind: String)] =
-                autoreleasepool {
-                    probe.record()
-                    // A fresh context per page (Dec 10,
-                    // 2026 launch audit): one context for
-                    // the scan registered all 1.17M films
-                    // and held them for the whole pass -
-                    // the autoreleasepool never unregisters
-                    // a model. The page's models die here;
-                    // only the value tuples leave.
-                    let pageContext = ModelContext(container)
-                    return ((try? pageContext.fetch(descriptor)) ?? []).map {
-                        (key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
-                    }
-                }
-            if rows.isEmpty { break }
-            for row in rows {
-                identities.append(FilmDedupeV2.FilmIdentity(
-                    key: row.key, title: row.title, year: row.year,
-                    kind: row.kind, sourceCount: 0))
+        // Two light scans, candidates only (see
+        // FilmDedupeV2's candidate logic). Identity fields
+        // only and NO SORT, as before: Eric's Dec 10 trace
+        // had sorted offset pages re-ordering 1.17M rows
+        // under a localised compare for every page. The
+        // pass mutates nothing until both scans are done,
+        // so its own work cannot shift its offsets; a load
+        // landing mid-scan can, exactly as before, and the
+        // defences are the same plus one: candidate keys
+        // are de-duplicated (a row seen twice can no longer
+        // impersonate a two-member group), a row missed
+        // this pass moves the fingerprint with its load and
+        // is covered next pass, and nothing stamps until a
+        // whole pass saves cleanly. Crash safety: batches
+        // below save as they go, merges are re-derived from
+        // the store next pass, and a death mid-pass is
+        // named by the launch marker and held after two.
+        var hashes: [UInt64] = []
+        guard await scanCatalog({ page in
+            for film in page {
+                hashes.append(FilmDedupeV2.groupHash(
+                    title: film.title, kind: film.kind))
             }
-            offset += rows.count
-            if rows.count < DedupeConstants.scanPageSize { break }
-            try? await Task.sleep(for: .seconds(
-                BulkJobBookkeepingV2.restSeconds(
-                    afterWorkSeconds: Date().timeIntervalSince(pageStarted))))
-        }
+        }) else { return outcome }
+        hashes.sort()
+        let multiHashes = FilmDedupeV2.multiGroupHashes(sortedHashes: hashes)
+        hashes = []
 
-        // The apply phase's own context, made only now:
-        // it registers grouped rows and sources, never
-        // the whole catalog the scan just walked.
-        let context = ModelContext(container)
+        var candidates: [FilmDedupeV2.FilmIdentity] = []
+        var candidateKeys: Set<String> = []
+        guard await scanCatalog({ page in
+            for film in page
+            where FilmDedupeV2.isCandidate(film, multiHashes: multiHashes)
+                && candidateKeys.insert(film.key).inserted {
+                candidates.append(film)
+            }
+        }) else { return outcome }
+        // What the pass actually held, for Settings -> Data
+        // and the next memory argument: candidates, not
+        // catalog. Defaults, user-scale, no catalog read.
+        UserDefaults.standard.set(
+            candidates.count, forKey: "bulkJob.v1.dedupe.candidates")
 
-        // Source counts decide survivors; only groups with
-        // more than one member can merge, so count sources
-        // only for grouped rows — one indexed pass over
-        // FilmSourceV2 for those keys, never a per-film
-        // fetch.
-        // The group key once per identity: it lowercases,
-        // splits and re-scans the title, and the first cut
-        // computed it three times per row over 1.17M rows.
-        let groupKeys = identities.map {
-            FilmDedupeV2.groupKey(title: $0.title, kind: $0.kind)
-        }
-        var groupSizes: [String: Int] = [:]
-        for key in groupKeys { groupSizes[key, default: 0] += 1 }
-        var groupedKeys: Set<String> = []
-        for (identity, key) in zip(identities, groupKeys)
-        where (groupSizes[key] ?? 0) > 1 {
-            groupedKeys.insert(identity.key)
-        }
+        // Source counts decide survivors, only inside
+        // multi-member groups: chunked IN fetches of the
+        // film key alone, a fresh context per chunk.
+        let groupedKeys = Set(candidates
+            .filter { multiHashes.contains(FilmDedupeV2.groupHash(
+                title: $0.title, kind: $0.kind)) }
+            .map(\.key))
         if !groupedKeys.isEmpty {
             var counts: [String: Int] = [:]
             for chunk in keyChunks(groupedKeys) {
-                let rows = (try? context.fetch(FetchDescriptor<FilmSourceV2>(
-                    predicate: #Predicate { chunk.contains($0.filmKey) }))) ?? []
-                for row in rows {
-                    counts[row.filmKey, default: 0] += 1
+                autoreleasepool {
+                    let chunkContext = ModelContext(container)
+                    var descriptor = FetchDescriptor<FilmSourceV2>(
+                        predicate: #Predicate { chunk.contains($0.filmKey) })
+                    descriptor.propertiesToFetch = [\.filmKey]
+                    for row in (try? chunkContext.fetch(descriptor)) ?? [] {
+                        counts[row.filmKey, default: 0] += 1
+                    }
                 }
             }
-            identities = identities.map { identity in
-                var identity = identity
-                identity.sourceCount = counts[identity.key] ?? 0
-                return identity
+            candidates = candidates.map { film in
+                var film = film
+                film.sourceCount = counts[film.key] ?? 0
+                return film
             }
         }
 
-        let entries = FilmDedupeV2.canonicalEntries(for: identities)
-        guard !entries.isEmpty else {
+        let allEntries = FilmDedupeV2.canonicalEntries(for: candidates)
+        candidates = []
+        candidateKeys = []
+        guard !allEntries.isEmpty else {
             BulkJobBookkeepingV2.noteCompleted(
                 job: "dedupe",
                 fingerprint: BulkJobBookkeepingV2.fingerprint(
@@ -403,17 +456,30 @@ actor DedupeService {
             return outcome
         }
 
-        // BULK READS (B.8.6): every read the apply phase
-        // needs happens ONCE, up front, in key chunks: all
-        // member rows, all rows holding a canonical key,
-        // all source records of member films, and all
-        // resume rows the migration can touch. The apply
-        // phase below is then pure in-memory work over
-        // those results, with the holder set maintained as
-        // entries are applied (deletes remove keys,
-        // re-keys move them), so sequential visibility
-        // between entries of one pass matches the per-entry
-        // fetches it replaces.
+        // Apply in bounded batches, a fresh context each:
+        // the old phase bulk-read EVERY entry's rows,
+        // sources and resumes up front, which on a first
+        // TV pass could be a second catalog in models.
+        // Entries are sorted by final key and batches run
+        // in order, each batch's holder fetch reading what
+        // earlier batches saved - so kind-twin collisions
+        // resolve exactly as the one-context pass resolved
+        // them, and the holder set is maintained inside a
+        // batch as before. Rests between batches keep the
+        // duty cycle; pause and cancel stop unstamped.
+        var saveFailed = false
+        var batchStart = 0
+        while batchStart < allEntries.count, !saveFailed {
+            if Task.isCancelled || BulkWorkPauseV2.isPaused {
+                return outcome
+            }
+            let batchStarted = Date()
+            let entries = Array(allEntries[
+                batchStart..<min(batchStart + DedupeConstants.applyBatchSize,
+                                 allEntries.count)])
+            batchStart += entries.count
+            let context = ModelContext(container)
+            probe.record()
         func fetchFilmsByKeys(_ keys: [String]) -> [FilmV2] {
             var out: [FilmV2] = []
             for chunk in keyChunks(keys) {
@@ -464,7 +530,6 @@ actor DedupeService {
         // entry that changed anything; saves happen every
         // saveBatchSize entries and once at the end.
         var dirty = false
-        var saveFailed = false
         var entriesSinceSave = 0
         for entry in entries {
             if Task.isCancelled { break }
@@ -646,7 +711,7 @@ actor DedupeService {
                 }
             }
         }
-        if dirty {
+        if dirty, !saveFailed {
             do {
                 try context.save()
                 outcome.saves += 1
@@ -654,6 +719,13 @@ actor DedupeService {
                 // As above: uncommitted merges are
                 // re-derived by the next pass.
                 saveFailed = true
+            }
+        }
+            if Task.isCancelled { return outcome }
+            if batchStart < allEntries.count, !saveFailed {
+                try? await Task.sleep(for: .seconds(
+                    BulkJobBookkeepingV2.restSeconds(
+                        afterWorkSeconds: Date().timeIntervalSince(batchStarted))))
             }
         }
         // Stamp what the pass left behind, not what it
@@ -668,6 +740,42 @@ actor DedupeService {
         }
         outcome.ranOnMainThread = probe.lastRunOnMainThread ?? true
         return outcome
+    }
+
+    /// One light, unsorted, half-speed scan of the
+    /// catalog's identity fields, page by page, a fresh
+    /// context per page so no model outlives its page.
+    /// False when cancelled or paused mid-scan - the
+    /// caller returns unstamped, never half-proven.
+    private func scanCatalog(
+        _ page: ([FilmDedupeV2.FilmIdentity]) -> Void
+    ) async -> Bool {
+        let pageSize = BulkMemoryGuardV2.scanPageSize()
+        var offset = 0
+        while true {
+            if Task.isCancelled || BulkWorkPauseV2.isPaused { return false }
+            let pageStarted = Date()
+            var descriptor = FetchDescriptor<FilmV2>()
+            descriptor.propertiesToFetch = [\.key, \.title, \.year, \.kind]
+            descriptor.fetchLimit = pageSize
+            descriptor.fetchOffset = offset
+            let rows: [FilmDedupeV2.FilmIdentity] = autoreleasepool {
+                probe.record()
+                let pageContext = ModelContext(container)
+                return ((try? pageContext.fetch(descriptor)) ?? []).map {
+                    FilmDedupeV2.FilmIdentity(
+                        key: $0.key, title: $0.title, year: $0.year,
+                        kind: $0.kind, sourceCount: 0)
+                }
+            }
+            if rows.isEmpty { return true }
+            page(rows)
+            offset += rows.count
+            if rows.count < pageSize { return true }
+            try? await Task.sleep(for: .seconds(
+                BulkJobBookkeepingV2.restSeconds(
+                    afterWorkSeconds: Date().timeIntervalSince(pageStarted))))
+        }
     }
 
     /// Chunk a key set for IN fetches (the bulk reads).

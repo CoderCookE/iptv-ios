@@ -259,7 +259,7 @@ nonisolated enum BulkMemoryGuardV2 {
 
     /// Jobs still holding whole-catalog arrays. A pass
     /// leaves this list in the commit that bounds it.
-    static let deferredJobs = [BulkJobV2.dedupe]
+    static let deferredJobs: [String] = []
 
     static func defers(_ job: String) -> Bool {
         isLowMemory() && deferredJobs.contains(job)
@@ -1105,6 +1105,10 @@ struct BackgroundWorkDiagnosticsV2: View {
             }
             Text(completedLine(job: "dedupe", name: "Duplicate cleanup"))
             Text(completedLine(job: "enrichment", name: "TMDB enrichment"))
+            if UserDefaults.standard.object(
+                forKey: "bulkJob.v1.dedupe.candidates") != nil {
+                Text("Duplicate cleanup last held \(UserDefaults.standard.integer(forKey: "bulkJob.v1.dedupe.candidates").formatted()) candidate titles in memory - the duplicates and re-keys, not the whole catalog.")
+            }
             Text("Unchanged library, no pass: each job remembers what it ran against and skips until a load changes it.")
         }
         .font(.subheadline)

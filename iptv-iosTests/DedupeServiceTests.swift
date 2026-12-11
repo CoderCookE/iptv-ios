@@ -46,6 +46,87 @@ struct DedupeRuleV2Tests {
         #expect(entries[0].memberKeys.count == 3)
     }
 
+    // Dec 10, 2026, deferred #1: candidates found by
+    // hash must produce EXACTLY the whole-catalog
+    // entries. Written, not run.
+
+    private func candidates(
+        _ films: [FilmDedupeV2.FilmIdentity], pageSize: Int
+    ) -> [FilmDedupeV2.FilmIdentity] {
+        // The pass's own shape, pages and all: hashes
+        // page by page, then identities page by page, so
+        // a group straddling a boundary is the test, not
+        // an accident.
+        var hashes: [UInt64] = []
+        for start in stride(from: 0, to: films.count, by: pageSize) {
+            for film in films[start..<min(start + pageSize, films.count)] {
+                hashes.append(FilmDedupeV2.groupHash(
+                    title: film.title, kind: film.kind))
+            }
+        }
+        let multi = FilmDedupeV2.multiGroupHashes(
+            sortedHashes: hashes.sorted())
+        var seen: Set<String> = []
+        var out: [FilmDedupeV2.FilmIdentity] = []
+        for start in stride(from: 0, to: films.count, by: pageSize) {
+            for film in films[start..<min(start + pageSize, films.count)]
+            where FilmDedupeV2.isCandidate(film, multiHashes: multi)
+                && seen.insert(film.key).inserted {
+                out.append(film)
+            }
+        }
+        return out
+    }
+
+    @Test func candidatesEqualTheWholeCatalogPass() {
+        var films: [FilmDedupeV2.FilmIdentity] = [
+            // A duplicate group whose members sit pages apart.
+            identity("vod|american gladiators|0", "American Gladiators", 0),
+            // A lone canonical film: never a candidate.
+            identity("vod|lone film|2001", "Lone Film", 2001),
+            // A lone re-key: sloppy whitespace in the key.
+            identity("vod|sloppy  title|1999", "Sloppy  Title", 1999),
+            // Kind twins share a merge key, not a group.
+            identity("vod|twin|2010", "Twin", 2010),
+            identity("vod|twin|2010|tv-row", "Twin", 2010, kind: "tv"),
+            // Episodes stay distinct entries.
+            identity("vod|show s01e01|2020|s01e01", "Show S01E01", 2020, kind: "tv"),
+            identity("vod|show s01e02|2020|s01e02", "Show S01E02", 2020, kind: "tv"),
+            identity("vod|american gladiators|2008", "American Gladiators", 2008),
+            identity("vod|american  gladiators|2008", "American  Gladiators", 2008),
+            // Two known years plus year 0: candidates, no entry.
+            identity("vod|some show|1989", "Some Show", 1989, kind: "tv"),
+            identity("vod|some show|2008", "Some Show", 2008, kind: "tv"),
+            identity("vod|some show|0", "Some Show", 0, kind: "tv"),
+        ]
+        // Canonical filler, so boundaries fall everywhere.
+        for index in 0..<40 {
+            films.insert(identity(
+                "vod|filler \(index)|2000", "Filler \(index)", 2000),
+                at: min(index * 2, films.count))
+        }
+        let whole = FilmDedupeV2.canonicalEntries(for: films)
+        for pageSize in [1, 2, 3, 7, 1000] {
+            let found = candidates(films, pageSize: pageSize)
+            #expect(FilmDedupeV2.canonicalEntries(for: found) == whole)
+            // Bounded shape: filler never held.
+            #expect(found.count < films.count / 2)
+            #expect(!found.contains { $0.title.hasPrefix("Filler") })
+        }
+    }
+
+    @Test func hashAndMultiLogic() {
+        #expect(FilmDedupeV2.groupHash(title: "A  Film", kind: "movies")
+            == FilmDedupeV2.groupHash(title: "a film", kind: "movies"))
+        #expect(FilmDedupeV2.groupHash(title: "A Film", kind: "movies")
+            != FilmDedupeV2.groupHash(title: "A Film", kind: "tv"))
+        #expect(FilmDedupeV2.multiGroupHashes(
+            sortedHashes: [1, 2, 2, 3, 4, 4, 4]) == [2, 4])
+        #expect(FilmDedupeV2.multiGroupHashes(sortedHashes: []).isEmpty)
+        #expect(FilmDedupeV2.singleFinalKey(title: "Lone  Film", year: 0)
+            == "vod|lone film|0")
+    }
+
     /// Two genuinely different years stay distinct, and a
     /// year-0 row between them stays its own entry rather
     /// than guessing a year.
