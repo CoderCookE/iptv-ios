@@ -2595,3 +2595,33 @@ counts for search; measure before building FTS. Already good and
 verified: timeouts on network fetches, bounded segment cache,
 light projections in catalog/guide scans, executor probes in
 actors, minute-tick guide clock, no @Query over catalog tables.
+
+**Launch blocker, same night (Eric 22:12-22:17 EST: iOS "just a
+bouncing icon", then opening again and "back to normal" once the
+migration completed).** Deferred item 7 above arrived within the
+hour: both App structs created the container in a stored-property
+initializer (main thread, App init, `fatalError` on throw), and that
+call was the inferred lightweight migration for the 21:13 series
+schema (11 FilmV2 columns, showKey + kind/isCatalogCard/title/key
+indexes, ShowV2) and 21:23 history columns over 1.17M rows in Debug.
+A device that had not launched since sat in init until the launch
+watchdog killed it, still owing the migration; TV had paid it
+earlier, so TV was slow where iPhone was dead. No deterministic code
+crash found: profile decoder tolerant, grouping deferral real
+(UserDefaults status only), everything else already behind first
+paint. Secondary: dedupe/enrichment registered the whole catalog in
+one never-reset context every launch; history migration could
+swallow a unique-constraint failure and retry forever. Fixes:
+`LaunchSafetyV2` — marker flushed in App init before any store,
+store-free first frame, container in a detached task (ModelContainer
+Sendable, no context crosses; `RebuildSchema` nonisolated) with
+"Updating library" + elapsed, recovery screen (one store file, so
+move-aside-whole with backup, never a fake clear-catalog), safe mode
+after an early death or mid-bulk death (banner, Resume runs the held
+launch stretches in order, passes check the pause themselves),
+dedupe/enrichment 45s after entry loads, fresh context per scan page,
+TV scan pages 10k with 0.5s rests. Eric's stores have now paid this
+migration, so his retest proves the fast path; the long path needs a
+schema bump or a seeded simulator store. Deferred item 1 (whole-
+catalog value arrays) and 5 (streaming parse) remain the TV memory
+risks; item 7 is done.

@@ -98,7 +98,13 @@ actor EnrichmentService {
     /// (v1's providerPrimeCap, unchanged).
     nonisolated static let providerPrimeCap = 30
     /// Light rows per scan page.
-    private static let pageSize = 50000
+    private static var pageSize: Int {
+        #if os(tvOS)
+        10_000
+        #else
+        50_000
+        #endif
+    }
 
     private let container: ModelContainer
     let tmdb: TmdbServiceV2
@@ -192,7 +198,12 @@ actor EnrichmentService {
             }
             offset += page.count
             if page.count < Self.pageSize { break }
+            #if os(tvOS)
+            // The A8 gets the store back between pages.
+            try? await Task.sleep(for: .milliseconds(500))
+            #else
             await Task.yield()
+            #endif
         }
         outcome.filmsScanned = films.count
         outcome.genrelessFilms = genreless.count

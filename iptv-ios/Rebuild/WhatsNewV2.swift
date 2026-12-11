@@ -24,6 +24,12 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — launch fix", lines: [
+            "The bouncing icon is fixed at the root. The app used to update its whole library before showing anything, so the first launch after a big update could be killed by the system for taking too long - every time, since the update was still owed. Now the app opens instantly to a loading screen, updates the library behind it with a plain explanation and a timer if it takes a while, and can never be killed for it.",
+            "If the library ever fails to open, you get a recovery screen instead of a crash: try again, the exact error, and an option to move the library aside as a backup and start fresh. Nothing is ever deleted for you.",
+            "If a launch ever dies early or in the middle of background work, the next one says so and keeps background work paused - browsing and playing work normally, and one Resume button starts everything again. No more crash loops.",
+            "Background cleanup no longer starts the moment the app opens, uses far less memory while it runs, and on the Apple TV works in smaller pieces with rests between them, so the guide keeps the library.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — performance fix", lines: [
             "The grouping slowdown and crashes are fixed at the root: grouping now waits for the guide and catalog to load first, works in small pages resting between each one so the screen always wins, uses a fraction of the memory, and pauses itself if the app ever stops twice while it runs. Your TV log showed the app at 1.4 GB of its 2 GB - that is what this build is built to never do again.",
             "Series grouping has a switch: Settings, Data. Off shows episodes again and keeps everything already grouped. The same screen shows grouping progress, how fast it is going on this device, and how much memory the app is using right now.",

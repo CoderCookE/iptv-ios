@@ -195,7 +195,25 @@ final class FilmDedupeCompletionV2: ObservableObject {
 
 enum DedupeConstants {
     /// Light rows per scan page (v1's scan shape).
-    nonisolated static let scanPageSize = 50_000
+    /// TV pages a fifth of the phone's (Dec 10, 2026:
+    /// AppleTV5,3 is an A8 with 2 GB and the hard case
+    /// for every whole-catalog pass), with a real rest
+    /// between pages so the Guide's reads get the store
+    /// back regularly, not eventually.
+    nonisolated static var scanPageSize: Int {
+        #if os(tvOS)
+        10_000
+        #else
+        50_000
+        #endif
+    }
+    nonisolated static var scanRestSeconds: Double {
+        #if os(tvOS)
+        0.5
+        #else
+        0
+        #endif
+    }
     /// Keys per IN fetch (the bulk reads).
     nonisolated static let keyChunkSize = 5000
     /// Entries merged between saves (v1's batch: one save
@@ -317,7 +335,12 @@ actor DedupeService {
             }
             offset += rows.count
             if rows.count < DedupeConstants.scanPageSize { break }
-            await Task.yield()
+            if DedupeConstants.scanRestSeconds > 0 {
+                try? await Task.sleep(
+                    for: .seconds(DedupeConstants.scanRestSeconds))
+            } else {
+                await Task.yield()
+            }
         }
 
         // The apply phase's own context, made only now:
