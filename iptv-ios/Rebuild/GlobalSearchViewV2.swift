@@ -117,7 +117,7 @@ struct GlobalSearchViewV2: View {
             if results.liveStatus == .searching { return "Searching…" }
             let count = results.liveKeys.count
             let checking = results.liveStatus == .checkingProgrammes
-                ? " · checking programmes…" : ""
+                ? " · checking programs…" : ""
             return "\(count.formatted()) channel\(count == 1 ? "" : "s")\(checking)"
         case .movies, .tvShows:
             if results.status(of: section) == .searching { return "Searching…" }
@@ -210,7 +210,7 @@ struct GlobalSearchViewV2: View {
                     }
                 }
                 if results.programmingShown < results.programming.rows.count {
-                    Button("Show more programmes (\(results.programmingShown) of \(results.programming.rows.count)\(results.programming.capped ? "+" : ""))") {
+                    Button("Show more programs (\(results.programmingShown) of \(results.programming.rows.count)\(results.programming.capped ? "+" : ""))") {
                         model.showMoreProgramming()
                     }
                     .padding(.horizontal)

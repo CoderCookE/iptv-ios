@@ -340,7 +340,7 @@ struct TVSettingsProfileView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The profile's saved settings go with it. Playlists, films and favourites are shared and stay.")
+            Text("The profile's saved settings go with it. Playlists, films and favorites are shared and stay.")
         }
     }
 
@@ -415,7 +415,7 @@ struct TVGuideSettingsView: View {
                 Toggle("Show adult categories", isOn: $adultVisible)
                 .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             } footer: {
-                Text("Only guide data hides channels with no programme listings. Channels with no playable address are always hidden on this TV — a row Select cannot play is a dead stop for the remote.")
+                Text("Only guide data hides channels with no program listings. Channels with no playable address are always hidden on this TV — a row Select cannot play is a dead stop for the remote.")
             }
             Section("Country") {
                 countryRow("All countries", value: "")
@@ -748,7 +748,7 @@ struct TVRecentlyWatchedView: View {
                 } header: {
                     Text("Continue Watching")
                 } footer: {
-                    Text("Removing a title also removes its saved place, here and on your other device. This is this profile's history only; favourites are still shared, and your library stays.")
+                    Text("Removing a title also removes its saved place, here and on your other device. This is this profile's history only; favorites are still shared, and your library stays.")
                 }
             }
             if rows.isEmpty {
@@ -775,7 +775,7 @@ struct TVRecentlyWatchedView: View {
                         .padding(.vertical, 6)
                     }
                 } footer: {
-                    Text("Removing one only removes it from this list — the channel, its playlist and your favourites stay.")
+                    Text("Removing one only removes it from this list — the channel, its playlist and your favorites stay.")
                 }
                 Section {
                     Button("Clear all", role: .destructive) {
@@ -793,7 +793,7 @@ struct TVRecentlyWatchedView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Removes every channel from Recently Watched. The channels, their playlists and your favourites stay.")
+            Text("Removes every channel from Recently Watched. The channels, their playlists and your favorites stay.")
         }
         .confirmationDialog("Clear Continue Watching?",
                             isPresented: $showingClearFilmsConfirm) {
@@ -802,7 +802,7 @@ struct TVRecentlyWatchedView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Removes every title from Continue Watching, with its saved place, here and on your other device. Channels, favourites and your library stay.")
+            Text("Removes every title from Continue Watching, with its saved place, here and on your other device. Channels, favorites and your library stay.")
         }
     }
 }

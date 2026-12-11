@@ -444,14 +444,14 @@ nonisolated enum ProgrammingTextV2 {
         } ?? ""
         return result.capped
             ? "first \(result.rows.count) — add a word to narrow\(through)"
-            : "\(result.matchedCount) programme\(result.matchedCount == 1 ? "" : "s")\(through)"
+            : "\(result.matchedCount) program\(result.matchedCount == 1 ? "" : "s")\(through)"
     }
 
     nonisolated static func emptyLine(
         _ result: ProgrammingSearchResultV2
     ) -> String {
         result.hasGuideData
-            ? "No programmes match in the guide data we hold."
-            : "No guide data yet — load a playlist's guide and programmes will search here."
+            ? "No programs match in the guide data we hold."
+            : "No guide data yet — load a playlist's guide and programs will search here."
     }
 }

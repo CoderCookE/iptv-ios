@@ -401,7 +401,7 @@ struct TVPlaylistDetailView: View {
             channels: storedChannels, titles: titleCount)
         let head = counts.map { "Its \($0), guide data and saved sign-in go with it." }
             ?? "Its channels, titles, guide data and saved sign-in go with it."
-        return head + " The removal syncs to your other devices. Favourites and resume positions stay, but will point at a source that is gone. A large playlist clears in the background — the source itself goes at once."
+        return head + " The removal syncs to your other devices. Favorites and resume positions stay, but will point at a source that is gone. A large playlist clears in the background — the source itself goes at once."
     }
 
     private func clearCatalog() {

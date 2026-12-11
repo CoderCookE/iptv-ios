@@ -263,7 +263,7 @@ struct TVSearchView: View {
             ContentUnavailableView {
                 Label("Search Live, Movies and TV Shows", systemImage: "magnifyingglass")
             } description: {
-                Text("Type a channel, a film or show title, or a programme on in the next few hours. Where you came from comes first.")
+                Text("Type a channel, a film or show title, or a program on in the next few hours. Where you came from comes first.")
             }
         } else if results.query != query {
             stateWithClear {
@@ -276,7 +276,7 @@ struct TVSearchView: View {
             stateWithClear {
                 Label("No matches", systemImage: "magnifyingglass")
                     .font(.system(size: 34, weight: .semibold))
-                Text("No channel, upcoming programme, movie or show matches “\(query)” in the sources that are switched on. Hidden categories, adult and source switches still apply.")
+                Text("No channel, upcoming program, movie or show matches “\(query)” in the sources that are switched on. Hidden categories, adult and source switches still apply.")
                     .font(.system(size: 24))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
@@ -345,7 +345,7 @@ struct TVSearchView: View {
             if results.liveStatus == .searching { return "Searching…" }
             let count = results.liveKeys.count
             let checking = results.liveStatus == .checkingProgrammes
-                ? " · checking programmes…" : ""
+                ? " · checking programs…" : ""
             return "\(count) channel\(count == 1 ? "" : "s")\(checking)"
         case .movies, .tvShows:
             if results.status(of: section) == .searching { return "Searching…" }
@@ -415,7 +415,7 @@ struct TVSearchView: View {
                 }
                 .focusSection()
                 if results.programmingShown < results.programming.rows.count {
-                    Button("Show more programmes (\(results.programmingShown) of \(results.programming.rows.count)\(results.programming.capped ? "+" : ""))") {
+                    Button("Show more programs (\(results.programmingShown) of \(results.programming.rows.count)\(results.programming.capped ? "+" : ""))") {
                         model.showMoreProgramming()
                     }
                 }

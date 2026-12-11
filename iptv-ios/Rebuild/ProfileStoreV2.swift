@@ -650,7 +650,9 @@ nonisolated enum PreloadBudgetV2 {
     static func statusLine(
         favoritesReady: Int, kids: Bool, guideLoading: Bool
     ) -> String {
-        let subject = kids ? "approved channels" : "favourites"
+        let subject = kids
+            ? (favoritesReady == 1 ? "approved channel" : "approved channels")
+            : (favoritesReady == 1 ? "favorite" : "favorites")
         if favoritesReady == 0 {
             return guideLoading ? "Loading the guide…" : "Ready"
         }
@@ -659,7 +661,7 @@ nonisolated enum PreloadBudgetV2 {
     }
 
     /// The hard budget (Dec 10, 2026 21:44, Eric stuck
-    /// on "1 favourite, loading guide" on the real TV).
+    /// on "1 favorite, loading guide" on the real TV).
     /// Root cause of the hang: the gate polled the budget
     /// by racing the fetch in a task group - one child
     /// awaiting the fetch task's value, one sleeping a

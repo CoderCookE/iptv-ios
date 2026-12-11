@@ -58,7 +58,7 @@ struct PlaylistCategoriesViewV2: View {
                             Spacer()
                             Button("Hide all") { setAll(hidden: true) }
                         }
-                        Text("For \(profile?.name ?? "this profile"). Hidden categories leave the Guide, On Demand and search; favourite channels still show. Show all and Hide all apply to what the search lists.")
+                        Text("For \(profile?.name ?? "this profile"). Hidden categories leave the Guide, On Demand and search; favorite channels still show. Show all and Hide all apply to what the search lists.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         if let countingTitles {

@@ -278,7 +278,7 @@ struct PlaylistDetailViewV2: View {
                 Button("Remove playlist", role: .destructive) { deletePlaylist() }
                 Button("Cancel", role: .cancel) { }
             } message: {
-                Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
+                Text("Its channels, titles, guide data and saved sign-in go with it. Favorites and resume positions stay, but will point at a source that is gone.")
             }
             .confirmationDialog("Clear “\(playlist.name)”'s downloaded catalog?",
                                 isPresented: $showingClearConfirm) {

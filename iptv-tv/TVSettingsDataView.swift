@@ -108,7 +108,7 @@ struct TVSettingsDataView: View {
                 TVSettingsFactRow(
                     label: "Library on this device",
                     value: SettingsStatusLogicV2.storageText(bytes: storageBytes))
-                Text("Channels, films, guide data, favourites and resume positions, in this TV's own store. Playlists are re-fetched from their hosts; nothing here is uploaded anywhere.")
+                Text("Channels, films, guide data, favorites and resume positions, in this TV's own store. Playlists are re-fetched from their hosts; nothing here is uploaded anywhere.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -304,7 +304,7 @@ struct TVTmdbSettingsView: View {
             } header: {
                 Text("Cache")
             } footer: {
-                Text("Deletes the saved TMDB details, Where to watch, recommendations and provider list. The next time a film is opened the app fetches them again. The key, favourites, playlists and resume positions are not touched.")
+                Text("Deletes the saved TMDB details, Where to watch, recommendations and provider list. The next time a film is opened the app fetches them again. The key, favorites, playlists and resume positions are not touched.")
             }
         }
         .navigationTitle("TMDB")
@@ -348,7 +348,7 @@ struct TVSettingsAboutView: View {
             Section {
                 Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your setup syncs between your devices through iCloud; catalogs and passwords stay on each device.")
                     .foregroundStyle(.secondary)
-                Text("Sources, profiles, settings, favourites and resume positions sync with the iPhone through iCloud; passwords and the downloaded library stay per device. Diagnostics live in Playback: the proxy log has every request the local proxy made this session.")
+                Text("Sources, profiles, settings, favorites and resume positions sync with the iPhone through iCloud; passwords and the downloaded library stay per device. Diagnostics live in Playback: the proxy log has every request the local proxy made this session.")
                     .foregroundStyle(.secondary)
             }
         }

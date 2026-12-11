@@ -627,7 +627,7 @@ enum SourceLoadPresentationV2 {
             return "Loading \(noun)…"
         case .loadingGuide:
             if snap.programmesStored > 0 {
-                let base = "Loading guide… \(snap.programmesStored.formatted()) programmes"
+                let base = "Loading guide… \(snap.programmesStored.formatted()) programs"
                 return snap.favoritesStored > 0
                     ? base + " · favorites in"
                     : base

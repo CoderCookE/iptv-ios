@@ -361,7 +361,7 @@ nonisolated struct ProgrammingRowV2: Equatable, Sendable, Identifiable {
 /// (on now first, then soonest), whether a cap cut the
 /// work, and the guide-data facts the empty state needs -
 /// "no guide data yet" is a different answer from "no
-/// programmes match", and how far the stored guide
+/// programs match", and how far the stored guide
 /// reaches is part of either.
 nonisolated struct ProgrammingSearchResultV2: Equatable, Sendable {
     var rows: [ProgrammingRowV2] = []
@@ -1151,7 +1151,7 @@ nonisolated enum GuideFavoritesCategoryV2 {
     /// not the selection (the surface's ordinary empty
     /// wording then applies). No stars at all teaches;
     /// stars the current filters hide says that, never
-    /// "you have no favourites".
+    /// "you have no favorites".
     nonisolated static func emptyMessage(
         favoritesSelected: Bool, storedFavorites: Int,
         starHowTo: String

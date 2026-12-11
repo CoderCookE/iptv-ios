@@ -17,7 +17,7 @@
 // (FavoriteV2 — films cannot be starred anywhere in the
 // app, iPhone or TV), and they are global, not
 // per-profile (profiles differ in visibility, the star
-// table is one). So "the favourites" of a playlist is
+// table is one). So "the favorites" of a playlist is
 // every star whose channel key belongs to its slug,
 // whichever profile is active — the catalog is shared,
 // and another profile's star is still somebody's

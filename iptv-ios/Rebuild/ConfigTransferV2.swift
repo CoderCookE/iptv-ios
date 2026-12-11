@@ -315,7 +315,7 @@ enum ConfigExportV2 {
         if result.authFlaggedCount > 0 {
             message += " \(result.authFlaggedCount) playlist\(result.authFlaggedCount == 1 ? "" : "s") need\(result.authFlaggedCount == 1 ? "s" : "") a sign-in re-entered after re-importing."
         }
-        message += " Left out on purpose: sign-in passwords and tokens, the TMDB key, favourites, and resume positions."
+        message += " Left out on purpose: sign-in passwords and tokens, the TMDB key, favorites, and resume positions."
         return message
     }
 }

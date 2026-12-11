@@ -564,7 +564,7 @@ final class ICloudSettingsSync: ObservableObject {
 /// syncs (M11d).
 enum ICloudSyncCopyV2 {
     static let whatSyncs =
-        "The iPhone and Apple TV apps share one iCloud store. Syncs: your sources themselves — playlists and On Demand sources, with their guide addresses, VPN flags and header overrides — profiles and their settings, the Guide and On Demand toggles and rail switches, watch-provider preferences, favourites, and where you left off in films. Add a source on the iPhone and it appears here; delete one and the deletion travels too. The first sync only ever adds: neither device can wipe the other."
+        "The iPhone and Apple TV apps share one iCloud store. Syncs: your sources themselves — playlists and On Demand sources, with their guide addresses, VPN flags and header overrides — profiles and their settings, the Guide and On Demand toggles and rail switches, watch-provider preferences, favorites, and where you left off in films. Add a source on the iPhone and it appears here; delete one and the deletion travels too. The first sync only ever adds: neither device can wipe the other."
     static let whatNever =
         "Never syncs: passwords and tokens (Keychain, on the device that entered them — a synced source that needs a sign-in says so on its detail screen), the TMDB key, and the channels, films and guide data themselves, which each device downloads from the synced definitions. A password carried in a playlist address is removed before the definition syncs."
     static let unavailable =
@@ -640,7 +640,7 @@ nonisolated enum KvsStatusV2: Equatable, Sendable {
             ? String(format: "%.1f", kb) : String(Int(kb.rounded()))
         var line = "About \(shown) KB of the 1 MB iCloud limit."
         if bytes > 700 * 1024 {
-            line += " Getting close — kids approvals and favourites are the big items; nothing is dropped silently, but iCloud will refuse writes past the limit."
+            line += " Getting close — kids approvals and favorites are the big items; nothing is dropped silently, but iCloud will refuse writes past the limit."
         }
         return line
     }

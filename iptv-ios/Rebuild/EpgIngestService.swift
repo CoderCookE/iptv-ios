@@ -321,7 +321,7 @@ nonisolated enum EpgWantedLogicV2 {
     ///   channels (a kid switching in finds a guide),
     /// 4 other profiles' visible. Nil is unwanted.
     /// Favourites are GLOBAL in the data model (FavoriteV2
-    /// has no profile), so tier 1 is honestly "favourites
+    /// has no profile), so tier 1 is honestly "favorites
     /// visible to the current profile", not a per-profile
     /// star list that does not exist. A favourite is exempt
     /// from hidden categories (the scan's rule) but not

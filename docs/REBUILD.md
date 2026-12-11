@@ -2508,3 +2508,13 @@ imported sync + imported on TV; movie quality dedupe; LAN
 listener, iCloud Keychain, dynamic Top Shelf; remux B2/B3
 last, only with Eric's explicit go. None of those shipped in
 the kids run — the approval fix was the run.
+
+**American spelling in all user-visible copy** (Eric, Dec 10,
+2026 21:47: "you spelled favorites wrong"). Favorites, catalog,
+programs, centered, labeled — loading lines, empty states,
+Settings, What changed, everything on screen, both platforms,
+with correct singular/plural ("1 favorite ready"). Existing
+identifiers and file names (SampleCatalogueV2, ProgrammeV2, the
+XMLTV `<programme>` element itself) stay — renaming them is
+churn and the element name is the format's, not ours — but new
+code and all new copy use American spelling.

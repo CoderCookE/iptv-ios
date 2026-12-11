@@ -247,7 +247,7 @@ struct GuideLoadCenterTests {
             isVod: true) == "Loading films… 3 of 7")
         #expect(SourceLoadPresentationV2.label(
             for: SourceLoadSnapshotV2(stage: .loadingGuide, programmesStored: 12),
-            isVod: false) == "Loading guide… 12 programmes")
+            isVod: false) == "Loading guide… 12 programs")
         #expect(SourceLoadPresentationV2.label(
             for: SourceLoadSnapshotV2(stage: .loadingGuide, guideCovered: 4),
             isVod: false) == "Loading guide… 4 channels covered")

@@ -792,7 +792,7 @@ struct SettingsContentViewV2: View {
             }
             Button("Cancel", role: .cancel) { pendingRemovalSlug = nil }
         } message: {
-            Text("Its channels, titles, guide data and saved sign-in go with it. Favourites and resume positions stay, but will point at a source that is gone.")
+            Text("Its channels, titles, guide data and saved sign-in go with it. Favorites and resume positions stay, but will point at a source that is gone.")
         }
         .confirmationDialog(
             "Remove “\(archiveSources.first { $0.id == pendingRemovalSourceId }?.name ?? "")”?",
@@ -948,7 +948,7 @@ struct SettingsContentViewV2: View {
             Section("Storage") {
                 LabeledContent("Library on this device",
                                value: SettingsStatusLogicV2.storageText(bytes: storageBytes))
-                Text("Channels, films, guide data, favourites and resume positions, in this device's own store. Playlists are re-fetched from their hosts; nothing here is uploaded anywhere.")
+                Text("Channels, films, guide data, favorites and resume positions, in this device's own store. Playlists are re-fetched from their hosts; nothing here is uploaded anywhere.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1010,7 +1010,7 @@ struct SettingsContentViewV2: View {
                 Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Text("Sources, profiles, settings, favourites and resume positions sync between iPhone and Apple TV through iCloud; passwords, the TMDB key, and the downloaded library never do — each device builds its own from the synced definitions.")
+                Text("Sources, profiles, settings, favorites and resume positions sync between iPhone and Apple TV through iCloud; passwords, the TMDB key, and the downloaded library never do — each device builds its own from the synced definitions.")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -1373,7 +1373,7 @@ struct SettingsContentViewV2: View {
                 }
             }
             .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
-            Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Switching applies that profile's settings; your playlists, films, and favourites stay the same.")
+            Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Switching applies that profile's settings; your playlists, films, and favorites stay the same.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             if let activeProfile {
@@ -1503,7 +1503,7 @@ struct SettingsContentViewV2: View {
             Button("Delete", role: .destructive) { deleteActiveProfile() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("The profile's saved settings go with it. Your playlists, films, and favourites are shared and stay.")
+            Text("The profile's saved settings go with it. Your playlists, films, and favorites are shared and stay.")
         }
     }
 
@@ -1978,7 +1978,7 @@ struct SettingsContentViewV2: View {
         } header: {
             Text("TMDB cache")
         } footer: {
-            Text("Deletes the saved TMDB details, Where to watch, recommendations, trending, search results, and provider list. The next time a film is opened the app fetches them again. The TMDB API key, favourites, playlists, and resume positions are not touched.")
+            Text("Deletes the saved TMDB details, Where to watch, recommendations, trending, search results, and provider list. The next time a film is opened the app fetches them again. The TMDB API key, favorites, playlists, and resume positions are not touched.")
         }
     }
 
@@ -2170,7 +2170,7 @@ struct SettingsContentViewV2: View {
         } header: {
             Text("Continue Watching")
         } footer: {
-            Text("Swipe left to remove one title, or clear them all. Removing a title also removes its saved place, on this device and — through sync — the other one. This is this profile's history only; favourites are still shared, and your library stays.")
+            Text("Swipe left to remove one title, or clear them all. Removing a title also removes its saved place, on this device and — through sync — the other one. This is this profile's history only; favorites are still shared, and your library stays.")
         }
         .confirmationDialog("Clear Continue Watching?", isPresented: $showingClearContinueWatching) {
             Button("Clear all", role: .destructive) {
@@ -2178,7 +2178,7 @@ struct SettingsContentViewV2: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Removes every title from Continue Watching, with its saved place, here and on your other device. Channels, favourites and your library stay.")
+            Text("Removes every title from Continue Watching, with its saved place, here and on your other device. Channels, favorites and your library stay.")
         }
     }
 
@@ -2219,7 +2219,7 @@ struct SettingsContentViewV2: View {
         } header: {
             Text("Recently Watched")
         } footer: {
-            Text("Swipe left on a channel to remove it, or clear the whole list. Removing one only removes it from this list — the channel, its playlist, and your favourites stay.")
+            Text("Swipe left on a channel to remove it, or clear the whole list. Removing one only removes it from this list — the channel, its playlist, and your favorites stay.")
         }
         .confirmationDialog("Clear Recently Watched?", isPresented: $showingClearRecentlyWatched) {
             Button("Clear all", role: .destructive) {
@@ -2230,7 +2230,7 @@ struct SettingsContentViewV2: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Removes every channel from Recently Watched. The channels, their playlists, and your favourites stay.")
+            Text("Removes every channel from Recently Watched. The channels, their playlists, and your favorites stay.")
         }
     }
 
