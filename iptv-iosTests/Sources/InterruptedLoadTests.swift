@@ -172,10 +172,16 @@ struct InterruptedLoadTests {
 
     private func makeRunner(
         _ container: ModelContainer, store: IngestCheckpointStoreV2,
-        fetcher: StubFetcher, center: GuideLoadCenter = GuideLoadCenter()
+        fetcher: StubFetcher, center: GuideLoadCenter? = nil
     ) -> GuideLoadRunner {
+        // The default center is built here, not in the
+        // parameter list: default-argument expressions are
+        // nonisolated even on a @MainActor function, and
+        // GuideLoadCenter's initializer is main actor-isolated
+        // (first CI run, Dec 11, 2026: this line was the one
+        // compile error in the whole suite).
         GuideLoadRunner(
-            container: container, center: center,
+            container: container, center: center ?? GuideLoadCenter(),
             fetchText: fetcher.fetch, checkpoints: store,
             entriesPerChunk: 2)
     }

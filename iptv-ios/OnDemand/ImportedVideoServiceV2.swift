@@ -138,7 +138,12 @@ struct ImportResultV2: Equatable, Sendable {
     var playlistTitle: String
 }
 
-enum ImportedVideoErrorV2: LocalizedError {
+// Equatable so a test can name the exact failure it
+// expects (#expect(throws:) requires it; CI, Dec 11,
+// 2026). The String payloads are the detail shown to the
+// user, so two failures are equal only when they would
+// read the same - which is the honest comparison here.
+enum ImportedVideoErrorV2: LocalizedError, Equatable {
     case unsupportedURL
     case network(String)
     case platform(String)

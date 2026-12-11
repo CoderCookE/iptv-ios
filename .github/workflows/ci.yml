@@ -38,9 +38,8 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
   push:
-    branches: [main, rebuild]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -53,6 +52,7 @@ concurrency:
 permissions:
   contents: read
   issues: write
+  pull-requests: write
 
 jobs:
   static:
