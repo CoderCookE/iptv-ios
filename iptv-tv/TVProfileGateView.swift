@@ -60,6 +60,38 @@ struct TVProfileGateView: View {
     @State private var newParentId = ""
     @State private var suggestedParentPin = ""
     @FocusState private var focusedId: String?
+    @Namespace private var gateFocusScope
+
+    /// What should hold focus, for whichever gate screen
+    /// is up (Dec 10, 2026 21:43, Eric on the real TV:
+    /// "no profiles highlighted", remote dead). Root
+    /// cause: focus was assigned ONCE, in the gate's
+    /// onAppear - which at cold launch can run before
+    /// the @Query has profiles and before the focus
+    /// engine will take an assignment - with no
+    /// prefersDefaultFocus, no focus scope, and no retry
+    /// when the cards arrived. A nil or dropped
+    /// assignment left a screen of buttons with nothing
+    /// focused, and .card over black gave no ring worth
+    /// seeing even when focus existed. Now: a focus
+    /// scope, the last profile preferred by default, a
+    /// task that re-assigns focus whenever the screen or
+    /// the profile list changes (after a beat, so the
+    /// engine is ready), and a card style with an
+    /// unmistakable ring and scale.
+    private var focusKey: String {
+        if loadingLine != nil { return "loading" }
+        if pendingProfile != nil || settingPin || pendingAdd { return "pin" }
+        if addingProfile { return "add" }
+        return "gate|" + profiles.map(\.id).joined(separator: ",")
+    }
+
+    private var defaultFocusId: String? {
+        if loadingLine != nil { return "loading" }
+        if pendingProfile != nil || settingPin || pendingAdd { return "pin-1" }
+        if addingProfile { return "add-standard" }
+        return active?.id ?? profiles.first?.id ?? "add-profile"
+    }
 
     private var active: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
@@ -71,9 +103,14 @@ struct TVProfileGateView: View {
             if let loadingLine {
                 VStack(spacing: 24) {
                     ProgressView()
-                    Text(loadingLine)
-                        .font(.system(size: 30, weight: .semibold))
-                        .foregroundStyle(.white)
+                    // A focus stop even while loading: a
+                    // screen with nothing focusable is a
+                    // dead remote.
+                    Button { } label: {
+                        Text(loadingLine)
+                            .font(.system(size: 30, weight: .semibold))
+                    }
+                    .focused($focusedId, equals: "loading")
                 }
             } else if pendingProfile != nil || settingPin || pendingAdd {
                 pinPad
@@ -81,6 +118,39 @@ struct TVProfileGateView: View {
                 addFlow
             } else {
                 gate
+            }
+        }
+        .focusScope(gateFocusScope)
+        .task(id: focusKey) {
+            // A beat for the focus engine and the cards
+            // to exist, then land focus - and land it
+            // again if the first assignment was dropped.
+            // Focus left over from the previous screen
+            // (a profile id on the PIN pad) counts as no
+            // focus: re-land it on this screen's default.
+            let valid: Set<String> = {
+                if loadingLine != nil { return ["loading"] }
+                if pendingProfile != nil || settingPin || pendingAdd {
+                    return Set((0...9).map { "pin-\($0)" })
+                }
+                if addingProfile { return ["add-standard"] }
+                return Set(profiles.map(\.id) + ["add-profile"])
+            }()
+            for _ in 0..<5 {
+                try? await Task.sleep(nanoseconds: 120_000_000)
+                if Task.isCancelled { return }
+                if let focusedId, valid.contains(focusedId) { break }
+                focusedId = defaultFocusId
+            }
+        }
+        .onExitCommand {
+            // Menu goes BACK a screen, never out of the
+            // app mid-gate.
+            if pendingProfile != nil || settingPin || pendingAdd {
+                pendingProfile = nil; settingPin = false; pendingAdd = false
+                pinEntry = ""; pinMessage = nil; focusedId = nil
+            } else if addingProfile {
+                addingProfile = false; addMessage = nil; focusedId = nil
             }
         }
         .sheet(item: $approveNowProfile) { kid in
@@ -97,7 +167,9 @@ struct TVProfileGateView: View {
             if profiles.isEmpty {
                 ProgressView("Loading profiles…")
                 Button("Continue") { onChosen() }
+                    .focused($focusedId, equals: "add-profile")
             } else {
+                ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 40) {
                     ForEach(profiles) { profile in
                         profileCard(profile)
@@ -125,7 +197,11 @@ struct TVProfileGateView: View {
                         }
                         .frame(width: 240, height: 320)
                     }
-                    .buttonStyle(.card)
+                    .buttonStyle(TVProfileCardButtonStyle())
+                    .focused($focusedId, equals: "add-profile")
+                }
+                .padding(.horizontal, 24)
+                .padding(.vertical, 24)
                 }
                 .focusSection()
                 if profiles.contains(where: { $0.settings.kind == .kids }),
@@ -142,7 +218,6 @@ struct TVProfileGateView: View {
             }
         }
         .padding(64)
-        .onAppear { focusedId = active?.id ?? profiles.first?.id }
     }
 
     private func profileCard(_ profile: ViewingProfileV2) -> some View {
@@ -172,8 +247,11 @@ struct TVProfileGateView: View {
             }
             .frame(width: 240, height: 320)
         }
-        .buttonStyle(.card)
+        .buttonStyle(TVProfileCardButtonStyle())
         .focused($focusedId, equals: profile.id)
+        .prefersDefaultFocus(
+            profile.id == (active?.id ?? profiles.first?.id),
+            in: gateFocusScope)
     }
 
     private var pinPad: some View {
@@ -221,6 +299,8 @@ struct TVProfileGateView: View {
             if pinEntry.count < 8 { pinEntry += String(digit) }
         }
         .frame(width: 110)
+        .focused($focusedId, equals: "pin-\(digit)")
+        .prefersDefaultFocus(digit == 1, in: gateFocusScope)
     }
 
     private func pick(_ profile: ViewingProfileV2) {
@@ -248,7 +328,7 @@ struct TVProfileGateView: View {
             pinMessage = "Adding a profile from a kids profile needs the parent PIN."
             return
         }
-        addingProfile = true
+        addingProfile = true; focusedId = nil
     }
 
     private var addFlow: some View {
@@ -265,6 +345,8 @@ struct TVProfileGateView: View {
                     Label("Standard", systemImage: newKind == .standard
                           ? "checkmark.circle.fill" : "person")
                 }
+                .focused($focusedId, equals: "add-standard")
+                .prefersDefaultFocus(true, in: gateFocusScope)
                 Button {
                     newKind = .kids
                 } label: {
@@ -387,7 +469,7 @@ struct TVProfileGateView: View {
         pinMessage = nil
         if pendingAdd {
             pendingAdd = false
-            addingProfile = true
+            addingProfile = true; focusedId = nil
             return
         }
         let profile = pendingProfile
@@ -441,4 +523,36 @@ struct TVProfileGateView: View {
         }
     }
 }
+
+/// The gate card's focus treatment: a bright ring, a
+/// filled ground and a real scale-up, readable from a
+/// couch. .card over a black ZStack was a subtle tint
+/// at best - Eric could not tell whether anything was
+/// highlighted, because effectively nothing looked it.
+struct TVProfileCardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Card(configuration: configuration)
+    }
+
+    private struct Card: View {
+        let configuration: Configuration
+        @Environment(\.isFocused) private var isFocused
+
+        var body: some View {
+            configuration.label
+                .background(
+                    RoundedRectangle(cornerRadius: 28)
+                        .fill(isFocused ? Color.white.opacity(0.18)
+                              : Color.white.opacity(0.06)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 28)
+                        .strokeBorder(isFocused ? Color.white : Color.clear,
+                                      lineWidth: 6))
+                .scaleEffect(isFocused ? 1.08 : 1.0)
+                .opacity(configuration.isPressed ? 0.7 : 1.0)
+                .animation(.easeInOut(duration: 0.15), value: isFocused)
+        }
+    }
+}
+
 #endif // os(tvOS)

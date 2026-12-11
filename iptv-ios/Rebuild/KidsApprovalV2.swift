@@ -654,6 +654,7 @@ struct KidsParentApprovalGateV2: View {
     @State private var unlocked = false
     @State private var pinEntry = ""
     @State private var pinMessage: String?
+    @FocusState private var pinFocusedDigit: String?
 
     private var settingPin: Bool { !ParentPinV2.isSet }
 
@@ -709,6 +710,8 @@ struct KidsParentApprovalGateV2: View {
                                 Button(digit) {
                                     if pinEntry.count < 12 { pinEntry += digit }
                                 }
+                                .focused($pinFocusedDigit, equals: digit)
+                                
                             }
                         }
                     }
@@ -736,6 +739,12 @@ struct KidsParentApprovalGateV2: View {
             .frame(maxWidth: .infinity)
         }
         .navigationTitle("Parent: approve content")
+        .task {
+            #if os(tvOS)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if pinFocusedDigit == nil { pinFocusedDigit = "1" }
+            #endif
+        }
     }
 
     private func submit() {
@@ -767,6 +776,7 @@ struct KidsEmptyApprovalViewV2: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeKind: String = "standard"
     @State private var showingParentDoor = false
+    @FocusState private var doorFocused: Bool
 
     private var activeKid: ViewingProfileV2? {
         guard activeKind == ProfileKindV2.kids.rawValue else { return nil }
@@ -793,8 +803,19 @@ struct KidsEmptyApprovalViewV2: View {
                     Label("Parent: approve content", systemImage: "lock")
                 }
                 .buttonStyle(.borderedProminent)
+                .focused($doorFocused)
             }
             .padding()
+            .task {
+                // tvOS: an empty kids screen must land the
+                // remote on the one door it offers, after a
+                // beat for the focus engine (the gate
+                // lesson, Dec 10, 2026 21:43).
+                #if os(tvOS)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                doorFocused = true
+                #endif
+            }
             .sheet(isPresented: $showingParentDoor) {
                 KidsParentApprovalGateV2(profile: kid, requiresPin: true)
             }
