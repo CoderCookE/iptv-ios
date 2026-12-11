@@ -2928,3 +2928,29 @@ track API spelling cannot be verified on this machine (no Pods, no Xcode), and
 guessing it late at night risks breaking the build Eric is stability-testing;
 land it when a build can check it, or from a header dump. Recently-viewed
 channels wait behind it; stability-first still stands.
+
+**Sync reconciliation, audited (Eric, Dec 10, 2026 23:34-23:38 EST: rename
+never reached the TV; "clicking sync now doesn't change any of the sync
+data").** Sync is BOTH push and pull, every time: launch, foreground, KVS
+external-change notification, a debounced push after local mutations, a
+90-second periodic reconcile while running, and Sync Now. The bug was order
+plus policy: Sync Now pulled cloud-wins first, erasing the local rename, then
+pushed the old name; timestamps showed minutes only. Now one read-merge-write
+reconcile. Per data type, after the fix: profiles (name, kind, PIN, kids
+approvals inside the settings JSON) per profile, newest change wins whole
+record, tombstones 180 days, edit newer than tombstone wins back; toggles and
+defaults per key, newest wins; sources/playlists, On Demand sources, provider
+prefs, favorites, resume (newest update, NOT furthest position) were already
+per record with timestamps and tombstones in SetupSyncV2; VPN flags and header
+overrides ride the playlist record there (the legacy whole-map keys are no
+longer read); active profile is per device in practice; recently viewed is
+local for now and can ride per-profile history keys later. What can still be
+lost: concurrent edits to the SAME record keep only the later clock; two
+devices writing one KVS key in the same instant can drop one merge until the
+loser syncs again (its local rows restore it); a fast clock wins ties; KVS
+delivery itself can take minutes, which the Sync screen now makes visible
+(payload profile names and change times, last sent/checked/received with
+seconds). Bigger options, not rushed: per-record KVS keys (1024-key limit,
+favorites/history alone could exhaust it, migration plus garbage collection)
+or CloudKit (containers, schema, provisioning, real conflict machinery; the
+right move only if sync outgrows settings-scale data).
