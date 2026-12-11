@@ -286,7 +286,7 @@ struct TVGuideGridView: View {
                     .lineLimit(2)
                 Spacer(minLength: 2)
                 if layout.isCurrent, width >= 260 {
-                    Text("\(program.minutesLeft(from: now)) min")
+                    Text("\(programme.minutesLeft(from: now)) min")
                         .font(.system(size: 18))
                         .lineLimit(1)
                         .fixedSize()

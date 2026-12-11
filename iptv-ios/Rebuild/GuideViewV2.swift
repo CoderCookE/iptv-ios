@@ -154,14 +154,6 @@ struct GuideViewV2: View {
     /// sheet without Play, no mini-player).
     var playback: PlaybackCenterV2? = nil
 
-    /// Typed, out of body (type-checker timeout class,
-    /// Dec 10, 2026 - TV Guide hit it first).
-    private var owedGuideKey: String {
-        let owed: [String] = livePlaylists.filter(\.epgRefetchOwed).map(\.slug)
-        let profile: String = ProfileStoreV2.activeProfileId ?? ""
-        return owed.joined(separator: ",") + "|" + profile
-    }
-
     var body: some View {
         Group {
             if let services {
@@ -386,6 +378,24 @@ struct GuideContentViewV2: View {
             GuideProfileSelection.isPlaylistEnabled($0, profile: profile)
                 && $0.kind.isLive
         }
+    }
+
+    /// Typed, out of body (type-checker timeout class,
+    /// Dec 10, 2026 - TV Guide hit it first). Lives in
+    /// the CONTENT view, beside livePlaylists: the first
+    /// extraction (667b9188) anchored to the first
+    /// `var body` in the file, which is the shell
+    /// GuideViewV2's - a struct with no livePlaylists -
+    /// so this, its two key paths and the .task(id:)
+    /// below all failed to compile (Eric, Dec 10 21:50).
+    /// The value is the pre-extraction inline expression
+    /// verbatim: the task re-runs when the set of live
+    /// playlists owing a guide refetch, or the active
+    /// profile, changes.
+    private var owedGuideKey: String {
+        let owed: [String] = livePlaylists.filter(\.epgRefetchOwed).map(\.slug)
+        let profile: String = ProfileStoreV2.activeProfileId ?? ""
+        return owed.joined(separator: ",") + "|" + profile
     }
 
     private var favoriteKeys: Set<String> {

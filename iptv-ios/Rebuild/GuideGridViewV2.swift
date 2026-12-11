@@ -615,7 +615,7 @@ private struct ChannelProgrammeRowV2: View {
                     .lineLimit(1)
                 Spacer(minLength: 2)
                 if isCurrent, showMinutes {
-                    Text("\(program.minutesLeft(from: now)) min")
+                    Text("\(programme.minutesLeft(from: now)) min")
                         .font(.caption)
                         .fontWeight(.semibold)
                         .foregroundStyle(Color.accentColor)
