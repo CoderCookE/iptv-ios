@@ -85,4 +85,14 @@ import Testing
         #expect(HlsQualityV2.resolvedMode(stored: "best", lowMemory: true) == .best)
         #expect(HlsQualityV2.resolution(inTag: "#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=1920x1080") == "1920x1080")
     }
+
+    @Test func tsSanityOnlyRejectsBrokenTs() {
+        var good = Data(repeating: 0, count: 188 * 4)
+        for i in [0, 188, 376, 564] { good[i] = 0x47 }
+        #expect(ProxySegmentSanityV2.looksPlayable(good))
+        var bad = good; bad[376] = 0x00
+        #expect(!ProxySegmentSanityV2.looksPlayable(bad))
+        #expect(ProxySegmentSanityV2.looksPlayable(Data("ftyp".utf8)))
+        #expect(ProxySegmentSanityV2.looksPlayable(Data()))
+    }
 }

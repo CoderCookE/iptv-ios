@@ -307,6 +307,11 @@ final class LocalProxyServer {
     private var acceptedConnections = 0
     private var sessionAcceptedBaseline: [String: Int] = [:]
     private var sessionRequestCounts: [String: Int] = [:]
+    /// Last good rewritten playlist per session+address,
+    /// in memory only: a panel hiccup on a poll serves
+    /// this (stale but valid -- AVPlayer polling it is
+    /// benign) instead of an error the player may die on.
+    private var lastGoodPlaylists: [String: (text: String, at: Date)] = [:]
 
     private init() {}
 
@@ -1060,6 +1065,9 @@ final class LocalProxyServer {
                 ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
                                        bytes: rewritten.utf8.count,
                                        note: "playlist served — CODECS=\(codecs.isEmpty ? "(none declared)" : codecs), audio rendition: \(hasAudio ? "yes" : "no"), \(Self.mediaSequenceNote(rewritten))")
+                queue.sync {
+                    lastGoodPlaylists[session.id + "|" + url.absoluteString] = (rewritten, Date())
+                }
                 send(connection, status: 200, contentType: "application/vnd.apple.mpegurl",
                      body: Data(rewritten.utf8),
                      extraHeaders: ["Cache-Control": "no-store"])
@@ -1073,7 +1081,23 @@ final class LocalProxyServer {
                 // as if it were the whole file.
                 await respondRelay(url, origin: origin, range: range, on: connection)
             }
-        } catch let error as LocalProxyError {
+        } catch {
+            // Absorption first (Dec 11, 2026): a hiccup on
+            // a playlist poll serves the last good playlist
+            // for up to 90s -- segments already published
+            // keep playing from buffer/cache, and the next
+            // poll usually heals. Nothing is invented.
+            if let good = queue.sync(execute: { lastGoodPlaylists[session.id + "|" + url.absoluteString] }),
+               Date().timeIntervalSince(good.at) < 90 {
+                let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+                ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
+                                       bytes: good.text.utf8.count,
+                                       note: "panel hiccup absorbed - last good playlist served (\(Int(Date().timeIntervalSince(good.at)))s old), player never saw the error")
+                send(connection, status: 200, contentType: "application/vnd.apple.mpegurl",
+                     body: Data(good.text.utf8), extraHeaders: ["Cache-Control": "no-store"])
+                return
+            }
+            if let error = error as? LocalProxyError {
             // Log the 502 decision, not just the upstream fetch:
             // notAPlaylist / noVariant / tooDeep produce a 502 with
             // no other distinguishing log line, so without this the
@@ -1084,12 +1108,13 @@ final class LocalProxyServer {
                                    bytes: 0, note: "502 serving playlist — \(error.localizedDescription)")
             send(connection, status: 502, contentType: "text/plain",
                  body: Data((error.localizedDescription).utf8))
-        } catch {
+            } else {
             let (host, path) = ProxyLogEntry.hostAndPath(of: url)
             ProxyLog.shared.append(method: "GET", host: host, path: path, status: 502,
                                    bytes: 0, note: "502 serving playlist — host could not be reached: \(error.localizedDescription)")
             send(connection, status: 502, contentType: "text/plain",
                  body: Data("The stream host (\(url.host ?? url.absoluteString)) could not be reached: \(error.localizedDescription)".utf8))
+            }
         }
     }
 
@@ -1821,6 +1846,13 @@ final class LocalProxyServer {
                   (200..<300).contains(fetched.0),
                   fetched.3.count <= PlaybackBufferV2.prefetchMaxSegmentBytes
             else { return }
+            guard ProxySegmentSanityV2.looksPlayable(fetched.3) else {
+                let (host, path) = ProxyLogEntry.hostAndPath(of: url)
+                ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil,
+                                       bytes: fetched.3.count,
+                                       note: "prefetched segment failed the TS sync check - not cached, the player's own fetch gets a fresh try")
+                return
+            }
             self.queue.sync {
                 let target = self.bufferTargets[session.id]
                     ?? PlaybackBufferV2.liveSeconds
@@ -1833,6 +1865,13 @@ final class LocalProxyServer {
             ProxyLog.shared.append(method: "GET", host: host, path: path, status: 200,
                                    bytes: fetched.3.count, note: "segment prefetched (next needed)")
             self.logCodecOnce(sessionId: session.id, data: fetched.3, url: url)
+            // Keep filling the ring, serially: this fetch
+            // is done, the next uncached segment is next.
+            self.queue.sync {
+                _ = self.prefetchInFlight.remove(session.id)
+                self.prefetchURL[session.id] = nil
+            }
+            self.prefetchNextNeeded(session: session, origin: origin)
         }
     }
 
@@ -1840,13 +1879,36 @@ final class LocalProxyServer {
     /// asked for - never the newest, never a guess before
     /// the player has asked for anything.
     private func prefetchNextNeeded(session: ProxySession, origin: StreamOrigin) {
+        // The proxy as the buffer (Eric, Dec 11, 2026
+        // 01:32 EST): not one segment ahead but a bounded
+        // ring, filled SERIALLY (one upstream fetch at a
+        // time, never beside the player's -- 1-2
+        // connection panels) toward the buffer target,
+        // capped by bytes (48 MB TV / 96 MB phone in
+        // SegmentCacheV2) and by what the panel has
+        // published. Honest limit: a 6x6s window holds at
+        // most 36s and the player starts near its tail, so
+        // runway can never exceed the window; high-bitrate
+        // channels hit bytes before seconds, and the log
+        // says how many seconds are actually held.
         let next: URL? = queue.sync {
             let segments = mediaSegments[session.id] ?? []
-            guard let wanted = LiveWindowV2.nextNeeded(
-                after: lastRequestedSegment[session.id],
-                in: segments.map(\.absoluteString))
+            guard let last = lastRequestedSegment[session.id],
+                  let at = segments.firstIndex(where: { $0.absoluteString == last })
             else { return nil }
-            return segments.first { $0.absoluteString == wanted }
+            let ahead = Array(segments.dropFirst(at + 1))
+            let durations = liveDurations[session.id] ?? []
+            let average = durations.isEmpty ? 6
+                : durations.reduce(0, +) / Double(durations.count)
+            let target = bufferTargets[session.id] ?? PlaybackBufferV2.liveSeconds
+            let wanted = max(1, Int((target / max(1, average)).rounded(.up)))
+            let cache = segmentCaches[session.id]
+            let held = ahead.filter { cache?.data(for: $0) != nil }.count
+            guard held < wanted else { return nil }
+            return ahead.first {
+                cache?.data(for: $0) == nil
+                    && !(servedSegments[session.id] ?? []).contains($0.absoluteString)
+            }
         }
         if let next { prefetchSegment(next, session: session, origin: origin) }
     }
@@ -2110,5 +2172,18 @@ nonisolated enum HlsQualityV2 {
         return pool.sorted {
             rank($0) != rank($1) ? rank($0) < rank($1) : $0.bandwidth > $1.bandwidth
         }.first
+    }
+}
+
+/// Conservative TS sanity for prefetched segments only:
+/// a body that STARTS like TS (0x47) must keep sync at
+/// 188-byte boundaries; anything else (fMP4, MAP-based,
+/// unknown) passes untouched -- a false positive here
+/// would cost reliability, not buy it.
+nonisolated enum ProxySegmentSanityV2 {
+    static func looksPlayable(_ data: Data) -> Bool {
+        guard data.count >= 188 * 3, data.first == 0x47 else { return true }
+        let bytes = [UInt8](data.prefix(188 * 4))
+        return [188, 376, 564].allSatisfy { $0 >= bytes.count || bytes[$0] == 0x47 }
     }
 }

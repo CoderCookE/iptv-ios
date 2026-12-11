@@ -135,7 +135,7 @@ nonisolated enum AdaptiveBufferPolicyV2 {
     /// the seconds, total bytes never cross the platform
     /// budget (the TV floor is 2 GB total).
     static func prefetchSegments(targetSeconds: Double) -> Int {
-        min(8, max(4, Int(targetSeconds / 6)))
+        min(12, max(4, Int(targetSeconds / 5)))
     }
     nonisolated static var prefetchByteBudget: Int {
         #if os(tvOS)
