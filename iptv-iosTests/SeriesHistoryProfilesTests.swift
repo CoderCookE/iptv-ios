@@ -15,7 +15,9 @@ struct SeriesHistoryProfilesTests {
 
     private func resetState() {
         let d = UserDefaults.standard
-        for key in ["ready", "processed", "total", "shows", "episodes", "error", "affected"] {
+        for key in ["ready", "processed", "total", "shows", "episodes", "error", "affected",
+                 "enabled", "cursorTitle", "cursorKey", "uncleanStops",
+                 "passRunning", "skipped"] {
             d.removeObject(forKey: "seriesGrouping.v1." + key)
         }
         d.removeObject(forKey: AppSettingsKey.activeProfileId)
@@ -191,5 +193,106 @@ struct SeriesHistoryProfilesTests {
         #expect(entries.count == 2)
         #expect(entries.contains { $0.title.contains("Up next S01 E02") })
         resetState()
+    }
+
+    // Dec 10, 2026 22:00 blocker: pace, switch, crash
+    // recovery, gate. Written, not run - no Xcode here.
+
+    @Test func paceRestsAtLeastAsLongAsThePage() {
+        let pace = SeriesGroupingPaceV2.standard
+        #expect(pace.restSeconds(afterWorkSeconds: 2) >= 2)
+        #expect(pace.restSeconds(afterWorkSeconds: 0.01) == pace.minimumRestSeconds)
+        #expect(pace.restSeconds(afterWorkSeconds: 600) == pace.maximumRestSeconds)
+        #expect(pace.initialDelaySeconds >= 15) // first paint owns the store
+        #expect(SeriesGroupingPaceV2.unpaced(pageSize: 2)
+            .restSeconds(afterWorkSeconds: 5) == 0)
+        let slowed = pace.afterUncleanStops(1)
+        #expect(slowed.pageSize < pace.pageSize)
+        #expect(slowed.minimumRestSeconds > pace.minimumRestSeconds)
+        #expect(SeriesGroupingPaceV2.shouldRun(uncleanStops: 1, enabled: true))
+        #expect(!SeriesGroupingPaceV2.shouldRun(uncleanStops: 2, enabled: true))
+        #expect(!SeriesGroupingPaceV2.shouldRun(uncleanStops: 0, enabled: false))
+    }
+
+    @Test func killSwitchReturnsEpisodesAndKeepsStamps() async throws {
+        resetState()
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        seed(ModelContext(container))
+        _ = await SeriesGroupingService(container: container).run(pageSize: 2)
+        #expect(SeriesGroupingStateV2.isReady())
+        SeriesGroupingStateV2.setEnabled(false)
+        #expect(!SeriesGroupingStateV2.isReady())
+        #expect(!SeriesGroupingStateV2.status().isGrouped)
+        #expect(SeriesGroupingStateV2.status().ready) // stamps kept
+        // A pass while off does nothing at all.
+        let off = await SeriesGroupingService(container: container).run(pageSize: 2)
+        #expect(!off.enabled)
+        let catalog = FilmCatalogService(container: container)
+        let page = await catalog.page(filter: filter(), offset: 0, limit: 50)
+        #expect(page.keys.count == 5) // episodes again, special included
+        SeriesGroupingStateV2.setEnabled(true)
+        #expect(SeriesGroupingStateV2.isReady())
+        resetState()
+    }
+
+    @Test func twoUncleanStopsPauseUntilResume() async throws {
+        resetState()
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        seed(ModelContext(container))
+        // Two deaths mid-pass, as the next launch finds them.
+        _ = SeriesGroupingStateV2.notePassStarting()
+        _ = SeriesGroupingStateV2.notePassStarting() // first death counted
+        let status = await SeriesGroupingService(container: container)
+            .run(pageSize: 2)
+        #expect(status.pausedAfterCrash)
+        #expect(!status.ready) // no page ran
+        SeriesGroupingStateV2.clearUncleanStops()
+        let resumed = await SeriesGroupingService(container: container)
+            .run(pageSize: 2)
+        #expect(resumed.ready)
+        #expect(resumed.showCount == 1)
+        resetState()
+    }
+
+    @Test func cursorSweepResumesAndSkipsMalformed() async throws {
+        resetState()
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        seed(context)
+        let huge = String(repeating: "x", count: 3000) + " S01 E01"
+        context.insert(FilmV2(
+            key: "vod|huge", title: huge, year: 2020, group: "Drama",
+            kind: "tv", nameSearch: "huge", isPlayable: true,
+            primaryURL: "https://x.test/h.mp4", primaryFormat: "mp4"))
+        try context.save()
+        // A cursor left mid-catalog by a killed pass: the
+        // sweep finishes from there, then the second sweep
+        // catches what was behind it. Nothing half-flips.
+        SeriesGroupingStateV2.saveCursor(
+            title: "Great Show S01 E02 - Reckoning",
+            key: "vod|great s01 e02|2020")
+        let status = await SeriesGroupingService(container: container)
+            .run(pageSize: 2)
+        #expect(status.ready)
+        #expect(status.showCount == 1)
+        #expect(status.episodeCount == 3)
+        #expect(status.skippedRows == 1)
+        #expect(SeriesGroupingStateV2.cursor() == nil)
+        resetState()
+    }
+
+    @Test func bulkGateIsOneAtATime() {
+        let gate = BulkWorkGateV2()
+        #expect(gate.tryAcquire("dedupe"))
+        #expect(!gate.tryAcquire("series grouping"))
+        #expect(gate.currentHolder() == "dedupe")
+        gate.release("series grouping") // not the holder: no-op
+        #expect(gate.currentHolder() == "dedupe")
+        gate.release("dedupe")
+        #expect(gate.tryAcquire("series grouping"))
+        gate.loadFlowStarted()
+        #expect(gate.loadsInFlight())
+        gate.loadFlowEnded()
+        #expect(!gate.loadsInFlight())
     }
 }

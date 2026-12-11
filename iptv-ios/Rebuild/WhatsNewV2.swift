@@ -24,6 +24,11 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — performance fix", lines: [
+            "The grouping slowdown and crashes are fixed at the root: grouping now waits for the guide and catalog to load first, works in small pages resting between each one so the screen always wins, uses a fraction of the memory, and pauses itself if the app ever stops twice while it runs. Your TV log showed the app at 1.4 GB of its 2 GB - that is what this build is built to never do again.",
+            "Series grouping has a switch: Settings, Data. Off shows episodes again and keeps everything already grouped. The same screen shows grouping progress, how fast it is going on this device, and how much memory the app is using right now.",
+            "Only one background job touches the library at a time now - grouping, duplicate cleanup and artwork enrichment used to be able to run all at once. Posters are stored at screen size instead of full size, which is a lot of memory back on the TV.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — late night", lines: [
             "Kids approval is findable now. An empty kids profile says whose list is empty and offers Parent: approve content right there - enter the parent PIN, then search channels, movies and TV episodes and select what that kid can see, without leaving their profile. It locks again when you close it.",
             "Each kid has their own list and one parent, picked first when you add them. The parent approves day to day - buttons named for each kid under Play and in the Guide, Approve for all your kids when there are several, and a full Approved content screen in Settings to add or remove anything. Another adult can always use the parent-control PIN.",

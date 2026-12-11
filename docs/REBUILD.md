@@ -2518,3 +2518,80 @@ identifiers and file names (SampleCatalogueV2, ProgrammeV2, the
 XMLTV `<programme>` element itself) stay — renaming them is
 churn and the element name is the format's, not ours — but new
 code and all new copy use American spelling.
+
+**Performance floor device and budget (Dec 10, 2026, 22:00–22:09,
+Eric's TV log + "performance and stability is a huge priority").**
+The floor is **AppleTV5,3 — Apple TV HD, A8, 2 active CPUs,
+1.97 GB RAM**, tvOS 26.6.1. Baseline log
+(`iptv-tv.cpu_resource-2026-12-10-220006.ips`, first grouping
+launch, 21:57:36–21:59:50 EST): CPU resource event, 90s CPU over
+135s (67%, limit 50%/180s), footprint **1,193 → 1,379 MB** in the
+23s sampled (+186 MB, still climbing), 211 pageins, 3 threads
+sampled — two Swift Concurrency threads deep in SwiftData/CoreData
+(one in malloc under object materialization, one in libsqlite3
+kernel reads) at **User Initiated QoS**, main thread in the SwiftUI
+update cycle. No symbols in the log; no exception. The crashes
+Eric saw are consistent with jetsam after this climb (the report
+itself took no action). **Budget: steady-state footprint under
+~350 MB on TV, bulk work may add ~100 MB transiently, never
+approach 700 MB; background bulk CPU at most half the store's time
+(duty cycle), utility QoS or lower, one bulk job at a time.**
+Settings → Data → Series grouping shows resident memory, the
+running bulk job, Debug vs Release, and measured rows/sec — measure
+there and in Xcode's memory gauge before believing any future
+performance claim, including ours. Debug on A8 is several times
+slower than Release for SwiftData-heavy work; judge feel in
+Release, judge correctness in either.
+
+What was real in code (shipped this run): grouping started before
+preload/guide, quadratic stamped-prefix re-walk per 8,000-row page
+(`seriesStamped` in no index), back-to-back pages with only
+`Task.yield`, every show accumulator held whole-pass, thrown fetch
+read as "done" (would flip ready half-stamped), identity offset
+not bounds-guarded, no crash recovery, no off switch; dedupe
+single-flight per instance with several instances and a
+whole-catalog identity array + group dictionary (group key computed
+3×/row); enrichment whole-catalog arrays ×2 plus lifetime claim
+sets; poster cache 300 full-size decoded images, no cost limit.
+Fixes: cursor sweep on the existing kind+title+key index (no new
+index, no second migration), 1,000-row TV pages, rest ≥ page cost,
+25s TV defer past first paint, page-scoped shows, crash marker
+(1 unclean stop halves pages, 2 pauses until Resume), kill switch
+honored in `isReady()`, `BulkWorkGateV2` (dedupe/enrichment whole
+pass, grouping per page and yielding to load flows), poster
+thumbnails + decoded-byte budgets. Grouping at ingest verified:
+identity is stamped in `makeFilm`/reclassification, bookkeeping is
+the boundary reconcile, so the backfill is one-time per catalog.
+Ruled out: empty-by-construction (`isCatalogCard` defaults true,
+browse ignores it until ready, movies never card-filtered),
+duplicate ShowV2 inserts (one actor, stored rows fetched by key
+first), force unwraps in grouping, save-notification load restarts.
+
+**Ranked deferred performance list (impact × effort, honest
+costs).** 1) Dedupe/enrichment without whole-catalog arrays —
+bookkeeping-driven candidate sets (only groups that changed since
+last pass) or on-disk identity table; the biggest remaining memory
+job, a real slice, not a tweak. 2) Full work scheduler: EPG/ingest
+under the gate with priorities, pause bulk work during playback
+(needs one playback-active signal from four player models),
+enrichment claim sets bounded/persisted. 3) Cursor paging for
+`rawPage`/rail scans (offset pages over 1.17M rows; 20,000-row
+light pages) and TV-smaller scan pages; verify sort/predicate
+collation agreement on device first — the grouping cursor carries
+the same assumption, with a second sweep + honest error if rows
+are skipped. 4) iPhone On Demand eventually holds the selected
+mode's keys/rows — known, bounded by mode, revisit with cursor
+paging. 5) EPG and playlist fetch hold whole `Data`/`String` before
+parse (big XMLTV = hundreds of MB transient on TV); streaming
+parse is a slice. 6) Store-error hygiene: many `try? … ?? []` read
+paths still read errors as empty (grouping fixed; audit the rest
+by screen). 7) Migration wall: container opens synchronously on
+main in both App structs, so a future schema index over 1.17M rows
+is a launch watchdog risk — any new index needs a measured,
+announced first launch, and ideally container open off the main
+thread behind a loading screen. 8) Search substring scans and
+category recounts: light projections exist, but no bookkeeping
+counts for search; measure before building FTS. Already good and
+verified: timeouts on network fetches, bounded segment cache,
+light projections in catalog/guide scans, executor probes in
+actors, minute-tick guide clock, no @Query over catalog tables.
