@@ -38,6 +38,7 @@
 // episode's source is on; detail and search still resolve
 // the show from any episode.
 
+import Combine
 import Foundation
 import SwiftData
 import SwiftUI
@@ -252,7 +253,7 @@ nonisolated enum SeriesGroupingLogicV2 {
 
 // MARK: - The service
 
-struct ShowEpisodesResultV2: Equatable, Sendable {
+nonisolated struct ShowEpisodesResultV2: Equatable, Sendable {
     var rows: [FilmRow] = []
     /// Resume seconds by episode film key.
     var resumes: [String: Double] = [:]
@@ -442,7 +443,7 @@ actor SeriesGroupingService {
 
     private func loadShows() -> [String: Accumulator] {
         let context = ModelContext(container)
-        var shows: [String: Accumulator] = []
+        var shows: [String: Accumulator] = [:]
         var offset = 0
         while true {
             var descriptor = FetchDescriptor<ShowV2>(
@@ -599,7 +600,7 @@ actor SeriesGroupingService {
 }
 
 extension FilmV2 {
-    var isEpisodeRow: Bool { !showKey.isEmpty }
+    nonisolated var isEpisodeRow: Bool { !showKey.isEmpty }
 }
 
 /// The one grouping pass for the app, and the status the
