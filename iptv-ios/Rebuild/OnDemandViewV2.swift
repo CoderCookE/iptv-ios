@@ -424,13 +424,18 @@ struct OnDemandContentViewV2: View {
     /// store. The search text is NOT in it (the two-key
     /// split).
     private var catalogKey: String {
-        OnDemandKeysV2(filter: filmFilter, searchText: "").catalog
-            + "|\(services.refreshEpoch)|\(services.loadTick)"
-            + "|\(dedupeCompletion.changedPasses)|"
-            + vodPlaylists.map {
-                "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
-            }.joined(separator: ",")
-            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
+        var parts: [String] = []
+        parts.append(OnDemandKeysV2(filter: filmFilter, searchText: "").catalog)
+        parts.append(String(services.refreshEpoch))
+        parts.append(String(services.loadTick))
+        parts.append(String(dedupeCompletion.changedPasses))
+        let stamps: [String] = vodPlaylists.map { playlist in
+            let stamp: Double = playlist.lastFetchedAt?.timeIntervalSince1970 ?? 0
+            return playlist.slug + "@" + String(stamp)
+        }
+        parts.append(stamps.joined(separator: ","))
+        parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw)
+        return parts.joined(separator: "|")
     }
 
 

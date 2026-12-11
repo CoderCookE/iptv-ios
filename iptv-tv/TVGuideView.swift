@@ -228,7 +228,8 @@ struct TVGuideView: View {
     }
 
     private var derivedKey: String {
-        TVChannelSurface.derivedKey(
+        // Typed parts (type-checker timeout class, Dec 11).
+        let base: String = TVChannelSurface.derivedKey(
             signals: signals,
             category: favoritesOnly ? nil : selectedCategory,
             favoritesOnly: favoritesOnly,
@@ -237,9 +238,12 @@ struct TVGuideView: View {
             onlyGuideData: onlyGuideData,
             favoritesCount: favorites.count,
             slugs: livePlaylists.map(\.slug))
-            + "|hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories)
-            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
-            + "|recents:\(recentlyViewedOnly):" + recentlyViewedKeys.joined(separator: ",")
+        var parts: [String] = [base]
+        parts.append("hidden:" + HiddenCategoriesV2.signature(hiddenLiveCategories))
+        parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw)
+        parts.append("recents:" + String(recentlyViewedOnly) + ":"
+            + recentlyViewedKeys.joined(separator: ","))
+        return parts.joined(separator: "|")
     }
 
     private var loadInFlight: Bool {

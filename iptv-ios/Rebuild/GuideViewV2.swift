@@ -492,20 +492,32 @@ struct GuideContentViewV2: View {
     /// a playlist landing mid-load (loadProgressTick),
     /// a finished programme search.
     private var derivedKey: String {
-        "\(services.refreshEpoch)|\(services.loadProgressTick)|\(services.guideTick)"
-            + "|\(filterSignature)"
-            + "|\(favorites.count)|"
-            // Slug AND load stamp: a load that landed
-            // without this session's signals (another
-            // surface, a relaunch race) must still rescan
-            // — "Loaded, but nothing shows up" must never
-            // be a cache key's opinion.
-            + livePlaylists.map {
-                "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
-            }.joined(separator: ",")
-            + "|hidden:" + HiddenCategoriesV2.signature(guideFilter.hiddenCategories)
-            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
-            + "|recents:\(recentlyViewedOnly):" + recentlyViewedKeys.joined(separator: ",")
+        // Typed parts, never one concatenation chain:
+        // this expression timed the type checker out
+        // (Eric, Dec 11, 2026 00:02 EST, GuideViewV2:495).
+        // Recurring class in this codebase - giant +
+        // chains and giant builder bodies both.
+        var parts: [String] = []
+        parts.append(String(services.refreshEpoch))
+        parts.append(String(services.loadProgressTick))
+        parts.append(String(services.guideTick))
+        parts.append(filterSignature)
+        parts.append(String(favorites.count))
+        // Slug AND load stamp: a load that landed
+        // without this session's signals (another
+        // surface, a relaunch race) must still rescan
+        // - "Loaded, but nothing shows up" must never
+        // be a cache key's opinion.
+        let stamps: [String] = livePlaylists.map { playlist in
+            let stamp: Double = playlist.lastFetchedAt?.timeIntervalSince1970 ?? 0
+            return playlist.slug + "@" + String(stamp)
+        }
+        parts.append(stamps.joined(separator: ","))
+        parts.append("hidden:" + HiddenCategoriesV2.signature(guideFilter.hiddenCategories))
+        parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw)
+        parts.append("recents:" + String(recentlyViewedOnly) + ":"
+            + recentlyViewedKeys.joined(separator: ","))
+        return parts.joined(separator: "|")
     }
 
     /// A load is in flight somewhere the Guide can see:
@@ -552,22 +564,24 @@ struct GuideContentViewV2: View {
                     playlistURL: playlist.url,
                     authUsername: playlist.authUsername) != nil
         }
+        let loading: [String] = livePlaylists
+            .filter { epgLoadingSlugs.contains($0.slug) }.map(\.name)
+        let failed: [String] = livePlaylists
+            .filter { $0.epgLastFetchError != nil }.map(\.name)
+        let guideLess: [String] = livePlaylists
+            .filter { !hasGuide($0) }.map(\.name)
+        let guideListed: Int = livePlaylists.reduce(0) { $0 + $1.epgGuideChannelCount }
+        let byVariant: Int = livePlaylists.reduce(0) {
+            $0 + $1.epgMatchedByVariantCount + $1.epgMatchedByNameCount
+        }
+        let skipped: Int = livePlaylists.reduce(0) { $0 + $1.epgSkippedChannelCount }
         return GuideEpgLoadingV2.verdict(
             matched: derivedGuideDataCount, total: totalLiveChannels,
-            loading: livePlaylists
-                .filter { epgLoadingSlugs.contains($0.slug) }.map(\.name),
-            failed: livePlaylists
-                .filter { $0.epgLastFetchError != nil }.map(\.name),
-            guideLess: livePlaylists
-                .filter { !hasGuide($0) }.map(\.name),
-            guideListed: livePlaylists.reduce(0) { $0 + $1.epgGuideChannelCount },
+            loading: loading, failed: failed, guideLess: guideLess,
+            guideListed: guideListed,
             withoutGuideId: derivedWithoutGuideIdCount,
-            matchedByNameOrVariant: livePlaylists.reduce(0) {
-                $0 + $1.epgMatchedByVariantCount + $1.epgMatchedByNameCount
-            },
-            skippedHidden: livePlaylists.reduce(0) {
-                $0 + $1.epgSkippedChannelCount
-            })
+            matchedByNameOrVariant: byVariant,
+            skippedHidden: skipped)
     }
 
     /// Slugs of playlists that are VPN-only with no VPN
