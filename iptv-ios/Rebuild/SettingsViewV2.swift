@@ -204,6 +204,10 @@ struct SettingsContentViewV2: View {
     @State private var showingAddProfile = false
     @State private var showingPinSetup = false
     @State private var pinSetupEntry = ""
+    @State private var showingProfilePin = false
+    @State private var currentPinEntry = ""
+    @State private var replacementPin = ""
+    @State private var profilePinMessage: String?
     @State private var newProfileName = ""
     @State private var showingRenameProfile = false
     @State private var renameName = ""
@@ -1342,7 +1346,18 @@ struct SettingsContentViewV2: View {
                 get: { activeProfile?.id ?? "" },
                 set: { id in
                     if let target = profiles.first(where: { $0.id == id }) {
-                        ProfileStoreV2.switchProfile(to: target, profiles: profiles, context: modelContext)
+                        // Locks are never bypassed from Settings.
+                        if ProfilePinV2.requirement(
+                            fromKind: activeProfile?.settings.kind ?? .standard,
+                            toKind: target.settings.kind,
+                            targetLocked: target.settings.isPinLocked
+                                && target.id != activeProfile?.id,
+                            parentPinSet: ParentPinV2.isSet) != .none {
+                            NotificationCenter.default.post(
+                                name: .iptvSwitchProfileRequested, object: nil)
+                        } else {
+                            ProfileStoreV2.switchProfile(to: target, profiles: profiles, context: modelContext)
+                        }
                     }
                 }
             )) {
@@ -1384,6 +1399,20 @@ struct SettingsContentViewV2: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if let activeProfile {
+                Button(activeProfile.settings.isPinLocked
+                       ? "Change or remove profile PIN…" : "Set profile PIN…") {
+                    currentPinEntry = ""; replacementPin = ""
+                    showingProfilePin = true
+                }
+                Text(activeProfile.settings.isPinLocked
+                     ? "This profile is locked with a 4-digit PIN on every device. The parent PIN can always unlock or reset it."
+                     : "A 4-digit profile PIN locks this profile on every device. The parent PIN is separate and can always unlock it.")
+                    .font(.caption).foregroundStyle(.secondary)
+                if let profilePinMessage {
+                    Text(profilePinMessage).font(.caption).foregroundStyle(.secondary)
+                }
+            }
             Button("Add profile…") { showingAddProfile = true }
                 .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             if profiles.count > 1 {
@@ -1403,13 +1432,28 @@ struct SettingsContentViewV2: View {
         } message: {
             Text("Asked when leaving a kids profile. Kept on this device only, as a salted hash in the Keychain - never synced. Set it on each device your kids use.")
         }
+        .alert("Profile PIN", isPresented: $showingProfilePin) {
+            if activeProfile?.settings.isPinLocked == true {
+                SecureField("Current or parent PIN", text: $currentPinEntry)
+                    .keyboardType(.numberPad)
+            }
+            SecureField("New 4-digit PIN", text: $replacementPin)
+                .keyboardType(.numberPad)
+            Button("Save") { changeProfilePin(to: replacementPin) }
+            if activeProfile?.settings.isPinLocked == true {
+                Button("Remove PIN", role: .destructive) { changeProfilePin(to: "") }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Exactly 4 digits. It syncs as a salted hash, never the PIN itself.")
+        }
         .alert("Add profile", isPresented: $showingAddProfile) {
             TextField("Profile name", text: $newProfileName)
             Button("Add") { addProfile(kind: .standard) }
             Button("Add kids profile") { addProfile(kind: .kids) }
             Button("Cancel", role: .cancel) { newProfileName = "" }
         } message: {
-            Text("The new profile starts as a copy of the settings on screen now. A kids profile never shows adult categories; narrow it further by hiding categories for it. There is no PIN yet, so anyone can switch back out.")
+            Text("The new profile starts as a copy of the settings on screen now. A kids profile never shows adult categories; narrow it further by hiding categories for it. Set a parent PIN above to gate switching back out; a profile PIN can be added after.")
         }
         .alert("Rename profile", isPresented: $showingRenameProfile) {
             TextField("Profile name", text: $renameName)
@@ -2249,6 +2293,27 @@ struct SettingsContentViewV2: View {
                 _ = await admin.purgeFilmSources(slug: id)
             }
         }
+    }
+
+    private func changeProfilePin(to pin: String) {
+        guard let profile = activeProfile else { return }
+        guard pin.isEmpty || ProfilePinV2.isValidShape(pin) else {
+            profilePinMessage = "A profile PIN is exactly 4 digits."
+            return
+        }
+        if profile.settings.isPinLocked,
+           !ProfilePinV2.verify(pin: currentPinEntry,
+                                record: profile.settings.accessPinRecord),
+           !(ParentPinV2.isSet && ParentPinV2.verify(currentPinEntry)) {
+            profilePinMessage = "That PIN didn't match the profile or parent PIN."
+            return
+        }
+        var settings = profile.settings
+        settings.accessPinRecord = ProfilePinV2.record(pin: pin)
+        profile.settings = settings
+        try? modelContext.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        profilePinMessage = pin.isEmpty ? "Profile PIN removed." : "Profile PIN saved."
     }
 
     private func addProfile(kind: ProfileKindV2) {

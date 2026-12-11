@@ -175,6 +175,7 @@ struct TVGuideGridView: View {
                 ? "Remove favorite" : "Add favorite") {
                 onToggleFavorite(row)
             }
+            TVApproveForKidsMenuItems(key: row.key, isFilm: false)
         }
     }
 

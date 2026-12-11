@@ -34,6 +34,18 @@ struct ProfilePickerViewV2: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showingAddProfile = false
     @State private var newProfileName = ""
+    @State private var newKind: ProfileKindV2 = .standard
+    @State private var newPin = ""
+    @State private var pendingProfile: ViewingProfileV2?
+    @State private var pendingAdd = false
+    @State private var pinRequirement: ProfilePinV2.Requirement = .none
+    @State private var pinEntry = ""
+    @State private var pinMessage = ""
+    @State private var showingPin = false
+    @State private var wrongAttempts = 0
+    @State private var pausedUntil: Date?
+    @State private var showingParentPinSetup = false
+    @State private var parentPinEntry = ""
 
     private var activeProfile: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
@@ -68,13 +80,14 @@ struct ProfilePickerViewV2: View {
                                 name: profile.name,
                                 isActive: profile.id == activeProfile?.id,
                                 isKids: profile.settings.kind == .kids,
+                                isLocked: profile.settings.isPinLocked,
                                 metrics: metrics
                             ) {
                                 choose(profile)
                             }
                         }
                         Button {
-                            showingAddProfile = true
+                            startAdd()
                         } label: {
                             ProfileCardShellV2(metrics: metrics) {
                                 VStack(spacing: 14) {
@@ -119,37 +132,151 @@ struct ProfilePickerViewV2: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("Who's watching?")
-            .alert("Add profile", isPresented: $showingAddProfile) {
-                TextField("Profile name", text: $newProfileName)
-                Button("Add") { addProfile(kind: .standard) }
-                Button("Add kids profile") { addProfile(kind: .kids) }
-                Button("Cancel", role: .cancel) { newProfileName = "" }
+            .sheet(isPresented: $showingAddProfile) {
+                NavigationStack {
+                    Form {
+                        Section("Profile") {
+                            TextField("Profile name", text: $newProfileName)
+                            Picker("Kind", selection: $newKind) {
+                                Text("Standard").tag(ProfileKindV2.standard)
+                                Text("Kids").tag(ProfileKindV2.kids)
+                            }
+                            .pickerStyle(.segmented)
+                            Text(newKind == .kids
+                                 ? "Kids sees only titles and channels a parent approves, one by one. Adult categories are locked off. It starts empty."
+                                 : "Sources and filters copy the profile on screen now. History starts empty.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Section("Profile PIN (optional)") {
+                            SecureField("4 digits", text: $newPin)
+                                .keyboardType(.numberPad)
+                            Text("Locks this profile on every device. The parent PIN is separate, stays on this device, and can always unlock or reset it.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .navigationTitle("Add profile")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Cancel") { showingAddProfile = false }
+                        }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Add") { addProfile(kind: newKind) }
+                                .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty
+                                          || !(newPin.isEmpty || ProfilePinV2.isValidShape(newPin)))
+                        }
+                    }
+                }
+            }
+            .alert(pinRequirement == .profileOrParent ? "Profile PIN" : "Parent PIN",
+                   isPresented: $showingPin) {
+                SecureField("PIN", text: $pinEntry).keyboardType(.numberPad)
+                Button("Enter") { submitPin() }
+                Button("Cancel", role: .cancel) {
+                    pendingProfile = nil; pendingAdd = false; pinEntry = ""
+                }
+            } message: { Text(pinMessage) }
+            .alert("Set parent PIN", isPresented: $showingParentPinSetup) {
+                SecureField("4 or more digits", text: $parentPinEntry)
+                    .keyboardType(.numberPad)
+                Button("Save") { ParentPinV2.set(parentPinEntry); parentPinEntry = "" }
+                Button("Later", role: .cancel) { parentPinEntry = "" }
             } message: {
-                Text("The new profile starts as a copy of the settings on screen now.")
+                Text("It gates leaving Kids on this device and can unlock any profile. It never syncs.")
             }
         }
     }
 
     private func choose(_ profile: ViewingProfileV2) {
+        let requirement = ProfilePinV2.requirement(
+            fromKind: activeProfile?.settings.kind ?? .standard,
+            toKind: profile.settings.kind,
+            targetLocked: profile.settings.isPinLocked,
+            parentPinSet: ParentPinV2.isSet)
+        guard requirement != .none else { enter(profile); return }
+        pendingProfile = profile
+        pinRequirement = requirement
+        pinEntry = ""
+        pinMessage = requirement == .parent
+            ? "Leaving the kids profile needs the parent PIN. It also unlocks \(profile.name)."
+            : "\(profile.name) is locked. Enter its 4-digit PIN - the parent PIN works too."
+        showingPin = true
+    }
+
+    private func enter(_ profile: ViewingProfileV2) {
         ProfileStoreV2.switchProfile(to: profile, profiles: profiles, context: modelContext)
         onChosen(profile)
     }
 
-    /// Same as Settings' Add profile: a new profile
-    /// starting as a copy of the current settings,
-    /// switched to at once — and that switch is the
-    /// choice, so the gate records it.
+    private func startAdd() {
+        if ProfilePinV2.addRequirement(
+            activeKind: activeProfile?.settings.kind ?? .standard,
+            parentPinSet: ParentPinV2.isSet) == .parent {
+            pendingAdd = true
+            pinRequirement = .parent
+            pinEntry = ""
+            pinMessage = "Adding a profile from a kids profile needs the parent PIN."
+            showingPin = true
+            return
+        }
+        showingAddProfile = true
+    }
+
+    private func submitPin() {
+        if let pausedUntil, pausedUntil > Date() {
+            pinMessage = "Too many wrong tries. Wait a few seconds."
+            showingPin = true
+            return
+        }
+        let parentOK = ParentPinV2.isSet && ParentPinV2.verify(pinEntry)
+        let profileOK = pendingProfile.map {
+            ProfilePinV2.verify(pin: pinEntry, record: $0.settings.accessPinRecord)
+        } ?? false
+        guard pinRequirement == .parent ? parentOK : (profileOK || parentOK) else {
+            wrongAttempts += 1
+            let pause = ProfilePinV2.pauseSeconds(wrongAttempts: wrongAttempts)
+            if pause > 0 {
+                pausedUntil = Date().addingTimeInterval(Double(pause))
+                wrongAttempts = 0
+            }
+            pinEntry = ""
+            pinMessage = pause > 0
+                ? "That PIN didn't match. Entry is paused for 30 seconds."
+                : "That PIN didn't match. Try again."
+            showingPin = true
+            return
+        }
+        wrongAttempts = 0
+        pinEntry = ""
+        if pendingAdd {
+            pendingAdd = false
+            showingAddProfile = true
+            return
+        }
+        let profile = pendingProfile
+        pendingProfile = nil
+        if let profile { enter(profile) }
+    }
+
+    /// Lands on the gate ready to pick (not auto-entered:
+    /// a new kids profile starts empty, and a locked one
+    /// should prove its lock). First kids profile with no
+    /// parent PIN on this device offers one now.
     private func addProfile(kind: ProfileKindV2) {
         let name = newProfileName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
+        let firstKids = kind == .kids
+            && !profiles.contains { $0.settings.kind == .kids }
         let profile = ViewingProfileV2(name: name)
-        profile.settings = ProfileStoreV2.newProfileSettings(
+        var settings = ProfileStoreV2.newProfileSettings(
             kind: kind, preserving: activeProfile)
+        settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
+        profile.settings = settings
         modelContext.insert(profile)
         try? modelContext.save()
-        newProfileName = ""
-        ProfileStoreV2.switchProfile(to: profile, profiles: profiles + [profile], context: modelContext)
-        onChosen(profile)
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        newProfileName = ""; newPin = ""; newKind = .standard
+        showingAddProfile = false
+        if firstKids, !ParentPinV2.isSet { showingParentPinSetup = true }
     }
 }
 
@@ -182,6 +309,7 @@ private struct ProfileCardViewV2: View {
     let name: String
     let isActive: Bool
     var isKids: Bool = false
+    var isLocked: Bool = false
     let metrics: ProfileCardMetricsV2
     var onTap: () -> Void
 
@@ -218,6 +346,10 @@ private struct ProfileCardViewV2: View {
                             .foregroundStyle(Color.accentColor)
                     } else if isKids {
                         Label("Kids", systemImage: "figure.child")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    } else if isLocked {
+                        Label("Locked", systemImage: "lock.fill")
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(.secondary)
                     } else {

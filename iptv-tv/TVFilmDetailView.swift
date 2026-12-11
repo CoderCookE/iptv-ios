@@ -158,6 +158,9 @@ struct TVFilmDetailView: View {
                 if showTmdbDetails, let details = tmdbDetails {
                     tmdbDetailsSection(details)
                 }
+                if !isShow {
+                    TVApproveForKidsView(key: film.key, isFilm: true)
+                }
                 if !isShow, !sources.isEmpty {
                     sourcesSection
                 }

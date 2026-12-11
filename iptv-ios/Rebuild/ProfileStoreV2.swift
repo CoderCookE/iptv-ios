@@ -189,6 +189,15 @@ struct ProfileSettings: Codable, Equatable {
     /// its showKey and episodes resolve through it.
     var approvedFilmKeys: [String] = []
     var approvedChannelKeys: [String] = []
+    /// Optional 4-digit access PIN for THIS profile
+    /// (Eric, Dec 10, 2026), distinct from the parent
+    /// PIN: "salt|sha256", never the PIN. In the settings
+    /// JSON on purpose, so the lock syncs - a profile
+    /// locked on the phone is locked on the TV. The
+    /// parent PIN stays per device in the Keychain and is
+    /// the master that can unlock or reset this one.
+    var accessPinRecord: String = ""
+    var isPinLocked: Bool { !accessPinRecord.isEmpty }
     /// Source id (playlist slug, or Archive / API source id) ->
     /// switched on. Absent means "fall back to the source's own
     /// isEnabled" — a profile that never touched a source doesn't
@@ -229,6 +238,7 @@ extension ProfileSettings {
         kindRaw = try c.decodeIfPresent(String.self, forKey: .kindRaw) ?? d.kindRaw
         approvedFilmKeys = try c.decodeIfPresent([String].self, forKey: .approvedFilmKeys) ?? []
         approvedChannelKeys = try c.decodeIfPresent([String].self, forKey: .approvedChannelKeys) ?? []
+        accessPinRecord = try c.decodeIfPresent(String.self, forKey: .accessPinRecord) ?? ""
         sourceEnabled = try c.decodeIfPresent([String: Bool].self, forKey: .sourceEnabled) ?? d.sourceEnabled
         hiddenCategories = try c.decodeIfPresent([String: [String]].self, forKey: .hiddenCategories) ?? d.hiddenCategories
         favoritesOnly = try c.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? d.favoritesOnly
@@ -247,7 +257,7 @@ extension ProfileSettings {
     }
 
     enum CodingKeys: String, CodingKey {
-        case kindRaw, approvedFilmKeys, approvedChannelKeys
+        case kindRaw, approvedFilmKeys, approvedChannelKeys, accessPinRecord
         case sourceEnabled, hiddenCategories, favoritesOnly
         case onlyGuideData, adultVisible, hideUnplayable, hideWebmOnly
         case localOnly, showTmdbDetails, showWhereToWatch, showTrending
@@ -414,6 +424,7 @@ enum ProfileStoreV2 {
             kindRaw: profile?.settings.kindRaw ?? ProfileKindV2.standard.rawValue,
             approvedFilmKeys: profile?.settings.approvedFilmKeys ?? [],
             approvedChannelKeys: profile?.settings.approvedChannelKeys ?? [],
+            accessPinRecord: profile?.settings.accessPinRecord ?? "",
             sourceEnabled: profile?.settings.sourceEnabled ?? [:],
             hiddenCategories: profile?.settings.hiddenCategories ?? [:],
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, fallback: false),
@@ -441,6 +452,12 @@ enum ProfileStoreV2 {
     ) -> ProfileSettings {
         var settings = snapshotCurrentSettings(preserving: profile)
         settings.kind = kind
+        // Source enablement and filters copy the screen;
+        // approvals and locks never do. Kids starts
+        // approved-only and empty.
+        settings.approvedFilmKeys = []
+        settings.approvedChannelKeys = []
+        settings.accessPinRecord = ""
         if kind == .kids { settings.adultVisible = false }
         return settings
     }
@@ -630,3 +647,87 @@ enum TvPinGateV2 {
     }
 }
 
+
+/// Per-profile access PINs and the gate hierarchy, pure
+/// (Eric, Dec 10, 2026). Rules, stated once:
+/// - Leaving kids for a standard profile, or adding a
+///   profile while kids is active, needs the parent PIN
+///   when this device has one. The parent PIN also
+///   unlocks the target - one entry, not two.
+/// - Otherwise a locked profile asks its own 4-digit PIN,
+///   and the parent PIN is accepted too (the master, and
+///   the forgotten-PIN path).
+/// - Cold launch and every switch ask; warm resume keeps
+///   the session, as the gate always has (a timeout is a
+///   later call, not a silent surprise).
+/// - Three wrong tries pause entry for 30 seconds. No
+///   lockout empire.
+nonisolated enum ProfilePinV2 {
+    static func isValidShape(_ pin: String) -> Bool {
+        pin.count == 4 && pin.allSatisfy(\.isNumber)
+    }
+    static func record(pin: String, salt: String = UUID().uuidString) -> String {
+        guard isValidShape(pin) else { return "" }
+        return "\(salt)|\(ParentPinV2.hash(pin: pin, salt: salt))"
+    }
+    static func verify(pin: String, record: String) -> Bool {
+        let parts = record.split(separator: "|", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return false }
+        return ParentPinV2.hash(pin: pin, salt: parts[0]) == parts[1]
+    }
+
+    enum Requirement: Equatable, Sendable {
+        case none, parent, profileOrParent
+    }
+
+    static func requirement(
+        fromKind: ProfileKindV2, toKind: ProfileKindV2,
+        targetLocked: Bool, parentPinSet: Bool
+    ) -> Requirement {
+        if parentPinSet, fromKind == .kids, toKind != .kids { return .parent }
+        return targetLocked ? .profileOrParent : .none
+    }
+
+    static func addRequirement(
+        activeKind: ProfileKindV2, parentPinSet: Bool
+    ) -> Requirement {
+        parentPinSet && activeKind == .kids ? .parent : .none
+    }
+
+    static func pauseSeconds(wrongAttempts: Int) -> Int {
+        wrongAttempts >= 3 ? 30 : 0
+    }
+}
+
+/// One per-title kids approval toggle, both platforms:
+/// the key joins or leaves the profile's synced list, and
+/// a newly approved channel owes its guide (the last EPG
+/// load may have skipped its category).
+@MainActor
+enum KidsApprovalV2 {
+    static func toggle(
+        key: String, isFilm: Bool,
+        profile: ViewingProfileV2, context: ModelContext
+    ) {
+        var settings = profile.settings
+        if isFilm {
+            settings.approvedFilmKeys = settings.approvedFilmKeys.contains(key)
+                ? settings.approvedFilmKeys.filter { $0 != key }
+                : settings.approvedFilmKeys + [key]
+        } else {
+            settings.approvedChannelKeys = settings.approvedChannelKeys.contains(key)
+                ? settings.approvedChannelKeys.filter { $0 != key }
+                : settings.approvedChannelKeys + [key]
+        }
+        profile.settings = settings
+        if !isFilm, settings.approvedChannelKeys.contains(key),
+           let slug = FavoritesScopeV2.slug(ofChannelKey: key),
+           let playlist = (try? context.fetch(
+               FetchDescriptor<PlaylistV2>(
+                   predicate: #Predicate { $0.slug == slug })))?.first {
+            playlist.epgRefetchOwed = true
+        }
+        try? context.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+    }
+}

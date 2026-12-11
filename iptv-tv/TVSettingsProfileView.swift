@@ -60,6 +60,11 @@ struct TVSettingsProfileView: View {
     @State private var renameName = ""
     @State private var showingDeleteConfirm = false
     @State private var message: String?
+    @State private var newKind: ProfileKindV2 = .standard
+    @State private var newPin = ""
+    @State private var currentPinEntry = ""
+    @State private var replacementPin = ""
+    @State private var parentPinEntry = ""
 
     private var activeProfile: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
@@ -81,6 +86,18 @@ struct TVSettingsProfileView: View {
             Section("Who's watching") {
                 ForEach(profiles) { profile in
                     Button {
+                        // A lock or the kids boundary is never
+                        // bypassed from Settings: the gate asks.
+                        if ProfilePinV2.requirement(
+                            fromKind: activeProfile?.settings.kind ?? .standard,
+                            toKind: profile.settings.kind,
+                            targetLocked: profile.settings.isPinLocked
+                                && profile.id != activeProfile?.id,
+                            parentPinSet: ParentPinV2.isSet) != .none {
+                            NotificationCenter.default.post(
+                                name: .iptvSwitchProfileRequested, object: nil)
+                            return
+                        }
                         ProfileStoreV2.switchProfile(
                             to: profile, profiles: profiles, context: modelContext)
                         message = "Now watching as \(profile.name). The Guide and On Demand follow this profile's sources and filters."
@@ -106,6 +123,12 @@ struct TVSettingsProfileView: View {
                                 .font(.system(size: 30, weight: .semibold))
                                 .lineLimit(1)
                                 .truncationMode(.tail)
+                            if profile.settings.kind == .kids {
+                                Text("Kids").foregroundStyle(.secondary)
+                            }
+                            if profile.settings.isPinLocked {
+                                Image(systemName: "lock.fill")
+                            }
                             Spacer()
                             if profile.id == activeProfile?.id {
                                 Text("Watching").foregroundStyle(.secondary)
@@ -172,11 +195,44 @@ struct TVSettingsProfileView: View {
             }
             Section("Add a profile") {
                 TextField("Profile name", text: $newProfileName)
-                Button("Add and switch to it") { addProfile() }
-                    .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty)
-                Text("The new profile starts as a copy of the settings on screen now.")
+                HStack(spacing: 20) {
+                    Button { newKind = .standard } label: {
+                        Label("Standard", systemImage: newKind == .standard
+                              ? "checkmark.circle.fill" : "person")
+                    }
+                    Button { newKind = .kids } label: {
+                        Label("Kids", systemImage: newKind == .kids
+                              ? "checkmark.circle.fill" : "figure.child")
+                    }
+                }
+                TextField("Optional 4-digit profile PIN", text: $newPin)
+                Button("Add profile") { addProfile() }
+                    .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty
+                              || !(newPin.isEmpty || ProfilePinV2.isValidShape(newPin))
+                              || activeProfile?.settings.kind == .kids)
+                Text(activeProfile?.settings.kind == .kids
+                     ? "Adding profiles is locked in a kids profile. Switch out with the parent PIN first."
+                     : "Kids sees only titles and channels a parent approves, one by one, and starts empty. Sources and filters copy this profile; history and locks never do. A profile PIN locks it on every device.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+            if activeProfile?.settings.kind != .kids {
+                Section("Kids and PINs") {
+                    ForEach(profiles.filter { $0.settings.kind == .kids }) { kids in
+                        Text("\(kids.name) (Kids) · \(kids.settings.approvedFilmKeys.count) titles · \(kids.settings.approvedChannelKeys.count) channels approved. Approve from a title or channel card in your own profile.")
+                            .font(.callout)
+                    }
+                    Text(ParentPinV2.isSet
+                         ? "Parent PIN is set on this TV. It gates leaving Kids and can unlock or reset any profile PIN. It never syncs."
+                         : "No parent PIN on this TV yet. It gates leaving Kids and can unlock or reset any profile PIN. It never syncs.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    TextField("Parent PIN, 4 or more digits", text: $parentPinEntry)
+                    Button(ParentPinV2.isSet ? "Change parent PIN" : "Set parent PIN") {
+                        ParentPinV2.set(parentPinEntry); parentPinEntry = ""
+                        message = "Parent PIN saved on this TV."
+                    }
+                    .disabled(!ParentPinV2.isValidShape(parentPinEntry))
+                }
             }
             if let active = activeProfile {
                 Section("This profile · \(active.name)") {
@@ -191,6 +247,24 @@ struct TVSettingsProfileView: View {
                             name: .iptvProfilesChanged, object: nil)
                     }
                     .disabled(renameName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Text(active.settings.isPinLocked
+                         ? "This profile is locked with a 4-digit PIN on every device. Changing or removing it asks the current PIN or the parent PIN."
+                         : "No profile PIN. Add a 4-digit PIN to lock this profile on every device; the parent PIN can always unlock it.")
+                        .font(.callout).foregroundStyle(.secondary)
+                    if active.settings.isPinLocked {
+                        TextField("Current or parent PIN", text: $currentPinEntry)
+                    }
+                    TextField("New 4-digit profile PIN", text: $replacementPin)
+                    Button(active.settings.isPinLocked ? "Change profile PIN" : "Set profile PIN") {
+                        changeProfilePin(active, to: replacementPin)
+                    }
+                    .disabled(!ProfilePinV2.isValidShape(replacementPin))
+                    if active.settings.isPinLocked {
+                        Button("Remove profile PIN") { changeProfilePin(active, to: "") }
+                    }
+                    if let message {
+                        Text(message).font(.callout).foregroundStyle(.secondary)
+                    }
                     if profiles.count > 1 {
                         Button("Delete this profile", role: .destructive) {
                             showingDeleteConfirm = true
@@ -214,17 +288,36 @@ struct TVSettingsProfileView: View {
         }
     }
 
+    private func changeProfilePin(_ profile: ViewingProfileV2, to pin: String) {
+        if profile.settings.isPinLocked,
+           !ProfilePinV2.verify(pin: currentPinEntry,
+                                record: profile.settings.accessPinRecord),
+           !(ParentPinV2.isSet && ParentPinV2.verify(currentPinEntry)) {
+            message = "That PIN didn't match the profile or parent PIN."
+            return
+        }
+        var settings = profile.settings
+        settings.accessPinRecord = ProfilePinV2.record(pin: pin)
+        profile.settings = settings
+        try? modelContext.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        currentPinEntry = ""; replacementPin = ""
+        message = pin.isEmpty ? "Profile PIN removed." : "Profile PIN saved. It locks this profile on every device."
+    }
+
     private func addProfile() {
         let name = newProfileName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         let profile = ViewingProfileV2(name: name)
-        profile.settings = ProfileStoreV2.snapshotCurrentSettings(
-            preserving: activeProfile)
+        var settings = ProfileStoreV2.newProfileSettings(
+            kind: newKind, preserving: activeProfile)
+        settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
+        profile.settings = settings
         modelContext.insert(profile)
         try? modelContext.save()
-        newProfileName = ""
-        ProfileStoreV2.switchProfile(
-            to: profile, profiles: profiles + [profile], context: modelContext)
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        message = "\(name) added\(newKind == .kids ? " as a Kids profile. Approve titles and channels from their cards." : ".") Pick it above or on Who is watching."
+        newProfileName = ""; newPin = ""; newKind = .standard
     }
 }
 

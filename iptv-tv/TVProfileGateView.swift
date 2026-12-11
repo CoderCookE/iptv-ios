@@ -45,6 +45,15 @@ struct TVProfileGateView: View {
     @State private var pinEntry = ""
     @State private var pinMessage: String?
     @State private var settingPin = false
+    @State private var pinRequirement: ProfilePinV2.Requirement = .none
+    @State private var pendingAdd = false
+    @State private var addingProfile = false
+    @State private var newName = ""
+    @State private var newKind: ProfileKindV2 = .standard
+    @State private var newPin = ""
+    @State private var addMessage: String?
+    @State private var wrongAttempts = 0
+    @State private var pausedUntil: Date?
     @State private var loadingLine: String?
     @FocusState private var focusedId: String?
 
@@ -62,8 +71,10 @@ struct TVProfileGateView: View {
                         .font(.system(size: 30, weight: .semibold))
                         .foregroundStyle(.white)
                 }
-            } else if pendingProfile != nil || settingPin {
+            } else if pendingProfile != nil || settingPin || pendingAdd {
                 pinPad
+            } else if addingProfile {
+                addFlow
             } else {
                 gate
             }
@@ -83,6 +94,30 @@ struct TVProfileGateView: View {
                     ForEach(profiles) { profile in
                         profileCard(profile)
                     }
+                    // Add profile (Eric, Dec 10, 2026 21:14 -
+                    // tonight's gate shipped without it, and TV
+                    // Settings could only add a name-only
+                    // standard profile, so there was NO way to
+                    // create a kids profile on the TV).
+                    Button { startAdd() } label: {
+                        VStack(spacing: 18) {
+                            ZStack {
+                                Circle().strokeBorder(
+                                    style: StrokeStyle(lineWidth: 3, dash: [8, 7]))
+                                    .frame(width: 180, height: 180)
+                                Image(systemName: "plus")
+                                    .font(.system(size: 70, weight: .semibold))
+                            }
+                            .foregroundStyle(.secondary)
+                            Text("Add profile")
+                                .font(.system(size: 34, weight: .semibold))
+                            Text("Standard or Kids")
+                                .font(.system(size: 24))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(width: 240, height: 320)
+                    }
+                    .buttonStyle(.card)
                 }
                 .focusSection()
                 if profiles.contains(where: { $0.settings.kind == .kids }),
@@ -118,9 +153,14 @@ struct TVProfileGateView: View {
                 Text(profile.name)
                     .font(.system(size: 34, weight: .semibold))
                     .lineLimit(1)
-                Text(profile.settings.kind == .kids ? "Kids" : " ")
-                    .font(.system(size: 24))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 8) {
+                    if profile.settings.isPinLocked {
+                        Image(systemName: "lock.fill")
+                    }
+                    Text(profile.settings.kind == .kids ? "Kids" : " ")
+                }
+                .font(.system(size: 24))
+                .foregroundStyle(.secondary)
             }
             .frame(width: 240, height: 320)
         }
@@ -130,7 +170,7 @@ struct TVProfileGateView: View {
 
     private var pinPad: some View {
         VStack(spacing: 28) {
-            Text(settingPin ? "Set parent PIN" : "Parent PIN")
+            Text(settingPin ? "Set parent PIN" : (pinRequirement == .profileOrParent ? "Profile PIN" : "Parent PIN"))
                 .font(.system(size: 44, weight: .bold))
                 .foregroundStyle(.white)
             Text(pinEntry.isEmpty ? "—" : String(repeating: "•", count: pinEntry.count))
@@ -157,6 +197,7 @@ struct TVProfileGateView: View {
                 }
                 Button("Back") {
                     pendingProfile = nil
+                    pendingAdd = false
                     settingPin = false
                     pinEntry = ""
                     pinMessage = nil
@@ -175,19 +216,109 @@ struct TVProfileGateView: View {
     }
 
     private func pick(_ profile: ViewingProfileV2) {
-        let fromKind = active?.settings.kind ?? .standard
-        if TvPinGateV2.needsPin(
-            fromKind: fromKind, toKind: profile.settings.kind,
-            pinSet: ParentPinV2.isSet) {
-            pendingProfile = profile
+        let requirement = ProfilePinV2.requirement(
+            fromKind: active?.settings.kind ?? .standard,
+            toKind: profile.settings.kind,
+            targetLocked: profile.settings.isPinLocked,
+            parentPinSet: ParentPinV2.isSet)
+        guard requirement != .none else { choose(profile); return }
+        pendingProfile = profile
+        pinRequirement = requirement
+        pinEntry = ""
+        pinMessage = requirement == .parent
+            ? "Leaving the kids profile needs the parent PIN. It also unlocks \(profile.name)."
+            : "\(profile.name) is locked. Enter its 4-digit PIN - the parent PIN works too."
+    }
+
+    private func startAdd() {
+        if ProfilePinV2.addRequirement(
+            activeKind: active?.settings.kind ?? .standard,
+            parentPinSet: ParentPinV2.isSet) == .parent {
+            pendingAdd = true
+            pinRequirement = .parent
             pinEntry = ""
-            pinMessage = "Leaving the kids profile needs the parent PIN."
+            pinMessage = "Adding a profile from a kids profile needs the parent PIN."
             return
         }
-        choose(profile)
+        addingProfile = true
+    }
+
+    private var addFlow: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            Text("Add profile")
+                .font(.system(size: 48, weight: .bold)).foregroundStyle(.white)
+            TextField("Profile name", text: $newName)
+                .frame(width: 700)
+            HStack(spacing: 20) {
+                Button {
+                    newKind = .standard
+                } label: {
+                    Label("Standard", systemImage: newKind == .standard
+                          ? "checkmark.circle.fill" : "person")
+                }
+                Button {
+                    newKind = .kids
+                } label: {
+                    Label("Kids", systemImage: newKind == .kids
+                          ? "checkmark.circle.fill" : "figure.child")
+                }
+            }
+            Text(newKind == .kids
+                 ? "Kids sees only titles and channels a parent approves, one by one. Adult categories are locked off. It starts empty."
+                 : "Sources and filters copy the profile on screen now. History starts empty.")
+                .font(.system(size: 24)).foregroundStyle(.secondary)
+                .frame(width: 900, alignment: .leading)
+            TextField("Optional 4-digit profile PIN", text: $newPin)
+                .frame(width: 700)
+            Text("A profile PIN locks this profile on every device. The parent PIN is separate, stays on this TV, and can always unlock or reset it.")
+                .font(.system(size: 22)).foregroundStyle(.secondary)
+                .frame(width: 900, alignment: .leading)
+            if let addMessage {
+                Text(addMessage).font(.system(size: 24)).foregroundStyle(.red)
+            }
+            HStack(spacing: 20) {
+                Button("Add profile") { createProfile() }
+                    .buttonStyle(.borderedProminent)
+                Button("Back") { addingProfile = false; addMessage = nil }
+            }
+        }
+        .padding(64)
+        .focusSection()
+    }
+
+    private func createProfile() {
+        let name = newName.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { addMessage = "Give the profile a name."; return }
+        guard newPin.isEmpty || ProfilePinV2.isValidShape(newPin) else {
+            addMessage = "A profile PIN is exactly 4 digits, or leave it empty."
+            return
+        }
+        let firstKids = newKind == .kids
+            && !profiles.contains { $0.settings.kind == .kids }
+        let profile = ViewingProfileV2(name: name)
+        var settings = ProfileStoreV2.newProfileSettings(
+            kind: newKind, preserving: active)
+        settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
+        profile.settings = settings
+        modelContext.insert(profile)
+        try? modelContext.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        newName = ""; newPin = ""; newKind = .standard; addMessage = nil
+        addingProfile = false
+        // Lands on the gate ready to pick. First kids
+        // profile with no parent PIN here asks for one now.
+        if firstKids, !ParentPinV2.isSet {
+            pinEntry = ""
+            pinMessage = "Set the parent PIN for this TV. It gates leaving Kids and can unlock any profile."
+            settingPin = true
+        }
     }
 
     private func submitPin() {
+        if let pausedUntil, pausedUntil > Date() {
+            pinMessage = "Too many wrong tries. Wait a few seconds."
+            return
+        }
         if settingPin {
             guard ParentPinV2.isValidShape(pinEntry) else {
                 pinMessage = "At least 4 digits."
@@ -199,15 +330,34 @@ struct TVProfileGateView: View {
             pinMessage = nil
             return
         }
-        guard ParentPinV2.verify(pinEntry) else {
+        let parentOK = ParentPinV2.isSet && ParentPinV2.verify(pinEntry)
+        let profileOK = pendingProfile.map {
+            ProfilePinV2.verify(pin: pinEntry, record: $0.settings.accessPinRecord)
+        } ?? false
+        let ok = pinRequirement == .parent ? parentOK : (profileOK || parentOK)
+        guard ok else {
+            wrongAttempts += 1
+            let pause = ProfilePinV2.pauseSeconds(wrongAttempts: wrongAttempts)
+            if pause > 0 {
+                pausedUntil = Date().addingTimeInterval(Double(pause))
+                wrongAttempts = 0
+            }
             pinEntry = ""
-            pinMessage = "That PIN didn't match. Try again."
+            pinMessage = pause > 0
+                ? "That PIN didn't match. Entry is paused for 30 seconds."
+                : "That PIN didn't match. Try again."
+            return
+        }
+        wrongAttempts = 0
+        pinEntry = ""
+        pinMessage = nil
+        if pendingAdd {
+            pendingAdd = false
+            addingProfile = true
             return
         }
         let profile = pendingProfile
         pendingProfile = nil
-        pinEntry = ""
-        pinMessage = nil
         if let profile { choose(profile) }
     }
 
