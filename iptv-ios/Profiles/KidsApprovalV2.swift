@@ -422,6 +422,17 @@ struct ChannelKidsMenuItemsV2: View {
     /// This parent's kids, already decided by the screen
     /// (KidsApprovalV2.menuKids); empty renders nothing.
     let kids: [ViewingProfileV2]
+    /// In a hold menu this is ONE "Kids approvals" entry
+    /// with the per-kid items inside it (Eric, Dec 11,
+    /// 2026: "I don't think we need the approve for a kid
+    /// in the regular menus, it's fine in the submenu").
+    /// A Menu inside a context menu is the system's own
+    /// submenu shape on both platforms (the tvOS trap in
+    /// this codebase is the reverse - a context menu
+    /// inside a Menu never fires). False only where the
+    /// caller already is that menu (the TV detail strip's
+    /// visible button), so nothing nests twice.
+    var asSubmenu: Bool = true
     @Environment(\.modelContext) private var modelContext
 
     private func isApproved(_ kid: ViewingProfileV2) -> Bool {
@@ -436,7 +447,20 @@ struct ChannelKidsMenuItemsV2: View {
 
     var body: some View {
         if !shownKids.isEmpty {
-            Divider()
+            if asSubmenu {
+                Divider()
+                Menu {
+                    items
+                } label: {
+                    Label("Kids approvals", systemImage: "figure.child")
+                }
+            } else {
+                items
+            }
+        }
+    }
+
+    @ViewBuilder private var items: some View {
             ForEach(shownKids) { kid in
                 Button(KidsApprovalLogicV2.actionTitle(
                     name: kid.name, approved: isApproved(kid))) {
@@ -459,7 +483,6 @@ struct ChannelKidsMenuItemsV2: View {
                         context: modelContext)
                 }
             }
-        }
     }
 }
 

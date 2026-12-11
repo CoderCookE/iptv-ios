@@ -1192,6 +1192,15 @@ struct BackgroundWorkDiagnosticsV2: View {
             ForEach(ProfilePreloadLogV2.shared.lines, id: \.self) { line in
                 Text(line)
             }
+            // Category changes as numbers (Dec 11, 2026):
+            // scan + page milliseconds and whether a pick
+            // touched the catalog or only its bucket.
+            ForEach(
+                Array(GuideScanTimingV2.lines().enumerated()),
+                id: \.offset
+            ) { _, line in
+                Text("Guide: \(line)")
+            }
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)
@@ -1239,7 +1248,8 @@ struct BackgroundWorkDiagnosticsV2: View {
     /// Everything this section shows, as one paste.
     private var diagnosticsCopyText: String {
         ([RebuildInfo.versionLabel, runningLine, safety.diagnosticsText]
-            + ProfilePreloadLogV2.shared.lines)
+            + ProfilePreloadLogV2.shared.lines
+            + GuideScanTimingV2.lines().map { "Guide: \($0)" })
             .joined(separator: "\n")
     }
 

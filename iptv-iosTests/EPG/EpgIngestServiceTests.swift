@@ -207,7 +207,8 @@ struct EpgIngestServiceTests {
         // count report. Nothing here is starred, and
         // favoritesStored says so: 0, on every report.
         #expect(progress.values.last == EpgIngestProgress(
-            coveredChannels: 2, programmesStored: 2, tierJustStored: true))
+            coveredChannels: 2, programmesStored: 2, tierJustStored: true,
+            programmesKept: 2, tier: 4))
         #expect(progress.values.allSatisfy { $0.favoritesStored == 0 })
         #expect(progress.values.filter(\.tierJustStored).count == 1)
     }

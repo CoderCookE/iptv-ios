@@ -148,10 +148,14 @@ nonisolated enum EpgParserV2 {
     /// blanking the Guide for a bad download.
     static func parse(
         fileURL: URL, now: Date = Date(), batchSize: Int = 1_000,
+        acceptedChannelIds: Set<String>? = nil,
+        onHeartbeat: ((_ elementsSeen: Int, _ kept: Int) -> Void)? = nil,
         onBatch: @escaping ([EpgProgrammeEntryV2]) -> Void
     ) -> (ok: Bool, count: Int) {
         guard let stream = InputStream(url: fileURL) else { return (false, 0) }
         let delegate = EpgXmlDelegateV2(now: now)
+        delegate.acceptedChannelIds = acceptedChannelIds
+        delegate.onHeartbeat = onHeartbeat
         delegate.onBatch = onBatch
         delegate.batchSize = max(1, batchSize)
         let parser = XMLParser(stream: stream)
@@ -169,8 +173,78 @@ nonisolated enum EpgParserV2 {
     static func parseTimestamp(_ string: String) -> Date? {
         let trimmed = string.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return nil }
+        if let fast = fastTimestamp(trimmed) { return fast }
         return timestampFormatter.date(from: trimmed)
             ?? noZoneFormatter.date(from: trimmed)
+    }
+
+    /// The XMLTV spelling, by arithmetic (Dec 11, 2026,
+    /// Eric's TV stuck at "6,773 channels covered" with
+    /// no progress). This ran DateFormatter - ICU, locale
+    /// and calendar machinery - TWICE per programme
+    /// element, in-window or not, wanted or not. A panel
+    /// guide is days of programmes for thousands of
+    /// channels: a million-plus elements is ordinary, so
+    /// millions of formatter parses on the A8's two cores
+    /// is not a slow load, it is a load that never visibly
+    /// moves (progress only reported at commit, after the
+    /// whole parse). The phone's cores hid it. Fourteen
+    /// digits plus an optional numeric zone is fixed-shape
+    /// work: days-from-civil, no formatter, no calendar.
+    /// Anything off-shape returns nil and the formatters
+    /// above still get their say, so no spelling that used
+    /// to parse stops parsing.
+    nonisolated static func fastTimestamp(_ text: String) -> Date? {
+        let bytes = Array(text.utf8)
+        guard bytes.count >= 14 else { return nil }
+        func digits(_ range: Range<Int>) -> Int? {
+            var value = 0
+            for index in range {
+                let byte = bytes[index]
+                guard byte >= 48, byte <= 57 else { return nil }
+                value = value * 10 + Int(byte - 48)
+            }
+            return value
+        }
+        guard let year = digits(0..<4), let month = digits(4..<6),
+              let day = digits(6..<8), let hour = digits(8..<10),
+              let minute = digits(10..<12), let second = digits(12..<14),
+              (1970...2100).contains(year), (1...12).contains(month),
+              (1...31).contains(day), hour <= 23, minute <= 59,
+              second <= 60
+        else { return nil }
+        // The zone: nothing (UTC, the no-zone formatter's
+        // rule), Z, or a signed HHMM / HH:MM / HH.
+        let rest = String(decoding: bytes[14...], as: UTF8.self)
+            .trimmingCharacters(in: .whitespaces)
+        var offset = 0
+        if !rest.isEmpty, rest != "Z", rest != "UTC" {
+            guard let sign = rest.first, sign == "+" || sign == "-"
+            else { return nil }
+            let body = rest.dropFirst().filter { $0 != ":" }
+            guard body.count == 2 || body.count == 4,
+                  body.allSatisfy({ $0.isNumber }),
+                  let zoneHour = Int(body.prefix(2)), zoneHour <= 14
+            else { return nil }
+            let zoneMinute = body.count == 4
+                ? Int(body.suffix(2)) ?? -1 : 0
+            guard (0...59).contains(zoneMinute) else { return nil }
+            offset = (zoneHour * 3600 + zoneMinute * 60)
+                * (sign == "-" ? -1 : 1)
+        }
+        // Days from civil (Howard Hinnant's algorithm),
+        // days since 1970-01-01.
+        let shifted = month <= 2 ? year - 1 : year
+        let era = (shifted >= 0 ? shifted : shifted - 399) / 400
+        let yearOfEra = shifted - era * 400
+        let monthPrime = month > 2 ? month - 3 : month + 9
+        let dayOfYear = (153 * monthPrime + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4
+            - yearOfEra / 100 + dayOfYear
+        let days = era * 146_097 + dayOfEra - 719_468
+        let seconds = days * 86_400 + hour * 3600
+            + minute * 60 + min(second, 59) - offset
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
     }
 
     /// Channel id with any "@…" suffix stripped, so a
@@ -330,6 +404,25 @@ private nonisolated final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
     var onBatch: (([EpgProgrammeEntryV2]) -> Void)?
     var batchSize = 1_000
     private(set) var totalCount = 0
+    /// Guide ids the caller will actually store (Dec 11,
+    /// 2026). A programme for anyone else is skipped at
+    /// its opening tag - no timestamps, no title or
+    /// description capture - where before every element
+    /// in the file paid full price and the unwanted ones
+    /// were dropped after the batch. Nil keeps everything
+    /// (the in-memory parse and its tests).
+    var acceptedChannelIds: Set<String>?
+    /// Elements checked / programmes kept, every 25,000
+    /// elements: the parse of a panel guide is minutes of
+    /// honest work on an A8 and used to report nothing
+    /// until commit, which is indistinguishable from a
+    /// hang on the couch.
+    var onHeartbeat: ((_ elementsSeen: Int, _ kept: Int) -> Void)?
+    private(set) var elementsSeen = 0
+    /// This element is worth capturing text for: wanted
+    /// channel, inside the window. Decided at the opening
+    /// tag, where all three facts already are.
+    private var currentKept = false
 
     func flushBatch() {
         guard let onBatch, !programmes.isEmpty else { return }
@@ -359,13 +452,31 @@ private nonisolated final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
         attributes attributeDict: [String: String] = [:]
     ) {
         if elementName == "programme" {
+            elementsSeen += 1
+            if elementsSeen % 25_000 == 0 {
+                onHeartbeat?(elementsSeen, totalCount)
+            }
             currentChannel = EpgParserV2.normalizeChannelId(attributeDict["channel"] ?? "")
-            currentStart = attributeDict["start"].flatMap(EpgParserV2.parseTimestamp)
-            currentEnd = attributeDict["stop"].flatMap(EpgParserV2.parseTimestamp)
             currentTitle = ""
             currentDesc = ""
             capturing = nil
-        } else if elementName == "title" || elementName == "desc" {
+            // Channel first, timestamps only for a channel
+            // anyone stores, text only inside the window.
+            guard !currentChannel.isEmpty,
+                  acceptedChannelIds?.contains(currentChannel) ?? true
+            else {
+                currentStart = nil
+                currentEnd = nil
+                currentKept = false
+                return
+            }
+            currentStart = attributeDict["start"].flatMap(EpgParserV2.parseTimestamp)
+            currentEnd = attributeDict["stop"].flatMap(EpgParserV2.parseTimestamp)
+            currentKept = currentStart.map { start in
+                currentEnd.map { $0 > windowStart && start < windowEnd } ?? false
+            } ?? false
+        } else if currentKept,
+                  elementName == "title" || elementName == "desc" {
             capturing = elementName
         }
     }

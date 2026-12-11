@@ -140,6 +140,58 @@ struct EpgIngestProgress: Equatable, Sendable {
     /// is still inserting.
     var coverageJustMarked: Bool = false
     var tierJustStored: Bool = false
+    /// The parse heartbeat (Dec 11, 2026): programme
+    /// elements checked and programmes kept for stored
+    /// channels, before anything commits. Without these
+    /// the longest stage of a panel guide reported the
+    /// coverage count and then silence - Eric's TV at
+    /// "6,773 channels covered, doesn't make any
+    /// progress" was this stage, unreported.
+    var elementsSeen: Int = 0
+    var programmesKept: Int = 0
+    /// Commit tier in flight (0 before commit).
+    var tier: Int = 0
+}
+
+/// One guide attempt's stage-by-stage record (Dec 11,
+/// 2026): eligible or refused and why, download bytes
+/// and seconds, channels listed and covered, parse
+/// counts, each tier committed, done or the error
+/// verbatim (redacted). Persisted per source, capped,
+/// shown in the TV source detail - so "the guide isn't
+/// loading" is answered by the screen, with timestamps,
+/// instead of another round of guessing which door.
+/// Heartbeats go to the live progress label, not here;
+/// this is milestones, written from the ingest actor.
+nonisolated enum EpgAttemptLogV2 {
+    private nonisolated static let lock = NSLock()
+
+    nonisolated static func note(slug: String, _ line: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let key = "epg.attemptLog.v1.\(slug)"
+        var lines = UserDefaults.standard.stringArray(forKey: key) ?? []
+        let at = Date().formatted(date: .omitted, time: .standard)
+        lines.append("\(at)  \(DiagnosticsRedaction.redact(line))")
+        UserDefaults.standard.set(Array(lines.suffix(24)), forKey: key)
+    }
+
+    nonisolated static func lines(slug: String) -> [String] {
+        UserDefaults.standard.stringArray(
+            forKey: "epg.attemptLog.v1.\(slug)") ?? []
+    }
+
+    /// Whether a heartbeat record has gone quiet long
+    /// enough to call it stalled rather than slow - the
+    /// pure rule the tests pin. Two minutes: a 25,000-
+    /// element heartbeat on the A8 is seconds of work
+    /// even at panel scale, and a commit batch save is
+    /// less, so silence past this is a stall, not pace.
+    nonisolated static func isStalled(
+        lastProgressAt: Date, now: Date, finished: Bool
+    ) -> Bool {
+        !finished && now.timeIntervalSince(lastProgressAt) > 120
+    }
 }
 
 /// The outcome of one ingest, as plain values.
@@ -531,9 +583,15 @@ actor EpgIngestService {
         // switches it on.
         let wants = profileWants(slug: slug, row: row, in: context)
         let favoriteKeys = favoriteChannelKeys(slug: slug, in: context)
+        EpgAttemptLogV2.note(slug: slug,
+            "Guide attempt started\(force ? " (forced)" : "").")
         guard EpgWantedLogicV2.playlistWanted(
             profiles: wants, hasFavorites: !favoriteKeys.isEmpty)
-        else { return report }
+        else {
+            EpgAttemptLogV2.note(slug: slug,
+                "Refused: no profile has this source switched on and it has no favorites.")
+            return report
+        }
         if !force, row?.epgRefetchOwed != true,
            // A guide fetched against a partial catalog is
            // not throttled once the channels finish
@@ -545,6 +603,8 @@ actor EpgIngestService {
             channelsLoadedAt: row?.lastFetchedAt),
            let last = row?.epgLastFetchedAt,
            Date().timeIntervalSince(last) < EpgIngestConstants.autoRefreshInterval {
+            EpgAttemptLogV2.note(slug: slug,
+                "Skipped: fetched \(Int(Date().timeIntervalSince(last) / 60)) minutes ago (30-minute automatic throttle; Refresh guide forces it).")
             return report
         }
 
@@ -585,6 +645,10 @@ actor EpgIngestService {
                 }
             }
             defer { try? FileManager.default.removeItem(at: guideURL) }
+            let guideBytes = (try? FileManager.default.attributesOfItem(
+                atPath: guideURL.path)[.size] as? NSNumber)?.intValue ?? 0
+            EpgAttemptLogV2.note(slug: slug,
+                "Downloaded \((guideBytes / 1_048_576).formatted()) MB in \(Int(Date().timeIntervalSince(now))) s; guide lists \(guideChannels.count.formatted()) channels.")
             // Match the guide to this playlist's channels in
             // one pure pass (EpgMatchLogicV2: exact, then
             // unambiguous id variants, then unambiguous
@@ -621,6 +685,8 @@ actor EpgIngestService {
             progress?(EpgIngestProgress(
                 coveredChannels: covered, programmesStored: 0,
                 coverageJustMarked: true))
+            EpgAttemptLogV2.note(slug: slug,
+                "\(covered.formatted()) channels covered; reading programs now.")
 
             // Only this playlist's channels lose their old
             // programmes, and only programmes for those
@@ -701,7 +767,15 @@ actor EpgIngestService {
             // deleted every tier anyway.
             let spill = EpgTierSpillV2()
             defer { spill.discard() }
-            let parsed = EpgParserV2.parse(fileURL: guideURL, now: now) { batch in
+            let parseStarted = Date()
+            let parsed = EpgParserV2.parse(
+                fileURL: guideURL, now: now,
+                acceptedChannelIds: Set(storedKeys.keys),
+                onHeartbeat: { seen, kept in
+                    progress?(EpgIngestProgress(
+                        coveredChannels: covered, programmesStored: 0,
+                        elementsSeen: seen, programmesKept: kept))
+                }) { batch in
                 for entry in batch {
                     for storedKey in storedKeys[entry.channelId] ?? [] {
                         var placed = entry
@@ -711,6 +785,8 @@ actor EpgIngestService {
                 }
             }
             spill.finishWriting()
+            EpgAttemptLogV2.note(slug: slug,
+                "Read \(parsed.count.formatted()) programs for your channels in \(Int(Date().timeIntervalSince(parseStarted))) s\(parsed.ok ? "" : " - the file did not parse whole, keeping the old guide"); storing by priority.")
             guard parsed.ok else { throw EpgErrorV2.emptyGuide }
             var stored = 0
             var favoritesStored = 0
@@ -728,7 +804,8 @@ actor EpgIngestService {
                         startingAt: stored) { total in
                         progress?(EpgIngestProgress(
                             coveredChannels: covered, programmesStored: total,
-                            favoritesStored: favoritesStored))
+                            favoritesStored: favoritesStored,
+                            programmesKept: parsed.count, tier: tier))
                     }
                 }
                 // Stars reached so far, in whichever tier
@@ -744,7 +821,10 @@ actor EpgIngestService {
                 progress?(EpgIngestProgress(
                     coveredChannels: covered, programmesStored: stored,
                     favoritesStored: favoritesStored,
-                    tierJustStored: true))
+                    tierJustStored: true,
+                    programmesKept: parsed.count, tier: tier))
+                EpgAttemptLogV2.note(slug: slug,
+                    "Priority \(tier) of 4 stored: \(stored.formatted()) programs in so far.")
             }
             if !Task.isCancelled {
                 deleteProgrammes(
@@ -766,6 +846,8 @@ actor EpgIngestService {
                 row.epgRefetchOwed = false
                 try? context.save()
             }
+            EpgAttemptLogV2.note(slug: slug,
+                "Done: \(stored.formatted()) programs stored for \(covered.formatted()) channels, \(Int(Date().timeIntervalSince(now))) s in all.")
             report.didRun = true
             report.programmesStored = stored
             report.ranOnMainThread = probe.lastRunOnMainThread ?? true
@@ -774,7 +856,12 @@ actor EpgIngestService {
             // A stopped load is not a failed one: no error
             // is recorded (the stored programmes and the
             // coverage marks stay as they are).
-            if error is CancellationError { throw error }
+            if error is CancellationError {
+                EpgAttemptLogV2.note(slug: slug, "Cancelled before it finished.")
+                throw error
+            }
+            EpgAttemptLogV2.note(slug: slug,
+                "Failed: \(error.localizedDescription)")
             stampGuideError(slug: slug, message: error.localizedDescription)
             throw error
         }

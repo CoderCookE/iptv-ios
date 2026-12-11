@@ -685,9 +685,15 @@ struct GuideContentViewV2: View {
         // cached by the service.)
         guard !Task.isCancelled else { return }
         let pageKeyCount = min(GuideCatalogConstants.pageSize, result.keys.count)
+        let pageStarted = Date()
         let firstPage = await services.catalog.page(
             keys: result.keys, offset: 0, limit: pageKeyCount)
         guard !Task.isCancelled else { return }
+        GuideScanTimingV2.note(GuideScanTimingV2.line(
+            selection: GuideScanTimingV2.selection(filter),
+            result: result,
+            pageMilliseconds: Int(
+                Date().timeIntervalSince(pageStarted) * 1000)))
         applyScanResult(result, firstPage: firstPage.rows, pageKeyCount: pageKeyCount)
     }
 
