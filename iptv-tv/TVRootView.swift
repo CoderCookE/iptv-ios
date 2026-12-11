@@ -402,6 +402,8 @@ struct TVRootView: View {
         ProfileStoreV2.ensureDefaultProfile(context: modelContext)
         LaunchSafetyCenterV2.shared.runOrDefer {
             WatchHistoryV2.migrateSharedHistory(context: ModelContext(container))
+            KeychainHelper.migrateSecretsToICloud(playlistSlugs:
+                ((try? ModelContext(container).fetch(FetchDescriptor<PlaylistV2>())) ?? []).map(\.slug))
         }
         // The demo seed, at last on TV too (Eric, Dec 10,
         // 2026: "the Apple TV version should have the same

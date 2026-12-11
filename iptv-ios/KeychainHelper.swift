@@ -26,11 +26,26 @@ enum KeychainHelper {
 
     // MARK: - Generic item access
 
+    /// iCloud Keychain (Dec 10, 2026 late): playlist
+    /// secrets and the TMDB key are synchronizable, so a
+    /// reinstall or a second device of the same app does
+    /// not ask again. Never KVS, never a file. Honest
+    /// limit, in code because it will bite otherwise: the
+    /// iPhone and TV apps still have different bundle IDs,
+    /// which means different default keychain access
+    /// groups, so these items do NOT cross between them
+    /// yet. Unifying the bundle ID (queued, Eric approved)
+    /// is what makes this cross-device for real; a shared
+    /// access-group entitlement was not guessed at blind,
+    /// because a wrong group orphans the existing items.
+    /// The parent PIN record stays local: its hash already
+    /// syncs through KVS with a timestamp.
     private static func read(account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -44,19 +59,42 @@ enum KeychainHelper {
         return value
     }
 
-    private static func write(_ value: String, account: String) {
-        let data = Data(value.utf8)
-        let query: [String: Any] = [
+    private static func write(
+        _ value: String, account: String, synchronizable: Bool = true
+    ) {
+        // Delete then add: an item's synchronizable flag
+        // cannot be flipped by SecItemUpdate, so this is
+        // also the migration for items written before
+        // iCloud Keychain - they move the next time they
+        // are written, and migrateSecretsToICloud below
+        // rewrites the ones that exist.
+        delete(account: account)
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
-        let attributes: [String: Any] = [kSecValueData as String: data]
-        let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
-        if status == errSecItemNotFound {
-            var addQuery = query
-            addQuery[kSecValueData as String] = data
-            SecItemAdd(addQuery as CFDictionary, nil)
+        if synchronizable {
+            query[kSecAttrSynchronizable as String] = true
+        }
+        SecItemAdd(query as CFDictionary, nil)
+    }
+
+    /// Rewrite existing secrets as synchronizable, once
+    /// per launch is cheap and idempotent in effect: the
+    /// TMDB key and each named playlist's secret. Values
+    /// never leave the Keychain boundary here.
+    static func migrateSecretsToICloud(playlistSlugs: [String]) {
+        let flag = "keychain.iCloudMigrated.v2"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        UserDefaults.standard.set(true, forKey: flag)
+        if let key = tmdbAPIKey { write(key, account: tmdbAccount) }
+        for slug in playlistSlugs {
+            if let secret = playlistSecret(forSlug: slug) {
+                write(secret, account: playlistAccount(forSlug: slug))
+            }
         }
     }
 
@@ -65,6 +103,7 @@ enum KeychainHelper {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
         ]
         SecItemDelete(query as CFDictionary)
     }
@@ -101,7 +140,7 @@ enum KeychainHelper {
         get { read(account: "parent-pin") }
         set {
             if let newValue, !newValue.isEmpty {
-                write(newValue, account: "parent-pin")
+                write(newValue, account: "parent-pin", synchronizable: false)
             } else {
                 delete(account: "parent-pin")
             }

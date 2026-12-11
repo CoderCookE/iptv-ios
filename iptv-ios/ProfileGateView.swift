@@ -230,6 +230,8 @@ struct ProfileGateView: View {
         // Resume (LaunchSafetyV2) - opens first.
         LaunchSafetyCenterV2.shared.runOrDefer {
             WatchHistoryV2.migrateSharedHistory(context: ModelContext(rebuildContainer))
+            KeychainHelper.migrateSecretsToICloud(playlistSlugs:
+                ((try? ModelContext(rebuildContainer).fetch(FetchDescriptor<PlaylistV2>())) ?? []).map(\.slug))
         }
         // The demo seed (Dec 9, 2026 decision,
         // docs/REBUILD.md): two sample sources on a
