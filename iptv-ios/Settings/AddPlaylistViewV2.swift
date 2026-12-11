@@ -40,6 +40,11 @@ struct AddPlaylistViewV2: View {
     @State private var authSecret: String = ""
     @State private var vpnOnly: Bool = false
     @State private var isValidating: Bool = false
+    /// The check in flight (Dec 11, 2026 freeze fix,
+    /// the TV form's twin): leaving the sheet cancels
+    /// the download and scan instead of adding a
+    /// source behind the user's back.
+    @State private var validationTask: Task<Void, Never>?
     @State private var errorMessage: String?
     @State private var successMessage: String?
 
@@ -130,6 +135,7 @@ struct AddPlaylistViewV2: View {
                 }
             }
         }
+        .onDisappear { validationTask?.cancel() }
     }
 
     private func addPlaylist() {
@@ -157,7 +163,7 @@ struct AddPlaylistViewV2: View {
         }
         let authorization = PlaylistSignInLogicV2.authorizationHeader(
             for: decision)
-        Task {
+        validationTask = Task {
             do {
                 let entries = try await M3UValidator.validate(urlString: trimmedURL, authorization: authorization)
                 let playlist = PlaylistV2(
@@ -183,6 +189,8 @@ struct AddPlaylistViewV2: View {
                 // Close shortly after success so the user sees the confirmation.
                 try? await Task.sleep(nanoseconds: 700_000_000)
                 dismiss()
+            } catch is CancellationError {
+                isValidating = false
             } catch {
                 isValidating = false
                 errorMessage = error.localizedDescription

@@ -71,14 +71,98 @@ enum PlaylistValidationError: LocalizedError {
     }
 }
 
+/// The validation scan as a pure byte state machine
+/// (Dec 11, 2026, Eric: "The AppleTv app freezes when
+/// you add new source"). Validation used to download
+/// the WHOLE playlist into Data, build a whole String
+/// beside it, then components(separatedBy:) it into an
+/// array of every line - on the main actor, because
+/// neither this file nor the forms' Task opted out of
+/// the project's MainActor default. A panel playlist is
+/// tens of megabytes; on the A8 Apple TV that is a
+/// frozen remote for as long as the scan takes, with
+/// three whole-file copies against 2 GB. Ingest learned
+/// this on Dec 10 (a payload is a file, never whole
+/// Data beside a whole String); validation was the one
+/// fetch that still did it, in front of the duty-cycled
+/// machinery, so the freeze happened before any of
+/// that could help.
+///
+/// Now the payload is a downloaded file, read in bounded
+/// chunks off the main actor, and this machine answers
+/// the only two questions validation asks: is #EXTM3U
+/// in it, and how many lines start with #EXTINF. Chunk
+/// boundaries are invisible to it (a marker split
+/// across chunks still matches), pinned by tests.
+nonisolated struct PlaylistValidationScanV2: Equatable, Sendable {
+    private(set) var sawHeader = false
+    private(set) var entries = 0
+    private var headerMatched = 0
+    private var atLineStart = true
+    private var entryMatched = 0
+
+    private static let header = Array("#EXTM3U".utf8)
+    private static let entry = Array("#EXTINF".utf8)
+
+    mutating func consume(_ chunk: Data) {
+        for byte in chunk {
+            // #EXTM3U anywhere (the old contains() rule).
+            // "#" occurs only at the marker's start, so a
+            // mismatch restarts at one or zero, exactly.
+            if !sawHeader {
+                if byte == Self.header[headerMatched] {
+                    headerMatched += 1
+                    if headerMatched == Self.header.count {
+                        sawHeader = true
+                        headerMatched = 0
+                    }
+                } else {
+                    headerMatched = byte == Self.header[0] ? 1 : 0
+                }
+            }
+            if byte == UInt8(ascii: "\n") {
+                atLineStart = true
+                entryMatched = 0
+                continue
+            }
+            guard atLineStart else { continue }
+            if byte == Self.entry[entryMatched] {
+                entryMatched += 1
+                if entryMatched == Self.entry.count {
+                    entries += 1
+                    atLineStart = false
+                    entryMatched = 0
+                }
+            } else {
+                atLineStart = false
+                entryMatched = 0
+            }
+        }
+    }
+}
+
 enum M3UValidator {
+    /// Bounded read size for the validation scan: big
+    /// enough that a panel file is hundreds of reads,
+    /// small enough to be nothing on the A8.
+    nonisolated static let scanChunkBytes = 256 * 1024
+
     /// Fetches the URL and checks it is a real #EXTM3U playlist.
     /// Returns the number of entries (#EXTINF lines) found.
     /// `authorization` is the `Authorization` header value to send
     /// (nil for a public playlist) — an authenticated playlist
     /// answers 401 without it, so Add Playlist passes the
     /// credentials the user just typed before the playlist exists.
-    static func validate(urlString: String, authorization: String? = nil) async throws -> Int {
+    ///
+    /// @concurrent + a downloaded file + a chunked scan
+    /// (Dec 11, 2026 freeze, see PlaylistValidationScanV2):
+    /// no synchronous segment of this runs on the main
+    /// actor, the payload never exists in memory whole,
+    /// and cancellation is honoured between chunks, so
+    /// closing the form stops the check instead of
+    /// adding a source behind the user's back.
+    @concurrent
+    nonisolated static func validate(urlString: String, authorization: String? = nil) async throws -> Int {
         // XtreamURL builds the request: an Xtream get.php URL keeps
         // its query intact (re-encoded, so a password containing
         // `&` / `=` / `+` does not split it) and gets no Basic
@@ -103,26 +187,26 @@ enum M3UValidator {
         if XtreamURL.isBareServer(url) {
             throw PlaylistValidationError.bareXtreamServerNeedsSignIn(host: host, step: step)
         }
-        let (data, response): (Data, URLResponse)
+        let downloaded: (file: URL, response: URLResponse)
         do {
-            // AuthenticatedFetch, not URLSession.shared: its delegate
-            // re-adds Authorization on a same-host redirect, which
-            // URLSession.shared strips (see AuthenticatedFetch.swift).
-            // dataWithCloudflareRetry: a Cloudflare block page gets
-            // one identical retry, logged to the proxy log.
-            (data, response) = try await AuthenticatedFetch.dataWithCloudflareRetry(for: request)
+            downloaded = try await downloadWithCloudflareRetry(for: request)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch {
             throw PlaylistValidationError.requestFailed(
                 underlying: error, host: host, step: step,
                 advice: XtreamURL.transportAdvice(for: error, url: url))
         }
-        guard let http = response as? HTTPURLResponse else {
+        defer { try? FileManager.default.removeItem(at: downloaded.file) }
+        guard let http = downloaded.response as? HTTPURLResponse else {
             throw PlaylistValidationError.requestFailed(
                 underlying: URLError(.badServerResponse), host: host, step: step,
                 advice: "The server at \(host) did not answer with a playlist.")
         }
         guard http.statusCode == 200 else {
-            let redirectedTo = AuthenticatedFetch.redirectedCrossHost(request: request, response: response)
+            let redirectedTo = AuthenticatedFetch.redirectedCrossHost(request: request, response: downloaded.response)
             let authSent = request.value(forHTTPHeaderField: "Authorization") != nil
             // Whether the get.php URL being checked was built by
             // the app from a bare server address + the saved
@@ -131,22 +215,83 @@ enum M3UValidator {
             // them to check credentials "in the playlist URL
             // itself". A Cloudflare block page overrides both —
             // Cloudflare answered before the panel saw anything.
+            // Only the head is read for that check: an error
+            // body earns no whole-file read either.
             let constructedFromBareServer = URL(string: urlString.trimmingCharacters(in: .whitespacesAndNewlines))
                 .map(XtreamURL.isBareServer) ?? false
-            let advice = XtreamURL.cloudflareBlockDetail(host: host, data: data)
+            let advice = XtreamURL.cloudflareBlockDetail(
+                host: host, data: head(of: downloaded.file))
                 ?? XtreamURL.statusDetail(code: http.statusCode, url: url, authSent: authSent, redirectedTo: redirectedTo, constructedFromBareServer: constructedFromBareServer)
             throw PlaylistValidationError.badStatus(
                 code: http.statusCode, host: host, step: step,
                 advice: advice)
         }
-        guard let text = String(data: data, encoding: .utf8),
-              text.contains("#EXTM3U")
-        else {
+        var scan = PlaylistValidationScanV2()
+        let handle = try FileHandle(forReadingFrom: downloaded.file)
+        defer { try? handle.close() }
+        while let chunk = try handle.read(upToCount: scanChunkBytes),
+              !chunk.isEmpty {
+            try Task.checkCancellation()
+            scan.consume(chunk)
+        }
+        guard scan.sawHeader else {
             throw PlaylistValidationError.notAPlaylist
         }
-        let entries = text.components(separatedBy: "\n").filter { $0.hasPrefix("#EXTINF") }.count
-        guard entries > 0 else { throw PlaylistValidationError.emptyPlaylist }
-        return entries
+        guard scan.entries > 0 else { throw PlaylistValidationError.emptyPlaylist }
+        return scan.entries
+    }
+
+    /// AuthenticatedFetch.dataWithCloudflareRetry's one
+    /// identical retry, for a downloaded file: a 403
+    /// whose head is the Cloudflare block page is asked
+    /// once more after a short pause, both attempts in
+    /// the proxy log. Same request, same headers, no UA
+    /// rotation - only the body's home changed.
+    @concurrent
+    private nonisolated static func downloadWithCloudflareRetry(
+        for request: URLRequest
+    ) async throws -> (file: URL, response: URLResponse) {
+        let first = try await AuthenticatedFetch.download(for: request)
+        guard let http = first.1 as? HTTPURLResponse,
+              http.statusCode == 403,
+              let url = request.url,
+              XtreamURL.isCloudflareBlockPage(head(of: first.0))
+        else { return (file: first.0, response: first.1) }
+        ProxyLog.shared.appendUpstream(
+            url: url, status: http.statusCode, bytes: fileSize(first.0),
+            note: "Cloudflare block page (403) — retrying once")
+        try? FileManager.default.removeItem(at: first.0)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        let retried: (URL, URLResponse)
+        do {
+            retried = try await AuthenticatedFetch.download(for: request)
+        } catch {
+            ProxyLog.shared.appendUpstream(
+                url: url, status: nil, bytes: 0,
+                note: "Cloudflare retry failed before answering")
+            throw error
+        }
+        if let retriedHTTP = retried.1 as? HTTPURLResponse {
+            let note = retriedHTTP.statusCode == 403
+                && XtreamURL.isCloudflareBlockPage(head(of: retried.0))
+                ? "Cloudflare block page (403) again after retry"
+                : "Cloudflare retry answered \(retriedHTTP.statusCode)"
+            ProxyLog.shared.appendUpstream(
+                url: url, status: retriedHTTP.statusCode,
+                bytes: fileSize(retried.0), note: note)
+        }
+        return (file: retried.0, response: retried.1)
+    }
+
+    private nonisolated static func head(of file: URL) -> Data {
+        guard let handle = try? FileHandle(forReadingFrom: file) else { return Data() }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 8192)) ?? Data()
+    }
+
+    private nonisolated static func fileSize(_ file: URL) -> Int {
+        (try? FileManager.default.attributesOfItem(
+            atPath: file.path)[.size] as? NSNumber)?.intValue ?? 0
     }
 }
 
