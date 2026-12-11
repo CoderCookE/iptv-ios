@@ -9,7 +9,7 @@
   is never copied in as a resource (the TV target includes the
   iptv-ios group too — a plist in there would be seen twice).
 
-  Its one key: ATS arbitrary loads (Eric's decision, Dec 10,
+  Its first key: ATS arbitrary loads (Eric's decision, Dec 10,
   2026 — see docs/REBUILD.md). This is a personal player for
   user-supplied sources, and many of those sources are plain
   http:// — http-only Xtream panels, and 374 of the Free-TV
@@ -21,6 +21,29 @@
   INFOPLIST_KEY_ build settings do not express — hence this
   file. App Review justification would be revisited before
   any submission, same caveat family as the sample sources.
+
+  Its second key (Dec 10, 2026, TestFlight readiness -
+  docs/TESTFLIGHT.md): NSLocalNetworkUsageDescription.
+  The loopback playback proxy (127.0.0.1) never triggers
+  local-network privacy, but real LAN addresses do: the
+  config import deliberately accepts a typed LAN address
+  (ConfigTransferV2 fills in http for an IP or .local
+  name - a playlists.json served from the Mac), and a
+  user-supplied playlist or stream can equally live on
+  the home network (a tuner box, a NAS, a home server).
+  Without this string the system has nothing honest to
+  show in the permission prompt, and a denied or
+  never-asked prompt reads as "the LAN import is broken".
+  No Bonjour browsing anywhere, so no NSBonjourServices.
+
+  Deliberately NOT here: UIBackgroundModes (there is no
+  AVAudioSession in the app yet, so claiming background
+  audio would be a promise the code does not keep) and
+  ITSAppUsesNonExemptEncryption (our own crypto is
+  HTTPS plus SHA-256 hashing, but VLCKit bundles its own
+  TLS/crypto stack - the export-compliance answer is
+  Eric's to give in App Store Connect, not a constant
+  to assert from here; see docs/TESTFLIGHT.md).
 -->
 <plist version="1.0">
 <dict>
@@ -29,5 +52,7 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<true/>
 	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to sources on your home network, such as a config file served from your computer or a playlist or tuner on your LAN. The app only contacts addresses you add.</string>
 </dict>
 </plist>

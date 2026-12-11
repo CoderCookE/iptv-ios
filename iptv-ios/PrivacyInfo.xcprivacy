@@ -1,0 +1,76 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Privacy manifest (Dec 10, 2026, TestFlight readiness -
+  docs/TESTFLIGHT.md). ONE file for both apps: it lives in
+  the filesystem-synchronised iptv-ios/ group, which the
+  iptv-tv target also includes, so both bundles carry it
+  with no project-file entry. Verify once in the first
+  archive (the .app should contain PrivacyInfo.xcprivacy);
+  a synchronised group should copy it as a resource, but
+  that has not been built anywhere yet.
+
+  What the audit actually found in our own code, and only
+  that is declared:
+  - UserDefaults (CA92.1, the app's own defaults): the
+    active profile id and settings toggles
+    (ProfileStoreV2 and friends), UserDefaults.standard
+    only - no app group, no suite.
+  - File timestamp category (C617.1, metadata of files
+    inside the app container): SettingsStorageV2 reads
+    the SIZE of our own SwiftData store and its -wal/-shm
+    siblings via attributesOfItem, to show a storage line
+    in Settings. No timestamp is read or shown anywhere;
+    the category is declared because attributesOfItem is
+    the door Apple watches, and C617.1 is the reason that
+    covers size/metadata inside our own container.
+  Not used anywhere in iptv-ios/ or iptv-tv/ (grepped
+  Dec 10, 2026): system boot time, disk-space capacity,
+  active keyboards, creation/modification dates. If a
+  future slice adds one, its reason lands here in the
+  same commit.
+
+  No tracking, no analytics, no server of ours: nothing
+  is collected by the developer. The app fetches only
+  addresses the user typed (their playlists, their
+  streams, an optional TMDB key they supplied) and syncs
+  settings through their own iCloud key-value store.
+
+  Caveat, recorded in docs/TESTFLIGHT.md: this manifest
+  covers OUR binary. MobileVLCKit / TVVLCKit are
+  third-party frameworks; if the pod ships no manifest of
+  its own and App Store Connect's upload scan flags a
+  required-reason symbol inside VLC, the fix is a reason
+  here or a pod update - read the ITMS-91053 mail, it
+  names the category. Do not pre-declare categories we
+  cannot point at.
+-->
+<plist version="1.0">
+<dict>
+	<key>NSPrivacyTracking</key>
+	<false/>
+	<key>NSPrivacyTrackingDomains</key>
+	<array/>
+	<key>NSPrivacyCollectedDataTypes</key>
+	<array/>
+	<key>NSPrivacyAccessedAPITypes</key>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>CA92.1</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>C617.1</string>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>
