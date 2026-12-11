@@ -57,6 +57,7 @@ struct TVFilmErrorView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(error)
                 if let diagnostic {
+                    CopyDiagnosticsButtonV2(text: diagnostic.text)
                     Text(diagnostic.failureSummary)
                         .font(.caption.monospaced())
                         .foregroundStyle(.white.opacity(0.75))

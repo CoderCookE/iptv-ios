@@ -73,6 +73,7 @@ private struct PlaybackDetailsV2: View {
 
     var body: some View {
         DisclosureGroup("Details — what happened") {
+            CopyDiagnosticsButtonV2(text: diagnostic.text)
             ScrollView {
                 Text(diagnostic.text)
                     .font(.system(.caption, design: .monospaced))

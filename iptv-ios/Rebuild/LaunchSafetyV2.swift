@@ -77,6 +77,9 @@ import Combine
 import Foundation
 import SwiftData
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 // MARK: - The marker (pure decisions, tested)
 
@@ -738,6 +741,7 @@ struct LaunchLibraryGateV2<Content: View>: View {
                 .buttonStyle(.bordered)
                 Divider()
                 Text("Diagnostics").font(.headline)
+                CopyDiagnosticsButtonV2(text: diagnostics(message: message))
                 Text(diagnostics(message: message))
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -857,6 +861,7 @@ struct SafeModeTVScreenV2: View {
                     }
                     .focusSection()
                     if showingDiagnostics {
+                        CopyDiagnosticsButtonV2(text: safety.diagnosticsText)
                         Text(safety.diagnosticsText)
                             .font(.system(size: 22, design: .monospaced))
                             .foregroundStyle(.secondary)
@@ -960,6 +965,7 @@ struct SafeModeBannerV2: View {
                 Spacer(minLength: 0)
             }
             if showingDiagnostics {
+                CopyDiagnosticsButtonV2(text: safety.diagnosticsText)
                 Text(safety.diagnosticsText)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -1085,6 +1091,7 @@ struct BackgroundWorkDiagnosticsV2: View {
     var body: some View {
         let _ = tick
         return VStack(alignment: .leading, spacing: 6) {
+            CopyDiagnosticsButtonV2(text: diagnosticsCopyText)
             Text(runningLine)
             if safety.isSafeMode {
                 Text(SafeModeNoticeV2.explanation(
@@ -1160,6 +1167,13 @@ struct BackgroundWorkDiagnosticsV2: View {
         }
     }
 
+    /// Everything this section shows, as one paste.
+    private var diagnosticsCopyText: String {
+        ([RebuildInfo.versionLabel, runningLine, safety.diagnosticsText]
+            + ProfilePreloadLogV2.shared.lines)
+            .joined(separator: "\n")
+    }
+
     private var runningLine: String {
         if BulkWorkPauseV2.isPaused {
             return "Background work: paused (safe mode)."
@@ -1174,5 +1188,37 @@ struct BackgroundWorkDiagnosticsV2: View {
         guard let date = BulkJobBookkeepingV2.lastCompleted(job: job)
         else { return "\(name): has not finished a pass yet." }
         return "\(name): last finished \(date.formatted(date: .abbreviated, time: .shortened))."
+    }
+}
+
+/// Copy diagnostics, at the TOP (Eric, Dec 10, 2026
+/// 23:09 EST: "put the copy diagnostics log at the top,
+/// it's too hard to scroll to the bottom sometimes").
+/// Every diagnostics surface puts this before the text
+/// it copies; the bottom copy stays where one existed.
+/// tvOS has no pasteboard worth the name, so there it is
+/// a focusable first stop that says where copying lives
+/// instead of a button that pretends.
+struct CopyDiagnosticsButtonV2: View {
+    let text: String
+    var title: String = "Copy diagnostics"
+    @State private var copied = false
+
+    var body: some View {
+        #if os(iOS)
+        Button {
+            UIPasteboard.general.string = text
+            copied = true
+        } label: {
+            Label(copied ? "Copied" : title, systemImage: "doc.on.doc")
+        }
+        .buttonStyle(.bordered)
+        #else
+        Button {
+        } label: {
+            Label("Diagnostics below — copy them from the iPhone app",
+                  systemImage: "doc.on.doc")
+        }
+        #endif
     }
 }

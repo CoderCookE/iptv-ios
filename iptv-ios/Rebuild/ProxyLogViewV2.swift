@@ -52,11 +52,16 @@ struct ProxyLogViewV2: View {
                 }
             } else {
                 Section {
+                    // Copy first, at the top (Eric, Dec 10,
+                    // 2026): on TV this is the first focus
+                    // stop on the screen.
                     #if os(iOS)
                     Button(copied ? "Copied" : "Copy log") {
                         UIPasteboard.general.string = log.text
                         copied = true
                     }
+                    #else
+                    CopyDiagnosticsButtonV2(text: log.text, title: "Copy log")
                     #endif
                     Button("Clear log", role: .destructive) {
                         log.clear()

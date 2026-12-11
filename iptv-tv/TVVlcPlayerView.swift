@@ -122,6 +122,7 @@ struct TVVlcPlayerView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(error)
                 if showDetails, let diagnostic = viewModel.diagnostic {
+                    CopyDiagnosticsButtonV2(text: diagnostic.text)
                     Text(diagnostic.failureSummary)
                         .font(.caption.monospaced())
                         .foregroundStyle(.white.opacity(0.75))

@@ -954,6 +954,7 @@ struct ImportedVideoPlayerViewV2: View {
             // attempt. Shown whenever a record exists.
             if let diagnostic = model.diagnostic {
                 DisclosureGroup("Details — what happened") {
+                    CopyDiagnosticsButtonV2(text: diagnostic.text)
                     ScrollView {
                         Text(diagnostic.text)
                             .font(.system(.caption, design: .monospaced))

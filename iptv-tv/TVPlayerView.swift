@@ -171,6 +171,7 @@ struct TVPlayerView: View {
                 // the screen itself, so a photo of this
                 // screen is a complete failure report.
                 if showDetails, let diagnostic = viewModel.diagnostic {
+                    CopyDiagnosticsButtonV2(text: diagnostic.text)
                     Text(diagnostic.failureSummary)
                         .font(.caption.monospaced())
                         .foregroundStyle(.white.opacity(0.75))
