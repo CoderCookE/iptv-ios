@@ -39,33 +39,44 @@ struct EpgStallFixTests {
         #expect(EpgParserV2.fastTimestamp("not a timestamp") == nil)
     }
 
-    @Test func unwantedChannelsSkipAndHeartbeatReports() throws {
-        let now = Date(timeIntervalSince1970: 1_796_994_000)
-        var xml = "<?xml version=\"1.0\"?><tv>"
-        xml += "<channel id=\"keep\"><display-name>K</display-name></channel>"
-        // 25,000 unwanted in-window programmes (one
-        // heartbeat), then the one wanted programme.
-        for _ in 0..<25_000 {
-            xml += "<programme start=\"20261211130000 +0000\" stop=\"20261211140000 +0000\" channel=\"other\"><title>X</title><desc>Y</desc></programme>"
-        }
-        xml += "<programme start=\"20261211130000 +0000\" stop=\"20261211140000 +0000\" channel=\"keep\"><title>Mine</title></programme>"
-        xml += "<programme start=\"20261220130000 +0000\" stop=\"20261220140000 +0000\" channel=\"keep\"><title>Far</title></programme></tv>"
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("epg-stall-\(UUID().uuidString).xml")
-        try Data(xml.utf8).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
-        var heartbeats: [(Int, Int)] = []
-        var kept: [EpgProgrammeEntryV2] = []
-        let result = EpgParserV2.parse(
-            fileURL: url, now: now, acceptedChannelIds: ["keep"],
-            onHeartbeat: { seen, count in heartbeats.append((seen, count)) }
-        ) { kept.append(contentsOf: $0) }
-        #expect(result.ok)
-        #expect(result.count == 1)
-        #expect(kept.map(\.title) == ["Mine"])
-        #expect(heartbeats.count == 1)
-        #expect(heartbeats.first?.0 == 25_000)
-        #expect(heartbeats.first?.1 == 0)
+    @Test func unwantedChannelsSkipAndHeartbeatReports() async throws {
+        // Detached: 25,000 elements of synchronous XML on
+        // the main actor starves parallel @MainActor suites
+        // (CI rounds 2-3: the preload-budget timing test at
+        // 17.2s and 14.4s against a 10s scheduler allowance,
+        // a test this branch does not touch). The parser is
+        // nonisolated in production; its test should be too.
+        let outcome = try await Task.detached {
+            let now = Date(timeIntervalSince1970: 1_796_994_000)
+            var xml = "<?xml version=\"1.0\"?><tv>"
+            xml += "<channel id=\"keep\"><display-name>K</display-name></channel>"
+            // 25,000 unwanted in-window programmes (one
+            // heartbeat), then the one wanted programme.
+            for _ in 0..<25_000 {
+                xml += "<programme start=\"20261211130000 +0000\" stop=\"20261211140000 +0000\" channel=\"other\"><title>X</title><desc>Y</desc></programme>"
+            }
+            xml += "<programme start=\"20261211130000 +0000\" stop=\"20261211140000 +0000\" channel=\"keep\"><title>Mine</title></programme>"
+            xml += "<programme start=\"20261220130000 +0000\" stop=\"20261220140000 +0000\" channel=\"keep\"><title>Far</title></programme></tv>"
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("epg-stall-\(UUID().uuidString).xml")
+            try Data(xml.utf8).write(to: url)
+            defer { try? FileManager.default.removeItem(at: url) }
+            var heartbeats: [(Int, Int)] = []
+            var kept: [EpgProgrammeEntryV2] = []
+            let result = EpgParserV2.parse(
+                fileURL: url, now: now, acceptedChannelIds: ["keep"],
+                onHeartbeat: { seen, count in heartbeats.append((seen, count)) }
+            ) { kept.append(contentsOf: $0) }
+            return (result.ok, result.count, kept.map(\.title),
+                    heartbeats.count, heartbeats.first?.0 ?? -1,
+                    heartbeats.first?.1 ?? -1)
+        }.value
+        #expect(outcome.0)
+        #expect(outcome.1 == 1)
+        #expect(outcome.2 == ["Mine"])
+        #expect(outcome.3 == 1)
+        #expect(outcome.4 == 25_000)
+        #expect(outcome.5 == 0)
     }
 
     @Test func labelShowsTheMovingParseCount() {
