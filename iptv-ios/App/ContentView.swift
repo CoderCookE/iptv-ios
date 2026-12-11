@@ -112,10 +112,13 @@ struct ContentView: View {
             if playbackCenter == nil {
                 playbackCenter = PlaybackCenterV2(container: rebuildContainer)
             }
-            // iCloud settings sync (Key-Value Storage, Apple only,
-            // no server). Start after the default profile exists
-            // so the first push has a profile to send — on the
-            // v2 container, as of the M10 sync port.
+            // iCloud settings sync already started in the
+            // profile gate (Dec 11, 2026: starting it here,
+            // after the pick, is why a fresh install's gate
+            // showed only Default while the playlists synced
+            // in behind it). Kept as the backstop for any
+            // path that reaches the shell without the gate;
+            // start() is a no-op once running.
             ICloudSettingsSync.shared.start(context: ModelContext(rebuildContainer))
         }
     }

@@ -420,7 +420,7 @@ struct TVRootView: View {
         // rows, same slugs, and the iPhone's order: after
         // the setup copy (a copied install is not empty),
         // before iCloud sync starts (the iPhone seeds in
-        // the gate, sync starts in ContentView - a fresh
+        // the gate, sync starts in the gate too - a fresh
         // device with cloud sources gets the samples and
         // then its real sources, on both platforms, and
         // the samples are ordinary removable rows).
@@ -437,12 +437,18 @@ struct TVRootView: View {
         // profile shows none of it until a parent approves
         // it - sample rows are not an exemption.
         _ = await SampleSeedService(container: container).seedIfEmpty()
-        // iCloud settings sync (Key-Value Storage, Apple
-        // only, no server). Start after the default
-        // profile exists so the first push has a profile
-        // to send — on the v2 container, as of the M10
-        // sync port.
-        ICloudSettingsSync.shared.start(context: ModelContext(container))
+        // iCloud settings sync, in the gate (Dec 11, 2026
+        // fresh-install profiles: the TV already started
+        // sync beside its gate, which is why only the
+        // iPhone showed Default-only; both gates share the
+        // one entry now). A seed-only TV waits the same
+        // bounded beat for synced profiles before the
+        // launch loads below - the gate is already on
+        // screen and its query updates in place, focus
+        // included, so the wait delays background work,
+        // never the remote.
+        await ICloudSettingsSync.shared.startForProfileGate(
+            context: ModelContext(container))
         // Everything suspect - grouping, interrupted
         // loads, stale guides, the missing load - goes
         // through safe mode whole (LaunchSafetyV2): a
