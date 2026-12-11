@@ -312,6 +312,15 @@ final class LocalProxyServer {
     /// this (stale but valid -- AVPlayer polling it is
     /// benign) instead of an error the player may die on.
     private var lastGoodPlaylists: [String: (text: String, at: Date)] = [:]
+    /// Eric's skip design (Dec 11, 2026 01:34 EST: "if a
+    /// segment fails can just skip it, if we have the next
+    /// segment?"). Per-session timeline state, never
+    /// per-request edits: segments the ring proved dead
+    /// (after a retry), and the panel sequence numbers
+    /// already omitted, so every refresh tells the same
+    /// story as the window slides.
+    private var deadSegmentURLs: [String: Set<String>] = [:]
+    private var omittedSequences: [String: Set<Int>] = [:]
 
     private init() {}
 
@@ -1763,9 +1772,86 @@ final class LocalProxyServer {
             }
         }
 
+        // Skip dead live segments we already hold the
+        // next segment for (ProxyTimelineV2 caps and
+        // accounting). Live only: a film skip loses
+        // content permanently, so films retry and then
+        // let recovery decide -- held back on purpose.
+        var insertDiscontinuityBefore = Set<Int>()
+        var omittedBefore = 0
+        let hasDiscontinuitySequence = lines.contains {
+            $0.hasPrefix("#EXT-X-DISCONTINUITY-SEQUENCE:")
+        }
+        if isLive {
+            let urls = segmentIndexes.map {
+                URL(string: lines[$0].trimmingCharacters(in: .whitespaces),
+                    relativeTo: baseURL)?.absoluteURL
+            }
+            let state: (dead: Set<String>, omitted: Set<Int>, cached: Set<String>) =
+                queue.sync {
+                    (deadSegmentURLs[session.id] ?? [],
+                     omittedSequences[session.id] ?? [],
+                     Set(urls.compactMap { $0 }.filter {
+                         segmentCaches[session.id]?.data(for: $0) != nil
+                     }.map(\.absoluteString)))
+                }
+            var omitted = state.omitted
+            var consecutive = 0
+            for (position, segmentIndex) in segmentIndexes.enumerated() {
+                let seq = mediaSequence + position
+                guard position >= dropped, let url = urls[position] else { continue }
+                let already = omitted.contains(seq)
+                let nextCached = position + 1 < urls.count
+                    && urls[position + 1].map { state.cached.contains($0.absoluteString) } == true
+                let shouldOmit = already || ProxyTimelineV2.shouldOmit(
+                    dead: state.dead.contains(url.absoluteString),
+                    nextInHand: nextCached,
+                    consecutiveSoFar: consecutive,
+                    omittedThisSession: omitted.count)
+                if shouldOmit, position + 1 < segmentIndexes.count {
+                    if !already {
+                        omitted.insert(seq)
+                        ProxyLog.shared.append(
+                            method: "PROXY", host: "local proxy", path: "",
+                            status: nil, bytes: 0,
+                            note: "skipped a dead live segment (sequence \(seq), \(omitted.count) this session) - next segment already buffered, discontinuity inserted, you jump one segment instead of stalling")
+                    }
+                    consecutive += 1
+                    dropIndexes.insert(segmentIndex)
+                    var above = segmentIndex - 1
+                    while above >= 0 {
+                        let t = lines[above].trimmingCharacters(in: .whitespaces)
+                        if t.hasPrefix("#EXTINF:") || t.hasPrefix("#EXT-X-PROGRAM-DATE-TIME")
+                            || t.hasPrefix("#EXT-X-BYTERANGE") || t == "#EXT-X-DISCONTINUITY" {
+                            dropIndexes.insert(above); above -= 1
+                        } else { break }
+                    }
+                    // Discontinuity before the next segment's
+                    // own tag block (its PDT stays truthful).
+                    var block = segmentIndexes[position + 1]
+                    while block > 0 {
+                        let t = lines[block - 1].trimmingCharacters(in: .whitespaces)
+                        if ["#EXTINF:", "#EXT-X-PROGRAM-DATE-TIME", "#EXT-X-KEY",
+                            "#EXT-X-MAP", "#EXT-X-BYTERANGE"].contains(where: { t.hasPrefix($0) }) {
+                            block -= 1
+                        } else { break }
+                    }
+                    insertDiscontinuityBefore.insert(block)
+                } else {
+                    consecutive = 0
+                }
+            }
+            omittedBefore = omitted.filter { $0 < mediaSequence + dropped }.count
+            let finalOmitted = omitted
+            queue.sync { omittedSequences[session.id] = finalOmitted }
+        }
+
         var out: [String] = []
         var emittedKeyMap = false
         for (index, line) in lines.enumerated() {
+            if insertDiscontinuityBefore.contains(index) {
+                out.append("#EXT-X-DISCONTINUITY")
+            }
             if dropIndexes.contains(index) { continue }
             if dropped > 0, !emittedKeyMap, index == firstKeptSegment {
                 if let keyLine { out.append(rewriteURIAttribute(keyLine, baseURL: baseURL, session: session)) }
@@ -1774,10 +1860,13 @@ final class LocalProxyServer {
             }
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("#EXT-X-MEDIA-SEQUENCE:") {
-                out.append("#EXT-X-MEDIA-SEQUENCE:\(mediaSequence + dropped)")
+                out.append("#EXT-X-MEDIA-SEQUENCE:\(ProxyTimelineV2.servedMediaSequence(panel: mediaSequence + dropped, omittedBefore: omittedBefore))")
+                if omittedBefore > 0, !hasDiscontinuitySequence {
+                    out.append("#EXT-X-DISCONTINUITY-SEQUENCE:\(omittedBefore + droppedDiscontinuities)")
+                }
             } else if trimmed.hasPrefix("#EXT-X-DISCONTINUITY-SEQUENCE:") {
                 let declared = Int(trimmed.dropFirst("#EXT-X-DISCONTINUITY-SEQUENCE:".count)) ?? 0
-                out.append("#EXT-X-DISCONTINUITY-SEQUENCE:\(declared + droppedDiscontinuities)")
+                out.append("#EXT-X-DISCONTINUITY-SEQUENCE:\(declared + droppedDiscontinuities + omittedBefore)")
             } else if trimmed.hasPrefix("#EXT-X-KEY") || trimmed.hasPrefix("#EXT-X-MAP") {
                 out.append(rewriteURIAttribute(line, baseURL: baseURL, session: session))
             } else if !trimmed.isEmpty, !trimmed.hasPrefix("#") {
@@ -1842,15 +1931,35 @@ final class LocalProxyServer {
                 _ = self.prefetchInFlight.remove(session.id)
                 self.prefetchURL[session.id] = nil
             } }
-            guard let fetched = try? await self.fetchUpstream(url, origin: origin, range: nil),
+            var attempt = try? await self.fetchUpstream(url, origin: origin, range: nil)
+            if attempt == nil || !(200..<300).contains(attempt!.0) {
+                // One retry inside the segment's deadline
+                // before it is called dead.
+                try? await Task.sleep(for: .milliseconds(400))
+                attempt = try? await self.fetchUpstream(url, origin: origin, range: nil)
+            }
+            guard let fetched = attempt,
                   (200..<300).contains(fetched.0),
                   fetched.3.count <= PlaybackBufferV2.prefetchMaxSegmentBytes
-            else { return }
+            else {
+                self.queue.sync {
+                    self.deadSegmentURLs[session.id, default: []].insert(url.absoluteString)
+                    _ = self.prefetchInFlight.remove(session.id)
+                    self.prefetchURL[session.id] = nil
+                }
+                // Fill past the dead one: the skip needs the
+                // next segment in hand.
+                self.prefetchNextNeeded(session: session, origin: origin)
+                return
+            }
             guard ProxySegmentSanityV2.looksPlayable(fetched.3) else {
                 let (host, path) = ProxyLogEntry.hostAndPath(of: url)
                 ProxyLog.shared.append(method: "GET", host: host, path: path, status: nil,
                                        bytes: fetched.3.count,
-                                       note: "prefetched segment failed the TS sync check - not cached, the player's own fetch gets a fresh try")
+                                       note: "prefetched segment failed the TS sync check - marked dead for the skip")
+                self.queue.sync {
+                    self.deadSegmentURLs[session.id, default: []].insert(url.absoluteString)
+                }
                 return
             }
             self.queue.sync {
@@ -1908,6 +2017,7 @@ final class LocalProxyServer {
             return ahead.first {
                 cache?.data(for: $0) == nil
                     && !(servedSegments[session.id] ?? []).contains($0.absoluteString)
+                    && !(deadSegmentURLs[session.id] ?? []).contains($0.absoluteString)
             }
         }
         if let next { prefetchSegment(next, session: session, origin: origin) }
@@ -2185,5 +2295,36 @@ nonisolated enum ProxySegmentSanityV2 {
         guard data.count >= 188 * 3, data.first == 0x47 else { return true }
         let bytes = [UInt8](data.prefix(188 * 4))
         return [188, 376, 564].allSatisfy { $0 >= bytes.count || bytes[$0] == 0x47 }
+    }
+}
+
+/// Skip caps and sequence accounting, pure (Eric's
+/// design, Dec 11, 2026 01:34 EST). Segments normally
+/// start on keyframes, so a skip is a clean jump; the
+/// discontinuity marker covers panels where they do
+/// not. Caps: 2 consecutive, 6 a session -- past that
+/// the stream is dead, omission stops, the player
+/// stalls, and the recovery ladder owns it (that IS the
+/// signal; no second channel to keep in sync). If the
+/// player asks for a dead segment directly (ring dry),
+/// the relay answers honestly upstream/502 -- never
+/// another segment's bytes under this URI, which is
+/// the unmarked timestamp jump that loses audio.
+nonisolated enum ProxyTimelineV2 {
+    static let maxConsecutiveSkips = 2
+    static let maxSkipsPerSession = 6
+    static func shouldOmit(
+        dead: Bool, nextInHand: Bool,
+        consecutiveSoFar: Int, omittedThisSession: Int
+    ) -> Bool {
+        dead && nextInHand
+            && consecutiveSoFar < maxConsecutiveSkips
+            && omittedThisSession < maxSkipsPerSession
+    }
+    /// Served sequence stays continuous as omissions age
+    /// out of the window: panel first sequence minus
+    /// every omission before it.
+    static func servedMediaSequence(panel: Int, omittedBefore: Int) -> Int {
+        max(0, panel - omittedBefore)
     }
 }

@@ -95,4 +95,15 @@ import Testing
         #expect(ProxySegmentSanityV2.looksPlayable(Data("ftyp".utf8)))
         #expect(ProxySegmentSanityV2.looksPlayable(Data()))
     }
+
+    @Test func skipCapsAndSequenceContinuity() {
+        #expect(ProxyTimelineV2.shouldOmit(dead: true, nextInHand: true, consecutiveSoFar: 0, omittedThisSession: 0))
+        #expect(!ProxyTimelineV2.shouldOmit(dead: true, nextInHand: false, consecutiveSoFar: 0, omittedThisSession: 0))
+        #expect(!ProxyTimelineV2.shouldOmit(dead: true, nextInHand: true, consecutiveSoFar: 2, omittedThisSession: 2))
+        #expect(!ProxyTimelineV2.shouldOmit(dead: true, nextInHand: true, consecutiveSoFar: 0, omittedThisSession: 6))
+        // Window slides past one omission: served sequence
+        // does not jump.
+        #expect(ProxyTimelineV2.servedMediaSequence(panel: 100, omittedBefore: 0) == 100)
+        #expect(ProxyTimelineV2.servedMediaSequence(panel: 104, omittedBefore: 1) == 103)
+    }
 }
