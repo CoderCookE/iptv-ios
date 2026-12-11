@@ -208,6 +208,7 @@ struct SettingsContentViewV2: View {
     @State private var showingClearRecentlyWatched = false
     @State private var showingClearContinueWatching = false
     @State private var showingAddProfile = false
+    @State private var overrideKid: ViewingProfileV2?
     @State private var showingPinSetup = false
     @State private var pinSetupEntry = ""
     @State private var showingProfilePin = false
@@ -1394,14 +1395,43 @@ struct SettingsContentViewV2: View {
                     // Approved lists live on the kids profiles;
                     // counts here, management from each title's
                     // card (the list screen is the next slice).
-                    ForEach(profiles.filter { $0.settings.kind == .kids }) { kids in
-                        LabeledContent(
-                            "\(kids.name) (Kids)",
-                            value: "\(kids.settings.approvedFilmKeys.count) titles · \(kids.settings.approvedChannelKeys.count) channels approved")
+                    ForEach(profiles.filter { $0.settings.kind == .kids }) { kid in
+                        if KidsParentV2.canManage(
+                            active: activeProfile, kid: kid, in: profiles) {
+                            NavigationLink {
+                                KidsApprovedContentViewV2(profile: kid)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("\(kid.name) — Approved content")
+                                    Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
+                                         + " · " + KidsApprovalLogicV2.countsLine(
+                                            titles: kid.settings.approvedFilmKeys.count,
+                                            channels: kid.settings.approvedChannelKeys.count))
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        } else {
+                            Button {
+                                overrideKid = kid
+                            } label: {
+                                Label("\(kid.name) — Approved content (parent-control PIN)",
+                                      systemImage: "lock")
+                            }
+                            Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
+                                 + ". The parent manages day to day; the parent-control PIN lets another adult step in.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let activeProfile,
+                       !KidsParentV2.kids(of: activeProfile, in: profiles).isEmpty,
+                       !activeProfile.settings.isPinLocked {
+                        Text("Suggested: a PIN on your profile keeps kids from switching into it. Optional — the profile PIN below locks entry to this profile; the parent-control PIN is separate and guards kids settings.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
             } else {
-                Text("This is a kids profile: only parent-approved titles and channels show, and profile settings are locked. Switch profile (with the parent PIN, if one is set) to change them.")
+                KidsEmptyApprovalViewV2()
+                Text("This is a kids profile: only parent-approved titles and channels show, and profile settings are locked.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -1423,8 +1453,13 @@ struct SettingsContentViewV2: View {
                 .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
             if profiles.count > 1 {
                 Button("Rename this profile…") { renameName = activeProfile?.name ?? ""; showingRenameProfile = true }
-                Button("Delete this profile", role: .destructive) { showingDeleteProfile = true }
-                    .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
+                if let activeProfile,
+                   let blocker = KidsParentV2.deletionBlocker(activeProfile, in: profiles) {
+                    Text(blocker).font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button("Delete this profile", role: .destructive) { showingDeleteProfile = true }
+                        .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
+                }
             }
         }
         .alert("Parent PIN", isPresented: $showingPinSetup) {
@@ -1453,13 +1488,11 @@ struct SettingsContentViewV2: View {
         } message: {
             Text("Exactly 4 digits. It syncs as a salted hash, never the PIN itself.")
         }
-        .alert("Add profile", isPresented: $showingAddProfile) {
-            TextField("Profile name", text: $newProfileName)
-            Button("Add") { addProfile(kind: .standard) }
-            Button("Add kids profile") { addProfile(kind: .kids) }
-            Button("Cancel", role: .cancel) { newProfileName = "" }
-        } message: {
-            Text("The new profile starts as a copy of the settings on screen now. A kids profile never shows adult categories; narrow it further by hiding categories for it. Set a parent PIN above to gate switching back out; a profile PIN can be added after.")
+        .sheet(isPresented: $showingAddProfile) {
+            AddProfileViewV2(switchToStandard: true)
+        }
+        .sheet(item: $overrideKid) { kid in
+            KidsParentApprovalGateV2(profile: kid, requiresPin: true)
         }
         .alert("Rename profile", isPresented: $showingRenameProfile) {
             TextField("Profile name", text: $renameName)
@@ -2320,18 +2353,6 @@ struct SettingsContentViewV2: View {
         try? modelContext.save()
         NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
         profilePinMessage = pin.isEmpty ? "Profile PIN removed." : "Profile PIN saved."
-    }
-
-    private func addProfile(kind: ProfileKindV2) {
-        let name = newProfileName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        let profile = ViewingProfileV2(name: name)
-        profile.settings = ProfileStoreV2.newProfileSettings(
-            kind: kind, preserving: activeProfile)
-        modelContext.insert(profile)
-        try? modelContext.save()
-        newProfileName = ""
-        ProfileStoreV2.switchProfile(to: profile, profiles: profiles + [profile], context: modelContext)
     }
 
     private func renameProfile() {

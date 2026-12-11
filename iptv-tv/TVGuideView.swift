@@ -636,7 +636,8 @@ struct TVGuideView: View {
                     // a kid right here (hold Select on the row
                     // still works too).
                     if !isKidsProfile,
-                       profiles.contains(where: { $0.settings.kind == .kids }) {
+                       let active = ProfileStoreV2.activeProfile(profiles: profiles),
+                       !KidsParentV2.kids(of: active, in: profiles).isEmpty {
                         Menu {
                             TVApproveForKidsMenuItems(key: row.key, isFilm: false)
                         } label: {

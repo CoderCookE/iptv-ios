@@ -123,6 +123,10 @@ struct ProfilePickerViewV2: View {
                 }
                 .frame(height: metrics.cardHeight + 16)
 
+                ForEach(profiles.filter { $0.settings.kind == .kids }) { kid in
+                    Text(KidsParentV2.relationshipLine(kid: kid, in: profiles))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Pick one to continue; you can switch profiles any time in Settings → Profile.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
@@ -133,39 +137,7 @@ struct ProfilePickerViewV2: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("Who's watching?")
             .sheet(isPresented: $showingAddProfile) {
-                NavigationStack {
-                    Form {
-                        Section("Profile") {
-                            TextField("Profile name", text: $newProfileName)
-                            Picker("Kind", selection: $newKind) {
-                                Text("Standard").tag(ProfileKindV2.standard)
-                                Text("Kids").tag(ProfileKindV2.kids)
-                            }
-                            .pickerStyle(.segmented)
-                            Text(newKind == .kids
-                                 ? "Kids sees only titles and channels a parent approves, one by one. Adult categories are locked off. It starts empty."
-                                 : "Sources and filters copy the profile on screen now. History starts empty.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                        Section("Profile PIN (optional)") {
-                            SecureField("4 digits", text: $newPin)
-                                .keyboardType(.numberPad)
-                            Text("Locks this profile on every device. The parent PIN is separate, stays on this device, and can always unlock or reset it.")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                    .navigationTitle("Add profile")
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { showingAddProfile = false }
-                        }
-                        ToolbarItem(placement: .confirmationAction) {
-                            Button("Add") { addProfile(kind: newKind) }
-                                .disabled(newProfileName.trimmingCharacters(in: .whitespaces).isEmpty
-                                          || !(newPin.isEmpty || ProfilePinV2.isValidShape(newPin)))
-                        }
-                    }
-                }
+                AddProfileViewV2()
             }
             .alert(pinRequirement == .profileOrParent ? "Profile PIN" : "Parent PIN",
                    isPresented: $showingPin) {
@@ -257,27 +229,6 @@ struct ProfilePickerViewV2: View {
         if let profile { enter(profile) }
     }
 
-    /// Lands on the gate ready to pick (not auto-entered:
-    /// a new kids profile starts empty, and a locked one
-    /// should prove its lock). First kids profile with no
-    /// parent PIN on this device offers one now.
-    private func addProfile(kind: ProfileKindV2) {
-        let name = newProfileName.trimmingCharacters(in: .whitespaces)
-        guard !name.isEmpty else { return }
-        let firstKids = kind == .kids
-            && !profiles.contains { $0.settings.kind == .kids }
-        let profile = ViewingProfileV2(name: name)
-        var settings = ProfileStoreV2.newProfileSettings(
-            kind: kind, preserving: activeProfile)
-        settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
-        profile.settings = settings
-        modelContext.insert(profile)
-        try? modelContext.save()
-        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
-        newProfileName = ""; newPin = ""; newKind = .standard
-        showingAddProfile = false
-        if firstKids, !ParentPinV2.isSet { showingParentPinSetup = true }
-    }
 }
 
 /// The shared card shape for the picker row: one fixed
@@ -422,60 +373,81 @@ struct ProfileIndicatorV2: View {
 struct ApproveForKidsV2: View {
     let key: String
     let isFilm: Bool
+    var showHint: Bool = true
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeKind: String = "standard"
 
+    /// This parent's kids (KidsParentV2): approval day to
+    /// day belongs to the named parent; another adult
+    /// uses the parent-control PIN in Settings.
     private var kidsProfiles: [ViewingProfileV2] {
-        profiles.filter { $0.settings.kind == .kids }
+        guard let active = ProfileStoreV2.activeProfile(profiles: profiles)
+        else { return [] }
+        return KidsParentV2.kids(of: active, in: profiles)
+    }
+
+    private func isApproved(_ profile: ViewingProfileV2) -> Bool {
+        (isFilm ? profile.settings.approvedFilmKeys
+            : profile.settings.approvedChannelKeys).contains(key)
     }
 
     var body: some View {
-        if activeKind != ProfileKindV2.kids.rawValue, !kidsProfiles.isEmpty {
-            Menu {
-                ForEach(kidsProfiles) { profile in
-                    let approved = (isFilm
-                        ? profile.settings.approvedFilmKeys
-                        : profile.settings.approvedChannelKeys).contains(key)
-                    Button {
-                        toggle(profile)
-                    } label: {
-                        Label(
-                            approved ? "Approved for \(profile.name)"
-                                : "Approve for \(profile.name)",
-                            systemImage: approved
-                                ? "checkmark.circle.fill" : "figure.child")
-                    }
+        if activeKind != ProfileKindV2.kids.rawValue {
+            if kidsProfiles.count == 1, let kid = kidsProfiles.first {
+                // One kid, no picker, their name on the button.
+                Button {
+                    KidsApprovalV2.toggle(
+                        key: key, isFilm: isFilm,
+                        profile: kid, context: modelContext)
+                } label: {
+                    Label(KidsApprovalLogicV2.actionTitle(
+                            name: kid.name, approved: isApproved(kid)),
+                          systemImage: isApproved(kid)
+                              ? "checkmark.circle.fill" : "figure.child")
+                        .frame(maxWidth: .infinity)
                 }
-            } label: {
-                Label("Approve for Kids", systemImage: "figure.child")
+                .buttonStyle(.bordered)
+            } else if !kidsProfiles.isEmpty {
+                Menu {
+                    ForEach(kidsProfiles) { profile in
+                        Button {
+                            KidsApprovalV2.toggle(
+                                key: key, isFilm: isFilm,
+                                profile: profile, context: modelContext)
+                        } label: {
+                            Label(KidsApprovalLogicV2.actionTitle(
+                                    name: profile.name,
+                                    approved: isApproved(profile)),
+                                  systemImage: isApproved(profile)
+                                      ? "checkmark.circle.fill" : "figure.child")
+                        }
+                    }
+                    let all = kidsProfiles.allSatisfy { isApproved($0) }
+                    Button {
+                        KidsApprovalV2.setForAllKids(
+                            key: key, isFilm: isFilm, approved: !all,
+                            profiles: kidsProfiles, context: modelContext)
+                    } label: {
+                        Label(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all),
+                              systemImage: all ? "checkmark.circle.fill"
+                                  : "figure.2.and.child.holdinghands")
+                    }
+                } label: {
+                    Label(kidsProfiles.contains(where: { isApproved($0) })
+                          ? "Approved for a kid — change" : "Approve for a kid",
+                          systemImage: kidsProfiles.contains(where: { isApproved($0) })
+                              ? "checkmark.circle.fill" : "figure.child")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+            } else if showHint {
+                Text(profiles.contains(where: { $0.settings.kind == .kids })
+                     ? "No kids have this profile as their parent. Approval appears in the parent's profile; another adult can manage a kid from Settings → Profile with the parent-control PIN."
+                     : "No kids profile yet. Add one in Settings → Profile — pick the parent first — and approval will appear here, named for each kid.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
-    }
-
-    private func toggle(_ profile: ViewingProfileV2) {
-        var settings = profile.settings
-        if isFilm {
-            settings.approvedFilmKeys = settings.approvedFilmKeys.contains(key)
-                ? settings.approvedFilmKeys.filter { $0 != key }
-                : settings.approvedFilmKeys + [key]
-        } else {
-            settings.approvedChannelKeys = settings.approvedChannelKeys.contains(key)
-                ? settings.approvedChannelKeys.filter { $0 != key }
-                : settings.approvedChannelKeys + [key]
-        }
-        profile.settings = settings
-        // A newly approved channel owes its guide: the
-        // last EPG load may have skipped its category.
-        if !isFilm, settings.approvedChannelKeys.contains(key),
-           let slug = FavoritesScopeV2.slug(ofChannelKey: key),
-           let playlist = (try? modelContext.fetch(
-               FetchDescriptor<PlaylistV2>(
-                   predicate: #Predicate { $0.slug == slug })))?.first {
-            playlist.epgRefetchOwed = true
-        }
-        try? modelContext.save()
-        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
     }
 }
 #endif // os(iOS)

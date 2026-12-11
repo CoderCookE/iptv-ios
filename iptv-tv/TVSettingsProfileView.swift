@@ -68,6 +68,10 @@ struct TVSettingsProfileView: View {
     @State private var currentPinEntry = ""
     @State private var replacementPin = ""
     @State private var parentPinEntry = ""
+    @State private var newParentId = ""
+    @State private var suggestedParentPin = ""
+    @State private var overrideKid: ViewingProfileV2?
+    @State private var approveNowKid: ViewingProfileV2?
 
     private var activeProfile: ViewingProfileV2? {
         ProfileStoreV2.activeProfile(profiles: profiles)
@@ -157,16 +161,29 @@ struct TVSettingsProfileView: View {
                         KidsEmptyApprovalViewV2()
                     } else {
                         ForEach(profiles.filter { $0.settings.kind == .kids }) { kid in
-                            TVSettingsSubRow(
-                                title: "\(kid.name) — Approved content",
-                                subtitle: KidsApprovalLogicV2.countsLine(
-                                    titles: kid.settings.approvedFilmKeys.count,
-                                    channels: kid.settings.approvedChannelKeys.count)
-                                    + " · add or remove channels and titles") {
-                                KidsApprovedContentViewV2(profile: kid)
+                            if KidsParentV2.canManage(
+                                active: activeProfile, kid: kid, in: profiles) {
+                                TVSettingsSubRow(
+                                    title: "\(kid.name) — Approved content",
+                                    subtitle: KidsParentV2.relationshipLine(kid: kid, in: profiles)
+                                        + " · " + KidsApprovalLogicV2.countsLine(
+                                            titles: kid.settings.approvedFilmKeys.count,
+                                            channels: kid.settings.approvedChannelKeys.count)) {
+                                    KidsApprovedContentViewV2(profile: kid)
+                                }
+                            } else {
+                                Button {
+                                    overrideKid = kid
+                                } label: {
+                                    Label("\(kid.name) — Approved content (parent-control PIN)",
+                                          systemImage: "lock")
+                                }
+                                Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
+                                     + ". The parent manages day to day; the parent-control PIN lets another adult step in.")
+                                    .font(.callout).foregroundStyle(.secondary)
                             }
                         }
-                        Text("Each kid has their own list. You can also approve from a title's screen, or hold Select on a channel in the Guide.")
+                        Text("Each kid has their own list and one parent. You can also approve from a title's screen, or the Approve for a kid menu in the Guide.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                 }
@@ -209,6 +226,9 @@ struct TVSettingsProfileView: View {
             }
         }
         .navigationTitle("Profile")
+        .sheet(item: $overrideKid) { kid in
+            KidsParentApprovalGateV2(profile: kid, requiresPin: true)
+        }
     }
 
     private var manageProfiles: some View {
@@ -229,6 +249,11 @@ struct TVSettingsProfileView: View {
                         Label("Kids", systemImage: newKind == .kids
                               ? "checkmark.circle.fill" : "figure.child")
                     }
+                }
+                if newKind == .kids {
+                    KidsParentPickerV2(
+                        profiles: profiles, parentId: $newParentId,
+                        suggestedParentPin: $suggestedParentPin)
                 }
                 TextField("Optional 4-digit profile PIN", text: $newPin)
                 Button("Add profile") { addProfile() }
@@ -290,7 +315,9 @@ struct TVSettingsProfileView: View {
                     if let message {
                         Text(message).font(.callout).foregroundStyle(.secondary)
                     }
-                    if profiles.count > 1 {
+                    if let blocker = KidsParentV2.deletionBlocker(active, in: profiles) {
+                        Text(blocker).font(.callout).foregroundStyle(.secondary)
+                    } else if profiles.count > 1 {
                         Button("Delete this profile", role: .destructive) {
                             showingDeleteConfirm = true
                         }
@@ -299,6 +326,10 @@ struct TVSettingsProfileView: View {
             }
         }
         .navigationTitle("Manage profiles")
+        .sheet(item: $approveNowKid) { kid in
+            KidsParentApprovalGateV2(
+                profile: kid, requiresPin: !ParentPinV2.isSet)
+        }
         .confirmationDialog("Delete this profile?",
                             isPresented: $showingDeleteConfirm) {
             Button("Delete", role: .destructive) {
@@ -333,9 +364,24 @@ struct TVSettingsProfileView: View {
     private func addProfile() {
         let name = newProfileName.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
+        if newKind == .kids {
+            guard let parent = KidsParentV2.standards(profiles)
+                .first(where: { $0.id == newParentId })
+                ?? KidsParentV2.standards(profiles).first else {
+                message = "A kid needs a standard profile as their parent. Add one first."
+                return
+            }
+            let kid = KidsParentV2.createKid(
+                name: name, parent: parent, kidPin: newPin,
+                suggestedParentPin: suggestedParentPin, context: modelContext)
+            message = "\(name) added, parent: \(parent.name). Approve content now — their profile is empty until you do."
+            newProfileName = ""; newPin = ""; newKind = .standard; suggestedParentPin = ""
+            approveNowKid = kid
+            return
+        }
         let profile = ViewingProfileV2(name: name)
         var settings = ProfileStoreV2.newProfileSettings(
-            kind: newKind, preserving: activeProfile)
+            kind: .standard, preserving: activeProfile)
         settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
         profile.settings = settings
         modelContext.insert(profile)

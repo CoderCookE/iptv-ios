@@ -57,6 +57,8 @@ struct TVProfileGateView: View {
     @State private var loadingLine: String?
     @State private var approveNowProfile: ViewingProfileV2?
     @State private var approveNowNeedsPin = false
+    @State private var newParentId = ""
+    @State private var suggestedParentPin = ""
     @FocusState private var focusedId: String?
 
     private var active: ViewingProfileV2? {
@@ -250,6 +252,7 @@ struct TVProfileGateView: View {
     }
 
     private var addFlow: some View {
+        ScrollView {
         VStack(alignment: .leading, spacing: 28) {
             Text("Add profile")
                 .font(.system(size: 48, weight: .bold)).foregroundStyle(.white)
@@ -269,8 +272,14 @@ struct TVProfileGateView: View {
                           ? "checkmark.circle.fill" : "figure.child")
                 }
             }
+            if newKind == .kids {
+                KidsParentPickerV2(
+                    profiles: profiles, parentId: $newParentId,
+                    suggestedParentPin: $suggestedParentPin)
+                    .frame(width: 900, alignment: .leading)
+            }
             Text(newKind == .kids
-                 ? "Kids sees only titles and channels a parent approves, one by one. Adult categories are locked off. It starts empty."
+                 ? "Only titles and channels the parent approves, one by one. Adult categories are locked off. It starts empty — approving content is the next step, right after this."
                  : "Sources and filters copy the profile on screen now. History starts empty.")
                 .font(.system(size: 24)).foregroundStyle(.secondary)
                 .frame(width: 900, alignment: .leading)
@@ -290,6 +299,7 @@ struct TVProfileGateView: View {
         }
         .padding(64)
         .focusSection()
+        }
     }
 
     private func createProfile() {
@@ -299,24 +309,39 @@ struct TVProfileGateView: View {
             addMessage = "A profile PIN is exactly 4 digits, or leave it empty."
             return
         }
-        let firstKids = newKind == .kids
-            && !profiles.contains { $0.settings.kind == .kids }
-        let profile = ViewingProfileV2(name: name)
-        var settings = ProfileStoreV2.newProfileSettings(
-            kind: newKind, preserving: active)
-        settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
-        profile.settings = settings
-        modelContext.insert(profile)
-        try? modelContext.save()
-        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
-        newName = ""; newPin = ""; newKind = .standard; addMessage = nil
+        guard suggestedParentPin.isEmpty
+                || ProfilePinV2.isValidShape(suggestedParentPin) else {
+            addMessage = "The suggested parent profile PIN is exactly 4 digits, or leave it empty."
+            return
+        }
+        let profile: ViewingProfileV2
+        if newKind == .kids {
+            guard let parent = KidsParentV2.standards(profiles)
+                .first(where: { $0.id == newParentId })
+                ?? KidsParentV2.standards(profiles).first else {
+                addMessage = "A kid needs a standard profile as their parent. Add one first."
+                return
+            }
+            profile = KidsParentV2.createKid(
+                name: name, parent: parent, kidPin: newPin,
+                suggestedParentPin: suggestedParentPin, context: modelContext)
+        } else {
+            profile = ViewingProfileV2(name: name)
+            var settings = ProfileStoreV2.newProfileSettings(
+                kind: .standard, preserving: active)
+            settings.accessPinRecord = ProfilePinV2.record(pin: newPin)
+            profile.settings = settings
+            modelContext.insert(profile)
+            try? modelContext.save()
+            NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        }
+        newName = ""; newPin = ""; newKind = .standard; addMessage = nil; suggestedParentPin = ""
         addingProfile = false
         // A new kids profile's next step is approving
         // content, offered now instead of dropping the
         // parent into an empty profile to figure out
         // (Eric, Dec 10, 2026 21:33). No parent PIN on
         // this TV yet: the approval door sets one first.
-        _ = firstKids
         if profile.settings.kind == .kids {
             approveNowNeedsPin = !ParentPinV2.isSet
             approveNowProfile = profile

@@ -20,8 +20,13 @@ struct TVApproveForKidsView: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeKind: String = "standard"
 
+    /// This parent's kids, day to day (KidsParentV2).
+    /// Another adult uses the parent-control PIN in
+    /// Settings; approval buttons never guess.
     private var kidsProfiles: [ViewingProfileV2] {
-        profiles.filter { $0.settings.kind == .kids }
+        guard let active = ProfileStoreV2.activeProfile(profiles: profiles)
+        else { return [] }
+        return KidsParentV2.kids(of: active, in: profiles)
     }
 
     var body: some View {
@@ -51,7 +56,7 @@ struct TVApproveForKidsView: View {
                     Button {
                         KidsApprovalV2.setForAllKids(
                             key: key, isFilm: isFilm, approved: !all,
-                            profiles: profiles, context: modelContext)
+                            profiles: kidsProfiles, context: modelContext)
                     } label: {
                         Label(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all),
                               systemImage: all ? "checkmark.circle.fill" : "figure.2.and.child.holdinghands")
@@ -60,7 +65,9 @@ struct TVApproveForKidsView: View {
             }
             .focusSection()
         } else if activeKind != ProfileKindV2.kids.rawValue {
-            Text("No kids profile yet. Add one in Settings → Profile, and approval buttons will appear here, named for each kid.")
+            Text(profiles.contains(where: { $0.settings.kind == .kids })
+                     ? "No kids have this profile as their parent. Approval buttons appear in the parent's profile; another adult can manage a kid from Settings → Profile with the parent-control PIN."
+                     : "No kids profile yet. Add one in Settings → Profile — pick the parent first — and approval buttons will appear here, named for each kid.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
@@ -81,7 +88,8 @@ struct TVApproveForKidsMenuItems: View {
 
     var body: some View {
         if activeKind != ProfileKindV2.kids.rawValue {
-            ForEach(profiles.filter { $0.settings.kind == .kids }) { profile in
+            ForEach(ProfileStoreV2.activeProfile(profiles: profiles)
+                    .map { KidsParentV2.kids(of: $0, in: profiles) } ?? []) { profile in
                 let approved = (isFilm
                     ? profile.settings.approvedFilmKeys
                     : profile.settings.approvedChannelKeys).contains(key)
@@ -92,7 +100,8 @@ struct TVApproveForKidsMenuItems: View {
                         profile: profile, context: modelContext)
                 }
             }
-            let kids = profiles.filter { $0.settings.kind == .kids }
+            let kids = ProfileStoreV2.activeProfile(profiles: profiles)
+                .map { KidsParentV2.kids(of: $0, in: profiles) } ?? []
             if KidsApprovalLogicV2.showsAllKids(kidsCount: kids.count) {
                 let all = kids.allSatisfy {
                     (isFilm ? $0.settings.approvedFilmKeys
@@ -101,7 +110,7 @@ struct TVApproveForKidsMenuItems: View {
                 Button(KidsApprovalLogicV2.allKidsTitle(approvedForAll: all)) {
                     KidsApprovalV2.setForAllKids(
                         key: key, isFilm: isFilm, approved: !all,
-                        profiles: profiles, context: modelContext)
+                        profiles: kids, context: modelContext)
                 }
             }
         }

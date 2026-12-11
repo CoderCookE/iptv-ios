@@ -43,6 +43,13 @@ struct GlobalSearchViewV2: View {
                 // A query the model has not settled yet
                 // (debounce) shows the sections searching,
                 // never the previous query's rows.
+                if results.query == query, results.isComplete,
+                   !results.hasAnyRows {
+                    // Kids: whose list, where approval lives,
+                    // and the PIN-gated door. Renders nothing
+                    // in a standard profile.
+                    KidsEmptyApprovalViewV2()
+                }
                 if results.query == query {
                     ForEach(results.origin.sectionOrder, id: \.self) { section in
                         sectionView(section)

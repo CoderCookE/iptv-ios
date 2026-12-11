@@ -247,6 +247,8 @@ struct OnDemandContentViewV2: View {
             setting: adultVisibleSetting, kindRaw: activeProfileKind)
     }
     private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
+    @AppStorage(AppSettingsKey.kidsApprovedChannels) private var kidsApprovedChannelsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsApprovedFilms) private var kidsApprovedFilmsRaw: String = "[]"
     @AppStorage(AppSettingsKey.activeProfileId) private var activeProfileIdRaw: String = ""
     @AppStorage(AppSettingsKey.showGenreRails) private var showGenreRails: Bool = true
     @AppStorage(AppSettingsKey.showDecadeRails) private var showDecadeRails: Bool = true
@@ -413,6 +415,7 @@ struct OnDemandContentViewV2: View {
             + vodPlaylists.map {
                 "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
             }.joined(separator: ",")
+            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
     }
 
 
@@ -1117,6 +1120,11 @@ struct OnDemandContentViewV2: View {
                             Button { selectedFilm = film } label: {
                                 Label("Details", systemImage: "info.circle")
                             }
+                            // Per title, never a show card.
+                            if !(film.isEpisode && seriesGrouping.status.ready) {
+                                ApproveForKidsV2(
+                                    key: film.key, isFilm: true, showHint: false)
+                            }
                         }
                     }
                 }
@@ -1220,9 +1228,11 @@ struct OnDemandContentViewV2: View {
         case .notLoadedYet:
             emptyText("Nothing loaded yet — load a source above to fill this in.")
         case .noMatches:
-            emptyText("No titles match your filters.")
+            if isKidsProfile { KidsEmptyApprovalViewV2() }
+            else { emptyText("No titles match your filters.") }
         case .searchNoMatches:
-            emptyText("No titles match your search.")
+            if isKidsProfile { KidsEmptyApprovalViewV2() }
+            else { emptyText("No titles match your search.") }
         }
     }
 

@@ -100,8 +100,8 @@ nonisolated enum KidsApprovalLogicV2 {
     /// when every kid already has it, it removes it from
     /// every kid's own list.
     static func allKidsTitle(approvedForAll: Bool) -> String {
-        approvedForAll ? "Approved for all kids — remove from all"
-            : "Approve for all kids"
+        approvedForAll ? "Approved for all your kids — remove from all"
+            : "Approve for all your kids"
     }
 
     static func showsAllKids(kidsCount: Int) -> Bool { kidsCount > 1 }
@@ -287,6 +287,7 @@ struct KidsApprovedContentViewV2: View {
     var body: some View {
         List {
             headerSection
+            parentSection
             addSection
             resultsSection
             approvedSection
@@ -312,6 +313,40 @@ struct KidsApprovedContentViewV2: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    private var parentSection: some View {
+        Section("Parent") {
+            Text(KidsParentV2.relationshipLine(kid: profile, in: profiles))
+            if KidsParentV2.isLegacyAssignment(profile, in: profiles),
+               let resolved = KidsParentV2.parent(of: profile, in: profiles) {
+                Text("\(profile.name) was created before kids had a parent profile, so \(resolved.name), the oldest standard profile, is the parent for now. Confirm that, or pick someone else below.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Confirm \(resolved.name) as the parent") {
+                    reassign(to: resolved)
+                }
+            }
+            ForEach(KidsParentV2.standards(profiles)) { adult in
+                Button { reassign(to: adult) } label: {
+                    Label("Parent: \(adult.name)",
+                          systemImage: KidsParentV2.parent(of: profile, in: profiles)?.id == adult.id
+                              ? "checkmark.circle.fill" : "person")
+                }
+            }
+            Text("One parent per kid. The parent approves day to day; another adult can always use the parent-control PIN. Reassigning here is also how a parent profile becomes deletable.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let parent = KidsParentV2.parent(of: profile, in: profiles),
+               !parent.settings.isPinLocked {
+                Text("Suggested: a PIN on \(parent.name)'s profile keeps kids from switching into it. Set it in \(parent.name)'s profile settings — optional, never required.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func reassign(to adult: ViewingProfileV2) {
+        var updated = profile.settings
+        updated.parentProfileId = adult.id
+        KidsApprovalV2.save(updated, for: profile, context: modelContext)
     }
 
     private var addSection: some View {
@@ -764,5 +799,292 @@ struct KidsEmptyApprovalViewV2: View {
                 KidsParentApprovalGateV2(profile: kid, requiresPin: true)
             }
         }
+    }
+}
+
+// MARK: - One parent per kid
+
+/// The parent relationship (Eric, Dec 10, 2026
+/// 21:36-21:37). The rule shipped, plainly:
+///   - Every kid has ONE parent: a standard profile,
+///     picked first when the kid is created. The kid
+///     starts from that parent's sources and filters
+///     (adult locked off, approvals empty, no locks).
+///   - Day to day the named parent manages: approval
+///     buttons on titles and channels, and the direct
+///     Settings rows, appear in the parent's profile,
+///     for that parent's kids. "Approve for all your
+///     kids" means exactly those kids, each list written
+///     on its own.
+///   - The parent-control PIN is the override, so another
+///     adult is never locked out in practice: another
+///     standard profile can open a kid's list from
+///     Settings with that PIN, and the door inside the
+///     kids profile always takes it.
+///   - Kids created before parents existed resolve to
+///     the oldest standard profile, named in the UI as
+///     an automatic assignment until confirmed or changed.
+///   - A parent with kids cannot be deleted until the
+///     kids are reassigned. No orphans, no silent state.
+/// Two PINs, kept distinct on purpose: a PROFILE PIN
+/// locks entry to one profile and syncs; the
+/// PARENT-CONTROL PIN guards kids settings and leaving a
+/// kids profile, per device. A PIN on the parent profile
+/// is suggested at creation, never required.
+enum KidsParentV2 {
+
+    static func standards(_ profiles: [ViewingProfileV2]) -> [ViewingProfileV2] {
+        profiles.filter { $0.settings.kind == .standard }
+            .sorted { $0.createdAt < $1.createdAt }
+    }
+
+    /// The stored parent when it still names a standard
+    /// profile; otherwise the oldest standard profile
+    /// (the legacy assignment).
+    static func parent(
+        of kid: ViewingProfileV2, in profiles: [ViewingProfileV2]
+    ) -> ViewingProfileV2? {
+        let adults = standards(profiles)
+        return adults.first { $0.id == kid.settings.parentProfileId }
+            ?? adults.first
+    }
+
+    /// True when the parent was resolved, not chosen.
+    static func isLegacyAssignment(
+        _ kid: ViewingProfileV2, in profiles: [ViewingProfileV2]
+    ) -> Bool {
+        !standards(profiles).contains { $0.id == kid.settings.parentProfileId }
+    }
+
+    static func kids(
+        of parent: ViewingProfileV2, in profiles: [ViewingProfileV2]
+    ) -> [ViewingProfileV2] {
+        profiles.filter {
+            $0.settings.kind == .kids
+                && self.parent(of: $0, in: profiles)?.id == parent.id
+        }
+    }
+
+    /// Day-to-day management: the named parent, in their
+    /// own profile. Everyone else goes through the
+    /// parent-control PIN.
+    static func canManage(
+        active: ViewingProfileV2?, kid: ViewingProfileV2,
+        in profiles: [ViewingProfileV2]
+    ) -> Bool {
+        guard let active, active.settings.kind == .standard else { return false }
+        return parent(of: kid, in: profiles)?.id == active.id
+    }
+
+    static func deletionBlocker(
+        _ profile: ViewingProfileV2, in profiles: [ViewingProfileV2]
+    ) -> String? {
+        let mine = kids(of: profile, in: profiles)
+        guard !mine.isEmpty else { return nil }
+        return "\(profile.name) is the parent of "
+            + mine.map(\.name).joined(separator: ", ")
+            + ". Reassign each kid first — Settings → Profile → their Approved content → Parent — then this profile can be deleted. A kid is never left without a parent."
+    }
+
+    static func relationshipLine(
+        kid: ViewingProfileV2, in profiles: [ViewingProfileV2]
+    ) -> String {
+        guard let parent = parent(of: kid, in: profiles) else {
+            return "\(kid.name) · Kids · no standard profile to be the parent"
+        }
+        return "\(kid.name) · Kids · parent: \(parent.name)"
+            + (isLegacyAssignment(kid, in: profiles)
+               ? " (assigned automatically — confirm or change in Approved content)"
+               : "")
+    }
+
+    /// A kid's starting settings: the PARENT's sources
+    /// and filters, not whoever happened to be on screen.
+    static func kidsSettings(parent: ViewingProfileV2) -> ProfileSettings {
+        var settings = parent.settings
+        settings.kind = .kids
+        settings.parentProfileId = parent.id
+        settings.approvedFilmKeys = []
+        settings.approvedChannelKeys = []
+        settings.accessPinRecord = ""
+        settings.adultVisible = false
+        return settings
+    }
+
+    /// Create a kid for a chosen parent. The suggested
+    /// parent profile PIN is applied only when the parent
+    /// has none and a valid one was offered - skippable,
+    /// never blocking.
+    @MainActor
+    static func createKid(
+        name: String, parent: ViewingProfileV2, kidPin: String,
+        suggestedParentPin: String, context: ModelContext
+    ) -> ViewingProfileV2 {
+        if !parent.settings.isPinLocked,
+           ProfilePinV2.isValidShape(suggestedParentPin) {
+            var parentSettings = parent.settings
+            parentSettings.accessPinRecord =
+                ProfilePinV2.record(pin: suggestedParentPin)
+            parent.settings = parentSettings
+        }
+        let kid = ViewingProfileV2(name: name)
+        var settings = kidsSettings(parent: parent)
+        settings.accessPinRecord = ProfilePinV2.record(pin: kidPin)
+        kid.settings = settings
+        context.insert(kid)
+        try? context.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        return kid
+    }
+}
+
+/// Pick the parent first (standard profiles only), with
+/// the suggested-but-skippable PIN on the parent profile.
+struct KidsParentPickerV2: View {
+    let profiles: [ViewingProfileV2]
+    @Binding var parentId: String
+    @Binding var suggestedParentPin: String
+
+    private var adults: [ViewingProfileV2] { KidsParentV2.standards(profiles) }
+    private var selected: ViewingProfileV2? {
+        adults.first { $0.id == parentId } ?? adults.first
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Parent profile").font(.headline)
+            if adults.isEmpty {
+                Text("A kid needs a standard profile as their parent. Add a standard profile first.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            ForEach(adults) { adult in
+                Button { parentId = adult.id } label: {
+                    Label(
+                        adult.name + (adult.settings.isPinLocked
+                                      ? " · profile PIN set" : ""),
+                        systemImage: selected?.id == adult.id
+                            ? "checkmark.circle.fill" : "person")
+                }
+            }
+            Text("One parent per kid. The kid starts from the parent's sources and filters, and the parent approves their content day to day. The parent-control PIN can always step in for another adult.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let selected, !selected.settings.isPinLocked {
+                Text("Suggested: a PIN on \(selected.name)'s profile keeps kids from switching into it. Optional — leave it empty to skip. This profile PIN locks entry to \(selected.name); the parent-control PIN is separate and guards kids settings and leaving a kids profile.")
+                    .font(.callout).foregroundStyle(.secondary)
+                SecureField("Optional 4-digit PIN for \(selected.name)",
+                            text: $suggestedParentPin)
+            }
+        }
+    }
+}
+
+/// Add a profile, parent first for a kid, then straight
+/// to approving content instead of an empty profile.
+/// The iPhone picker and Settings share this; the TV
+/// gate keeps its ten-foot layout over the same rules.
+struct AddProfileViewV2: View {
+    @Environment(\.modelContext) private var modelContext
+    @Environment(\.dismiss) private var dismiss
+    @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
+    /// Settings switches to a new standard profile; the
+    /// gate lands back on the cards. Kids never auto-enter.
+    var switchToStandard: Bool = false
+
+    @State private var name = ""
+    @State private var kind: ProfileKindV2 = .standard
+    @State private var parentId = ""
+    @State private var kidPin = ""
+    @State private var suggestedParentPin = ""
+    @State private var createdKid: ViewingProfileV2?
+    @State private var createdNeedsPin = false
+
+    private var parent: ViewingProfileV2? {
+        KidsParentV2.standards(profiles).first { $0.id == parentId }
+            ?? KidsParentV2.standards(profiles).first
+    }
+    private var canAdd: Bool {
+        !name.trimmingCharacters(in: .whitespaces).isEmpty
+            && (kidPin.isEmpty || ProfilePinV2.isValidShape(kidPin))
+            && (suggestedParentPin.isEmpty
+                || ProfilePinV2.isValidShape(suggestedParentPin))
+            && (kind == .standard || parent != nil)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("Kind") {
+                    HStack(spacing: 12) {
+                        Button { kind = .standard } label: {
+                            Label("Standard", systemImage: kind == .standard
+                                  ? "checkmark.circle.fill" : "person")
+                        }
+                        Button { kind = .kids } label: {
+                            Label("Kids", systemImage: kind == .kids
+                                  ? "checkmark.circle.fill" : "figure.child")
+                        }
+                    }
+                }
+                if kind == .kids {
+                    Section {
+                        KidsParentPickerV2(
+                            profiles: profiles, parentId: $parentId,
+                            suggestedParentPin: $suggestedParentPin)
+                    }
+                }
+                Section(kind == .kids ? "Kid" : "Profile") {
+                    TextField(kind == .kids ? "Kid's name" : "Profile name",
+                              text: $name)
+                    Text(kind == .kids
+                         ? "Only titles and channels the parent approves, one by one. Adult categories are locked off. It starts empty — approving content is the next step, right after this."
+                         : "Sources and filters copy the profile on screen now. History starts empty.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Section("Profile PIN (optional)") {
+                    SecureField("4 digits", text: $kidPin)
+                    Text("Locks entry to this profile on every device. The parent-control PIN is separate: it guards kids settings and leaving a kids profile, stays on this device, and can always unlock or reset a profile PIN.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Section {
+                    Button(kind == .kids ? "Add kid, then approve content"
+                           : "Add profile") { add() }
+                        .disabled(!canAdd)
+                    Button("Cancel", role: .cancel) { dismiss() }
+                }
+            }
+            .navigationTitle("Add profile")
+        }
+        .sheet(item: $createdKid) { kid in
+            KidsParentApprovalGateV2(profile: kid, requiresPin: createdNeedsPin)
+        }
+        .onChange(of: createdKid?.id) { _, id in
+            if id == nil && !name.isEmpty { dismiss() }
+        }
+    }
+
+    private func add() {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        if kind == .kids, let parent {
+            createdNeedsPin = !ParentPinV2.isSet
+            createdKid = KidsParentV2.createKid(
+                name: trimmed, parent: parent, kidPin: kidPin,
+                suggestedParentPin: suggestedParentPin, context: modelContext)
+            return
+        }
+        let profile = ViewingProfileV2(name: trimmed)
+        var settings = ProfileStoreV2.newProfileSettings(
+            kind: .standard,
+            preserving: ProfileStoreV2.activeProfile(profiles: profiles))
+        settings.accessPinRecord = ProfilePinV2.record(pin: kidPin)
+        profile.settings = settings
+        modelContext.insert(profile)
+        try? modelContext.save()
+        NotificationCenter.default.post(name: .iptvProfilesChanged, object: nil)
+        if switchToStandard {
+            ProfileStoreV2.switchProfile(
+                to: profile, profiles: profiles + [profile], context: modelContext)
+        }
+        dismiss()
     }
 }

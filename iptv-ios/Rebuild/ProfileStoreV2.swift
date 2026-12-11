@@ -197,6 +197,17 @@ struct ProfileSettings: Codable, Equatable {
     /// parent PIN stays per device in the Keychain and is
     /// the master that can unlock or reset this one.
     var accessPinRecord: String = ""
+    /// The single parent profile of a kids profile
+    /// (Eric, Dec 10, 2026 21:36-21:37: "when you create
+    /// a kids profile you should select the parent profile
+    /// first"; "a single parent per kid"). A standard
+    /// profile's id, in the settings JSON so it syncs with
+    /// the kid whole. "" on standard profiles, and on kids
+    /// created before parents existed - those resolve to
+    /// the oldest standard profile, said out loud in the
+    /// UI until a parent confirms or changes it
+    /// (KidsParentV2). Rules live in KidsApprovalV2.swift.
+    var parentProfileId: String = ""
     var isPinLocked: Bool { !accessPinRecord.isEmpty }
     /// Source id (playlist slug, or Archive / API source id) ->
     /// switched on. Absent means "fall back to the source's own
@@ -239,6 +250,7 @@ extension ProfileSettings {
         approvedFilmKeys = try c.decodeIfPresent([String].self, forKey: .approvedFilmKeys) ?? []
         approvedChannelKeys = try c.decodeIfPresent([String].self, forKey: .approvedChannelKeys) ?? []
         accessPinRecord = try c.decodeIfPresent(String.self, forKey: .accessPinRecord) ?? ""
+        parentProfileId = try c.decodeIfPresent(String.self, forKey: .parentProfileId) ?? ""
         sourceEnabled = try c.decodeIfPresent([String: Bool].self, forKey: .sourceEnabled) ?? d.sourceEnabled
         hiddenCategories = try c.decodeIfPresent([String: [String]].self, forKey: .hiddenCategories) ?? d.hiddenCategories
         favoritesOnly = try c.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? d.favoritesOnly
@@ -257,7 +269,7 @@ extension ProfileSettings {
     }
 
     enum CodingKeys: String, CodingKey {
-        case kindRaw, approvedFilmKeys, approvedChannelKeys, accessPinRecord
+        case kindRaw, approvedFilmKeys, approvedChannelKeys, accessPinRecord, parentProfileId
         case sourceEnabled, hiddenCategories, favoritesOnly
         case onlyGuideData, adultVisible, hideUnplayable, hideWebmOnly
         case localOnly, showTmdbDetails, showWhereToWatch, showTrending
@@ -377,6 +389,13 @@ enum ProfileStoreV2 {
     @discardableResult
     static func deleteProfile(_ profile: ViewingProfileV2, profiles: [ViewingProfileV2], context: ModelContext) -> Bool {
         guard profiles.count > 1 else { return false }
+        // Never orphan a kid (Dec 10, 2026): a parent
+        // with kids cannot be deleted until each kid is
+        // reassigned in their Approved content screen.
+        // The Settings screens say so and disable Delete;
+        // this is the backstop.
+        guard KidsParentV2.kids(of: profile, in: profiles).isEmpty
+        else { return false }
         let wasActive = activeProfile(profiles: profiles)?.id == profile.id
         // Tombstone it (ProfileTombstonesV2): without this
         // the union push resurrected every deleted profile
@@ -426,6 +445,7 @@ enum ProfileStoreV2 {
             approvedFilmKeys: profile?.settings.approvedFilmKeys ?? [],
             approvedChannelKeys: profile?.settings.approvedChannelKeys ?? [],
             accessPinRecord: profile?.settings.accessPinRecord ?? "",
+            parentProfileId: profile?.settings.parentProfileId ?? "",
             sourceEnabled: profile?.settings.sourceEnabled ?? [:],
             hiddenCategories: profile?.settings.hiddenCategories ?? [:],
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, fallback: false),
@@ -459,6 +479,7 @@ enum ProfileStoreV2 {
         settings.approvedFilmKeys = []
         settings.approvedChannelKeys = []
         settings.accessPinRecord = ""
+        settings.parentProfileId = ""
         if kind == .kids { settings.adultVisible = false }
         return settings
     }

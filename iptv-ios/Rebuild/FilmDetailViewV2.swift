@@ -102,22 +102,26 @@ struct FilmDetailViewV2: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     header
-                    if showTmdbDetails, let details = tmdbDetails {
-                        tmdbDetailsSection(details)
-                    }
+                    // Play and approval first, TMDB after:
+                    // approval below the cast list is where
+                    // nobody found it (Eric, Dec 10, 2026).
                     if isShow {
-                        episodesSection
+                        Text(KidsApprovalLogicV2.showHint)
+                            .font(.callout).foregroundStyle(.secondary)
                     } else {
                         if services.playback != nil,
                            sources.contains(where: { !$0.engineRaw.isEmpty }) {
                             playRow
                         }
-                        // Per-title approval only: episodes are
-                        // approved one by one, never a show.
                         ApproveForKidsV2(key: film.key, isFilm: true)
-                        if !sources.isEmpty {
-                            sourcesSection
-                        }
+                    }
+                    if showTmdbDetails, let details = tmdbDetails {
+                        tmdbDetailsSection(details)
+                    }
+                    if isShow {
+                        episodesSection
+                    } else if !sources.isEmpty {
+                        sourcesSection
                     }
                     if showWhereToWatch {
                         whereToWatchSection

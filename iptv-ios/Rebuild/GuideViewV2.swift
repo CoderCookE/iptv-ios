@@ -226,6 +226,8 @@ struct GuideContentViewV2: View {
             setting: adultVisibleSetting, kindRaw: activeProfileKind)
     }
     private var isKidsProfile: Bool { activeProfileKind == ProfileKindV2.kids.rawValue }
+    @AppStorage(AppSettingsKey.kidsApprovedChannels) private var kidsApprovedChannelsRaw: String = "[]"
+    @AppStorage(AppSettingsKey.kidsApprovedFilms) private var kidsApprovedFilmsRaw: String = "[]"
     @AppStorage(AppSettingsKey.hideUnplayable) private var hideUnplayable: Bool = true
     /// The film toggles the global search's Movies/TV
     /// sections honour, same keys On Demand reads.
@@ -470,6 +472,7 @@ struct GuideContentViewV2: View {
                 "\($0.slug)@\($0.lastFetchedAt?.timeIntervalSince1970 ?? 0)"
             }.joined(separator: ",")
             + "|hidden:" + HiddenCategoriesV2.signature(guideFilter.hiddenCategories)
+            + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw
     }
 
     /// A load is in flight somewhere the Guide can see:
@@ -907,6 +910,9 @@ struct GuideContentViewV2: View {
                             .foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if visibleChannels.isEmpty && isKidsProfile {
+                    KidsEmptyApprovalViewV2()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if visibleChannels.isEmpty {
                     ContentUnavailableView {
                         Label(emptyTitle, systemImage: "tv.slash")
