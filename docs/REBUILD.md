@@ -1942,3 +1942,40 @@ the TMDB index. (4) Search is an overlay: cancel restores
 category/mode/filters and scroll. Tests:
 SearchAndResumeLoopTests, written not run on the build
 machine.
+
+## Dec 10, 2026 evening, later: global search, Favorites, TV layout, adult
+
+Eric, 18:59–19:04, four asks. (1) ONE global search
+(`GlobalSearchModelV2`) from iPhone Guide, iPhone On Demand
+and the TV Search tab: Live (held-row scan, programme titles
+joining after rows are up), Movies and TV Shows (kind-plus-
+anchor predicate, one service instance per kind so nothing
+queues behind a catalog rebuild), concurrently, each section
+publishing as it lands with its own count. Order: searched-
+from section first, then Live/Movies/TV remainder fixed per
+origin (Live→Live,Movies,TV; Movies→Movies,TV,Live;
+TV→TV,Movies,Live); inside Live the selected category's or
+the favourites' matches lead. TV's origin is the tab Search
+was entered from plus the Guide category. Bounded (Live pages
+50, film kinds fetch 300 and say first-300), debounced,
+filters: hidden/adult/playable/source hold, narrowing paused
+and said. Search is an overlay browse state never touches —
+cancel drops it, no restore. Channel opens channel detail
+(TV: plays), title opens film detail, from anywhere.
+(2) Favorites is a pinned Guide category (iOS panel, TV
+menu), count from every scan predicting the tap, visible at
+zero with a teaching empty state, name order. One state: the
+stored `favoritesOnly` flag is the selection; toggles removed.
+Hidden-category favourites show; adult/country/Only-guide/
+playable/source toggles hold (a switched-off source's star
+waits, untouched). (3) TV Guide overlap was arithmetic: 132pt
+reserved for >200pt of tvOS text styles, frame unclipped.
+Explicit point sizes, reserved clipped regions (strip 168pt),
+460pt channel column, 76pt rows, now-line under translucent
+blocks, focus ring without scale; poster cards reserved.
+(4) Adult: exact-"Adult" rule plus a misnamed Settings toggle
+became `AdultCategoryV2` (strong markers or the word adult,
+Adult Swim excepted, stored name kept), per profile default
+off, "Show adult categories" in the panel/menu where the
+category would be. No PIN in the design; an option.
+Tests: GlobalSearchFavoritesTests, written not run.
