@@ -1979,3 +1979,62 @@ Adult Swim excepted, stored name kept), per profile default
 off, "Show adult categories" in the panel/menu where the
 category would be. No PIN in the design; an option.
 Tests: GlobalSearchFavoritesTests, written not run.
+
+## Dec 10, 2026 evening, latest: TMDB rails, scroll, history, categories, adult accounting, build stamp
+
+Eric, 19:16–19:28, six reports. (1) **TMDB rails never
+existed on screen**: On Demand filled them only from the
+cache-only enrichment warm, and `trending`/`curatedList`
+had no callers anywhere — the cache was never populated —
+and the warm sat at the end of a whole-catalog rebuild.
+Featured/Trending/curated now load in their own task
+(`TmdbServiceV2.railLists`, five cache-first reads, 24h
+TTL, stale fallback), render at the top with honest
+no-key/loading/unavailable states, and match the library
+by one indexed title fetch. For you/Highest rated stay
+library rails, merged in place after a rebuild. TV TMDB
+rails remain the recorded M11 cut. (2) **The jump to All
+titles**: `.task(id:)` on filter+ticks cancelled paging,
+invalidated rails and republished 1,200 rows over a held
+catalog per tick. One rebuild at a time
+(`OnDemandRebuildCoordinatorV2`), same-filter ticks
+coalesce into one follow-up, a re-read publishes only once
+caught up, rails dropped only for a different filter, the
+Movies/TV swap the one deliberate reset to top. (3)
+**Delete watch history**: channels already had it; films
+(resume rows only) get a Settings list and clear-all on
+both platforms, removing a title removes its place,
+resume tombstones already sync the deletion. Records
+carry no profile — history is shared by profiles, said in
+the copy; per-profile playback writes are their own design
+change. (4) **Slow Settings categories**: a fresh actor
+per open meant the in-memory cache never survived a reopen
+and 1.17M rows re-scanned every time. Stored bookkeeping
+beside the checkpoints, stamp-validated, recounted in the
+background after each finished load, backfill once with
+live first, Recount as repair. Not chunk-incremental,
+deliberately: merged films, dedupe re-grouping, stale
+deletion and favorites-first double-apply make an
+incremental counter quietly wrong forever; a boundary
+recount is the scan's own definition. Guide sidebar keeps
+its filtered counts. (5) **XXX Adult missing was the
+country filter** (Eric's diagnosis). The scan now accounts
+for every missing category by exact clause, adult ones by
+name in the panel, reasons with counts in the footer,
+one-tap clears; a country filter excludes no-country
+channels and says so. Samples renamed Adult → XXX Adult
+(playlist's own adult name wins over ingest
+normalisation; user playlists untouched; existing sample
+rows and hidden entries heal at next load). (6) **Build
+stamp**: `RebuildInfo.buildStamp` is a timestamp
+YYYY.MM.DD.HH.MM.SS, America/New_York, bumped in EVERY
+commit that changes app code (tests/docs-only do not move
+it); milestone M11 (TV icon pending). A build-phase script
+stamping build time or git SHA is the recorded upgrade for
+when someone can build it once — project-file script
+phases across differently-sandboxed targets, unprovable
+without Xcode, can break the build they label. Tests:
+TmdbRailsScrollHistoryTests, written not run — run it
+first, with OnDemandTmdbRailTests, TmdbServiceV2Tests,
+PlaylistCategoriesV2Tests, SetupSyncV2Tests,
+GuideCatalogServiceTests, ColdLaunchOnDemandTests.
