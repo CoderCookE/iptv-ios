@@ -2855,3 +2855,50 @@ as on terminal failure, per opening, live and VOD, both engines and
 platforms. A hang with no failure event currently engages none of the
 M7 watchdog/fallback machinery. Also queued: a distinct mid-film
 buffering indicator, never "starting" wording.
+
+**Stability and performance first (Eric, Dec 10, 2026 23:05 EST: "Stability
+and perofmranc are still the preference for now").** Features wait. The order
+of work, and where the 23:02-23:16 run left it: (1) profile preload window -
+DONE (below); (2) EPG streaming - DONE; (3) playback bounded-start watchdog -
+DONE for AVPlayer live/VOD with stage naming, VLC's 30 s watchdog stage-named;
+(4) entries/sec ETA - NOT done, still queued (progress counts exist; rate
+plumbing crosses the load center and every surface, and rushing it beside the
+rest was how tonight's bugs happened); mid-film buffering indicator - DONE as
+its own pill, never the starting spinner; (5) test-suite readiness - inspection
+pass: 77 test files, no missing types, no duplicate suites, no tvOS-only
+symbols in the iOS tests, imports clean, and the intentionally-leaking
+AppPreloadV2Tests hang fake FIXED (it busy-looped the test process once
+cancelled, because try? ate the cancellation - it now honours the test's own
+cancel while still never returning on its own). The suites are still
+written-not-run; the first Xcode run is Eric's and failures there are expected
+information, not a surprise. (6) Release readiness - inspected: the only
+#if DEBUG in app code is honest configuration wording in memory/diagnostics
+lines, no print() logging, no assert-dependent behaviour found, project
+Release is wholemodule with dSYM. Remaining Release unknowns are real-device
+ones: wholemodule type-checker timeouts can differ from Debug, and Debug
+timings all run several times slower, so judge duration in Release.
+
+**The profile window, used (Eric 23:02-23:04: "it lands almost immediately, we
+don't even use it"; "make sure there is at least something usable").** TV
+choose() called only fetchOwedGuides(), which returns in milliseconds when
+nothing is owed - no holder existed. iOS had scan+page+film slice behind the
+picker, never the programme window or artwork, 6 s cap, and a raw adult toggle
+that could discard a kids scan. Now core first (favorites/categories/counts,
+real rows plus favorites, their 12-hour guide data handed over once), extras
+only inside a 7 s cutoff (logos, On Demand, shelves, TMDB rails center,
+posters), 10 s window, 15 s only if the core is still owed, Start now, step
+timings in Settings -> Data. TV holder owns the tabs' models.
+
+**EPG streaming done:** download to file, windowed gunzip, batched XMLParser,
+per-tier spill on disk; corrupt guide keeps yesterday's programmes. No
+checkpoint, stated in code. **VLC controls (23:11, video played fine):**
+iPhone transport bar (scrub, +-10, play/pause, clocks), live pause, buffering
+pill; audio/subtitle track selection QUEUED as its own slice. Player-state
+floods coalesce with playhead summaries. **Copy diagnostics at the top**
+(23:09) on every diagnostics surface; tvOS first focus stop, no fake pasteboard.
+**TMDB rails held** (23:16 pop-ins): TmdbRailsCenterV2 per profile+filter,
+instant return, stale revalidate behind, preload warms the same center.
+
+Still queued, in order: entries/sec ETA; libvlc audio/subtitle tracks;
+recently-viewed and other features only when Eric lifts stability-first;
+remux bridge B2/B3 and the open decisions already recorded above.

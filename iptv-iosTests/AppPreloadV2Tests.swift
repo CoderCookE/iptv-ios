@@ -220,19 +220,23 @@ struct AppPreloadV2Tests {
 
     @Test func entryWaitReleasesAtCapWhenAStepNeverCompletes() async throws {
         let container = try RebuildSchema.makeContainer(inMemory: true)
-        // A scan step that NEVER returns and never checks
-        // cancellation — what a pathological store pass
-        // looks like from the wait's point of view. Only a
-        // wait that never awaits the preload on its way
-        // out (see EntryWaitRaceV2) releases at the cap.
-        // (The leaked task outlives the test in the test
-        // process — intentional: the step models work that
-        // simply never ends.)
+        // A scan step that never returns on its own —
+        // what a pathological store pass looks like from
+        // the wait's point of view. Only a wait that never
+        // awaits the preload on its way out (see
+        // EntryWaitRaceV2) releases at the cap. It DOES
+        // honour the test's own cancel() at the end (Dec
+        // 10, 2026 test-readiness: the old while-true fake
+        // leaked a task that busy-looped the test process
+        // forever once cancelled, because try? ate the
+        // cancellation - a teardown hazard for the first
+        // real run of this suite).
         let hangingWork = PreloadWorkV2(
             guideScan: { _, _ in
-                while true {
+                while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 50_000_000)
                 }
+                return GuideScanResultV2()
             },
             guidePage: { _, _ in [] },
             filmPage: { _, _ in FilmPreloadResultV2() }
