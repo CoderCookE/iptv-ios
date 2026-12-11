@@ -371,7 +371,12 @@ actor ChannelIngestSession {
             || row.primaryUserAgent != (entry.primary?.userAgent ?? "")
             || row.categoryKeys != IngestProjection.paddedKeys(entry.categories)
             || row.nameSearch != entry.name.lowercased()
-            || row.tvgKey != IngestProjection.tvgKey(tvgId: entry.tvgId)
+            // An empty playlist tvg-id keeps a guide id an EPG
+            // name match stamped (Dec 10, 2026) - wiping it
+            // here would orphan its programmes until the next
+            // guide fetch, and report the row changed forever.
+            || (!entry.tvgId.isEmpty
+                && row.tvgKey != IngestProjection.tvgKey(tvgId: entry.tvgId))
             || row.isPlayable != (!(entry.primary?.url ?? "").isEmpty || !entry.origins.isEmpty) {
             return true
         }
@@ -403,7 +408,9 @@ actor ChannelIngestSession {
         row.isPlayable = !(entry.primary?.url ?? "").isEmpty || !entry.origins.isEmpty
         row.categoryKeys = IngestProjection.paddedKeys(entry.categories)
         row.nameSearch = entry.name.lowercased()
-        row.tvgKey = IngestProjection.tvgKey(tvgId: entry.tvgId)
+        if !entry.tvgId.isEmpty {
+            row.tvgKey = IngestProjection.tvgKey(tvgId: entry.tvgId)
+        }
         for origin in originsByKey[row.key] ?? [] {
             context.delete(origin)
         }

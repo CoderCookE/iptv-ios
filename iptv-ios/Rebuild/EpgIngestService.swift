@@ -339,22 +339,33 @@ actor EpgIngestService {
             // fell outside the window must not retry).
             let now = Date()
             var data = try await fetchData(input.epgURL, authorization, input.headerOverrides)
-            var coveredIds = EpgParserV2.parseChannelIds(data: data)
+            var guideChannels = EpgParserV2.parseChannelIndex(data: data)
             var entries = EpgParserV2.parse(data: data, now: now)
-            if coveredIds.isEmpty && entries.isEmpty && input.epgURL.hasSuffix(".gz") {
+            if guideChannels.isEmpty && entries.isEmpty && input.epgURL.hasSuffix(".gz") {
                 data = try await fetchData(
                     String(input.epgURL.dropLast(".gz".count)), authorization,
                     input.headerOverrides)
-                coveredIds = EpgParserV2.parseChannelIds(data: data)
+                guideChannels = EpgParserV2.parseChannelIndex(data: data)
                 entries = EpgParserV2.parse(data: data, now: now)
             }
+            // Match the guide to this playlist's channels in
+            // one pure pass (EpgMatchLogicV2: exact, then
+            // unambiguous id variants, then unambiguous
+            // display names). Candidates are this playlist's
+            // light channel values, paged off the store on
+            // this actor - ingest work, never a view path.
+            let candidates = channelCandidates(slug: slug, in: context)
+            let match = EpgMatchLogicV2.match(
+                channels: candidates, guide: guideChannels)
+            let storedKeys = EpgMatchLogicV2.storedKeysByGuideId(
+                channels: candidates, result: match)
 
             // INDEX PASS FIRST: mark coverage on this
             // playlist's channels now — the Guide's
             // guide-data filter and badges are correct from
             // the start of the load, and the marks stand
             // even if the programme ingest below fails.
-            let covered = markCoverage(coveredIds: coveredIds, slug: slug, in: context)
+            let covered = markCoverage(match: match, slug: slug, in: context)
             report.channelsCovered = covered
             progress?(EpgIngestProgress(
                 coveredChannels: covered, programmesStored: 0,
@@ -382,16 +393,27 @@ actor EpgIngestService {
             // programmes instead of nothing. The partition
             // is one pass over entries already in memory;
             // no second parse, no new copy of the file.
-            let knownIds = channelIds(slug: slug, in: context)
+            // Old programmes go for every stored key this
+            // playlist owns (its tvgKeys plus any guide id a
+            // name match just stamped); new ones land under
+            // the matched stored key, so a variant or name
+            // match shows in the grid exactly like an exact
+            // one. Unmatched guide ids are still never stored.
+            let knownIds = Set(candidates.map(\.tvgKey).filter { !$0.isEmpty })
+                .union(storedKeys.values.flatMap { $0 })
             let favoriteIds = favoriteChannelIds(slug: slug, in: context)
                 .intersection(knownIds)
             var favoriteEntries: [EpgProgrammeEntryV2] = []
             var restEntries: [EpgProgrammeEntryV2] = []
-            for entry in entries where knownIds.contains(entry.channelId) {
-                if favoriteIds.contains(entry.channelId) {
-                    favoriteEntries.append(entry)
-                } else {
-                    restEntries.append(entry)
+            for entry in entries {
+                for storedKey in storedKeys[entry.channelId] ?? [] {
+                    var placed = entry
+                    placed.channelId = storedKey
+                    if favoriteIds.contains(storedKey) {
+                        favoriteEntries.append(placed)
+                    } else {
+                        restEntries.append(placed)
+                    }
                 }
             }
             var stored = 0
@@ -429,6 +451,9 @@ actor EpgIngestService {
             if let row {
                 row.epgLastFetchedAt = now
                 row.epgLastFetchError = nil
+                row.epgGuideChannelCount = match.guideChannelCount
+                row.epgMatchedByVariantCount = match.idVariantCount
+                row.epgMatchedByNameCount = match.byNameCount
                 try? context.save()
             }
             report.didRun = true
@@ -484,25 +509,21 @@ actor EpgIngestService {
     }
 
     /// Coverage marking, scoped to the playlist's own
-    /// channels: a channel's mark becomes "the guide's
-    /// index lists its id" — a channel the guide no longer
-    /// lists loses a stale mark, and another playlist's
-    /// channels are never touched. Only rows whose value
-    /// changes are written; saved per chunk so the marks
-    /// are visible before the programme ingest that
-    /// follows. The comparison reads the channel's stored
-    /// tvgKey — M2 already stamped the normalised id with
-    /// the same rule the parser normalises guide ids by,
-    /// so no re-normalisation happens here. Returns the
-    /// covered count.
+    /// channels, from the match pass's verdict (exact, id
+    /// variant or name - EpgMatchLogicV2): a channel the
+    /// guide no longer matches loses a stale mark, and
+    /// another playlist's channels are never touched. Only
+    /// rows whose value changes are written; saved per
+    /// chunk so the marks are visible before the programme
+    /// ingest that follows. Returns the covered count.
     private func markCoverage(
-        coveredIds: Set<String>, slug: String, in context: ModelContext
+        match: EpgMatchResultV2, slug: String, in context: ModelContext
     ) -> Int {
         probe.record()
         var descriptor = FetchDescriptor<ChannelV2>(
             predicate: #Predicate { $0.playlistSlug == slug },
             sortBy: [SortDescriptor(\.key)])
-        descriptor.propertiesToFetch = [\.tvgKey, \.hasGuideData]
+        descriptor.propertiesToFetch = [\.key, \.tvgKey, \.hasGuideData]
         var covered = 0
         var offset = 0
         while true {
@@ -512,10 +533,19 @@ actor EpgIngestService {
             if rows.isEmpty { break }
             var dirty = false
             for channel in rows {
-                let value = coveredIds.contains(channel.tvgKey)
-                if value { covered += 1 }
-                if channel.hasGuideData != value {
-                    channel.hasGuideData = value
+                let guideId = match.guideIdByChannelKey[channel.key]
+                if guideId != nil { covered += 1 }
+                if channel.hasGuideData != (guideId != nil) {
+                    channel.hasGuideData = guideId != nil
+                    dirty = true
+                }
+                // A name-matched channel the playlist gave no
+                // id takes the guide's, or its programmes have
+                // no key to land under. Only ever fills an
+                // empty key; a playlist-given id is never
+                // overwritten here.
+                if channel.tvgKey.isEmpty, let guideId {
+                    channel.tvgKey = guideId
                     dirty = true
                 }
             }
@@ -526,30 +556,32 @@ actor EpgIngestService {
         return covered
     }
 
-    /// This playlist's stored channel ids, as stored —
-    /// the tvgKey column, which is already the normalised
-    /// id (an empty tvgKey belongs to a channel with no
-    /// tvg-id: it can never match a programme, so it is
-    /// left out of the set). Light rows, paged.
-    private func channelIds(slug: String, in context: ModelContext) -> Set<String> {
+    /// This playlist's channels as match candidates: light
+    /// values, paged, on this actor. Tens of thousands of
+    /// small values at panel scale - the same order as the
+    /// id set this replaced, plus names.
+    private func channelCandidates(
+        slug: String, in context: ModelContext
+    ) -> [EpgChannelCandidateV2] {
+        probe.record()
         var descriptor = FetchDescriptor<ChannelV2>(
             predicate: #Predicate { $0.playlistSlug == slug },
             sortBy: [SortDescriptor(\.key)])
-        descriptor.propertiesToFetch = [\.tvgKey]
-        var ids = Set<String>()
+        descriptor.propertiesToFetch = [\.key, \.name, \.tvgKey]
+        var candidates: [EpgChannelCandidateV2] = []
         var offset = 0
         while true {
             descriptor.fetchOffset = offset
             descriptor.fetchLimit = EpgIngestConstants.batchSize
             let rows = (try? context.fetch(descriptor)) ?? []
             if rows.isEmpty { break }
-            for row in rows where !row.tvgKey.isEmpty {
-                ids.insert(row.tvgKey)
-            }
+            candidates.append(contentsOf: rows.map {
+                EpgChannelCandidateV2(key: $0.key, name: $0.name, tvgKey: $0.tvgKey)
+            })
             offset += rows.count
             if rows.count < EpgIngestConstants.batchSize { break }
         }
-        return ids
+        return candidates
     }
 
     /// This playlist's starred channel ids, normalised as

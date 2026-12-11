@@ -78,6 +78,16 @@ final class PlaylistV2 {
     var lastFetchError: String?
     var epgLastFetchedAt: Date?
     var epgLastFetchError: String?
+    /// The last guide match pass's facts (Dec 10, 2026 -
+    /// "Guide matched 2,128 of 23,596" explained nothing):
+    /// how many channels the guide itself lists, and how
+    /// many of ours matched only by id variant or by name.
+    /// Defaulted, so lightweight migration adds them in
+    /// place (the header-overrides precedent above); zero
+    /// until the next guide fetch stamps them.
+    var epgGuideChannelCount: Int = 0
+    var epgMatchedByVariantCount: Int = 0
+    var epgMatchedByNameCount: Int = 0
 
     var kind: PlaylistKind {
         get { PlaylistKind(rawValue: kindRaw) ?? .live }

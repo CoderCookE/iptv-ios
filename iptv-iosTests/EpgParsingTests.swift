@@ -132,3 +132,122 @@ struct EpgParsingTests {
         #expect(EpgParserV2.normalizeChannelId("ABC.us@SD") == "ABC.us")
     }
 }
+
+/// Guide-to-playlist matching (Dec 10, 2026 - "Guide
+/// matched 2,128 of 23,596"): exact first, then only
+/// unambiguous id variants and display names. Every test
+/// here is as much about what must NOT match: wrong
+/// programmes are worse than Unknown. All ids and names
+/// invented.
+@Suite(.serialized)
+struct EpgMatchLogicTests {
+    private func channel(_ key: String, _ name: String, _ tvg: String = "")
+        -> EpgChannelCandidateV2 {
+        EpgChannelCandidateV2(key: key, name: name, tvgKey: tvg)
+    }
+    private func guide(_ id: String, _ name: String = "") -> EpgGuideChannelV2 {
+        EpgGuideChannelV2(id: id, displayName: name)
+    }
+
+    @Test func exactWinsAndSiblingsShare() {
+        let result = EpgMatchLogicV2.match(
+            channels: [channel("a", "US ABC New York", "ABC.us"),
+                       channel("b", "US ABC New York HD", "ABC.us")],
+            guide: [guide("ABC.us", "ABC New York")])
+        #expect(result.exactCount == 2)
+        #expect(result.guideIdByChannelKey == ["a": "ABC.us", "b": "ABC.us"])
+    }
+
+    @Test func idVariantCaseAndPunctuationOnly() {
+        let result = EpgMatchLogicV2.match(
+            channels: [channel("a", "Whatever", "abc-us"),
+                       channel("b", "Other", "xyz.ca")],
+            guide: [guide("ABC.us"), guide("XYZ.us")])
+        #expect(result.guideIdByChannelKey["a"] == "ABC.us")
+        #expect(result.idVariantCount == 1)
+        // Country is identity: xyz.ca never takes XYZ.us.
+        #expect(result.guideIdByChannelKey["b"] == nil)
+    }
+
+    @Test func ambiguousVariantMatchesNothing() {
+        let result = EpgMatchLogicV2.match(
+            channels: [channel("a", "One", "abc us")],
+            guide: [guide("ABC.us"), guide("abc-us")])
+        #expect(result.guideIdByChannelKey.isEmpty)
+    }
+
+    @Test func nameMatchFoldsCountryQualityAndAccents() {
+        let result = EpgMatchLogicV2.match(
+            channels: [channel("a", "US ABC New York FHD"),
+                       channel("b", "FR Cinéma Plus HD")],
+            guide: [guide("wabc.us", "ABC New York"),
+                    guide("cinema.fr", "Cinema Plus")])
+        #expect(result.guideIdByChannelKey["a"] == "wabc.us")
+        #expect(result.guideIdByChannelKey["b"] == "cinema.fr")
+        #expect(result.byNameCount == 2)
+        // No tvgKey of its own: programmes land under the
+        // guide id the ingest stamps onto the row.
+        let stored = EpgMatchLogicV2.storedKeysByGuideId(
+            channels: [channel("a", "US ABC New York FHD")], result: result)
+        #expect(stored["wabc.us"] == ["wabc.us"])
+    }
+
+    @Test func collidingNamesAreNeverGuessed() {
+        // US and CA fold together; East/West do not fold at
+        // all. Neither pair may be guessed from one guide row.
+        let collide = EpgMatchLogicV2.match(
+            channels: [channel("a", "US Movie Channel"),
+                       channel("b", "CA Movie Channel")],
+            guide: [guide("movie.us", "Movie Channel")])
+        #expect(collide.guideIdByChannelKey.isEmpty)
+        let coasts = EpgMatchLogicV2.match(
+            channels: [channel("a", "US Drama East"),
+                       channel("b", "US Drama West")],
+            guide: [guide("drama.us", "Drama")])
+        #expect(coasts.guideIdByChannelKey.isEmpty)
+    }
+
+    @Test func claimedGuideIsNeverReusedByName() {
+        let result = EpgMatchLogicV2.match(
+            channels: [channel("a", "US ABC New York", "ABC.us"),
+                       channel("b", "ABC New York")],
+            guide: [guide("ABC.us", "ABC New York")])
+        #expect(result.guideIdByChannelKey == ["a": "ABC.us"])
+    }
+
+    @Test func countsExplainTheHeadline() {
+        let result = EpgMatchLogicV2.match(
+            channels: [channel("a", "A Channel", "a.us"),
+                       channel("b", "B Channel"),
+                       channel("c", "C Channel", "c.us")],
+            guide: [guide("a.us", "A Channel"), guide("z.us", "Z Channel")])
+        #expect(result.channelsWithId == 2)
+        #expect(result.guideChannelCount == 2)
+        #expect(result.exactCount == 1)
+    }
+
+    @Test func channelIndexCarriesFirstDisplayName() {
+        let xml = """
+            <tv><channel id="wabc.us"><display-name>ABC New York</display-name>\
+            <display-name>7</display-name></channel>\
+            <programme start="20261209163000 +0000" stop="20261209173000 +0000" \
+            channel="wabc.us"><title>Show</title></programme></tv>
+            """
+        let index = EpgParserV2.parseChannelIndex(data: Data(xml.utf8))
+        #expect(index == [EpgGuideChannelV2(id: "wabc.us", displayName: "ABC New York")])
+    }
+
+    @Test func verdictSaysWhy() {
+        let line = GuideEpgLoadingV2.verdict(
+            matched: 2_128, total: 23_596, loading: [], failed: [],
+            guideLess: [], guideListed: 2_400, withoutGuideId: 19_000,
+            matchedByNameOrVariant: 312)
+        #expect(line?.contains("the guides list") == true)
+        #expect(line?.contains("carry no guide id") == true)
+        #expect(line?.contains("matched by name or id spelling") == true)
+        // Unknown facts are omitted, never zero-claimed.
+        let bare = GuideEpgLoadingV2.verdict(
+            matched: 1, total: 2, loading: [], failed: [], guideLess: [])
+        #expect(bare?.contains("guides list") == false)
+    }
+}

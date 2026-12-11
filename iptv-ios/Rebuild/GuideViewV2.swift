@@ -304,6 +304,7 @@ struct GuideContentViewV2: View {
     /// Guide is empty (see GuideEmptyStateV2).
     @State private var derivedGuideDataBlockedCount = 0
     @State private var derivedGuideDataCount = 0
+    @State private var derivedWithoutGuideIdCount = 0
     /// Live categories the current filters leave empty
     /// (the scan's byproduct) — the sidebar footer says
     /// it, so a shorter list than Settings' explains
@@ -505,7 +506,12 @@ struct GuideContentViewV2: View {
             failed: livePlaylists
                 .filter { $0.epgLastFetchError != nil }.map(\.name),
             guideLess: livePlaylists
-                .filter { !hasGuide($0) }.map(\.name))
+                .filter { !hasGuide($0) }.map(\.name),
+            guideListed: livePlaylists.reduce(0) { $0 + $1.epgGuideChannelCount },
+            withoutGuideId: derivedWithoutGuideIdCount,
+            matchedByNameOrVariant: livePlaylists.reduce(0) {
+                $0 + $1.epgMatchedByVariantCount + $1.epgMatchedByNameCount
+            })
     }
 
     /// Slugs of playlists that are VPN-only with no VPN
@@ -600,6 +606,7 @@ struct GuideContentViewV2: View {
         hasUnplayableChannels = result.hasUnplayableChannels
         derivedGuideDataBlockedCount = result.guideDataBlockedCount
         derivedGuideDataCount = result.guideDataCount
+        derivedWithoutGuideIdCount = result.channelsWithoutGuideIdCount
         derivedCategoriesHiddenByFilters = result.categoriesHiddenByFilters
         derivedAdultCategoryNames = result.adultCategoryNames
         derivedAdultCategoryBlockers = result.adultCategoryBlockers

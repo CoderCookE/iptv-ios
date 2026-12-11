@@ -149,6 +149,12 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// Only guide data empties a panel whose EPG matched
     /// almost nothing.
     var guideDataCount: Int = 0
+    /// Channels carrying no guide id at all (Dec 10, 2026):
+    /// the number that explains a low guide match - a panel
+    /// that gave most channels no tvg-id cannot match them
+    /// by id, however good the matcher. Counted over the
+    /// whole base set, like total.
+    var channelsWithoutGuideIdCount: Int = 0
     /// The Favorites category's count (Dec 10, 2026 —
     /// Eric: "We should add Favorites as a category too
     /// in the guide"): favourites passing every clause
@@ -525,6 +531,13 @@ actor GuideCatalogService {
                 // Counts, over the whole base set — v1's
                 // counts pass, clause for clause.
                 result.total += 1
+                // Guide counts over the WHOLE base set, beside
+                // total (Dec 10, 2026): guideDataCount used to
+                // sit below the hidden-category continue, so
+                // the verdict's numerator and denominator
+                // described different sets.
+                if row.hasGuideData { result.guideDataCount += 1 }
+                if row.tvgKey.isEmpty { result.channelsWithoutGuideIdCount += 1 }
                 let cats = row.categoryKeys
                     .split(separator: ";").map { String($0) }
                 allCategories.formUnion(cats)
@@ -549,8 +562,6 @@ actor GuideCatalogService {
                 let isAdult = cats.contains(where: AdultCategoryV2.isAdult)
                 if isAdult { result.hasAdultChannels = true }
                 if !row.isPlayable { result.hasUnplayableChannels = true }
-                if row.hasGuideData { result.guideDataCount += 1 }
-
                 // ONE definition (Dec 10, Eric: counts in
                 // the categories, No Channels match in the
                 // grid): every clause is a value, the grid

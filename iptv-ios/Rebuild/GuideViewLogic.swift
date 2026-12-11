@@ -313,10 +313,28 @@ enum GuideEpgLoadingV2 {
     /// name. Nil only when there is nothing to report.
     static func verdict(
         matched: Int, total: Int,
-        loading: [String], failed: [String], guideLess: [String]
+        loading: [String], failed: [String], guideLess: [String],
+        guideListed: Int = 0, withoutGuideId: Int = 0,
+        matchedByNameOrVariant: Int = 0
     ) -> String? {
         guard total > 0 else { return nil }
         var parts = ["Guide matched \(matched.formatted()) of \(total.formatted()) channels"]
+        // Why the number is the number (Dec 10, 2026 - 2,128
+        // of 23,596 explained nothing): what the guides
+        // themselves list, how many channels carry no id to
+        // match on, and what the name/variant stages rescued.
+        // Each part only when known, so an old store that has
+        // not fetched a guide since this build says less, not
+        // something false.
+        if guideListed > 0 {
+            parts.append("the guides list \(guideListed.formatted()) channels")
+        }
+        if withoutGuideId > 0 {
+            parts.append("\(withoutGuideId.formatted()) of yours carry no guide id")
+        }
+        if matchedByNameOrVariant > 0 {
+            parts.append("\(matchedByNameOrVariant.formatted()) matched by name or id spelling")
+        }
         if !loading.isEmpty {
             parts.append("loading \(loading.joined(separator: ", "))…")
         }

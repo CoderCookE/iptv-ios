@@ -92,6 +92,17 @@ nonisolated enum EpgParserV2 {
     /// bytes, system zlib). Returns an empty set (never
     /// throws) when the data is not a usable guide.
     static func parseChannelIds(data: Data) -> Set<String> {
+        Set(parseChannelIndex(data: data).map(\.id))
+    }
+
+    /// The channel index WITH each channel's first
+    /// <display-name> (Dec 10, 2026: the verdict read
+    /// "Guide matched 2,128 of 23,596" and the names were
+    /// being thrown away - they are the only bridge to a
+    /// channel whose playlist gave it no tvg-id, or a
+    /// differently-spelled one). Same head-of-file pass,
+    /// same abort at the first programme.
+    static func parseChannelIndex(data: Data) -> [EpgGuideChannelV2] {
         let xml: Data
         if isGzip(data) {
             guard let unzipped = gunzip(data) else { return [] }
@@ -110,7 +121,7 @@ nonisolated enum EpgParserV2 {
         // deliberately ignored and whatever the head of
         // the file declared is the answer.
         _ = parser.parse()
-        return delegate.channelIds
+        return delegate.channels
     }
 
     /// XMLTV timestamps look like "20261206000000 +0000" —
@@ -212,7 +223,11 @@ nonisolated enum EpgParserV2 {
 /// first). Ids only — a Set<String> is all this pass ever
 /// holds.
 private nonisolated final class EpgChannelIndexDelegateV2: NSObject, XMLParserDelegate {
-    private(set) var channelIds = Set<String>()
+    private(set) var channels: [EpgGuideChannelV2] = []
+    private var seen = Set<String>()
+    private var currentId: String?
+    private var currentName = ""
+    private var capturingName = false
 
     func parser(
         _ parser: XMLParser,
@@ -223,9 +238,41 @@ private nonisolated final class EpgChannelIndexDelegateV2: NSObject, XMLParserDe
     ) {
         if elementName == "programme" {
             parser.abortParsing()
-        } else if elementName == "channel",
-                  let id = attributeDict["id"], !id.isEmpty {
-            channelIds.insert(EpgParserV2.normalizeChannelId(id))
+        } else if elementName == "channel" {
+            let id = EpgParserV2.normalizeChannelId(attributeDict["id"] ?? "")
+            currentId = id.isEmpty ? nil : id
+            currentName = ""
+        } else if elementName == "display-name", currentId != nil,
+                  currentName.isEmpty {
+            // First display-name only: later ones are usually
+            // alternate spellings or numbers, and a match rule
+            // fed every alias is a match rule that guesses.
+            capturingName = true
+        }
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if capturingName { currentName += string }
+    }
+
+    func parser(
+        _ parser: XMLParser,
+        didEndElement elementName: String,
+        namespaceURI: String?,
+        qualifiedName qName: String?
+    ) {
+        if elementName == "display-name" {
+            capturingName = false
+        } else if elementName == "channel" {
+            if let currentId, seen.insert(currentId).inserted {
+                channels.append(EpgGuideChannelV2(
+                    id: currentId,
+                    displayName: currentName.trimmingCharacters(
+                        in: .whitespacesAndNewlines)))
+            }
+            currentId = nil
+            currentName = ""
+            capturingName = false
         }
     }
 }
@@ -312,5 +359,198 @@ private nonisolated final class EpgXmlDelegateV2: NSObject, XMLParserDelegate {
                 end: end
             ))
         }
+    }
+}
+
+// MARK: - Matching a guide to a playlist (Dec 10, 2026)
+
+/// One <channel> the guide lists.
+nonisolated struct EpgGuideChannelV2: Equatable, Sendable {
+    var id: String
+    var displayName: String
+}
+
+/// One stored channel, as values the matcher needs.
+nonisolated struct EpgChannelCandidateV2: Equatable, Sendable {
+    var key: String
+    var name: String
+    /// Stored tvgKey; "" when the playlist gave no tvg-id.
+    var tvgKey: String
+}
+
+/// What one match pass decided, with the counts the
+/// verdict line needs to explain itself.
+nonisolated struct EpgMatchResultV2: Equatable, Sendable {
+    /// Channel key -> guide channel id.
+    var guideIdByChannelKey: [String: String] = [:]
+    var exactCount = 0
+    var idVariantCount = 0
+    var byNameCount = 0
+    /// Channels the playlist gave a tvg-id at all.
+    var channelsWithId = 0
+    var guideChannelCount = 0
+}
+
+/// Guide-to-playlist matching, three stages, conservative
+/// on purpose: wrong programmes are worse than Unknown.
+///
+///   1. Exact stored tvgKey - what v2 always did, and for
+///      an Xtream panel this is most of what the panel
+///      itself assigned (get.php tvg-id and xmltv.php id
+///      are the same panel field). A 9% headline is
+///      therefore mostly channels the PANEL never gave a
+///      guide id - 24/7, PPV, international bulk - not a
+///      matching failure, and the verdict now says which.
+///   2. Id variants: case, spacing and punctuation only
+///      ("ABC.us" / "abc-us" / " abc us "). Country
+///      suffixes are NEVER stripped - abc.us is not abc.ca.
+///      Accepted only when the variant names exactly one
+///      unmatched guide id and one unmatched tvgKey.
+///   3. Display name: the guide's <display-name> against
+///      the channel name, both folded the same way (case,
+///      accents, punctuation, quality tokens like HD/4K, a
+///      leading country code like "US"). Accepted only
+///      when the folded name is unique on BOTH sides among
+///      the still-unmatched - "US ABC" and "CA ABC" fold
+///      together, collide, and neither is guessed. East /
+///      West / Backup are real distinctions and stay.
+///
+/// A guide id claimed by an earlier stage is never reused,
+/// so a name match can never steal an exact match's guide.
+nonisolated enum EpgMatchLogicV2 {
+
+    static func match(
+        channels: [EpgChannelCandidateV2],
+        guide: [EpgGuideChannelV2]
+    ) -> EpgMatchResultV2 {
+        var result = EpgMatchResultV2(
+            channelsWithId: channels.filter { !$0.tvgKey.isEmpty }.count,
+            guideChannelCount: guide.count)
+        let guideIds = Set(guide.map(\.id))
+        var claimedGuide = Set<String>()
+
+        // 1. Exact. Channels sharing a tvgKey (an @SD and an
+        // @HD spelling of one id) all match; programmes are
+        // stored once under that key and serve both.
+        for channel in channels
+        where !channel.tvgKey.isEmpty && guideIds.contains(channel.tvgKey) {
+            result.guideIdByChannelKey[channel.key] = channel.tvgKey
+            claimedGuide.insert(channel.tvgKey)
+            result.exactCount += 1
+        }
+
+        // 2. Id variants, unambiguous both ways. Channels are
+        // grouped by tvgKey first, so @SD/@HD siblings are
+        // one candidate, not a collision with each other.
+        var guideByVariant: [String: [String]] = [:]
+        for entry in guide where !claimedGuide.contains(entry.id) {
+            let variant = canonicalId(entry.id)
+            if !variant.isEmpty { guideByVariant[variant, default: []].append(entry.id) }
+        }
+        var keysByTvgKey: [String: [String]] = [:]
+        for channel in channels
+        where result.guideIdByChannelKey[channel.key] == nil && !channel.tvgKey.isEmpty {
+            keysByTvgKey[channel.tvgKey, default: []].append(channel.key)
+        }
+        var tvgKeysByVariant: [String: [String]] = [:]
+        for tvgKey in keysByTvgKey.keys {
+            let variant = canonicalId(tvgKey)
+            if !variant.isEmpty { tvgKeysByVariant[variant, default: []].append(tvgKey) }
+        }
+        for (variant, guideCandidates) in guideByVariant
+        where guideCandidates.count == 1 {
+            guard let tvgKeys = tvgKeysByVariant[variant], tvgKeys.count == 1,
+                  let guideId = guideCandidates.first, let tvgKey = tvgKeys.first
+            else { continue }
+            for key in keysByTvgKey[tvgKey] ?? [] {
+                result.guideIdByChannelKey[key] = guideId
+                result.idVariantCount += 1
+            }
+            claimedGuide.insert(guideId)
+        }
+
+        // 3. Display name, unique on both sides.
+        var guideByName: [String: [String]] = [:]
+        for entry in guide where !claimedGuide.contains(entry.id) {
+            let name = foldedName(entry.displayName)
+            if !name.isEmpty { guideByName[name, default: []].append(entry.id) }
+        }
+        var channelsByName: [String: [String]] = [:]
+        for channel in channels
+        where result.guideIdByChannelKey[channel.key] == nil {
+            let name = foldedName(channel.name)
+            if !name.isEmpty { channelsByName[name, default: []].append(channel.key) }
+        }
+        for (name, guideCandidates) in guideByName
+        where guideCandidates.count == 1 {
+            guard let keys = channelsByName[name], keys.count == 1,
+                  let guideId = guideCandidates.first, let key = keys.first
+            else { continue }
+            result.guideIdByChannelKey[key] = guideId
+            result.byNameCount += 1
+            claimedGuide.insert(guideId)
+        }
+        return result
+    }
+
+    /// Guide id -> the stored keys its programmes land
+    /// under. A channel with its own tvgKey keeps it (the
+    /// programmes are rewritten to the key the grid looks
+    /// up); a channel with none takes the guide id itself,
+    /// which the ingest stamps onto the row - an empty key
+    /// can hold no programmes, and this channel now has a
+    /// guide identity worth storing.
+    static func storedKeysByGuideId(
+        channels: [EpgChannelCandidateV2], result: EpgMatchResultV2
+    ) -> [String: Set<String>] {
+        var map: [String: Set<String>] = [:]
+        for channel in channels {
+            guard let guideId = result.guideIdByChannelKey[channel.key]
+            else { continue }
+            map[guideId, default: []].insert(
+                channel.tvgKey.isEmpty ? guideId : channel.tvgKey)
+        }
+        return map
+    }
+
+    /// Case, spacing and punctuation removed; every letter
+    /// and digit kept, country suffix included.
+    static func canonicalId(_ raw: String) -> String {
+        String(raw.lowercased().unicodeScalars.filter {
+            CharacterSet.alphanumerics.contains($0)
+        })
+    }
+
+    private static let qualityTokens: Set<String> = [
+        "hd", "fhd", "uhd", "sd", "4k", "8k", "1080p", "720p",
+        "480p", "hevc", "h265", "h264", "60fps", "raw", "hq",
+    ]
+    private static let countryTokens: Set<String> = [
+        "us", "usa", "uk", "gb", "ca", "au", "nz", "ie", "de",
+        "fr", "es", "it", "nl", "be", "ch", "at", "se", "no",
+        "dk", "fi", "pl", "pt", "br", "mx", "ar", "cl", "co",
+        "pe", "in", "pk", "bd", "ae", "sa", "qa", "eg", "za",
+        "ng", "ke", "tr", "gr", "ro", "hu", "cz", "sk", "hr",
+        "rs", "bg", "ua", "ru", "il", "sg", "my", "id", "ph",
+        "th", "vn", "jp", "kr", "cn", "hk", "tw",
+    ]
+
+    /// One name, folded for comparison. "" when nothing
+    /// distinctive survives (a channel called "HD" matches
+    /// nothing, correctly).
+    static func foldedName(_ raw: String) -> String {
+        let folded = raw.folding(
+            options: [.diacriticInsensitive, .caseInsensitive], locale: nil)
+        var tokens = folded
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty && !qualityTokens.contains($0) }
+        if tokens.count > 1, let first = tokens.first,
+           countryTokens.contains(first) {
+            tokens.removeFirst()
+        }
+        // One short token is not an identity ("ABC" alone
+        // could be any city); require some substance.
+        let joined = tokens.joined(separator: " ")
+        return joined.count >= 4 ? joined : ""
     }
 }
