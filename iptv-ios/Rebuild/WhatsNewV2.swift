@@ -1,0 +1,70 @@
+// WhatsNewV2.swift
+//
+// Settings → About → What changed (Eric, Dec 10, 2026:
+// "in the about Under the Version can we also add a
+// 'What changed'"). Plain language, newest first, in
+// Eric's terms — what he will see, not how it was built.
+//
+// CONVENTION (docs/REBUILD.md): every run that ships a
+// user-visible change adds its lines here, in the same
+// run, dated; a run of pure plumbing adds nothing. The
+// build stamp in RebuildInfo says which build is on the
+// device; this says what is in it. No commit-speak, no
+// SHAs, no internal talk — if a line would not mean
+// anything on the couch, it does not go in.
+
+import Foundation
+import SwiftUI
+
+nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
+    var date: String
+    var lines: [String]
+    var id: String { date }
+}
+
+nonisolated enum WhatsNewV2 {
+    nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — evening", lines: [
+            "TMDB rails are at the top of On Demand: Featured, Trending, Popular and the rest. They were never being fetched before.",
+            "On Demand keeps your place while new titles load in the background, instead of jumping to All titles.",
+            "The guide (EPG) actually fetches now: an Xtream playlist's guide address is worked out from its playlist address, guides refresh on launch when stale, rows say Loading… while guide data is on its way, and a line above the guide says how many channels matched.",
+            "Delete watch history: Continue Watching has a list in Settings → Profile → Recently Watched, one title at a time or all of them, on iPhone and TV.",
+            "Settings categories open instantly after the first count, instead of re-counting a million titles every time.",
+            "A category missing from the guide now says why — country filter, Only guide data, adult off — with the fix right there. The sample playlists' adult category is XXX Adult now, same as Riverman.",
+            "The version in About carries a timestamp, so you can tell exactly which build you are on. This list is new too.",
+            "Series grouping has started: episodes are recognised as shows. The grouped TV cards are the next milestone, not in this build yet.",
+        ]),
+        WhatsNewEntryV2(date: "December 10, 2026", lines: [
+            "Apple TV app: guide with a time grid, On Demand, search, Settings and profiles, built for the remote.",
+            "Riverman-scale playlists load: 1.2 million entries, with the line-ending bug that ate whole playlists fixed.",
+            "Interrupted loads pick up where they stopped instead of starting over, and your favourites load first — channels and guide.",
+            "One search across Live, Movies and TV Shows, from wherever you are; cancelling lands exactly where you were.",
+            "Favorites is a category in the guide. Categories can be shown and hidden per playlist, per profile, adult categories included with their own switch.",
+            "Settings redesigned around Sources, Profile, Playback, Data and About. Sources, profiles, favourites and resume sync between iPhone and Apple TV through iCloud; passwords never do.",
+            "51 sample sources to try, each opt-in. MP4 and full-screen playback fixes, and passwords are kept out of logs and diagnostics.",
+        ]),
+        WhatsNewEntryV2(date: "December 8–10, 2026 — the rebuild", lines: [
+            "The app was rebuilt underneath: a faster catalog that pages instead of loading everything, background loading that never freezes the screen, the guide, On Demand, playback, TMDB details and where-to-watch, imported videos, and your setup carried over.",
+        ]),
+        WhatsNewEntryV2(date: "Before that", lines: [
+            "The first version: playlists, guide, On Demand, profiles and playback on iPhone — and everything it taught us about million-title panels.",
+        ]),
+    ]
+}
+
+/// The What changed list, shared by both About screens:
+/// recent entries whole, older ones below them — the
+/// history is short enough that a second screen would
+/// be ceremony.
+struct WhatsNewSectionsV2: View {
+    var body: some View {
+        ForEach(WhatsNewV2.entries) { entry in
+            Section(entry.date) {
+                ForEach(entry.lines, id: \.self) { line in
+                    Text(line)
+                        .font(.subheadline)
+                }
+            }
+        }
+    }
+}

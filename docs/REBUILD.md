@@ -2078,3 +2078,16 @@ backfill's first pass is the number (1.17M films+episodes;
 at a typical 30–60 episodes a show, TV mode likely drops
 from hundreds of thousands of cards to tens of thousands,
 to be replaced by the real count when counted).
+
+**What changed (Dec 10, 2026, Eric's ask):** Settings →
+About carries `WhatsNewV2` under the timestamp version,
+both platforms. Every run that ships a user-visible change
+adds its lines there in the same run, dated, in Eric's
+language — what he will see, no commit-speak, no SHAs;
+pure plumbing adds nothing. EPG, same evening: an Xtream
+guide address is derived (xmltv.php beside get.php,
+credentials only as the playlist already carries them),
+stale/never-loaded guides fetch on launch, owed rows say
+Loading…, and a matched-N-of-M verdict sits above the grid
+— a never-fetched EPG must never hide in Unknown rows
+again.

@@ -986,6 +986,10 @@ struct SettingsContentViewV2: View {
             Section {
                 LabeledContent("Version", value: RebuildInfo.versionLabel)
             }
+            Section("What changed") {
+                EmptyView()
+            }
+            WhatsNewSectionsV2()
             Section {
                 Text("A private TV guide and player. It ships with no channels or films — you add your own playlists. Your playlists, favorites, and watch history stay on this device.")
                     .font(.subheadline)
