@@ -198,7 +198,10 @@ struct AppPreloadV2Tests {
     // MARK: - The entry race
 
     @Test func entryCapAndMinimumAreTheContractNumbers() {
-        #expect(AppPreloadV2.entryCap == .seconds(6))
+        // Eric's 10 seconds, plus the core's 5-second
+        // leash (Dec 10, 2026 23:02-23:04).
+        #expect(AppPreloadV2.entryCap == .seconds(10))
+        #expect(AppPreloadV2.entryCoreExtra == .seconds(5))
         #expect(AppPreloadV2.entryMinimum == .milliseconds(300))
     }
 
@@ -242,7 +245,9 @@ struct AppPreloadV2Tests {
         // The cap sleep fires at once; the minimum sleep
         // never returns — only the cap can end this wait.
         await preload.waitForEntry(cap: .seconds(6), minimum: .milliseconds(300)) { duration in
-            if duration == .seconds(6) { return }
+            // The cap and the core's extra leash both fire
+            // at once; only the minimum hangs.
+            if duration == .seconds(6) || duration == AppPreloadV2.entryCoreExtra { return }
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 50_000_000)
             }

@@ -242,6 +242,10 @@ struct TVRootView: View {
     let container: ModelContainer
 
     @StateObject private var presenter: TVPlaybackPresenter
+    /// The profile window's holder (ProfilePreloadV2):
+    /// owns the models the tabs read, so what the loading
+    /// screen loaded is what landing shows.
+    @StateObject private var preload: TVProfilePreloadV2
     @State private var selection: TVTab = .guide
     /// Where Search was entered from, and the Guide's
     /// category there (Dec 10, 2026 global search: your
@@ -260,6 +264,7 @@ struct TVRootView: View {
     init(container: ModelContainer) {
         self.container = container
         _presenter = StateObject(wrappedValue: TVPlaybackPresenter(container: container))
+        _preload = StateObject(wrappedValue: TVProfilePreloadV2(container: container))
     }
 
     var body: some View {
@@ -267,7 +272,7 @@ struct TVRootView: View {
             if profileChosen {
                 tabs
             } else {
-                TVProfileGateView { profileChosen = true }
+                TVProfileGateView(preload: preload) { profileChosen = true }
             }
         }
         .task { await launchOnce() }
@@ -304,10 +309,11 @@ struct TVRootView: View {
 
     private var tabs: some View {
         TabView(selection: $selection) {
-            TVGuideView(container: container, selectedCategory: $guideCategory)
+            TVGuideView(container: container, selectedCategory: $guideCategory,
+                        model: preload.guideModel)
                 .tabItem { Label(TVTab.guide.title, systemImage: TVTab.guide.systemImage) }
                 .tag(TVTab.guide)
-            TVOnDemandView(container: container)
+            TVOnDemandView(container: container, model: preload.onDemandModel)
                 .tabItem { Label(TVTab.onDemand.title, systemImage: TVTab.onDemand.systemImage) }
                 .tag(TVTab.onDemand)
             TVSearchView(

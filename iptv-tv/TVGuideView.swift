@@ -182,10 +182,14 @@ struct TVGuideView: View {
     @State private var sampleSeedMessage: String?
     @State private var now = Date()
 
-    init(container: ModelContainer, selectedCategory: Binding<String?>) {
+    init(container: ModelContainer, selectedCategory: Binding<String?>,
+         model: TVChannelListModel? = nil) {
         self.container = container
         _selectedCategory = selectedCategory
-        _model = StateObject(wrappedValue: TVChannelListModel(container: container))
+        // The profile window's model when the root hands
+        // one over: landing shows what it loaded.
+        _model = StateObject(wrappedValue: model
+            ?? TVChannelListModel(container: container))
     }
 
     // MARK: - Inputs as values
@@ -384,7 +388,15 @@ struct TVGuideView: View {
                 detailChannelKey = key
             }
         }
-        .onChange(of: model.channelsVersion) { _, _ in ensureFocus() }
+        .onChange(of: model.channelsVersion) { _, _ in
+            ensureFocus()
+            ProfilePreloadLogV2.shared.noteFirstPaint(
+                rows: model.rows.count, surface: "Guide")
+        }
+        .onAppear {
+            ProfilePreloadLogV2.shared.noteFirstPaint(
+                rows: model.rows.count, surface: "Guide")
+        }
         .sheet(isPresented: $showingAddSource) { TVAddSourceView() }
     }
 

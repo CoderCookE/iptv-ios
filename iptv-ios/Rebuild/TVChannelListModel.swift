@@ -120,6 +120,13 @@ final class TVChannelListModel: ObservableObject {
     /// here — a category pick must never sit out the load
     /// debounce).
     private var lastAppliedFilter: GuideFilterV2?
+    /// The filter the profile window ran (or is running)
+    /// in this very model (ProfilePreloadV2). The tab's
+    /// first rebuild for that filter adopts it instead
+    /// of rescanning; a different filter, or any later
+    /// data change, rebuilds for real.
+    private var preloadedFilter: GuideFilterV2?
+    private var preloadInFlight = false
 
     init(container: ModelContainer, pageSize: Int = GuideCatalogConstants.pageSize) {
         self.catalog = GuideCatalogService(container: container)
@@ -137,6 +144,27 @@ final class TVChannelListModel: ObservableObject {
         loadProgressTick: Int,
         loadInFlight: Bool = false
     ) async {
+        // Adoption, before the gate: the preload's key
+        // is not the tab's key (the tab's carries load
+        // signals the gate could not know), so the FILTER
+        // is the identity - matched the signature's way,
+        // because favorite keys arrive in set order here
+        // and fetch order there. Still running: return
+        // without marking, the model publishes when it
+        // lands and a later key change re-checks. Landed:
+        // consume it and mark the tab's key, so the next
+        // load tick rescans exactly as it always did.
+        if !key.hasPrefix("preload|"), let preloaded = preloadedFilter,
+           preloaded.kidsRestriction == filter.kidsRestriction,
+           GuidePreloadSignatureV2(profileId: nil, filter: preloaded)
+               .matches(filter) {
+            if preloadInFlight { return }
+            if hasLoadedOnce {
+                preloadedFilter = nil
+                rebuildGate.markLoaded(key)
+                return
+            }
+        }
         guard rebuildGate.shouldLoad(forKey: key) else { return }
         if loadInFlight, lastAppliedFilter == filter {
             // The iPhone Guide's debounce: this task is
@@ -167,6 +195,20 @@ final class TVChannelListModel: ObservableObject {
         lastAppliedFilter = filter
         apply(result, firstPage: firstPage.rows, pageKeyCount: firstKeyCount)
         rebuildGate.markLoaded(key)
+    }
+
+    /// The profile window's core, in this model: the
+    /// same rebuild the tab would have owed on landing,
+    /// run behind the loading screen instead.
+    func preload(filter: GuideFilterV2) async {
+        preloadedFilter = filter
+        preloadInFlight = true
+        await rebuild(
+            // Unique per run: a second profile with the
+            // same sources must rescan, not meet the gate.
+            key: "preload|" + UUID().uuidString,
+            filter: filter, refreshEpoch: 0, loadProgressTick: 0)
+        preloadInFlight = false
     }
 
     private func apply(

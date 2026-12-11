@@ -198,9 +198,10 @@ struct TVOnDemandView: View {
     /// iPhone tab's rule).
     @State private var dedupedForEpoch = 0
 
-    init(container: ModelContainer) {
+    init(container: ModelContainer, model: TVOnDemandModel? = nil) {
         self.container = container
-        _model = StateObject(wrappedValue: TVOnDemandModel(container: container))
+        _model = StateObject(wrappedValue: model
+            ?? TVOnDemandModel(container: container))
         _services = State(initialValue: TVOnDemandServices(container: container))
     }
 

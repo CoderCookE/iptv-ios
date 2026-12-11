@@ -1110,6 +1110,12 @@ struct BackgroundWorkDiagnosticsV2: View {
                 Text("Duplicate cleanup last held \(UserDefaults.standard.integer(forKey: "bulkJob.v1.dedupe.candidates").formatted()) candidate titles in memory - the duplicates and re-keys, not the whole catalog.")
             }
             Text("Unchanged library, no pass: each job remembers what it ran against and skips until a load changes it.")
+            // The profile window's last run, step by step
+            // (ProfilePreloadV2): whether the 10 seconds
+            // were used is a reading here, not a guess.
+            ForEach(ProfilePreloadLogV2.shared.lines, id: \.self) { line in
+                Text(line)
+            }
         }
         .font(.subheadline)
         .foregroundStyle(.secondary)

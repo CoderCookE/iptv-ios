@@ -74,9 +74,9 @@ final class PosterImageCache {
     /// whole. Decoration stays decoration - any failure
     /// is nil and the placeholder stays.
     @concurrent
-    nonisolated static func fetchPoster(from url: URL) async -> UIImage? {
+    nonisolated static func fetchPoster(from url: URL, timeout: Double = 20) async -> UIImage? {
         var request = URLRequest(url: url)
-        request.timeoutInterval = 20
+        request.timeoutInterval = timeout
         guard let (data, _) = try? await URLSession.shared.data(for: request),
               data.count <= 12 * 1024 * 1024,
               let full = UIImage(data: data) else { return nil }

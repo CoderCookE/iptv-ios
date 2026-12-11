@@ -24,6 +24,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — the loading window, used", lines: [
+            "Picking a profile actually uses the loading time now. On the Apple TV it was landing almost immediately and the Guide then owed everything; now the screen loads your favorites, categories, real guide rows and their guide data first, then On Demand and artwork with whatever time is left, naming each step as it goes. Ten seconds, a little longer only if the essentials are still loading, Start now whenever you want, and no waiting at all when it finishes early. Settings, Data shows exactly how long each step took.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — late, TV stability", lines: [
             "The paused-background-work screen on the Apple TV is a proper screen now, built for the remote: focus starts on Resume, Not now - just watch is one press away, and Menu never throws you out of the app. The old banner sat where the remote could barely reach it.",
             "Resume can no longer walk you back into the same crash. The app remembers which background job was running when it stopped; if the same job stops twice on the same build it stays on hold while everything else resumes, and Settings, Data names it and offers a deliberate retry. A new build always gets a clean chance.",

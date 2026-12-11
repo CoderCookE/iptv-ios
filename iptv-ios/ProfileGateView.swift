@@ -86,7 +86,9 @@ struct ProfileGateView: View {
             if entered {
                 ContentView(rebuildContainer: rebuildContainer, rebuildPreload: preloadV2)
             } else if let enteringProfileName {
-                ProfileLoadingView(profileName: enteringProfileName)
+                ProfileLoadingView(profileName: enteringProfileName) {
+                    preloadV2?.completion.skipped = true
+                }
                     .task {
                         await beginEntry()
                     }
@@ -193,6 +195,7 @@ struct ProfileGateView: View {
         }
         startV2Preload(preloadV2)
         await preloadV2.waitForEntry()
+        ProfilePreloadLogV2.shared.noteLanding(owed: preloadV2.coreOwed)
         entered = true
         // Safe mode holds the whole post-entry stretch -
         // interrupted loads, stale guides, dedupe,
@@ -260,7 +263,8 @@ struct ProfileGateView: View {
         guard let built = V2PreloadBuilder.guideFilter(context: context) else { return }
         holder.start(
             guideFilter: built.filter, signature: built.signature,
-            filmFilter: V2PreloadBuilder.filmFilter(context: context))
+            filmFilter: V2PreloadBuilder.filmFilter(context: context),
+            profileName: enteringProfileName ?? "your profile")
     }
 }
 
@@ -271,16 +275,23 @@ struct ProfileGateView: View {
 /// but the local preload, and the cap guarantees entry.
 struct ProfileLoadingView: View {
     let profileName: String
+    var onStartNow: () -> Void = {}
+    @ObservedObject private var preloadLog = ProfilePreloadLogV2.shared
 
     var body: some View {
         VStack(spacing: 12) {
             ProgressView()
             Text(profileName)
                 .font(.headline)
-            Text("Loading your guide…")
+            // The step it is actually on (Dec 10, 2026):
+            // favorites and categories, guide data, On
+            // Demand - never a spinner with a slogan.
+            Text(preloadLog.currentLine ?? "Loading your guide…")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+            Button("Start now") { onStartNow() }
+                .padding(.top, 8)
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

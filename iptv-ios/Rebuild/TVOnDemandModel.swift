@@ -102,6 +102,14 @@ final class TVOnDemandModel: ObservableObject {
     /// caching them per key is cheap; the key carries
     /// filter, load signals and stamps, so a refresh or
     /// toggle is a different key. Bounded to four.
+    /// What the profile window already did in this
+    /// model (ProfilePreloadV2), by filter signature:
+    /// the tab adopts each finished half and owes only
+    /// the rest.
+    private var preloadedSignature: String?
+    private var preloadGridDone = false
+    private var preloadRailsDone = false
+    private var preloadInFlight = false
     private var railsCache: [String: RailsSnapshot] = [:]
     private var railsCacheOrder: [String] = []
 
@@ -135,6 +143,19 @@ final class TVOnDemandModel: ObservableObject {
         genre: String?,
         loadInFlight: Bool = false
     ) async {
+        // Adoption (ProfilePreloadV2): same filter, no
+        // genre - the window's finished halves are this
+        // tab's, marked under the tab's own key so a
+        // later load or toggle rebuilds for real. A half
+        // still running is never duplicated: return, the
+        // model publishes when it lands.
+        if genre == nil, preloadedSignature == filter.signature {
+            if preloadInFlight { return }
+            if preloadGridDone { gridGate.markLoaded(catalogKey + "|genre:") }
+            if preloadRailsDone { railsGate.markLoaded(catalogKey) }
+            if preloadGridDone { hasLoadedOnce = true }
+            preloadedSignature = nil
+        }
         let railsStale = railsGate.shouldLoad(forKey: catalogKey)
         let gridKey = catalogKey + "|genre:" + (genre ?? "")
         let gridStale = gridGate.shouldLoad(forKey: gridKey)
@@ -209,6 +230,34 @@ final class TVOnDemandModel: ObservableObject {
             }
         }
         hasLoadedOnce = true
+    }
+
+    /// The profile window's On Demand halves, split so
+    /// the budget can take the grid and leave the shelves
+    /// (the rail scan is the one whole-mode walk here,
+    /// and it never starts late - see ProfilePreloadV2).
+    func preloadGrid(filter: FilmLoadFilterV2) async {
+        preloadedSignature = filter.signature
+        preloadGridDone = false
+        preloadRailsDone = false
+        preloadInFlight = true
+        await loadFirstGridPage(filter: filter, genre: nil)
+        preloadGridDone = true
+        hasLoadedOnce = true
+        preloadInFlight = false
+    }
+
+    func preloadRails(filter: FilmLoadFilterV2) async {
+        guard preloadedSignature == filter.signature else { return }
+        preloadInFlight = true
+        let scan = await catalog.railScan(
+            filter: filter, perRailLimit: railLimit)
+        if !Task.isCancelled {
+            await applyRails(scan)
+            hasScannedOnce = true
+            preloadRailsDone = true
+        }
+        preloadInFlight = false
     }
 
     /// Materialise every rail's keys in ONE byKeys (the

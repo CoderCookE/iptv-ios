@@ -37,6 +37,9 @@ struct TVProfileGateView: View {
     @Query private var favorites: [FavoriteV2]
     @EnvironmentObject private var runner: GuideLoadRunner
 
+    /// The window's work and models (ProfilePreloadV2).
+    let preload: TVProfilePreloadV2
+    @ObservedObject private var preloadLog = ProfilePreloadLogV2.shared
     /// Called once a profile is chosen and the preload
     /// budget is spent or the work is done.
     let onChosen: () -> Void
@@ -103,12 +106,14 @@ struct TVProfileGateView: View {
             if let loadingLine {
                 VStack(spacing: 24) {
                     ProgressView()
-                    // A focus stop even while loading: a
-                    // screen with nothing focusable is a
-                    // dead remote.
-                    Button { } label: {
-                        Text(loadingLine)
-                            .font(.system(size: 30, weight: .semibold))
+                    Text(preloadLog.currentLine ?? loadingLine)
+                        .font(.system(size: 30, weight: .semibold))
+                        .foregroundStyle(.white)
+                    // The focus stop, and a real one: the
+                    // window is spent by default, never a
+                    // hostage (Eric, Dec 10, 2026).
+                    Button("Start now") {
+                        preload.completion.skipped = true
                     }
                     .focused($focusedId, equals: "loading")
                 }
@@ -492,21 +497,28 @@ struct TVProfileGateView: View {
             : favorites.count
         loadingLine = PreloadBudgetV2.statusLine(
             favoritesReady: ready, kids: kids, guideLoading: true)
-        let completion = PreloadCompletionV2()
-        // The fetch runs on its own and is NEVER awaited
-        // by the gate (the 21:44 hang: a task-group race
-        // against task.value blocks until the fetch ends,
-        // budget or no budget). It sets a flag if it
-        // finishes in time; either way it keeps going in
-        // the runner behind Loading... rows.
-        Task { @MainActor in
-            await runner.fetchOwedGuides()
-            completion.isDone = true
-        }
+        // The window, actually used (Eric, Dec 10, 2026
+        // 23:02: "it lands almost immediately, we don't
+        // even use it"). This used to call ONLY
+        // fetchOwedGuides(), which returns in
+        // milliseconds on a normal launch - no scan, no
+        // rows, no guide data, and the Guide owed all of
+        // it on landing. Now the preload runs the core
+        // first in the tabs' own models (ProfilePreloadV2),
+        // owed guides fetch beside it through the one
+        // runner, and neither is ever awaited by the gate:
+        // the budget polls flags, 10 seconds for the
+        // window, 15 only if the core is still owed,
+        // Start now at once.
+        preload.start(profileName: profile.name)
+        Task { @MainActor in await runner.fetchOwedGuides() }
+        let completion = preload.completion
         Task { @MainActor in
             await PreloadBudgetV2.landWithin(
-                seconds: PreloadBudgetV2.networkSeconds,
-                completion: completion)
+                seconds: PreloadBudgetV2.windowSeconds,
+                completion: completion,
+                coreSeconds: PreloadBudgetV2.coreSeconds)
+            ProfilePreloadLogV2.shared.noteLanding(owed: preload.coreOwed)
             loadingLine = nil
             onChosen()
         }

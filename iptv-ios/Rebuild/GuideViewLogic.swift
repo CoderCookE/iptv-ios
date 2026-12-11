@@ -495,6 +495,18 @@ final class GuideWindowStoreV2: ObservableObject {
         service: GuideCatalogService
     ) async {
         guard signature != loadedSignature else { return }
+        // The profile window already fetched this
+        // (ProfilePreloadV2): first fetch only, taken
+        // once, so landing paints programmes instead of
+        // owing 300 channels x 12 hours - and any later
+        // signature change refetches for real.
+        if loadedSignature == nil,
+           let preloaded = ProfilePreloadWindowCacheV2.shared.take(
+               matching: signature) {
+            programmesByChannel = preloaded
+            loadedSignature = signature
+            return
+        }
         let result = await service.window(
             channelIds: signature.channelIds,
             windowStart: signature.windowStart,

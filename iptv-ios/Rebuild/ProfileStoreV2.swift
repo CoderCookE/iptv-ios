@@ -639,7 +639,20 @@ enum ParentPinV2 {
 /// rest finishes behind Loading... rows. Fast work means
 /// no hold at all.
 nonisolated enum PreloadBudgetV2 {
-    static let networkSeconds: Double = 8
+    /// Eric's window (Dec 10, 2026 23:02): 10 seconds
+    /// after a profile is picked, spent on real work -
+    /// see ProfilePreloadV2 for the audit that found it
+    /// landing in milliseconds and the sequence that
+    /// uses it now.
+    static let windowSeconds: Double = 10
+    /// The core's longer leash: favorites, categories,
+    /// real guide rows and their guide data may hold the
+    /// screen this long, and not a second longer.
+    /// Nice-to-haves never extend anything.
+    static let coreSeconds: Double = 15
+    /// A nice-to-have step starts only inside this.
+    static let extraCutoffSeconds: Double = 7
+    static let networkSeconds: Double = windowSeconds
     static func shouldHold(
         elapsed: Double, localDone: Bool, networkDone: Bool
     ) -> Bool {
@@ -678,10 +691,23 @@ nonisolated enum PreloadBudgetV2 {
     /// or a panel does can extend it.
     @MainActor
     static func landWithin(
-        seconds: Double, completion: PreloadCompletionV2
+        seconds: Double, completion: PreloadCompletionV2,
+        coreSeconds: Double? = nil
     ) async {
-        let deadline = Date().addingTimeInterval(max(0, seconds))
-        while !completion.isDone, Date() < deadline {
+        let started = Date()
+        let deadline = started.addingTimeInterval(max(0, seconds))
+        // The core's leash (Dec 10, 2026 23:04, Eric:
+        // "make sure there is at least something
+        // usable"): past the window, only a core still
+        // owed holds the screen, and only to its own
+        // hard cap. Start now ends it at once. Still
+        // slices and flags - nothing here awaits work.
+        let coreDeadline = started.addingTimeInterval(
+            max(seconds, coreSeconds ?? seconds))
+        while !completion.isDone, !completion.skipped {
+            let now = Date()
+            if now >= coreDeadline { break }
+            if now >= deadline, completion.coreDone { break }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
     }
@@ -692,6 +718,11 @@ nonisolated enum PreloadBudgetV2 {
 @MainActor
 final class PreloadCompletionV2 {
     var isDone = false
+    /// Favorites, categories, guide rows and guide data
+    /// are in hand (ProfilePreloadV2).
+    var coreDone = false
+    /// Eric pressed Start now.
+    var skipped = false
     init() {}
 }
 

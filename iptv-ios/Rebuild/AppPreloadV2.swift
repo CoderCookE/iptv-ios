@@ -111,7 +111,8 @@ enum V2PreloadBuilder {
 
     @MainActor
     static func guideFilter(
-        context: ModelContext, defaults: UserDefaults = .standard
+        context: ModelContext, defaults: UserDefaults = .standard,
+        hideUnplayableOverride: Bool? = nil
     ) -> (filter: GuideFilterV2, signature: GuidePreloadSignatureV2)? {
         guard let playlists = try? context.fetch(
                 FetchDescriptor<PlaylistV2>(sortBy: [SortDescriptor(\.createdAt)])),
@@ -139,8 +140,19 @@ enum V2PreloadBuilder {
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, default: false),
             favoriteKeys: favorites.map(\.key),
             onlyGuideData: bool(AppSettingsKey.onlyGuideData, default: false),
-            hideUnplayable: bool(AppSettingsKey.hideUnplayable, default: true),
-            adultVisible: bool(AppSettingsKey.adultVisible, default: false),
+            // The TV Guide has no hide-unplayable control
+            // and always hides; the iPhone reads the
+            // toggle. Adult is the KIDS-EFFECTIVE value
+            // the views read - the raw toggle here made a
+            // kids profile's warmed scan fail its own
+            // signature match and be thrown away whole
+            // (Dec 10, 2026 preload audit).
+            hideUnplayable: hideUnplayableOverride
+                ?? bool(AppSettingsKey.hideUnplayable, default: true),
+            adultVisible: ProfileKindV2.effectiveAdultVisible(
+                setting: bool(AppSettingsKey.adultVisible, default: false),
+                kindRaw: defaults.string(
+                    forKey: AppSettingsKey.activeProfileKind) ?? "standard"),
             searchQuery: "",
             programmeTvgKeys: [],
             hiddenCategories: HiddenCategoriesV2.names(
@@ -180,7 +192,10 @@ enum V2PreloadBuilder {
             localOnly: bool(AppSettingsKey.localOnly, default: false),
             hideWebmOnly: bool(AppSettingsKey.hideWebmOnly, default: false),
             hideUnplayable: bool(AppSettingsKey.hideUnplayable, default: true),
-            adultVisible: bool(AppSettingsKey.adultVisible, default: false),
+            adultVisible: ProfileKindV2.effectiveAdultVisible(
+                setting: bool(AppSettingsKey.adultVisible, default: false),
+                kindRaw: defaults.string(
+                    forKey: AppSettingsKey.activeProfileKind) ?? "standard"),
             hiddenCategories: HiddenCategoriesV2.names(
                 profileSettings.hiddenCategories, kind: .vod)
         )
@@ -199,6 +214,12 @@ struct PreloadWorkV2 {
     var guideScan: (GuideFilterV2, ModelContainer) async -> GuideScanResultV2
     var guidePage: ([String], ModelContainer) async -> [ChannelRow]
     var filmPage: (FilmLoadFilterV2, ModelContainer) async -> FilmPreloadResultV2
+    /// The programme window for the rows about to land
+    /// (Dec 10, 2026: the piece the preload never did,
+    /// so the Guide's first paint always owed it).
+    /// Defaulted so the tests' fakes stay three closures.
+    var guideWindow: ([String], Date, ModelContainer) async
+        -> [String: [ProgrammeRow]] = { _, _, _ in [:] }
 
     /// nonisolated: the live work is the DEFAULT the
     /// holder falls back to, and it is evaluated in
@@ -233,6 +254,11 @@ struct PreloadWorkV2 {
                     toggleHiddenCount: slice.toggleHiddenCount,
                     nextOffset: slice.nextOffset,
                     isComplete: slice.isExhausted)
+            },
+            guideWindow: { ids, start, container in
+                await GuideCatalogService(container: container).window(
+                    channelIds: ids, windowStart: start,
+                    hoursShown: 12).programmesByChannel
             }
         )
     }
@@ -311,7 +337,7 @@ private final class EntryWaitRaceV2 {
     private var continuation: CheckedContinuation<Void, Never>?
     private var preloadDone = false
     private var minimumDone = false
-    private var decided = false
+    private(set) var decided = false
     private var capTask: Task<Void, Never>?
     private var minimumTask: Task<Void, Never>?
 
@@ -373,7 +399,10 @@ final class AppPreloadV2: ObservableObject {
     /// nonisolated: an immutable constant, read from
     /// nonisolated contexts (waitForEntry's default
     /// arguments) — the companion-trap rule (B.3.6).
-    nonisolated static let entryCap: Duration = .seconds(6)
+    nonisolated static let entryCap: Duration = .seconds(10)
+    /// The core's extra leash past the cap (favorites,
+    /// categories, rows, guide data - ProfilePreloadV2).
+    nonisolated static let entryCoreExtra: Duration = .seconds(5)
     /// The loading screen's minimum time on screen, so a
     /// fast preload doesn't flash it for a single frame.
     nonisolated static let entryMinimum: Duration = .milliseconds(300)
@@ -412,6 +441,9 @@ final class AppPreloadV2: ObservableObject {
     /// preload) restarts the preload.
     private var startedGuideSignature: GuidePreloadSignatureV2?
     private var startedFilmSignature: String?
+    /// This run's flags: core ready, Start now pressed.
+    private(set) var completion = PreloadCompletionV2()
+    private(set) var coreOwed: [String] = []
 
     /// The warmed guide scan and its first page, with the
     /// signature they were computed for. Nil until the
@@ -460,7 +492,8 @@ final class AppPreloadV2: ObservableObject {
     func start(
         guideFilter: GuideFilterV2,
         signature: GuidePreloadSignatureV2,
-        filmFilter: FilmLoadFilterV2
+        filmFilter: FilmLoadFilterV2,
+        profileName: String = "your profile"
     ) {
         if startedGuideSignature == signature,
            startedFilmSignature == filmFilter.signature { return }
@@ -473,9 +506,22 @@ final class AppPreloadV2: ObservableObject {
         guidePageKeyCount = 0
         filmPreload = nil
         filmPreloadSignature = nil
+        completion = PreloadCompletionV2()
+        coreOwed = ProfilePreloadCoreV2.owed(
+            scanDone: false, rowsDone: false, windowDone: false)
+        ProfilePreloadWindowCacheV2.shared.clear()
+        let completion = self.completion
         let container = self.container
         let work = self.work
+        // Core first, extras only with time left - the
+        // shared contract in ProfilePreloadV2. This run
+        // may start behind the picker, which is more
+        // time, not less: the cutoff reads the run's own
+        // clock either way.
         task = Task {
+            let log = ProfilePreloadLogV2.shared
+            log.beginRun(profileName: profileName)
+            var started = log.beginStep("Loading favorites and categories…")
             let scan = await work.guideScan(guideFilter, container)
             guard !Task.isCancelled else { return }
             let slice = Array(scan.keys.prefix(GuideCatalogConstants.pageSize))
@@ -485,10 +531,68 @@ final class AppPreloadV2: ObservableObject {
             self.guideScan = scan
             self.guideFirstPage = page
             self.guidePageKeyCount = slice.count
+            log.finishStep("Favorites, categories and guide rows", since: started,
+                           detail: "\(scan.matchingCount) channels, "
+                               + "\(scan.categoryCounts.count) categories, "
+                               + "\(page.count) rows ready")
+            self.coreOwed = ProfilePreloadCoreV2.owed(
+                scanDone: true, rowsDone: true, windowDone: false)
+            started = log.beginStep("Loading guide data…")
+            let favoriteKeys = Array(guideFilter.favoriteKeys
+                .filter { guideFilter.kidsRestriction.allowsChannel($0) }
+                .prefix(100))
+            let favorites = favoriteKeys.isEmpty
+                ? [] : await work.guidePage(favoriteKeys, container)
+            let rows = page + favorites.filter { favorite in
+                !page.contains { $0.key == favorite.key }
+            }
+            if !rows.isEmpty {
+                let windowStart = GuideWindowMath.windowStart(for: Date())
+                let ids = rows.map(\.tvgKey)
+                let programmes = await work.guideWindow(ids, windowStart, container)
+                ProfilePreloadWindowCacheV2.shared.store(
+                    channelIds: ids, windowStart: windowStart, hours: 12,
+                    programmes: programmes)
+                log.finishStep("Guide data", since: started,
+                               detail: "\(programmes.count) channels with "
+                                   + "programs, favorites included")
+            } else {
+                log.finishStep("Guide data", since: started, detail: "no rows yet")
+            }
+            guard !Task.isCancelled else { return }
+            self.coreOwed = []
+            completion.coreDone = true
+            if ProfilePreloadCoreV2.mayStartExtra(elapsed: log.elapsedSeconds) {
+                started = log.beginStep("Loading channel logos…")
+                let fetched = await ProfilePreloadImagesV2.prefetch(
+                    rows.map(\.logoURL), cap: ProfilePreloadImagesV2.logoCap)
+                log.finishStep("Channel logos", since: started,
+                               detail: "\(fetched) fetched")
+            }
+            guard !Task.isCancelled else { return }
+            guard ProfilePreloadCoreV2.mayStartExtra(
+                elapsed: log.elapsedSeconds) else {
+                log.note("On Demand: not started in the window (core took "
+                    + "the time); it loads on first open.")
+                completion.isDone = true
+                return
+            }
+            started = log.beginStep("Loading On Demand…")
             let films = await work.filmPage(filmFilter, container)
             guard !Task.isCancelled else { return }
             self.filmPreload = films
             self.filmPreloadSignature = filmFilter.signature
+            log.finishStep("On Demand first slice", since: started,
+                           detail: "\(films.rows.count) titles ready")
+            if ProfilePreloadCoreV2.mayStartExtra(elapsed: log.elapsedSeconds) {
+                started = log.beginStep("Loading posters…")
+                let fetched = await ProfilePreloadImagesV2.prefetch(
+                    films.rows.map(\.posterURL),
+                    cap: ProfilePreloadImagesV2.posterCap)
+                log.finishStep("Posters", since: started,
+                               detail: "\(fetched) fetched")
+            }
+            completion.isDone = true
         }
     }
 
@@ -538,9 +642,27 @@ final class AppPreloadV2: ObservableObject {
         let race = EntryWaitRaceV2()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             race.begin(continuation)
+            let completion = self.completion
             let capTask = Task {
                 try? await sleep(cap)
+                // The core's leash: past Eric's 10 seconds
+                // only a core still owed holds the screen,
+                // and only for the extra - then entry, with
+                // the diagnostics naming what is owed.
+                if !completion.coreDone, !completion.skipped {
+                    try? await sleep(AppPreloadV2.entryCoreExtra)
+                }
                 race.capElapsed()
+            }
+            // Start now: a flag the loading screen sets,
+            // read in slices - the wait still never awaits
+            // the work itself.
+            Task {
+                while !completion.skipped, !race.decided {
+                    try? await Task.sleep(nanoseconds: 100_000_000)
+                    if Task.isCancelled { return }
+                }
+                if completion.skipped { race.capElapsed() }
             }
             let minimumTask = Task {
                 try? await sleep(minimum)
