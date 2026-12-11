@@ -2038,3 +2038,43 @@ TmdbRailsScrollHistoryTests, written not run — run it
 first, with OnDemandTmdbRailTests, TmdbServiceV2Tests,
 PlaylistCategoriesV2Tests, SetupSyncV2Tests,
 GuideCatalogServiceTests, ColdLaunchOnDemandTests.
+
+## Series grouping (Eric, Dec 10, 2026: "Can movies group together, so that each episode is in the same card?")
+
+Design settled, slice one shipped, the rest its own
+milestone — TV mode must not half-land. **Identity
+(shipped, `ShowIdentityV2` + tests):** first SxxExx marker
+(spaced or contiguous — Eric's catalog writes spaced, which
+the merge key's marker never read) splits the title; show =
+cleaned prefix, (YYYY) lifted, trailing quality dropped;
+key = normalised title + year. No marker = its own card,
+never guessed. Yearless same-title collisions are the
+documented limit; a matched TMDB id later outranks the
+title key. 1x04 and bare "Episode 4" join only with a real
+fixture. **Storage (slice two):** stamp `showKey/season/
+episode` on FilmV2 at ingest (lightweight schema addition,
+indexed showKey) plus ShowV2 bookkeeping records (poster,
+year, season/episode counts, source slugs) recounted at
+load boundaries like category bookkeeping, for the same
+anti-drift reasons — never read-time grouping over 1.17M
+rows, never chunk increments. Backfill existing stores in
+a background actor, paged by kind, honest progress, TV
+mode stays episode cards until the stamp pass completes,
+then flips whole. **UI (slice three, iOS+TV):** TV grid and
+rails page ShowV2 (bounded slices, first paint unchanged);
+detail = seasons, episode list by indexed showKey, resume
+per episode; Continue Watching keeps episode resume rows
+and names show + SxxExx, next-episode when one finishes;
+search returns shows plus episode hits that open the show
+at that episode; TMDB rails match at show level.
+Favourites/history/deletion compose: resume stays
+episode-keyed, so delete-recently-watched and tombstones
+need no change. **Movies (slice four, cheap once identity
+exists):** quality variants are separate cards today
+(titles keep 4K/HD words); dedupe identity reads
+`droppingQuality`, sources become the card's choices.
+Counts: not estimable honestly from fixtures — the
+backfill's first pass is the number (1.17M films+episodes;
+at a typical 30–60 episodes a show, TV mode likely drops
+from hundreds of thousands of cards to tens of thousands,
+to be replaced by the real count when counted).
