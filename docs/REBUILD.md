@@ -1407,7 +1407,9 @@ test stops the line).
   on both platforms — capped, ephemeral, scheme filled in,
   address never logged, same secret rules; TV export skipped
   (nowhere to export to); a LAN listener deferred as a new
-  authenticated surface, not a reuse of the loopback proxy.
+  authenticated surface, not a reuse of the loopback proxy -
+  later dropped Dec 11, 2026 at Eric's call (see the 01:04 note
+  at the end of this document); not pending work.
 
   **MP4 on demand fixed** (The Pawnshop and Sita, identical
   -1001s): the proxy relay buffered the upstream body WHOLE
@@ -1600,7 +1602,8 @@ test stops the line).
   **M11's recorded cuts, for a later slice to pick up
   deliberately:** TMDB rails on TV and imported
   YouTube/Vimeo on TV (M11c, unchanged); the LAN config
-  listener (a new authenticated surface, M11d); iCloud
+  listener (a new authenticated surface, M11d - dropped Dec 11,
+  2026 at Eric's call, so no longer a cut to pick up); iCloud
   Keychain for secrets (shared access group + migration,
   needs two real devices — M11e's per-device entry is the
   honest path until then); and a dynamic Top Shelf
@@ -2417,7 +2420,8 @@ ordering by current profile + entries/sec ETA; poster/logo
 prefetch + iOS preload budget; rail switches per-profile +
 the active-profile device-local decision; recently-watched
 and imported sync + imported on TV; movie quality dedupe;
-LAN listener, iCloud Keychain, dynamic Top Shelf; health
+LAN listener (dropped Dec 11, 2026 at Eric's call - out of
+the queue), iCloud Keychain, dynamic Top Shelf; health
 checks skipped unless reopened; remux B2/B3 last, only
 with Eric's explicit go.
 
@@ -2505,7 +2509,8 @@ entries/sec ETA; poster/logo prefetch + iOS preload budget
 reuse; PIN-gated profile delete; adult-toggle EPG owed
 trigger; rail switches per-profile; recently-watched and
 imported sync + imported on TV; movie quality dedupe; LAN
-listener, iCloud Keychain, dynamic Top Shelf; remux B2/B3
+listener (dropped Dec 11, 2026 at Eric's call - out of the
+queue), iCloud Keychain, dynamic Top Shelf; remux B2/B3
 last, only with Eric's explicit go. None of those shipped in
 the kids run — the approval fix was the run.
 
@@ -2893,13 +2898,16 @@ timings in Settings -> Data. TV holder owns the tabs' models.
 per-tier spill on disk; corrupt guide keeps yesterday's programmes. No
 checkpoint, stated in code. **VLC controls (23:11, video played fine):**
 iPhone transport bar (scrub, +-10, play/pause, clocks), live pause, buffering
-pill; audio/subtitle track selection QUEUED as its own slice. Player-state
+pill; audio/subtitle track selection queued then as its own slice, since
+made optional and undecided pending Eric (Dec 11, 2026; see the 01:04 note
+at the end). Player-state
 floods coalesce with playhead summaries. **Copy diagnostics at the top**
 (23:09) on every diagnostics surface; tvOS first focus stop, no fake pasteboard.
 **TMDB rails held** (23:16 pop-ins): TmdbRailsCenterV2 per profile+filter,
 instant return, stale revalidate behind, preload warms the same center.
 
-Still queued, in order: entries/sec ETA; libvlc audio/subtitle tracks;
+Still queued, in order: entries/sec ETA; libvlc audio/subtitle tracks (no
+longer queued - optional and undecided pending Eric as of Dec 11, 2026);
 recently-viewed and other features only when Eric lifts stability-first;
 remux bridge B2/B3 and the open decisions already recorded above.
 
@@ -2923,11 +2931,15 @@ pass 2: 78 files, no missing V2 types, no duplicate suites, tonight's changed
 signatures checked by reference search (new fields defaulted, labels unchanged
 at nil rate); suites still written-not-run.
 
-Deferred plainly: **libvlc audio/subtitle tracks are next** - the MobileVLCKit
-track API spelling cannot be verified on this machine (no Pods, no Xcode), and
-guessing it late at night risks breaking the build Eric is stability-testing;
-land it when a build can check it, or from a header dump. Recently-viewed
-channels wait behind it; stability-first still stands.
+Deferred plainly: **libvlc audio/subtitle tracks** - called "next" that night,
+since changed: optional and undecided pending Eric's call (Dec 11, 2026), not
+committed queued work and not next. What it would do: choose audio/subtitle
+tracks in VLC-routed playback, e.g. MKV films. The verification blocker, if he
+picks it: the MobileVLCKit/TVVLCKit track API spelling cannot be verified on
+this machine (no Pods, no Xcode), and guessing it risks breaking the build
+Eric is stability-testing; land it only when a build can check it, or from a
+header dump. Recently-viewed channels were behind it that night;
+stability-first still stands.
 
 **Sync reconciliation, audited (Eric, Dec 10, 2026 23:34-23:38 EST: rename
 never reached the TV; "clicking sync now doesn't change any of the sync
@@ -3014,7 +3026,10 @@ iOS-gated lines (WebKit embed, MobileVLCKit); clean slice extracts the model,
 TVVLCKit, plain no-embed message. Movie quality dedupe - identity pass at
 1.17M rows, hash-scan + kill switch, picker exists as its surface. LAN config
 listener - new network/security surface, off by default + code gate; KVS
-diagnostics removed its urgency.
+diagnostics removed its urgency. CLOSED Dec 11, 2026: dropped at Eric's call,
+not deferred and no longer on this list - iCloud sync of setup/profiles plus
+KVS diagnostics (the TV's last diagnostics readable on iPhone) cover what it
+was for. See the 01:04 note at the end.
 
 Bundle IDs unify - STEPS ONLY, deliberately: the local pbxproj may lag Eric's
 own commits, and pushing it blind could clobber his project. In Xcode: iptv-tv
@@ -3262,3 +3277,31 @@ seam was verified, not missed. The iPhone grid's Equatable gate carries
 a kids signature (id, name, approved count) so a menu cannot offer
 stale state. Tests written, not run; the hold menu itself, its height
 with several kids, and focus in it are device-only.
+
+**01:04, two queue decisions (Eric, Dec 11, 2026).** "I don't care about
+the LanListner, the `VLC audio/subtitle tracks` I'm not sure will have any
+impact?" Recorded here, and every earlier mention above updated in place so
+nothing still presents either item as committed pending work; the reasoning
+trail stays.
+
+(1) **LAN config listener: dropped at Eric's call - not deferred.** The
+history, honestly: considered beside config import (M11d), deferred as a new
+authenticated surface rather than a reuse of the loopback proxy, carried in
+M11's recorded cuts and the approved queue, then deferred again Dec 10 night
+as a new network/security surface (off by default + code gate) whose urgency
+KVS diagnostics removed. Dec 11 Eric closed it: he does not care about it.
+iCloud sync of setup/profiles plus KVS diagnostics (the TV's last diagnostics
+readable on iPhone) cover what it was for. It is out of the queue, the cuts,
+and the deferred list; it is not pending work.
+
+(2) **VLC audio/subtitle tracks: optional and undecided pending Eric.** He is
+unsure it will have any impact; Atlas is explaining the impact in chat, and
+no decision is recorded here beyond that. It is no longer committed queued
+work and it is not "next." What it would do: choose audio/subtitle tracks in
+VLC-routed playback, e.g. MKV films. The verification blocker stands if he
+picks it: the MobileVLCKit/TVVLCKit track API spelling cannot be verified on
+this machine (no Pods, no Xcode), so it would land only when a build can
+check it, or from a header dump - never guessed.
+
+Docs only: neither feature was built, no app code touched, no version stamp
+bump (stamps are for app-code commits).
