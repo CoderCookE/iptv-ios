@@ -206,6 +206,11 @@ enum AppSettingsKey {
     /// purpose, like the buffer - the A8 TV and the phone
     /// want different answers, so this never syncs.
     static let decodeMode = "decodeModeV2"
+    /// Weak-stream experiment choice (WeakStreamV2):
+    /// "auto", "on" or "off". Device-local for the same
+    /// reason as decodeMode - the A8 TV and the phone
+    /// want different answers.
+    static let weakStreamMode = "weakStreamModeV2"
 }
 
 /// A hidden-rail set: the ids of the On Demand rails the user

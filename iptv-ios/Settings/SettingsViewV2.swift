@@ -906,6 +906,7 @@ struct SettingsContentViewV2: View {
             QualitySettingsSectionV2()
             BufferSettingsSectionV2()
             DecodingSettingsSectionV2()
+            WeakStreamSettingsSectionV2()
             Section("Diagnostics") {
                 subRow("VPN", subtitle: vpnStatusText) {
                     List { vpnSection }
