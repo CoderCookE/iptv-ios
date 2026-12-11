@@ -2,17 +2,20 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- iCloud Key-Value Storage only — no CloudKit containers, no
-	     server. This is what lets NSUbiquitousKeyValueStore sync
-	     the settings (see ICloudSettingsSync.swift). Wired in the
-	     project via CODE_SIGN_ENTITLEMENTS; in Xcode it also shows
-	     up under Signing &amp; Capabilities → iCloud → Key-Value
-	     Storage. The $(TeamIdentifierPrefix)$(CFBundleIdentifier)
-	     value is the standard per-app key-value store id — so the
-	     TV keeps its own settings store, separate from the iPhone
-	     app's (different bundle id). Settings do not overwrite
-	     each other across devices. -->
+	<!-- iCloud Key-Value Storage only - no CloudKit containers, no
+	     server. ONE SHARED STORE for the iPhone and Apple TV apps
+	     (Eric, Dec 10 2026: "we want the iOS and appletv app to
+	     sync"): both targets name the iPhone app's identifier,
+	     codercooke.iptv-ios, so the TV joins the store the iPhone
+	     already syncs to and nothing already there is lost. Same
+	     team, so one ubiquity-kvstore-identifier is all Apple asks
+	     in the entitlements; Xcode automatic signing still has to
+	     regenerate both provisioning profiles with the iCloud
+	     Key-Value Storage capability on both App IDs - a plist edit
+	     alone does not prove provisioning. What rides the store,
+	     and what never does (secrets, catalog): ICloudSettingsSync
+	     and SetupSyncV2. -->
 	<key>com.apple.developer.ubiquity-kvstore-identifier</key>
-	<string>$(TeamIdentifierPrefix)$(CFBundleIdentifier)</string>
+	<string>$(TeamIdentifierPrefix)codercooke.iptv-ios</string>
 </dict>
 </plist>

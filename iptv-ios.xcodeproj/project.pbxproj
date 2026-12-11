@@ -6,6 +6,11 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXBuildFile section */
+		3BCAD5681FC29763395D38FF /* Pods_iptv_ios.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E255AD99DD78B29B0115949A /* Pods_iptv_ios.framework */; };
+		A3B48B4FA193614FB6BA75FA /* Pods_iptv_tv.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E5A5F7C113D4C0EDFC13D6A2 /* Pods_iptv_tv.framework */; };
+/* End PBXBuildFile section */
+
 /* Begin PBXContainerItemProxy section */
 		E8C90B8A30C5E01300515C6B /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -24,6 +29,13 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		00F38F131449164BE77BF90D /* Pods-iptv-tv.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-tv.release.xcconfig"; path = "Target Support Files/Pods-iptv-tv/Pods-iptv-tv.release.xcconfig"; sourceTree = "<group>"; };
+		40C7CF0EF0FB440B534EFEB6 /* Pods-iptv-ios.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-ios.debug.xcconfig"; path = "Target Support Files/Pods-iptv-ios/Pods-iptv-ios.debug.xcconfig"; sourceTree = "<group>"; };
+		480596B44D2545848460BE27 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		C4CB4E9FABE84AE5A8E7F1BC /* Pods-iptv-tv.debug.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-tv.debug.xcconfig"; path = "Target Support Files/Pods-iptv-tv/Pods-iptv-tv.debug.xcconfig"; sourceTree = "<group>"; };
+		D76CD900E14D12D64943C476 /* Pods-iptv-ios.release.xcconfig */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = text.xcconfig; name = "Pods-iptv-ios.release.xcconfig"; path = "Target Support Files/Pods-iptv-ios/Pods-iptv-ios.release.xcconfig"; sourceTree = "<group>"; };
+		E255AD99DD78B29B0115949A /* Pods_iptv_ios.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_iptv_ios.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		E5A5F7C113D4C0EDFC13D6A2 /* Pods_iptv_tv.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = Pods_iptv_tv.framework; sourceTree = BUILT_PRODUCTS_DIR; };
 		E8C90B7A30C5E01200515C6B /* iptv-ios.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "iptv-ios.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E8C90B8930C5E01300515C6B /* iptv-iosTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "iptv-iosTests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
 		E8C90B9330C5E01300515C6B /* iptv-iosUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = "iptv-iosUITests.xctest"; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -58,6 +70,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3BCAD5681FC29763395D38FF /* Pods_iptv_ios.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -79,12 +92,33 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				A3B48B4FA193614FB6BA75FA /* Pods_iptv_tv.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
+		4106A9BCE03BD4534E6EB121 /* Pods */ = {
+			isa = PBXGroup;
+			children = (
+				40C7CF0EF0FB440B534EFEB6 /* Pods-iptv-ios.debug.xcconfig */,
+				D76CD900E14D12D64943C476 /* Pods-iptv-ios.release.xcconfig */,
+				C4CB4E9FABE84AE5A8E7F1BC /* Pods-iptv-tv.debug.xcconfig */,
+				00F38F131449164BE77BF90D /* Pods-iptv-tv.release.xcconfig */,
+			);
+			path = Pods;
+			sourceTree = "<group>";
+		};
+		DBF6D45658365AD33CB560BA /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				E255AD99DD78B29B0115949A /* Pods_iptv_ios.framework */,
+				E5A5F7C113D4C0EDFC13D6A2 /* Pods_iptv_tv.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
 		E8C90B7130C5E01200515C6B = {
 			isa = PBXGroup;
 			children = (
@@ -93,6 +127,9 @@
 				E8C90B9630C5E01300515C6B /* iptv-iosUITests */,
 				E8C90B7B30C5E01200515C6B /* Products */,
 				E8C90C0230C5E01300515C6B /* iptv-tv */,
+				480596B44D2545848460BE27 /* Info.plist */,
+				4106A9BCE03BD4534E6EB121 /* Pods */,
+				DBF6D45658365AD33CB560BA /* Frameworks */,
 			);
 			sourceTree = "<group>";
 		};
@@ -114,9 +151,11 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = E8C90B9D30C5E01300515C6B /* Build configuration list for PBXNativeTarget "iptv-ios" */;
 			buildPhases = (
+				584D1385236EE08631E54D80 /* [CP] Check Pods Manifest.lock */,
 				E8C90B7630C5E01200515C6B /* Sources */,
 				E8C90B7730C5E01200515C6B /* Frameworks */,
 				E8C90B7830C5E01200515C6B /* Resources */,
+				30F407915C58FD765E9586B6 /* [CP] Embed Pods Frameworks */,
 			);
 			buildRules = (
 			);
@@ -126,8 +165,6 @@
 				E8C90B7C30C5E01200515C6B /* iptv-ios */,
 			);
 			name = "iptv-ios";
-			packageProductDependencies = (
-			);
 			productName = "iptv-ios";
 			productReference = E8C90B7A30C5E01200515C6B /* iptv-ios.app */;
 			productType = "com.apple.product-type.application";
@@ -149,8 +186,6 @@
 				E8C90B8C30C5E01300515C6B /* iptv-iosTests */,
 			);
 			name = "iptv-iosTests";
-			packageProductDependencies = (
-			);
 			productName = "iptv-iosTests";
 			productReference = E8C90B8930C5E01300515C6B /* iptv-iosTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
@@ -172,8 +207,6 @@
 				E8C90B9630C5E01300515C6B /* iptv-iosUITests */,
 			);
 			name = "iptv-iosUITests";
-			packageProductDependencies = (
-			);
 			productName = "iptv-iosUITests";
 			productReference = E8C90B9330C5E01300515C6B /* iptv-iosUITests.xctest */;
 			productType = "com.apple.product-type.bundle.ui-testing";
@@ -182,9 +215,11 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = E8C90C0730C5E01300515C6B /* Build configuration list for PBXNativeTarget "iptv-tv" */;
 			buildPhases = (
+				83ED31B2498EFF22EB92B661 /* [CP] Check Pods Manifest.lock */,
 				E8C90C0330C5E01300515C6B /* Sources */,
 				E8C90C0430C5E01300515C6B /* Frameworks */,
 				E8C90C0530C5E01300515C6B /* Resources */,
+				7612499A52852E0A64C62843 /* [CP] Embed Pods Frameworks */,
 			);
 			buildRules = (
 			);
@@ -195,8 +230,6 @@
 				E8C90C0230C5E01300515C6B /* iptv-tv */,
 			);
 			name = "iptv-tv";
-			packageProductDependencies = (
-			);
 			productName = "iptv-tv";
 			productReference = E8C90C0130C5E01300515C6B /* iptv-tv.app */;
 			productType = "com.apple.product-type.application";
@@ -279,6 +312,95 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		30F407915C58FD765E9586B6 /* [CP] Embed Pods Frameworks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-iptv-ios/Pods-iptv-ios-frameworks-${CONFIGURATION}-input-files.xcfilelist",
+			);
+			inputPaths = (
+			);
+			name = "[CP] Embed Pods Frameworks";
+			outputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-iptv-ios/Pods-iptv-ios-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-iptv-ios/Pods-iptv-ios-frameworks.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		584D1385236EE08631E54D80 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-iptv-ios-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+		7612499A52852E0A64C62843 /* [CP] Embed Pods Frameworks */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-iptv-tv/Pods-iptv-tv-frameworks-${CONFIGURATION}-input-files.xcfilelist",
+			);
+			inputPaths = (
+			);
+			name = "[CP] Embed Pods Frameworks";
+			outputFileListPaths = (
+				"${PODS_ROOT}/Target Support Files/Pods-iptv-tv/Pods-iptv-tv-frameworks-${CONFIGURATION}-output-files.xcfilelist",
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "\"${PODS_ROOT}/Target Support Files/Pods-iptv-tv/Pods-iptv-tv-frameworks.sh\"\n";
+			showEnvVarsInLog = 0;
+		};
+		83ED31B2498EFF22EB92B661 /* [CP] Check Pods Manifest.lock */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"${PODS_PODFILE_DIR_PATH}/Podfile.lock",
+				"${PODS_ROOT}/Manifest.lock",
+			);
+			name = "[CP] Check Pods Manifest.lock";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Pods-iptv-tv-checkManifestLockResult.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "diff \"${PODS_PODFILE_DIR_PATH}/Podfile.lock\" \"${PODS_ROOT}/Manifest.lock\" > /dev/null\nif [ $? != 0 ] ; then\n    # print error to STDERR\n    echo \"error: The sandbox is not in sync with the Podfile.lock. Run 'pod install' or update your CocoaPods installation.\" >&2\n    exit 1\nfi\n# This output is used by Xcode 'outputs' to avoid re-running this script phase.\necho \"SUCCESS\" > \"${SCRIPT_OUTPUT_FILE_0}\"\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		E8C90B7630C5E01200515C6B /* Sources */ = {
@@ -448,16 +570,18 @@
 		};
 		E8C90B9E30C5E01300515C6B /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 40C7CF0EF0FB440B534EFEB6 /* Pods-iptv-ios.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = iptv-ios/iptv-ios.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "iptv-ios/iptv-ios.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 6M2UU4794F;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -482,16 +606,18 @@
 		};
 		E8C90B9F30C5E01300515C6B /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = D76CD900E14D12D64943C476 /* Pods-iptv-ios.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = iptv-ios/iptv-ios.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "iptv-ios/iptv-ios.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 6M2UU4794F;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -600,15 +726,17 @@
 		};
 		E8C90C0830C5E01300515C6B /* Debug */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = C4CB4E9FABE84AE5A8E7F1BC /* Pods-iptv-tv.debug.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = iptv-tv/iptv-tv.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "iptv-tv/iptv-tv.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 6M2UU4794F;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -632,15 +760,17 @@
 		};
 		E8C90C0930C5E01300515C6B /* Release */ = {
 			isa = XCBuildConfiguration;
+			baseConfigurationReference = 00F38F131449164BE77BF90D /* Pods-iptv-tv.release.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
-				CODE_SIGN_ENTITLEMENTS = iptv-tv/iptv-tv.entitlements;
+				CODE_SIGN_ENTITLEMENTS = "iptv-tv/iptv-tv.entitlements";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = 6M2UU4794F;
 				ENABLE_PREVIEWS = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = NO;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				LD_RUNPATH_SEARCH_PATHS = (

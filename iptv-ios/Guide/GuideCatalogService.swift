@@ -1,0 +1,1286 @@
+// GuideCatalogService.swift
+//
+// The Guide's catalog service — Milestone 3 of the rebuild
+// (docs/REBUILD.md B.2 / B.3 / B.7): v1's two-stage
+// GuideCatalog, rebuilt as an actor over the v2 store.
+//
+// The two stages survive, because they were right:
+//   Stage 1 — scan(filter): ONE chunked pass over LIGHT
+//   channel rows (propertiesToFetch: only the fields the
+//   filters read), the enabled-slugs test as the fetch's
+//   ONLY predicate, every remaining clause applied in plain
+//   Swift over the copied-out values — and the counts the
+//   drawer and empty states need computed in the same pass,
+//   as byproducts (B.2): nothing recounts, ever.
+//   Stage 2 — page(keys:): the grid pages over the scan's
+//   key list; each page fetches its rows by key (an indexed
+//   IN test) and returns them as ChannelRow VALUES in
+//   key-list order. @Model objects never cross to the view
+//   (B.0.2).
+//
+// What changes from v1, per Part B:
+//   - The scan cache lives in the service (B.2: scan results
+//     are cached keyed by the scan's true input set — the
+//     GuideScanCache rule, A.3). A scan whose key equals the
+//     cached one returns the stored result without touching
+//     the store; the favourite keys enter the key ONLY when
+//     the favourites filter is on, so starring a channel
+//     cannot force a rescan whose result cannot differ.
+//   - The programme window fetch and the programme-title
+//     search (v1: GuideProgrammeWindow) are entry points of
+//     this service, over ProgrammeV2 — one ranged fetch per
+//     window, never per row.
+//   - Every result carries ranOnMainThread, recorded by the
+//     probe inside the work (B.3.2); GuideProbeTests assert
+//     it from a @MainActor suite.
+
+import Foundation
+import SwiftData
+
+/// The Guide's active filters as plain values — v1's
+/// GuideFilter, field for field.
+struct GuideFilterV2: Equatable, Sendable {
+    /// Playlist slugs switched on for the active profile.
+    var slugs: [String] = []
+    var country: String? = nil
+    var category: String? = nil
+    var favoritesOnly: Bool = false
+    var favoriteKeys: [String] = []
+    var onlyGuideData: Bool = false
+    var hideUnplayable: Bool = true
+    var adultVisible: Bool = false
+    /// Search text, trimmed. Case-insensitive via nameSearch.
+    var searchQuery: String = ""
+    /// Normalised tvg keys whose programme titles matched the
+    /// search (from this service's programme search).
+    var programmeTvgKeys: Set<String> = []
+    /// Hidden live categories by slug (Dec 10, 2026,
+    /// per profile - see PlaylistCategoriesV2).
+    /// Favourites are exempt.
+    var hiddenCategories: [String: Set<String>] = [:]
+    /// Captured at construction; see KidsRestrictionV2.
+    var kidsRestriction: KidsRestrictionV2 = KidsRestrictionV2.current()
+    /// Recently Viewed (Dec 10, 2026): channel keys most
+    /// recent first, and whether that pinned category is
+    /// selected. Order is meaning here, never sorted.
+    var recentlyViewedOnly: Bool = false
+    var recentlyViewedKeys: [String] = []
+}
+
+/// The result of one stage-1 scan: the filtered key list
+/// plus every count the drawer and the empty states need,
+/// all computed in the same pass over the same light rows.
+struct GuideScanResultV2: Equatable, Sendable {
+    /// Keys of the channels matching the FULL filter,
+    /// ordered by name (ties by key, so paging is stable).
+    var keys: [String] = []
+    /// Channels held by the enabled playlists, before
+    /// filters.
+    var total: Int = 0
+    /// Per-country / per-category counts over the base set,
+    /// with the adult rule applied while counting — exactly
+    /// v1's counts pass: a hidden adult channel contributes
+    /// to NEITHER dictionary, but still sets hasAdultChannels
+    /// below.
+    var countryCounts: [String: Int] = [:]
+    var categoryCounts: [String: Int] = [:]
+    /// Which playlist slugs carry each live category
+    /// (Dec 11, 2026): a Guide category is merged across
+    /// playlists, but the hidden-categories store Settings
+    /// toggles is per slug, so hiding from the Guide needs
+    /// to know every slug to write. Noticed before every
+    /// filter, hidden categories included, sorted; bounded
+    /// by categories x playlists, never by channels.
+    var categorySlugs: [String: [String]] = [:]
+    /// Every live category the enabled playlists hold,
+    /// before any filter — the number Settings' live
+    /// section reconciles with (same stored categoryKeys,
+    /// same identity, checked Dec 10 when Eric found the
+    /// Guide's list shorter than Settings').
+    var liveCategoryCount: Int = 0
+    /// Of those, how many the current filters leave with
+    /// no visible channel: the Settings-chosen country,
+    /// Only guide data, favourites only, hide-unplayable,
+    /// the adult rule, per-profile hidden categories, a
+    /// search. The sidebar says this out loud instead of
+    /// just being shorter than Settings.
+    var categoriesHiddenByFilters: Int = 0
+    /// The base set contains at least one adult
+    /// channel / at least one unplayable channel (the
+    /// empty-state copy names a toggle only when it actually
+    /// hides something).
+    var hasAdultChannels: Bool = false
+    /// Every adult category the enabled playlists hold,
+    /// by its stored name, before ANY filter — including
+    /// per-playlist hidden categories, whose `continue`
+    /// used to skip even noticing the channel was adult
+    /// (Dec 10, 2026, Eric: "XXX Adult shows up in our
+    /// category list, but not our guide categories").
+    /// Settings and the Guide read the same stored
+    /// categoryKeys and the same AdultCategoryV2, so a
+    /// name here that is not in categoryCounts is
+    /// accounted for on the panel by name and reason,
+    /// never just absent.
+    var adultCategoryNames: [String] = []
+    /// For each adult category NOT in categoryCounts, the
+    /// exact clauses that blocked its channels, in plain
+    /// words (Dec 10, 2026, Eric: "The Adult Category
+    /// shows up But the XXX Adult does not, if I turn off
+    /// adult category both disappare"). The toggle governs
+    /// both - one classifier, one clause - so a compound
+    /// name missing while "Adult" lists is another clause
+    /// zeroing every one of its channels: Only guide data
+    /// (adult panels rarely carry EPG), hide-unplayable
+    /// (on by default), the Settings country, or a
+    /// per-playlist hidden category. Guessing which from
+    /// here would be fiction; the scan knows, so it says.
+    var adultCategoryBlockers: [String: [String]] = [:]
+    /// Every missing live category, counted by the
+    /// clauses that blocked it (Eric, Dec 10, 2026,
+    /// diagnosing his own missing XXX Adult: "o I see it
+    /// was the country filter"). He should not have had
+    /// to: the panel now reads "3 categories hidden by
+    /// country: US (channels with no country included) ·
+    /// 1 by Only guide data", with the clear beside it.
+    /// A category blocked two ways counts under both, so
+    /// the reasons can sum past the missing total - each
+    /// number is what clearing that filter is about.
+    /// Unknown country: a country filter means that
+    /// country, so no-country channels stay excluded -
+    /// but said, in the reason itself, never silently.
+    /// An include-unknown toggle is a setting Eric has
+    /// not asked for; the one-tap clear is the honest
+    /// smaller thing.
+    var categoriesHiddenByReason: [String: Int] = [:]
+    var hasUnplayableChannels: Bool = false
+    /// Rows that pass EVERY filter clause except Only guide
+    /// data and are excluded by that clause alone — the count
+    /// that tells the empty state whether "Only guide data"
+    /// is genuinely a cause of an empty Guide. Zero whenever
+    /// the toggle is off (the clause excludes nothing).
+    var guideDataBlockedCount: Int = 0
+    /// Channels whose playlist guide lists their id
+    /// (Dec 10): the honest denominator sentence when
+    /// Only guide data empties a panel whose EPG matched
+    /// almost nothing.
+    var guideDataCount: Int = 0
+    /// Channels carrying no guide id at all (Dec 10, 2026):
+    /// the number that explains a low guide match - a panel
+    /// that gave most channels no tvg-id cannot match them
+    /// by id, however good the matcher. Counted over the
+    /// whole base set, like total.
+    var channelsWithoutGuideIdCount: Int = 0
+    /// The Favorites category's count (Dec 10, 2026 —
+    /// Eric: "We should add Favorites as a category too
+    /// in the guide"): favourites passing every clause
+    /// EXCEPT the category/favourites dimension itself,
+    /// so the pinned row's count predicts its tap exactly
+    /// as a category count does. The semantics, coherent
+    /// with the toggle it replaces: a favourite in a
+    /// hidden category still shows (starring is more
+    /// specific — the hidden clause already exempts it),
+    /// but the adult rule, Only guide data, the Settings
+    /// country, hide-unplayable and the source toggles
+    /// all hold — a favourite from a switched-off source
+    /// is not in the enabled slugs at all, so it neither
+    /// shows nor plays until its source is back on, and
+    /// the star itself is untouched meanwhile.
+    var favoritesCount: Int = 0
+    /// Recently Viewed rows that still exist and pass.
+    var recentlyViewedCount: Int = 0
+    /// Recents accounting (Dec 11, 2026): how many
+    /// stored recents exist in the switched-on sources
+    /// at all, and how many of those the profile's
+    /// visibility rule holds back - so an empty pinned
+    /// category can tell none-yet from sources-off from
+    /// filtered, instead of one shrug.
+    var recentlyViewedPresent: Int = 0
+    var recentlyViewedHeldBack: Int = 0
+    /// Under a search, how many of `keys` (from the
+    /// front) are the searched-from context's own — the
+    /// selected category's matches, or the favourites'
+    /// when Favorites was selected. Zero when not
+    /// searching or no context was selected.
+    var searchPreferredCount: Int = 0
+    /// True when this result came from the service's scan
+    /// cache — the store was not touched.
+    var fromCache: Bool = false
+    /// Executor probe (B.3.2): whether the work that
+    /// produced this result ran on the main thread. It must
+    /// not; GuideProbeTests pin it.
+    var ranOnMainThread: Bool = false
+
+    var matchingCount: Int { keys.count }
+}
+
+/// What a stage-1 scan's result depends on: the filter
+/// inputs the scan actually reads, plus the store signals
+/// the Guide rebuilds from (v1's GuideScanCacheKey, A.3).
+/// Two scans with equal keys would run the identical scan
+/// over the identical store, so the second reuses the
+/// first's result.
+///
+/// The favourite keys used to enter the key only when the
+/// favourites filter was on; since Dec 10, 2026 the scan
+/// always reads them (the Favorites category's pinned
+/// count is a byproduct of every scan, and a search from
+/// Favorites leads with them), so they are always a true
+/// input. Starring now re-filters the HELD light rows —
+/// the store is not re-read, which is what makes that
+/// affordable where the old full-store rescan was not.
+struct GuideScanCacheKeyV2: Equatable, Sendable {
+    var slugs: [String]
+    var country: String?
+    var category: String?
+    var favoritesOnly: Bool
+    var favoriteKeys: [String]
+    var recentlyViewedOnly: Bool
+    var recentlyViewedKeys: [String]
+    var onlyGuideData: Bool
+    var hideUnplayable: Bool
+    var adultVisible: Bool
+    var searchQuery: String
+    var programmeTvgKeys: Set<String>
+    var hiddenCategories: [String: Set<String>]
+    var kidsRestriction: KidsRestrictionV2
+    /// Bumped when a load the view ran completes — the store
+    /// changed under the scan.
+    var refreshEpoch: Int
+    /// The in-flight refresh's completed count (-1 at rest).
+    /// A progress tick changes the key because the store
+    /// genuinely grows mid-load; at rest it is stable, so an
+    /// unchanged Guide keeps its scan.
+    var refreshCompleted: Int
+
+    init(filter: GuideFilterV2, refreshEpoch: Int, refreshCompleted: Int) {
+        slugs = filter.slugs
+        country = filter.country
+        category = filter.category
+        favoritesOnly = filter.favoritesOnly
+        favoriteKeys = filter.favoriteKeys.sorted()
+        recentlyViewedOnly = filter.recentlyViewedOnly
+        recentlyViewedKeys = filter.recentlyViewedKeys
+        onlyGuideData = filter.onlyGuideData
+        hideUnplayable = filter.hideUnplayable
+        adultVisible = filter.adultVisible
+        searchQuery = filter.searchQuery
+        programmeTvgKeys = filter.programmeTvgKeys
+        hiddenCategories = filter.hiddenCategories
+        kidsRestriction = filter.kidsRestriction
+        self.refreshEpoch = refreshEpoch
+        self.refreshCompleted = refreshCompleted
+    }
+}
+
+/// One channel as the Guide renders and plays it: plain
+/// values, copied out of the stage-2 fetch (B.2's currency).
+/// The primary origin is denormalised on the row, so
+/// rendering and the common play path never join; the full
+/// origin list is an indexed ChannelOriginV2 fetch at
+/// detail / play time (M7).
+struct ChannelRow: Equatable, Sendable, Identifiable {
+    var key: String
+    var playlistSlug: String
+    var name: String
+    var rawName: String
+    var tvgId: String
+    var logoURL: String
+    var country: String
+    var quality: String
+    var primaryStreamURL: String
+    var primaryReferer: String
+    var primaryUserAgent: String
+    var hasGuideData: Bool
+    var isPlayable: Bool
+    var categoryKeys: String
+    var tvgKey: String
+    var fetchedAt: Date
+
+    var id: String { key }
+
+    init(_ channel: ChannelV2) {
+        key = channel.key
+        playlistSlug = channel.playlistSlug
+        name = channel.name
+        rawName = channel.rawName
+        tvgId = channel.tvgId
+        logoURL = channel.logoURL
+        country = channel.country
+        quality = channel.quality
+        primaryStreamURL = channel.primaryStreamURL
+        primaryReferer = channel.primaryReferer
+        primaryUserAgent = channel.primaryUserAgent
+        hasGuideData = channel.hasGuideData
+        isPlayable = channel.isPlayable
+        categoryKeys = channel.categoryKeys
+        tvgKey = channel.tvgKey
+        fetchedAt = channel.fetchedAt
+    }
+}
+
+/// One programme as the grid renders it: plain values,
+/// copied out of the window fetch. The two helpers mirror
+/// v1's EpgProgramme / GuideProgrammeValue helpers, so the
+/// row's blocks compute identically, and the id is the
+/// model's own key shape.
+struct ProgrammeRow: Equatable, Sendable, Identifiable {
+    var channelId: String
+    var title: String
+    var start: Date
+    var end: Date
+
+    var id: String { "\(channelId)|\(Int(start.timeIntervalSince1970))" }
+
+    /// Minutes from `now` until this programme ends,
+    /// rounded up.
+    func minutesLeft(from now: Date = Date()) -> Int {
+        max(0, Int(ceil(end.timeIntervalSince(now) / 60)))
+    }
+
+    /// Fraction of this programme already played at `now`.
+    func progress(at now: Date = Date()) -> Double {
+        let total = end.timeIntervalSince(start)
+        guard total > 0 else { return 0 }
+        return min(1, max(0, now.timeIntervalSince(start) / total))
+    }
+}
+
+/// One stage-2 page of channel rows, in key-list order.
+struct GuidePageResult: Equatable, Sendable {
+    var rows: [ChannelRow] = []
+    var ranOnMainThread: Bool = false
+}
+
+/// One programme window fetch: every programme overlapping
+/// the window for the requested channels, grouped by
+/// channel id, each group sorted by start.
+struct GuideWindowResult: Equatable, Sendable {
+    var programmesByChannel: [String: [ProgrammeRow]] = [:]
+    var ranOnMainThread: Bool = false
+}
+
+/// One programme-title search: the channel ids (as stored —
+/// the caller normalises) with a programme whose title
+/// matches in the window.
+struct GuideSearchResult: Equatable, Sendable {
+    var channelIds: Set<String> = []
+    var ranOnMainThread: Bool = false
+}
+
+/// One Programming search result (Eric, Dec 10, 2026:
+/// "search should look for EPG data too? Maybe have
+/// 'Channels' and 'Programming' as two sections?"): a
+/// stored programme joined to the visible channel it
+/// airs on. The channel is the whole ChannelRow, so a
+/// tap takes exactly the channel rows' path (detail on
+/// iPhone, play on TV) with no second navigation shape.
+nonisolated struct ProgrammingRowV2: Equatable, Sendable, Identifiable {
+    var channel: ChannelRow
+    var title: String
+    var desc: String
+    var start: Date
+    var end: Date
+    var id: String { "\(channel.key)|\(Int(start.timeIntervalSince1970))|\(title)" }
+    func isOnNow(at now: Date) -> Bool { start <= now && now < end }
+}
+
+/// What one Programming search found, honestly: the rows
+/// (on now first, then soonest), whether a cap cut the
+/// work, and the guide-data facts the empty state needs -
+/// "no guide data yet" is a different answer from "no
+/// programs match", and how far the stored guide
+/// reaches is part of either.
+nonisolated struct ProgrammingSearchResultV2: Equatable, Sendable {
+    var rows: [ProgrammingRowV2] = []
+    /// Matches before the row cap (bounded by the fetch
+    /// caps below; `capped` says when even this is a floor).
+    var matchedCount: Int = 0
+    var capped: Bool = false
+    /// Any programme stored that has not ended yet.
+    var hasGuideData: Bool = false
+    /// The latest stored programme end - how far ahead
+    /// the guide we hold actually reaches. Ingest keeps
+    /// -1h/+12h per fetch (EpgParserV2), so this is at
+    /// most ~12 hours past the last guide load, never a
+    /// promise of days.
+    var guideThrough: Date? = nil
+    var ranOnMainThread: Bool = false
+}
+
+/// Programming matching and ordering, pure so the tests
+/// pin them: every query word, folded, in the title and
+/// description together (the channel search's token
+/// rule); on now first by end (what you can still catch,
+/// ending soonest first), then upcoming by start, title
+/// and channel name breaking ties so the order is stable.
+nonisolated enum ProgrammingSearchLogicV2 {
+    /// Stored programmes fetched per side (title,
+    /// description) per query. The predicate carries the
+    /// window and the longest query word, sorted by start,
+    /// so a common word over a panel guide is bounded
+    /// work and what survives the cap is the soonest.
+    nonisolated static let fetchLimit = 1_000
+    /// Rows one query publishes. The surface says
+    /// "first 100" past it, never a total nobody counted.
+    nonisolated static let rowLimit = 100
+
+    nonisolated static func matches(
+        tokens: [String], title: String, desc: String
+    ) -> Bool {
+        GuideSearchLogicV2.matches(
+            tokens: tokens,
+            haystack: GuideSearchLogicV2.fold(title + " " + desc))
+    }
+
+    /// The word the store predicate anchors on: the
+    /// longest, as the film search anchors (a short word
+    /// like "the" must not be the one the store walks).
+    nonisolated static func anchor(_ tokens: [String]) -> String? {
+        tokens.max { $0.count < $1.count }
+    }
+
+    nonisolated static func ordered(
+        _ rows: [ProgrammingRowV2], now: Date
+    ) -> [ProgrammingRowV2] {
+        rows.sorted { a, b in
+            let aNow = a.isOnNow(at: now), bNow = b.isOnNow(at: now)
+            if aNow != bNow { return aNow }
+            if aNow, a.end != b.end { return a.end < b.end }
+            if a.start != b.start { return a.start < b.start }
+            if a.title != b.title { return a.title < b.title }
+            return a.channel.name < b.channel.name
+        }
+    }
+}
+
+/// Batching constants for the Guide service. A separate
+/// enum (the IngestConstants pattern): immutable constants
+/// read from the service's background actor and from
+/// nonisolated default arguments. `nonisolated static let`:
+/// the project's companion-trap rule (A.2).
+enum GuideCatalogConstants {
+    // No scan chunk size any more (Dec 10): unsorted
+    // offset pages could silently miss channels when an
+    // ingest shifted the store's scan order between
+    // pages. The scan is one light fetch; see scan().
+    /// Rows per stage-2 page (v1's Guide page size).
+    nonisolated static let pageSize = 300
+    /// Channel ids per window-fetch IN list — the cap
+    /// v1's EpgLoader / window fetch used (SQLite's variable
+    /// limit on a very large loaded set).
+    nonisolated static let windowChunkSize = 5000
+}
+
+/// The Guide's catalog service. An actor (B.3.1): every
+/// entry point runs on the actor's executor, over contexts
+/// created from the container inside the calls, and returns
+/// values. The last stage-1 scan is cached in the actor,
+/// keyed by the scan's true input set.
+actor GuideCatalogService {
+
+    private let container: ModelContainer
+    let probe = ExecutorProbe()
+
+    private var cachedKey: GuideScanCacheKeyV2?
+    private var cachedResult: GuideScanResultV2?
+    /// The held light rows (Dec 10, 2026 — Eric: "there's
+    /// a weird delay when you change categories, the side
+    /// panel close then the menu changes"). Every category
+    /// tap used to re-fetch the WHOLE channel table from
+    /// SwiftData — 26,624 rows faulted and copied in a
+    /// Debug build — before filtering it. The rows are
+    /// held, keyed by exactly the signals that mean the
+    /// store changed (slugs, refresh epoch, load tick):
+    /// a category, country, toggle or search change now
+    /// filters values already in this actor, and only a
+    /// load signal re-reads the store. Same invalidation
+    /// contract the result cache above already had.
+    private var heldRowsKey: HeldRowsKey?
+    private var heldRows: [LightChannel] = []
+
+    private struct HeldRowsKey: Equatable {
+        var slugs: [String]
+        var refreshEpoch: Int
+        var refreshCompleted: Int
+    }
+
+    init(container: ModelContainer) {
+        self.container = container
+    }
+
+    // MARK: - Stage 1: the scan
+
+    /// The values stage 1 reads off one channel — copied out
+    /// of the fault inside the chunk's autoreleasepool, so
+    /// the pass works on plain values and the faults can go
+    /// away.
+    private struct LightChannel {
+        let key: String
+        let playlistSlug: String
+        let name: String
+        let nameSearch: String
+        let country: String
+        let categoryKeys: String
+        let hasGuideData: Bool
+        let isPlayable: Bool
+        let tvgKey: String
+        /// What search matches, folded once when the row is
+        /// read: the cleaned name, its categories, and its
+        /// guide id (GuideSearchLogicV2).
+        let haystack: String
+
+        init(_ channel: ChannelV2) {
+            key = channel.key
+            playlistSlug = channel.playlistSlug
+            name = channel.name
+            nameSearch = channel.nameSearch
+            country = channel.country
+            categoryKeys = channel.categoryKeys
+            hasGuideData = channel.hasGuideData
+            isPlayable = channel.isPlayable
+            tvgKey = channel.tvgKey
+            haystack = GuideSearchLogicV2.haystack(
+                nameSearch: channel.nameSearch,
+                categoryKeys: channel.categoryKeys,
+                tvgKey: channel.tvgKey)
+        }
+    }
+
+    /// Scan the enabled playlists' channels and return the
+    /// filtered, name-ordered key list plus the counts. If
+    /// the scan's true inputs (filter + refresh signals)
+    /// match the cached scan's key, the cached result is
+    /// returned and the store is not touched.
+    ///
+    /// The fetch is ONE light fetch (Dec 10: unsorted
+    /// offset pages missed rows under a running ingest;
+    /// the channel table is tens of thousands, never the
+    /// film catalog), and its descriptor's
+    /// ONLY predicate is the enabled-slugs test — one
+    /// condition, the shape every fetch in this app uses.
+    /// Every remaining filter clause is plain Swift over the
+    /// light values, clause for clause v1's scan (itself the
+    /// old in-memory filter — see GuideCatalogServiceTests'
+    /// reference implementation).
+    ///
+    /// Cancellation: the chunk loop checks Task.isCancelled
+    /// between chunks; a cancelled scan returns whatever it
+    /// had gathered and is NOT cached, and the caller checks
+    /// Task.isCancelled after the await and discards a
+    /// superseded result, so a partial scan is never used.
+    func scan(
+        _ filter: GuideFilterV2,
+        refreshEpoch: Int = 0,
+        refreshCompleted: Int = -1
+    ) async -> GuideScanResultV2 {
+        probe.record()
+        let key = GuideScanCacheKeyV2(
+            filter: filter, refreshEpoch: refreshEpoch,
+            refreshCompleted: refreshCompleted)
+        if key == cachedKey, var hit = cachedResult {
+            hit.fromCache = true
+            hit.ranOnMainThread = probe.lastRunOnMainThread ?? true
+            return hit
+        }
+
+        let context = ModelContext(container)
+        let slugs = filter.slugs
+        // No store sort (Dec 10 trace law): sorted offset
+        // pages made the store re-sort the whole set under
+        // a localised compare for EVERY page (dedupe: 140 s
+        // and counting). And no UNSORTED offset pages
+        // either, the Dec 10 categories lesson: this scan
+        // used to page 20,000 at a time with no order at
+        // all, which deduplicates a row seen twice but can
+        // silently MISS rows when the store's scan order
+        // shifts between pages — exactly what an ingest
+        // inserting underneath it does, at exactly
+        // Riverman's 26,624 channels. The channel table is
+        // tens of thousands of light rows, never the film
+        // catalog, and the matched key list is held whole
+        // anyway: one light fetch, values copied out in an
+        // autoreleasepool, order nobody needs.
+        var descriptor = FetchDescriptor<ChannelV2>(
+            predicate: #Predicate { slugs.contains($0.playlistSlug) }
+        )
+        descriptor.propertiesToFetch = [
+            \.key, \.playlistSlug, \.name, \.nameSearch, \.country, \.categoryKeys,
+            \.hasGuideData, \.isPlayable, \.tvgKey,
+        ]
+
+        // Filter values, precomputed once — the loop below
+        // is plain Swift, clause for clause v1's filter.
+        let favoriteKeys = Set(filter.favoriteKeys)
+        let recentOrder = Dictionary(
+            filter.recentlyViewedKeys.enumerated().map { ($0.element, $0.offset) },
+            uniquingKeysWith: { first, _ in first })
+        let hasSearch = !filter.searchQuery.isEmpty
+        let searchTokens = GuideSearchLogicV2.tokens(filter.searchQuery)
+
+        var result = GuideScanResultV2()
+        var matched: [(name: String, key: String, preferred: Bool)] = []
+        var seenKeys = Set<String>()
+        var allCategories = Set<String>()
+        var adultCategories: Set<String> = []
+        var blockedByCategory: [String: Set<String>] = [:]
+        var categorySlugSets: [String: Set<String>] = [:]
+
+        let rowsKey = HeldRowsKey(
+            slugs: slugs, refreshEpoch: refreshEpoch,
+            refreshCompleted: refreshCompleted)
+        let lightRows: [LightChannel]
+        if heldRowsKey == rowsKey {
+            lightRows = heldRows
+        } else {
+            lightRows = autoreleasepool {
+                probe.record()
+                let rows = (try? context.fetch(descriptor)) ?? []
+                return rows.map(LightChannel.init)
+            }
+            // An empty fetch over enabled slugs is never
+            // held, for the result cache's reason below: a
+            // fetch that failed under a heavy ingest must
+            // not become the Guide's settled catalog.
+            if !lightRows.isEmpty || slugs.isEmpty {
+                heldRowsKey = rowsKey
+                heldRows = lightRows
+            }
+        }
+        for (index, row) in lightRows.enumerated()
+        where seenKeys.insert(row.key).inserted {
+            if index % 5_000 == 0, Task.isCancelled { break }
+                // Kids: approved channels only, before every
+                // count - the total, the categories and the
+                // adult accounting all describe the approved
+                // set, never the catalog behind it.
+                guard filter.kidsRestriction.allowsChannel(row.key) else { continue }
+                // Counts, over the whole base set — v1's
+                // counts pass, clause for clause.
+                result.total += 1
+                // Guide counts over the WHOLE base set, beside
+                // total (Dec 10, 2026): guideDataCount used to
+                // sit below the hidden-category continue, so
+                // the verdict's numerator and denominator
+                // described different sets.
+                if row.hasGuideData { result.guideDataCount += 1 }
+                if row.tvgKey.isEmpty { result.channelsWithoutGuideIdCount += 1 }
+                let cats = row.categoryKeys
+                    .split(separator: ";").map { String($0) }
+                allCategories.formUnion(cats)
+                for category in cats
+                where !(categorySlugSets[category]?.contains(row.playlistSlug) ?? false) {
+                    categorySlugSets[category, default: []].insert(row.playlistSlug)
+                }
+                // Adult names before every filter, hidden
+                // categories included (see the result field).
+                for category in cats where AdultCategoryV2.isAdult(category) {
+                    adultCategories.insert(category)
+                    result.hasAdultChannels = true
+                }
+                // Hidden categories (Dec 10): out of the
+                // list, the drawer counts and search alike,
+                // unless the channel is a favourite.
+                if let hidden = filter.hiddenCategories[row.playlistSlug],
+                   !hidden.isDisjoint(with: cats),
+                   !favoriteKeys.contains(row.key),
+                   recentOrder[row.key] == nil {
+                    for category in cats {
+                        blockedByCategory[category, default: []]
+                            .insert("hidden for this playlist in Settings")
+                    }
+                    continue
+                }
+                let isAdult = cats.contains(where: AdultCategoryV2.isAdult)
+                if isAdult { result.hasAdultChannels = true }
+                if !row.isPlayable { result.hasUnplayableChannels = true }
+                // ONE definition (Dec 10, Eric: counts in
+                // the categories, No Channels match in the
+                // grid): every clause is a value, the grid
+                // requires all of them, and a drawer's
+                // counts require all of them EXCEPT that
+                // drawer's own dimension - so a count
+                // predicts exactly what tapping it shows.
+                // Counts used to apply only the adult rule.
+                // "Only guide data" means hasGuideData:
+                // the playlist's guide lists this channel's
+                // id (matched EPG identity, marked at EPG
+                // ingest), not programmes in the current
+                // window - a matched channel between
+                // programmes still has guide data.
+                let passesAdult = filter.adultVisible || !isAdult
+                // A SEARCH PAUSES THE NARROWING FILTERS
+                // (Dec 10, 2026 — Eric: "what is the search
+                // even matching on it doesn't seem to match
+                // anything?"). It matched the cleaned name
+                // only, AND only inside whatever category
+                // was selected, the Settings country,
+                // favourites-only and Only-guide-data — he
+                // had just changed categories, so an obvious
+                // query searched one drawer of the catalog
+                // and said nothing about it. Now a query
+                // searches every enabled source whole; the
+                // visibility contracts still hold (hidden
+                // categories above, the adult rule,
+                // hide-unplayable, source toggles), and the
+                // surfaces say the filters are paused.
+                let passesFavourites = hasSearch || !filter.favoritesOnly
+                    || favoriteKeys.contains(row.key)
+                let passesRecent = hasSearch || !filter.recentlyViewedOnly
+                    || recentOrder[row.key] != nil
+                // A watched channel is playable by evidence:
+                // the projection flag never empties Recents.
+                let passesPlayable = filter.recentlyViewedOnly
+                    || !filter.hideUnplayable || row.isPlayable
+                let passesCountry = hasSearch || filter.recentlyViewedOnly
+                    || (filter.country.map { row.country == $0 } ?? true)
+                let passesCategory = hasSearch || (filter.category.map {
+                    IngestProjection.containsKey(row.categoryKeys, $0)
+                } ?? true)
+                let passesSearch = !hasSearch
+                    || GuideSearchLogicV2.matches(
+                        tokens: searchTokens, haystack: row.haystack)
+                    || filter.programmeTvgKeys.contains(row.tvgKey)
+                let passesGuide = hasSearch || filter.recentlyViewedOnly
+                    || !filter.onlyGuideData || row.hasGuideData
+                // Counts predict taps (the Dec 10 rule,
+                // extended to Favorites): a category count
+                // requires every clause except the
+                // category/favourites dimension — tapping a
+                // category leaves Favorites, so the
+                // favourites clause must not narrow its
+                // count — and the Favorites count is the
+                // same shape with the star in place of the
+                // category. Country counts keep the current
+                // selection, since changing country does.
+                let base = passesAdult && passesPlayable
+                    && passesSearch && passesGuide
+                if base && passesCategory && passesFavourites {
+                    result.countryCounts[row.country, default: 0] += 1
+                }
+                if recentOrder[row.key] != nil {
+                    // The count predicts the tap EXACTLY
+                    // (Dec 11, 2026 - it used to require the
+                    // country, guide-data and playable
+                    // clauses the selected category bypasses,
+                    // so the menu could say zero over rows, or
+                    // a number the rows never matched). Kids
+                    // already applied above; the profile
+                    // visibility rule is the one clause left.
+                    result.recentlyViewedPresent += 1
+                    if passesAdult {
+                        result.recentlyViewedCount += 1
+                    } else {
+                        result.recentlyViewedHeldBack += 1
+                    }
+                }
+                if base && passesCountry {
+                    for category in cats {
+                        result.categoryCounts[category, default: 0] += 1
+                    }
+                    if favoriteKeys.contains(row.key) {
+                        result.favoritesCount += 1
+                    }
+                }
+                if !(base && passesCountry) {
+                    // This row counted toward no category:
+                    // name the clauses, for the adult
+                    // accounting (see the result field).
+                    var reasons: [String] = []
+                    // Adult visibility never narrates itself in
+                    // the Guide (Eric, Dec 11, 2026).
+                    if !passesPlayable { reasons.append("unplayable channels hidden") }
+                    if !passesGuide { reasons.append("Only guide data (no EPG for these channels)") }
+                    if !passesCountry {
+                        reasons.append(filter.country.map {
+                            $0.isEmpty
+                                ? "country: unknown only"
+                                : "country: \($0.uppercased()) (channels with no country excluded)"
+                        } ?? "the Settings country")
+                    }
+                    if !passesSearch { reasons.append("the search") }
+                    for category in cats {
+                        blockedByCategory[category, default: []].formUnion(reasons)
+                    }
+                }
+                guard passesAdult, passesFavourites, passesRecent,
+                      passesPlayable,
+                      passesCountry, passesCategory, passesSearch else {
+                    continue
+                }
+                if !passesGuide {
+                    result.guideDataBlockedCount += 1
+                    continue
+                }
+            // Context-first under a search (Dec 10, 2026):
+            // the category selected where the search was
+            // typed — or the favourites, when Favorites
+            // was selected — leads, name order inside each
+            // part. Browse order is untouched: with no
+            // search nothing is preferred, and Favorites
+            // itself is plain name order like every other
+            // category (star order is stored, but a guide
+            // you scan by eye wants the alphabet it has
+            // everywhere else).
+            let preferred = hasSearch && (filter.favoritesOnly
+                ? favoriteKeys.contains(row.key)
+                : (filter.category.map {
+                    IngestProjection.containsKey(row.categoryKeys, $0)
+                } ?? false))
+            matched.append((name: row.name, key: row.key, preferred: preferred))
+        }
+        result.liveCategoryCount = allCategories.count
+        result.categorySlugs = categorySlugSets.mapValues { $0.sorted() }
+        result.adultCategoryNames = adultCategories.sorted {
+            $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
+        }
+        // Only the missing ones: a listed category needs
+        // no explanation, whatever blocked some of its rows.
+        let missing = blockedByCategory
+            .filter { result.categoryCounts[$0.key] == nil }
+        result.adultCategoryBlockers = missing
+            .filter { AdultCategoryV2.isAdult($0.key) }
+            .mapValues { $0.sorted() }
+        // Adult categories are silent in the Guide's
+        // accounting too (Eric, Dec 11, 2026, twice): not
+        // counted, not reasoned about, Settings governs.
+        for (name, reasons) in missing
+        where !AdultCategoryV2.isAdult(name) {
+            for reason in reasons {
+                result.categoriesHiddenByReason[reason, default: 0] += 1
+            }
+        }
+        result.categoriesHiddenByFilters = allCategories
+            .subtracting(result.categoryCounts.keys)
+            .filter { !AdultCategoryV2.isAdult($0) }.count
+
+        // Name order, as the Guide has always shown; key as
+        // the tie-break so the order — and therefore the
+        // paging — is deterministic even when two channels
+        // share a name.
+        matched.sort { a, b in
+            // Recently Viewed is recency, not the alphabet.
+            if filter.recentlyViewedOnly, !hasSearch {
+                return (recentOrder[a.key] ?? .max) < (recentOrder[b.key] ?? .max)
+            }
+            if a.preferred != b.preferred { return a.preferred }
+            if a.name != b.name { return a.name < b.name }
+            return a.key < b.key
+        }
+        result.keys = matched.map(\.key)
+        result.searchPreferredCount = matched.prefix { $0.preferred }.count
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+
+        // An empty scan over enabled slugs is never
+        // cached: a fetch that failed under a heavy
+        // ingest (try? above) must not become the
+        // Guide's settled opinion that 26,624 stored
+        // channels do not exist.
+        if !Task.isCancelled, result.total > 0 || slugs.isEmpty {
+            cachedKey = key
+            cachedResult = result
+        }
+        return result
+    }
+
+    // MARK: - Stage 2: paging over the key list
+
+    /// Fetch the rows for one slice of the key list and
+    /// return them IN KEY-LIST ORDER, as values. The
+    /// descriptor's only predicate is the key test — one
+    /// condition, over the unique (indexed) key. Keys with
+    /// no stored row (a channel deleted between the scan and
+    /// the page fetch) are skipped; the next scan rebuilds
+    /// the list from the store as it then is.
+    func page(
+        keys: [String], offset: Int = 0, limit: Int = GuideCatalogConstants.pageSize
+    ) async -> GuidePageResult {
+        probe.record()
+        var result = GuidePageResult(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        guard offset < keys.count, limit > 0 else { return result }
+        let slice = Array(keys[offset..<min(offset + limit, keys.count)])
+        let context = ModelContext(container)
+        var byKey: [String: ChannelRow] = [:]
+        byKey.reserveCapacity(slice.count)
+        var index = 0
+        while index < slice.count {
+            let chunk = Set(slice[index..<min(index + GuideCatalogConstants.windowChunkSize, slice.count)])
+            let rows = (try? context.fetch(FetchDescriptor<ChannelV2>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+            for row in rows { byKey[row.key] = ChannelRow(row) }
+            index += chunk.count
+        }
+        result.rows = slice.compactMap { byKey[$0] }
+        return result
+    }
+
+    // MARK: - Programme window and search
+
+    /// Fetch every programme overlapping the window for the
+    /// given channels, grouped by channel id, each group
+    /// sorted by start — v1's GuideProgrammeWindow.fetch,
+    /// over ProgrammeV2. ONE ranged fetch per id chunk,
+    /// light properties only, values copied out per chunk;
+    /// rows render from the values and fetch nothing.
+    ///
+    /// The predicate is the row @Query's own three clauses
+    /// with the single id widened to a chunk IN test — the
+    /// shape v1's EpgLoader already fetched with. No other
+    /// filter is applied here; which channels are in the set
+    /// is the caller's (the catalog's) business.
+    func window(
+        channelIds: [String], windowStart: Date, hoursShown: Int
+    ) async -> GuideWindowResult {
+        probe.record()
+        var result = GuideWindowResult(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        guard !channelIds.isEmpty else { return result }
+        let context = ModelContext(container)
+        let windowEnd = windowStart.addingTimeInterval(TimeInterval(hoursShown) * 3600)
+        let uniqueIds = Array(Set(channelIds))
+        var grouped: [String: [ProgrammeRow]] = [:]
+        var index = 0
+        while index < uniqueIds.count {
+            if Task.isCancelled { break }
+            let chunk = Set(uniqueIds[index..<min(index + GuideCatalogConstants.windowChunkSize, uniqueIds.count)])
+            var descriptor = FetchDescriptor<ProgrammeV2>(
+                predicate: #Predicate {
+                    $0.end > windowStart && $0.start < windowEnd && chunk.contains($0.channelId)
+                },
+                sortBy: [SortDescriptor(\.start)])
+            descriptor.propertiesToFetch = [\.channelId, \.title, \.start, \.end]
+            let values: [ProgrammeRow] = autoreleasepool {
+                probe.record()
+                return ((try? context.fetch(descriptor)) ?? []).map {
+                    ProgrammeRow(
+                        channelId: $0.channelId, title: $0.title,
+                        start: $0.start, end: $0.end)
+                }
+            }
+            for value in values {
+                grouped[value.channelId, default: []].append(value)
+            }
+            index += chunk.count
+            if uniqueIds.count > GuideCatalogConstants.windowChunkSize { await Task.yield() }
+        }
+        result.programmesByChannel = grouped
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        return result
+    }
+
+    /// The programme-title search: the channel ids (as
+    /// stored — the caller normalises) with a programme
+    /// whose title matches `query` in the window. v1 ran
+    /// this on the view's main context once per debounced
+    /// keystroke; the predicate, the window and the
+    /// channelId-only property fetch are unchanged — only
+    /// the executor and the context moved.
+    func searchProgrammes(
+        query: String, windowStart: Date, windowEnd: Date
+    ) async -> GuideSearchResult {
+        probe.record()
+        let context = ModelContext(container)
+        var descriptor = FetchDescriptor<ProgrammeV2>(
+            predicate: #Predicate {
+                $0.end > windowStart && $0.start < windowEnd
+                    && $0.title.localizedStandardContains(query)
+            })
+        descriptor.propertiesToFetch = [\.channelId]
+        let matches = (try? context.fetch(descriptor)) ?? []
+        return GuideSearchResult(
+            channelIds: Set(matches.map(\.channelId)),
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+    }
+    /// The Programming section's search (Dec 10, 2026):
+    /// stored programmes whose title or description match
+    /// every query word, joined to channels the active
+    /// profile can actually see. Visibility is not
+    /// re-implemented here: the ordinary scan runs with
+    /// the narrowing filters paused exactly as channel
+    /// search pauses them (no category, country,
+    /// favourites-only or Only-guide-data), so enabled
+    /// sources, hidden categories, the adult rule,
+    /// hide-unplayable and kids approved-only all hold by
+    /// the one definition - a kids profile's Programming
+    /// can only come from approved channels, because the
+    /// scan's key list is the approved set. Categories
+    /// whose EPG was skipped at ingest (hidden in every
+    /// profile) are naturally absent; what is stored is
+    /// still filtered here, never trusted.
+    ///
+    /// Bounded at panel scale: two store fetches (title,
+    /// description), each windowed to what has not ended,
+    /// anchored on the longest query word, sorted by
+    /// start and capped - never a whole programme table,
+    /// never the main thread. The token check and the
+    /// join are plain Swift over those values and the
+    /// held light rows.
+    func searchProgramming(
+        query: String, filter: GuideFilterV2,
+        refreshEpoch: Int = 0, refreshCompleted: Int = -1,
+        now: Date = Date()
+    ) async -> ProgrammingSearchResultV2 {
+        probe.record()
+        var result = ProgrammingSearchResultV2(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        let tokens = GuideSearchLogicV2.tokens(query)
+        guard let anchor = ProgrammingSearchLogicV2.anchor(tokens),
+              !filter.slugs.isEmpty else { return result }
+        let context = ModelContext(container)
+        // The guide-data facts first, two limit-1 reads:
+        // anything stored that has not ended, and how far
+        // it reaches.
+        var latest = FetchDescriptor<ProgrammeV2>(
+            predicate: #Predicate { $0.end > now },
+            sortBy: [SortDescriptor(\.end, order: .reverse)])
+        latest.fetchLimit = 1
+        latest.propertiesToFetch = [\.end]
+        result.guideThrough = ((try? context.fetch(latest)) ?? []).first?.end
+        result.hasGuideData = result.guideThrough != nil
+        guard result.hasGuideData else { return result }
+
+        var visible = filter
+        visible.searchQuery = ""
+        visible.programmeTvgKeys = []
+        visible.category = nil
+        visible.country = nil
+        visible.favoritesOnly = false
+        visible.onlyGuideData = false
+        let scan = await scan(
+            visible, refreshEpoch: refreshEpoch,
+            refreshCompleted: refreshCompleted)
+        let visibleKeys = Set(scan.keys)
+        var channelsByTvgKey: [String: [String]] = [:]
+        for row in heldRows
+        where visibleKeys.contains(row.key) && !row.tvgKey.isEmpty {
+            channelsByTvgKey[row.tvgKey, default: []].append(row.key)
+        }
+        guard !channelsByTvgKey.isEmpty else { return result }
+
+        // Title and description as separate anchored
+        // fetches (an OR across two contains clauses is
+        // exactly the multi-condition predicate shape this
+        // codebase does not trust); deduped by programme
+        // key, every token checked in Swift.
+        struct Stored {
+            var key: String; var channelId: String; var title: String
+            var desc: String; var start: Date; var end: Date
+        }
+        var byKey: [String: Stored] = [:]
+        var fetchCapped = false
+        for isTitle in [true, false] {
+            if Task.isCancelled { break }
+            var descriptor = isTitle
+                ? FetchDescriptor<ProgrammeV2>(
+                    predicate: #Predicate {
+                        $0.end > now
+                            && $0.title.localizedStandardContains(anchor)
+                    },
+                    sortBy: [SortDescriptor(\.start)])
+                : FetchDescriptor<ProgrammeV2>(
+                    predicate: #Predicate {
+                        $0.end > now
+                            && $0.desc.localizedStandardContains(anchor)
+                    },
+                    sortBy: [SortDescriptor(\.start)])
+            descriptor.fetchLimit = ProgrammingSearchLogicV2.fetchLimit
+            descriptor.propertiesToFetch = [
+                \.key, \.channelId, \.title, \.desc, \.start, \.end,
+            ]
+            let rows = (try? context.fetch(descriptor)) ?? []
+            if rows.count >= ProgrammingSearchLogicV2.fetchLimit {
+                fetchCapped = true
+            }
+            for row in rows {
+                byKey[row.key] = Stored(
+                    key: row.key, channelId: row.channelId,
+                    title: row.title, desc: row.desc,
+                    start: row.start, end: row.end)
+            }
+        }
+        // Join before materialising channels: only matches
+        // on visible channels earn a ChannelRow fetch, and
+        // only the published page's channels at that.
+        struct Joined {
+            var channelKey: String; var programme: Stored
+        }
+        var joined: [Joined] = []
+        for programme in byKey.values
+        where ProgrammingSearchLogicV2.matches(
+            tokens: tokens, title: programme.title, desc: programme.desc) {
+            for channelKey in channelsByTvgKey[programme.channelId] ?? [] {
+                joined.append(Joined(channelKey: channelKey, programme: programme))
+            }
+        }
+        result.matchedCount = joined.count
+        result.capped = fetchCapped
+            || joined.count > ProgrammingSearchLogicV2.rowLimit
+        // Order on values first (the pure rule needs the
+        // channel name only as a tiebreak; the held rows
+        // have it), then fetch just the page's channels.
+        let names = Dictionary(
+            heldRows.map { ($0.key, $0.name) },
+            uniquingKeysWith: { first, _ in first })
+        let ordered = joined.sorted { a, b in
+            let aNow = a.programme.start <= now && now < a.programme.end
+            let bNow = b.programme.start <= now && now < b.programme.end
+            if aNow != bNow { return aNow }
+            if aNow, a.programme.end != b.programme.end {
+                return a.programme.end < b.programme.end
+            }
+            if a.programme.start != b.programme.start {
+                return a.programme.start < b.programme.start
+            }
+            if a.programme.title != b.programme.title {
+                return a.programme.title < b.programme.title
+            }
+            return (names[a.channelKey] ?? "") < (names[b.channelKey] ?? "")
+        }
+        let pageJoins = Array(ordered.prefix(ProgrammingSearchLogicV2.rowLimit))
+        let channelKeys = Array(Set(pageJoins.map(\.channelKey)))
+        let fetched = await page(
+            keys: channelKeys, offset: 0, limit: channelKeys.count)
+        let channelByKey = Dictionary(
+            fetched.rows.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first })
+        result.rows = pageJoins.compactMap { join in
+            channelByKey[join.channelKey].map { channel in
+                ProgrammingRowV2(
+                    channel: channel, title: join.programme.title,
+                    desc: join.programme.desc,
+                    start: join.programme.start, end: join.programme.end)
+            }
+        }
+        result.ranOnMainThread = probe.lastRunOnMainThread ?? true
+        return result
+    }
+
+}
+
+/// What Guide search matches (Dec 10, 2026), pure so the
+/// tests pin Eric's examples: every word of the query, as
+/// a substring, case- and diacritic-insensitive, against
+/// the channel's cleaned name, its categories and its
+/// guide id together. "abc" finds "USA | ABC East" mid-
+/// name; "movies" finds the "USA | Movies" category even
+/// when no channel name says it; "nbc locals" needs both
+/// words, in any order, across name and category.
+/// Punctuation in the query ("usa | nbc") is a separator,
+/// not a requirement. Programme titles join through the
+/// filter's programmeTvgKeys, as before.
+nonisolated enum GuideSearchLogicV2 {
+    nonisolated static func fold(_ text: String) -> String {
+        text.folding(
+            options: [.caseInsensitive, .diacriticInsensitive],
+            locale: nil)
+    }
+
+    nonisolated static func haystack(
+        nameSearch: String, categoryKeys: String, tvgKey: String
+    ) -> String {
+        fold(nameSearch + " " + categoryKeys + " " + tvgKey)
+    }
+
+    nonisolated static func tokens(_ query: String) -> [String] {
+        fold(query)
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+    }
+
+    nonisolated static func matches(
+        tokens: [String], haystack: String
+    ) -> Bool {
+        !tokens.isEmpty && tokens.allSatisfy { haystack.contains($0) }
+    }
+}
+
+/// Favorites as a category (Dec 10, 2026), the pure
+/// rules both Guides share. There is ONE state, not two
+/// switches: the stored `favoritesOnly` flag IS the
+/// Favorites category being selected (so a profile that
+/// left the old toggle on simply opens in Favorites, and
+/// Settings' summary stays true), a named category or
+/// All clears it, and Favorites clears the named
+/// category. The Guide menus' old toggle is gone; the
+/// pinned category row is the path. The row shows even
+/// at zero — a feature you cannot see is a feature you
+/// cannot learn, and its empty state teaches the star.
+nonisolated enum GuideFavoritesCategoryV2 {
+
+    /// The browse state one category pick lands in.
+    nonisolated static func state(
+        pickingFavorites: Bool, category: String?
+    ) -> (category: String?, favoritesOnly: Bool) {
+        pickingFavorites
+            ? (category: nil, favoritesOnly: true)
+            : (category: category, favoritesOnly: false)
+    }
+
+    /// Why Favorites is empty, or nil when Favorites is
+    /// not the selection (the surface's ordinary empty
+    /// wording then applies). No stars at all teaches;
+    /// stars the current filters hide says that, never
+    /// "you have no favorites".
+    nonisolated static func emptyMessage(
+        favoritesSelected: Bool, storedFavorites: Int,
+        starHowTo: String
+    ) -> String? {
+        guard favoritesSelected else { return nil }
+        if storedFavorites == 0 {
+            return "No favorites yet. \(starHowTo) and it will live here, whatever category it belongs to."
+        }
+        return "None of your \(storedFavorites) favorite\(storedFavorites == 1 ? "" : "s") can show under the current filters — a switched-off source, the Settings country, Only guide data, or the playable switch. The stars themselves are untouched."
+    }
+}
+
+/// What counts as an adult category (Dec 10, 2026 —
+/// Eric: "the XXX Adult category never shows up in
+/// Live"). The old rule, audited: ingest normalised a
+/// group that was EXACTLY xxx/nsfw/adult/porn/erotic/18+/
+/// x-rated/adults only to "Adult", and the Guide and film
+/// filters hid exact-"Adult" unless the per-profile
+/// `adultVisible` flag (default off) was on. The control
+/// existed — the Guide options menu's "Show adult
+/// channels" — but Settings called the same flag "Show
+/// adult playlists", the sidebar never said an adult
+/// category was among the hidden ones, and a compound
+/// panel name ("XXX | Adult", "Adult XXX") was not
+/// recognised as adult at all, so it answered to no
+/// control and its absence had no name.
+///
+/// Now one definition, read by the Guide scan, the film
+/// filter and therefore every search: a category is
+/// adult when a strong marker is one of its words
+/// (xxx, nsfw, porn, erotic, 18+, x-rated…) or "adult"
+/// is, with Adult Swim the named exception it always
+/// was. The stored name is kept — "XXX | Adult" shows
+/// under its own name when the profile allows it. The
+/// flag stays per profile and default off: a fresh or
+/// kids profile hides adult categories until its owner
+/// says otherwise, Eric's profile is one toggle, and
+/// the surfaces say so where the category would be.
+/// Hidden-categories in Settings lists adult categories
+/// like any other and can hide one playlist's even while
+/// the profile shows adult generally. There is no PIN
+/// in the design today; that is an option, not a slice
+/// to improvise.
+nonisolated enum AdultCategoryV2 {
+    nonisolated static func isAdult(_ category: String) -> Bool {
+        if category == "Adult" { return true }
+        let lower = category.lowercased()
+        if lower.contains("18+") || lower.contains("x-rated")
+            || lower.contains("x rated") {
+            return true
+        }
+        let words = Set(GuideSearchLogicV2.tokens(category))
+        let strong: Set<String> = [
+            "xxx", "nsfw", "porn", "porno", "erotic", "erotica", "hentai",
+        ]
+        if !words.isDisjoint(with: strong) { return true }
+        guard words.contains("adult") || words.contains("adults")
+        else { return false }
+        // Adult Swim is a cartoon block, not a category
+        // this rule is about.
+        return !words.contains("swim")
+    }
+}

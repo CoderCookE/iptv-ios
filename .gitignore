@@ -1,17 +1,14 @@
-# Xcode
+# Xcode per-user state (schemes, breakpoints, window state).
+# NOTE: iptv-ios.xcodeproj/xcuserdata/ is already tracked, so this
+# rule only stops NEW files; untracking the existing ones is a
+# local `git rm -r --cached iptv-ios.xcodeproj/xcuserdata` on the
+# Mac, deliberately not done from here (a remote delete would
+# collide with uncommitted local Xcode state).
+xcuserdata/
+*.xcuserstate
+Pods/
+Pods/
 DerivedData/
 *.xcuserstate
-*.xcscmblueprint
 xcuserdata/
-# SwiftData / local stores (on-device data, never committed)
-*.db
-*.sqlite
-*.sqlite-shm
-*.sqlite-wal
-# macOS
 .DS_Store
-
-# CocoaPods (see Podfile) — the generated Pods project and the
-# lockfile are rebuilt by `pod install` on the Mac, never committed.
-Pods/
-Podfile.lock

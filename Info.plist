@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Partial Info.plist, shared by the iptv-ios and iptv-tv app
+  targets. Both targets keep GENERATE_INFOPLIST_FILE = YES;
+  Xcode merges this file (INFOPLIST_FILE) with the generated
+  values. It lives at the project root, outside the
+  filesystem-synchronised iptv-ios/ and iptv-tv/ groups, so it
+  is never copied in as a resource (the TV target includes the
+  iptv-ios group too — a plist in there would be seen twice).
+
+  Its first key: ATS arbitrary loads (Eric's decision, Dec 10,
+  2026 — see docs/REBUILD.md). This is a personal player for
+  user-supplied sources, and many of those sources are plain
+  http:// — http-only Xtream panels, and 374 of the Free-TV
+  sample's channels at the time of the decision. The local
+  proxy fetches upstreams with URLSession, so a media-only ATS
+  exception would not cover playback; arbitrary loads is the
+  setting that actually lets an http:// playlist or stream
+  through. NSAppTransportSecurity is a dictionary, which the
+  INFOPLIST_KEY_ build settings do not express — hence this
+  file. App Review justification would be revisited before
+  any submission, same caveat family as the sample sources.
+
+  Its second key (Dec 10, 2026, TestFlight readiness -
+  docs/TESTFLIGHT.md): NSLocalNetworkUsageDescription.
+  The loopback playback proxy (127.0.0.1) never triggers
+  local-network privacy, but real LAN addresses do: the
+  config import deliberately accepts a typed LAN address
+  (ConfigTransferV2 fills in http for an IP or .local
+  name - a playlists.json served from the Mac), and a
+  user-supplied playlist or stream can equally live on
+  the home network (a tuner box, a NAS, a home server).
+  Without this string the system has nothing honest to
+  show in the permission prompt, and a denied or
+  never-asked prompt reads as "the LAN import is broken".
+  No Bonjour browsing anywhere, so no NSBonjourServices.
+
+  Deliberately NOT here: UIBackgroundModes (there is no
+  AVAudioSession in the app yet, so claiming background
+  audio would be a promise the code does not keep) and
+  ITSAppUsesNonExemptEncryption (our own crypto is
+  HTTPS plus SHA-256 hashing, but VLCKit bundles its own
+  TLS/crypto stack - the export-compliance answer is
+  Eric's to give in App Store Connect, not a constant
+  to assert from here; see docs/TESTFLIGHT.md).
+-->
+<plist version="1.0">
+<dict>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Connect to sources on your home network, such as a config file served from your computer or a playlist or tuner on your LAN. The app only contacts addresses you add.</string>
+</dict>
+</plist>

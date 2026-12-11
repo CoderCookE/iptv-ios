@@ -1,0 +1,308 @@
+# STAGED COPY: the connected GitHub app cannot write
+# .github/workflows/ (403, no workflows permission, Dec 11,
+# 2026), so Atlas stages workflow changes here and Eric
+# copies this file over .github/workflows/ci.yml.
+# In sync with the live workflow as of Eric's 26f9f0b3
+# (Dec 11, 2026 09:08 EST) - he applied the trigger fix
+# and pull-requests: write himself, so this copy exists
+# for the NEXT workflow change, not a pending one. Only
+# comments differ from live.
+# The Dec 11, 2026 ~09:01 EST revision killed the double
+# run: the previous triggers fired BOTH a rebuild push run
+# and a PR #1 run for the same head (58d8eedf proved it -
+# two comments, and worse, two paid macOS jobs per push).
+# One trigger now covers each change once; see Triggers
+# below. The revision before it added CI self-reporting
+# into a rolling issue (Eric, Dec 11, 2026 08:49 EST:
+# "maybe we can have CI put the files in an Issue where you
+# can see them?") - all the reporting logic lives in
+# tools/ci-report.sh, which Atlas CAN edit. See
+# docs/REBUILD.md, "CI reports itself".
+#
+# CI (Eric, Dec 11, 2026 07:59-08:00 EST: "anyway to add
+# the test suit to GitHub ci?" / "use the rebuild branch to
+# test the workflow").
+#
+# Why this exists: the rebuild was written on a machine
+# with no Xcode, so ~95 test files were written and never
+# run, and Eric's Mac was the first compiler every time.
+# This makes a real compiler and the whole unit suite the
+# gate instead - which is what "main is always good"
+# (docs/REBUILD.md) needs to be true rather than hoped.
+#
+# Triggers: every pull request, pushes to main, and by
+# hand - exactly one run per change. pull_request carries
+# NO branch filter on purpose: it covers PR #1 (rebuild
+# into main) today and any future PR into any base (a fix
+# PR into rebuild, a feature PR into main) without another
+# workflow edit Eric has to apply by hand. There is
+# deliberately NO push trigger for rebuild or any feature
+# branch: with a PR open, a branch push already fires the
+# PR run, so a push trigger only buys the same macOS job
+# twice (proven Dec 11, 2026, head 58d8eedf: one push run
+# plus one PR run, two issue comments). The one gap that
+# leaves: a branch with NO open PR gets no CI until a PR
+# opens or someone runs this by hand (workflow_dispatch) -
+# which is the right price, since opening the PR is the
+# gate anyway. Push to main stays so the merged result is
+# proven on main itself, not only as a PR merge commit.
+# This shape needs no change when rebuild merges.
+# Cost is the other half of the rule - this is a private
+# repo and macOS minutes bill at a large multiple of
+# Linux, so the static checks run on Linux first and the
+# Mac job only starts when they pass, and a newer push
+# cancels the run in flight instead of queueing behind it.
+#
+# No secrets: simulator builds, signing off, no TMDB key,
+# no playlist credentials anywhere near a runner.
+
+name: CI
+
+on:
+  # No branches filter: any PR, any base. No branch push
+  # trigger beside main - see Triggers above.
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+# The two write permissions are for tools/ci-report.sh
+# only: Atlas has no Actions access, so CI posts its own
+# results as one comment per run - on the PR itself for
+# PR runs (Eric, Dec 11, 2026 09:07 EST: "ok I like
+# comments on the PR itself"; he added pull-requests:
+# write live at 09:08), on the rolling "CI status" issue
+# for no-PR runs and as the fallback if a PR comment ever
+# fails. Nothing here writes code.
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+
+jobs:
+  static:
+    name: Static checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Explicit imports
+        id: imports
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          python3 tools/check-imports.py 2>&1 | tee ci-logs/check-imports.log
+      - name: SF Symbol allowlist
+        id: symbols
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          python3 tools/check-symbols.py 2>&1 | tee ci-logs/check-symbols.log
+      # Failure only: when static is green the Apple job runs
+      # and reports the whole run; when static is red the
+      # Apple job never starts, so this is the only report.
+      - name: Report to the CI status issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_REPORT_JOB: static
+          CI_JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            Explicit imports|${{ steps.imports.outcome }}|check-imports.log
+            SF Symbol allowlist|${{ steps.symbols.outcome }}|check-symbols.log
+        run: bash tools/ci-report.sh
+
+  apple:
+    name: Build and test (iOS + tvOS)
+    needs: static
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      # Simulator-only CI: no team, no provisioning, no
+      # certificates. Project settings are untouched, so
+      # device builds on Eric's Mac sign exactly as before.
+      SIGNING: CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Xcode version
+        id: xcode
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          {
+            ls /Applications | grep -i '^Xcode' || true
+            if [ -d /Applications/Xcode_26.6.app ]; then
+              sudo xcode-select -s /Applications/Xcode_26.6.app
+            else
+              echo "::warning::Xcode 26.6 not on this runner; using its default"
+            fi
+            xcodebuild -version
+            pod --version
+          } 2>&1 | tee ci-logs/xcode.log
+
+      # Podfile.lock is deliberately not committed (see
+      # Podfile), so the cache key is the Podfile itself.
+      # VLCKit is the slow download; this is most of what
+      # a warm run saves.
+      - name: Cache CocoaPods
+        uses: actions/cache@v4
+        with:
+          path: |
+            Pods
+            ~/Library/Caches/CocoaPods
+          key: pods-${{ runner.os }}-${{ hashFiles('Podfile') }}
+          restore-keys: |
+            pods-${{ runner.os }}-
+
+      - name: Pod install
+        id: pods
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          pod install 2>&1 | tee ci-logs/pod-install.log
+
+      - name: Schemes and simulators on this runner
+        id: schemes
+        run: |
+          mkdir -p ci-logs
+          set -o pipefail
+          { xcodebuild -workspace iptv-ios.xcworkspace -list
+            xcrun simctl list runtimes
+          } 2>&1 | tee ci-logs/schemes.log
+
+      # No hard-coded UDID and no assumed OS version:
+      # prefer an iPhone 17, else the newest iPhone the
+      # runner actually has, on the newest iOS runtime.
+      - name: Pick an iPhone simulator
+        id: sim
+        run: |
+          mkdir -p ci-logs
+          UDID=$(xcrun simctl list devices available -j 2>ci-logs/simulator.log | python3 -c '
+          import json, re, sys
+          data = json.load(sys.stdin)
+          candidates = []
+          for runtime, devices in data["devices"].items():
+              m = re.search(r"iOS-(\d+)-(\d+)", runtime)
+              if not m:
+                  continue
+              version = (int(m.group(1)), int(m.group(2)))
+              for d in devices:
+                  if d.get("isAvailable") and d["name"].startswith("iPhone"):
+                      candidates.append((version, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("no available iPhone simulator on this runner")
+          candidates.sort()
+          newest = [c for c in candidates if c[0] == candidates[-1][0]]
+          preferred = [c for c in newest if c[1].startswith("iPhone 17")]
+          pick = (preferred or newest)[-1]
+          print(pick[2])
+          print(f"picked {pick[1]} on iOS {pick[0][0]}.{pick[0][1]}", file=sys.stderr)
+          ' 2>>ci-logs/simulator.log)
+          cat ci-logs/simulator.log
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      # The CI scheme is its own shared scheme on purpose:
+      # only iptv-tv was shared, and inventing a shared
+      # "iptv-ios" could silently shadow Eric's own scheme
+      # (launch configuration included) on his Mac. Unit
+      # tests only - the UI test target is not in it.
+      - name: Test iOS
+        id: ios
+        timeout-minutes: 35
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -workspace iptv-ios.xcworkspace \
+            -scheme iptv-ios-ci \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -resultBundlePath TestResults.xcresult \
+            -derivedDataPath DerivedData \
+            $SIGNING \
+            2>&1 | tee ci-logs/xcodebuild-ios.log
+
+      # Build only: there is no tvOS test target. This is
+      # still the first compiler the TV code meets that is
+      # not Eric's Mac, which is half the point.
+      # !cancelled(), not default: an iOS failure used to
+      # skip this, so one run could never answer "and the
+      # TV?" - two paid runs for one question. Now both
+      # verdicts land in the same report.
+      - name: Build tvOS
+        id: tvos
+        if: ${{ !cancelled() && steps.pods.outcome == 'success' }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -workspace iptv-ios.xcworkspace \
+            -scheme iptv-tv \
+            -destination "generic/platform=tvOS Simulator" \
+            -derivedDataPath DerivedData \
+            $SIGNING \
+            2>&1 | tee ci-logs/xcodebuild-tvos.log
+
+      - name: Test summary
+        if: always()
+        run: |
+          if [ -d TestResults.xcresult ]; then
+            xcrun xcresulttool get test-results summary \
+              --path TestResults.xcresult --format json \
+              > test-summary.json 2>/dev/null || true
+            if [ -s test-summary.json ]; then
+              python3 - <<'PY'
+          import json, os
+          s = json.load(open("test-summary.json"))
+          keys = ("totalTestCount", "passedTests", "failedTests",
+                  "skippedTests", "expectedFailures", "result")
+          lines = ["## Test results", ""]
+          lines += [f"- {k}: {s[k]}" for k in keys if k in s]
+          text = "\n".join(lines)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(text + "\n")
+          PY
+            fi
+          fi
+
+      # The whole point (Eric, Dec 11, 2026 08:49 EST):
+      # Atlas cannot read Actions, so the run writes its
+      # results - step outcomes, compile errors, test
+      # failures, failed-step log tails - into one rolling
+      # "CI status" issue. Success reports too ("green, N
+      # tests" is what makes a branch provably good);
+      # cancelled runs stay silent. All logic is in
+      # tools/ci-report.sh so Atlas can iterate without
+      # Eric touching this file again. The script never
+      # fails the job: the build is the gate.
+      - name: Report to the CI status issue
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_REPORT_JOB: apple
+          CI_JOB_STATUS: ${{ job.status }}
+          STEP_OUTCOMES: |
+            Xcode version|${{ steps.xcode.outcome }}|xcode.log
+            Pod install|${{ steps.pods.outcome }}|pod-install.log
+            Schemes and simulators|${{ steps.schemes.outcome }}|schemes.log
+            Pick an iPhone simulator|${{ steps.sim.outcome }}|simulator.log
+            Test iOS|${{ steps.ios.outcome }}|xcodebuild-ios.log
+            Build tvOS|${{ steps.tvos.outcome }}|xcodebuild-tvos.log
+        run: bash tools/ci-report.sh
+
+      - name: Failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-failure-${{ github.run_number }}
+          path: |
+            TestResults.xcresult
+            ci-logs/
+            test-summary.json
+          if-no-files-found: ignore
+          retention-days: 14
