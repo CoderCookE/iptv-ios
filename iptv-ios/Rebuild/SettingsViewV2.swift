@@ -1434,7 +1434,7 @@ struct SettingsContentViewV2: View {
             HStack {
                 Text("iCloud sync")
                 Spacer()
-                Text(icloudSync.isICloudAvailable ? "Available" : "Not available")
+                Text(icloudSync.status.label)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
@@ -1454,7 +1454,14 @@ struct SettingsContentViewV2: View {
                 .foregroundStyle(.secondary)
             Button("Sync now") { Task { await icloudSync.syncNow() } }
                 .font(.subheadline)
-                .disabled(!icloudSync.isICloudAvailable)
+            Text(KvsStatusV2.usageLine(bytes: icloudSync.statusFacts.usageBytes))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let received = icloudSync.statusFacts.lastExternalChangeAt {
+                Text("Settings last received from another device \(received.formatted(date: .abbreviated, time: .shortened)).")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
             if let last = icloudSync.lastSyncAt {
                 Text("Last synced \(last.formatted(date: .abbreviated, time: .shortened)).")
                     .font(.caption)

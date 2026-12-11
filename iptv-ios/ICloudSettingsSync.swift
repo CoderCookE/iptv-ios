@@ -86,6 +86,13 @@ final class ICloudSettingsSync: ObservableObject {
     /// False also when the iCloud capability isn't enabled — the
     /// store can't tell those apart, and either way sync is off.
     @Published private(set) var isICloudAvailable = false
+    /// The truthful status (KvsStatusV2) and its facts,
+    /// re-derived on launch, foreground, identity change,
+    /// every external change and every push/pull - never a
+    /// stale launch-time flag.
+    @Published private(set) var status: KvsStatusV2 = .unavailable
+    @Published private(set) var statusFacts = KvsStatusFactsV2()
+    private static let lastExternalKey = "sync.lastExternalChangeAt"
     /// When the last push or pull ran, if any.
     @Published private(set) var lastSyncAt: Date?
     /// Plain-language result of the last sync, if any.
@@ -163,7 +170,20 @@ final class ICloudSettingsSync: ObservableObject {
         let center = NotificationCenter.default
         center.addObserver(forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
                            object: NSUbiquitousKeyValueStore.default, queue: .main) { [weak self] _ in
-            Task { @MainActor in await self?.pullFromCloud(policy: .external) }
+            Task { @MainActor in
+                UserDefaults.standard.set(
+                    Date().timeIntervalSince1970,
+                    forKey: ICloudSettingsSync.lastExternalKey)
+                await self?.pullFromCloud(policy: .external)
+                self?.refreshAvailability()
+            }
+        }
+        center.addObserver(forName: .NSUbiquityIdentityDidChange,
+                           object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                self?.refreshAvailability()
+                await self?.pullFromCloud(policy: .external)
+            }
         }
         center.addObserver(forName: UIApplication.didBecomeActiveNotification,
                            object: nil, queue: .main) { [weak self] _ in
@@ -210,8 +230,28 @@ final class ICloudSettingsSync: ObservableObject {
         }
     }
 
-    private func refreshAvailability() {
-        isICloudAvailable = FileManager.default.ubiquityIdentityToken != nil
+    /// Re-derive status from the KVS store itself (see
+    /// KvsStatusV2). `synchronizeResult` is the caller's
+    /// fresh synchronize() answer when it has one; the
+    /// last known answer stands otherwise.
+    func refreshAvailability(synchronizeResult: Bool? = nil) {
+        let store = NSUbiquitousKeyValueStore.default
+        let contents = store.dictionaryRepresentation
+        let bytes = (try? PropertyListSerialization.data(
+            fromPropertyList: contents, format: .binary, options: 0))?.count ?? 0
+        let external = UserDefaults.standard.object(
+            forKey: Self.lastExternalKey) as? Double
+        statusFacts = KvsStatusFactsV2(
+            identityTokenPresent: FileManager.default.ubiquityIdentityToken != nil,
+            synchronizeSucceeded: synchronizeResult
+                ?? statusFacts.synchronizeSucceeded,
+            hasStoredData: !contents.isEmpty,
+            usageBytes: bytes,
+            lastExternalChangeAt: external.map {
+                Date(timeIntervalSince1970: $0)
+            })
+        status = KvsStatusV2.derive(statusFacts)
+        isICloudAvailable = status != .unavailable
     }
 
     // MARK: - Push / pull entry points
@@ -238,9 +278,15 @@ final class ICloudSettingsSync: ObservableObject {
         pushUserDefaults()
         pushSwiftData()
         if let context { SetupSyncEngineV2.synchronize(context: context) }
-        NSUbiquitousKeyValueStore.default.synchronize()
+        let synchronized = NSUbiquitousKeyValueStore.default.synchronize()
+        refreshAvailability(synchronizeResult: synchronized)
         lastSyncAt = Date()
-        lastSyncNote = isICloudAvailable
+        // synchronize() false is said, not swallowed: past
+        // the 1 MB limit or without an account, writes do
+        // not travel and nothing crashes to tell you.
+        lastSyncNote = !synchronized && status == .working
+            ? "iCloud refused the last write — the store may be past its 1 MB limit, or the account changed. Local settings are safe; they have not travelled."
+            : isICloudAvailable
             ? "Sources, settings and activity synced to iCloud."
             : "iCloud isn't available to this app — everything stays on this device."
     }
@@ -273,6 +319,7 @@ final class ICloudSettingsSync: ObservableObject {
         // — so launch and external change share one path
         // and a first sync can never clobber (SetupSyncV2).
         if let context { SetupSyncEngineV2.synchronize(context: context) }
+        refreshAvailability()
         lastSyncAt = Date()
         if !isICloudAvailable {
             lastSyncNote = "iCloud isn't available to this app — everything stays on this device."
@@ -485,7 +532,80 @@ enum ICloudSyncCopyV2 {
     static let whatNever =
         "Never syncs: passwords and tokens (Keychain, on the device that entered them — a synced source that needs a sign-in says so on its detail screen), the TMDB key, and the channels, films and guide data themselves, which each device downloads from the synced definitions. A password carried in a playlist address is removed before the definition syncs."
     static let unavailable =
-        "Not available means this app can see no iCloud account. Apple does not say which of the two it is: on Apple TV, check Settings → Users and Accounts → iCloud is signed in (the media account is not the iCloud account); in Xcode, both targets need the iCloud Key-Value Storage capability and a regenerated provisioning profile."
+        "Not available means the iCloud key-value store holds nothing for this app and would not synchronize. Apple does not say which of the two it is: on Apple TV, check Settings → Users and Accounts → iCloud is signed in (the media account is not the iCloud account); in Xcode, both targets need the iCloud Key-Value Storage capability and a regenerated provisioning profile."
     static let appleOnly =
         "This is Apple's iCloud Key-Value Storage — no server of ours, and no server of anyone's. Config import and export in Data remain as a backup and for moving a setup by hand."
+}
+
+/// What the sync status actually knows (Eric, Dec 10,
+/// 2026, real Apple TV: settings and favourites arrived
+/// from the Mac simulator while the TV said "iCloud sync
+/// not available"). The banner tested
+/// FileManager.ubiquityIdentityToken - the ubiquity
+/// CONTAINER identity, for an app whose only iCloud
+/// entitlement is Key-Value Storage
+/// (ubiquity-kvstore-identifier in both targets, no
+/// container, no CloudKit, no app group). Worse, nothing
+/// ever gated on that flag: push, pull and the periodic
+/// merge ran regardless, so KVS worked and the banner
+/// lied. Status is now derived from the store we use:
+/// whether KVS holds data, what synchronize() answered,
+/// when an external change last arrived, and the token
+/// only as one fact among them. Pure, so the tests pin
+/// every combination - including Eric's.
+nonisolated struct KvsStatusFactsV2: Equatable, Sendable {
+    var identityTokenPresent: Bool = false
+    var synchronizeSucceeded: Bool? = nil
+    var hasStoredData: Bool = false
+    var usageBytes: Int = 0
+    var lastExternalChangeAt: Date? = nil
+}
+
+nonisolated enum KvsStatusV2: Equatable, Sendable {
+    /// KVS holds this app's data (or an external change
+    /// has arrived): sync is working, whatever the
+    /// container token says.
+    case working
+    /// synchronize() succeeded but the store is empty:
+    /// reachable, nothing synced yet.
+    case reachableEmpty
+    /// An account token exists but KVS has proven nothing.
+    case accountPresentUnproven
+    /// No token, no data, synchronize failed or untested:
+    /// signed out, or the capability is missing - Apple
+    /// does not say which.
+    case unavailable
+
+    nonisolated static func derive(_ facts: KvsStatusFactsV2) -> KvsStatusV2 {
+        if facts.hasStoredData || facts.lastExternalChangeAt != nil {
+            return .working
+        }
+        if facts.synchronizeSucceeded == true { return .reachableEmpty }
+        if facts.identityTokenPresent { return .accountPresentUnproven }
+        return .unavailable
+    }
+
+    var label: String {
+        switch self {
+        case .working: return "Working"
+        case .reachableEmpty: return "Reachable — nothing synced yet"
+        case .accountPresentUnproven: return "iCloud account present"
+        case .unavailable: return "Not available"
+        }
+    }
+
+    /// Usage against Apple's 1 MB, in the open. The byte
+    /// count is the store's own dictionary serialised -
+    /// an honest approximation of what KVS holds, not a
+    /// number Apple reports.
+    nonisolated static func usageLine(bytes: Int) -> String {
+        let kb = Double(bytes) / 1024
+        let shown = kb < 10
+            ? String(format: "%.1f", kb) : String(Int(kb.rounded()))
+        var line = "About \(shown) KB of the 1 MB iCloud limit."
+        if bytes > 700 * 1024 {
+            line += " Getting close — kids approvals and favourites are the big items; nothing is dropped silently, but iCloud will refuse writes past the limit."
+        }
+        return line
+    }
 }

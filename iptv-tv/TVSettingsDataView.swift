@@ -213,7 +213,7 @@ struct TVICloudSyncView: View {
             Section {
                 TVSettingsFactRow(
                     label: "iCloud sync",
-                    value: icloudSync.isICloudAvailable ? "Available" : "Not available")
+                    value: icloudSync.status.label)
                 Text(ICloudSyncCopyV2.whatSyncs)
                     .foregroundStyle(.secondary)
                 Text(ICloudSyncCopyV2.whatNever)
@@ -225,7 +225,14 @@ struct TVICloudSyncView: View {
                 Text(ICloudSyncCopyV2.appleOnly)
                     .foregroundStyle(.secondary)
                 Button("Sync now") { Task { await icloudSync.syncNow() } }
-                    .disabled(!icloudSync.isICloudAvailable)
+                Text(KvsStatusV2.usageLine(bytes: icloudSync.statusFacts.usageBytes))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                if let received = icloudSync.statusFacts.lastExternalChangeAt {
+                    Text("Settings last received from another device \(received.formatted(date: .abbreviated, time: .shortened)).")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
                 if let last = icloudSync.lastSyncAt {
                     Text("Last synced \(last.formatted(date: .abbreviated, time: .shortened)).")
                         .font(.callout)
@@ -239,6 +246,7 @@ struct TVICloudSyncView: View {
             }
         }
         .navigationTitle("iCloud sync")
+        .task { icloudSync.refreshAvailability() }
     }
 }
 
