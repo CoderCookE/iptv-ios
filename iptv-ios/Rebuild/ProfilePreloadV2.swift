@@ -428,7 +428,7 @@ final class TVProfilePreloadV2: ObservableObject {
                 programmes: window.programmesByChannel)
             log.finishStep("Guide data", since: started,
                            detail: "\(window.programmesByChannel.count) channels "
-                               + "with programs, favorites included")
+                               + "with programs, favorites and recents included")
         } else {
             log.finishStep("Guide data", since: started, detail: "no rows yet")
         }
@@ -498,9 +498,11 @@ final class TVProfilePreloadV2: ObservableObject {
     private func favoriteRows(
         filter: GuideFilterV2, service: GuideCatalogService
     ) async -> [ChannelRow] {
-        let keys = Array(filter.favoriteKeys
-            .filter { filter.kidsRestriction.allowsChannel($0) }
-            .prefix(100))
+        // Favorites plus Recently Viewed (at most 30 more):
+        // both pinned categories belong in the core window.
+        let keys = Array(
+            (Array(filter.favoriteKeys.prefix(100)) + filter.recentlyViewedKeys)
+            .filter { filter.kidsRestriction.allowsChannel($0) })
         guard !keys.isEmpty else { return [] }
         return await service.page(keys: keys, offset: 0, limit: keys.count).rows
     }

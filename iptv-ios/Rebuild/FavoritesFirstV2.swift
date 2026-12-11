@@ -151,6 +151,32 @@ nonisolated enum FavoritesScopeV2 {
     }
 }
 
+/// Load order by the person watching (Eric, Dec 10, 2026,
+/// "lets work through" the feature list; guide flows already
+/// put the current profile first, channel loads did not).
+/// One stable rule for every flow - missing load, full
+/// refresh, interrupted resume, guide, stale and owed:
+/// the current profile's sources holding favorites, then
+/// its other sources, then everyone else's favorites, then
+/// the rest. Nothing is dropped or cancelled to re-sort: a
+/// load already downloading finishes, and the NEXT flow
+/// reads the profile fresh. Pure, so the order is tested
+/// without a store.
+nonisolated enum LoadOrderingV2 {
+    static func ordered<T>(
+        _ items: [T], isCurrentProfiles: (T) -> Bool,
+        favoriteSlugs: Set<String>, slug: (T) -> String
+    ) -> [T] {
+        var buckets: [[T]] = [[], [], [], []]
+        for item in items {
+            let rank = (isCurrentProfiles(item) ? 0 : 2)
+                + (favoriteSlugs.contains(slug(item)) ? 0 : 1)
+            buckets[rank].append(item)
+        }
+        return buckets.flatMap { $0 }
+    }
+}
+
 /// The byte scan: known stars in, the extracted entries'
 /// text out — in file order, ready for the ordinary
 /// channel parser. nonisolated throughout (the Dec 10

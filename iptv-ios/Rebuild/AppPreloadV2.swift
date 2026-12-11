@@ -82,6 +82,12 @@ struct GuidePreloadSignatureV2: Equatable, Sendable {
             && filter.adultVisible == other.adultVisible
             && Set(filter.favoriteKeys) == Set(other.favoriteKeys)
             && filter.hiddenCategories == other.hiddenCategories
+            // Recents are in the scan now (count and pinned
+            // category), so a scan warmed for a different
+            // recents list must not be adopted. Order is
+            // meaning, so this is the array, not a set.
+            && !other.recentlyViewedOnly
+            && filter.recentlyViewedKeys == other.recentlyViewedKeys
     }
 }
 
@@ -125,6 +131,18 @@ enum V2PreloadBuilder {
         let profile = GuideProfileSelection.activeProfile(
             profiles: profiles,
             activeId: defaults.string(forKey: AppSettingsKey.activeProfileId))
+        // This profile's Recently Viewed, most recent first
+        // (Dec 10, 2026 late: the preload scan carried no
+        // recents at all, so an adopted scan counted zero
+        // and the core window held no guide data for the
+        // pinned category beside Favorites). User-scale
+        // rows, capped by the same pure rule the Guides use.
+        let profileId = profile?.id ?? ""
+        let recentRows = (try? context.fetch(
+            FetchDescriptor<RecentlyWatchedV2>(
+                predicate: #Predicate { $0.profileId == profileId }))) ?? []
+        let recentlyViewedKeys = RecentlyViewedV2.orderedKeys(
+            recentRows.map { (key: $0.contentKey, watchedAt: $0.watchedAt) })
         let slugs = playlists
             .filter { GuideProfileSelection.isPlaylistEnabled($0, profile: profile) && $0.kind.isLive }
             .map(\.slug)
@@ -156,7 +174,8 @@ enum V2PreloadBuilder {
             searchQuery: "",
             programmeTvgKeys: [],
             hiddenCategories: HiddenCategoriesV2.names(
-                GuideProfileSelection.settings(of: profile).hiddenCategories, kind: .live)
+                GuideProfileSelection.settings(of: profile).hiddenCategories, kind: .live),
+            recentlyViewedKeys: recentlyViewedKeys
         )
         return (filter, GuidePreloadSignatureV2(profileId: profile?.id, filter: filter))
     }
@@ -538,9 +557,12 @@ final class AppPreloadV2: ObservableObject {
             self.coreOwed = ProfilePreloadCoreV2.owed(
                 scanDone: true, rowsDone: true, windowDone: false)
             started = log.beginStep("Loading guide data…")
-            let favoriteKeys = Array(guideFilter.favoriteKeys
-                .filter { guideFilter.kidsRestriction.allowsChannel($0) }
-                .prefix(100))
+            // Favorites and Recently Viewed: both pinned
+            // categories get rows and guide data in the core.
+            let favoriteKeys = Array(
+                (Array(guideFilter.favoriteKeys.prefix(100))
+                    + guideFilter.recentlyViewedKeys)
+                .filter { guideFilter.kidsRestriction.allowsChannel($0) })
             let favorites = favoriteKeys.isEmpty
                 ? [] : await work.guidePage(favoriteKeys, container)
             let rows = page + favorites.filter { favorite in
@@ -555,7 +577,7 @@ final class AppPreloadV2: ObservableObject {
                     programmes: programmes)
                 log.finishStep("Guide data", since: started,
                                detail: "\(programmes.count) channels with "
-                                   + "programs, favorites included")
+                                   + "programs, favorites and recents included")
             } else {
                 log.finishStep("Guide data", since: started, detail: "no rows yet")
             }

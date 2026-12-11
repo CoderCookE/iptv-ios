@@ -313,14 +313,17 @@ final class GuideLoadRunner: ObservableObject {
     /// holding a kids approval when a kid is current -
     /// favourites-bearing first inside each half, stable
     /// otherwise. Read fresh per flow, so a profile switch
-    /// re-prioritises the NEXT flow; a guide already
-    /// downloading is never cancelled to re-sort (the
-    /// single-flight ingest joins, committed tiers stand,
-    /// and the Guides' owed fetch on switch puts the new
-    /// profile's owed guide next rather than behind a
-    /// queue). Playlist channel loads keep their existing
-    /// order: their targets are already the active
-    /// profile's, and interrupted resumes must all resume.
+    /// re-prioritises the NEXT flow; a load already
+    /// downloading is never cancelled to re-sort. Dec 10,
+    /// 2026 late: channel loads use it too (missing, full
+    /// refresh, interrupted resume) - their targets are
+    /// NOT always the active profile's (a refresh-all or a
+    /// resume carries every source), and ordering drops
+    /// nothing, so every interrupted load still resumes,
+    /// the current profile's simply first. A kids profile's
+    /// live sources are the ones holding an approved
+    /// channel; its on-demand sources are the ones switched
+    /// on for it, since approved film keys carry no slug.
     private func currentProfileFirst(_ targets: [PlaylistV2]) -> [PlaylistV2] {
         guard targets.count > 1 else { return targets }
         let context = ModelContext(container)
@@ -333,25 +336,31 @@ final class GuideLoadRunner: ObservableObject {
             FavoritesScopeV2.slug(ofChannelKey: $0)
         })
         func mine(_ playlist: PlaylistV2) -> Bool {
-            settings.kind == .kids
-                ? approvedSlugs.contains(playlist.slug)
-                : ProfileStoreV2.isPlaylistEnabled(playlist, profile: current)
+            if settings.kind == .kids, playlist.kind.isLive {
+                return approvedSlugs.contains(playlist.slug)
+            }
+            return ProfileStoreV2.isPlaylistEnabled(playlist, profile: current)
         }
-        return favoritesFirst(targets.filter(mine))
-            + favoritesFirst(targets.filter { !mine($0) })
+        return LoadOrderingV2.ordered(
+            targets, isCurrentProfiles: mine,
+            favoriteSlugs: favoriteSlugs(), slug: { $0.slug })
     }
 
-    private func favoritesFirst(_ targets: [PlaylistV2]) -> [PlaylistV2] {
-        guard targets.count > 1 else { return targets }
+    /// Slugs holding a star, read fresh per flow (the star
+    /// table is user-scale).
+    private func favoriteSlugs() -> Set<String> {
         let context = ModelContext(container)
         let refs = ((try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? [])
             .map {
                 FavoriteChannelRefV2(key: $0.key, name: $0.name, tvgId: $0.tvgId)
             }
+        return FavoritesScopeV2.slugsWithFavorites(refs)
+    }
+
+    private func favoritesFirst(_ targets: [PlaylistV2]) -> [PlaylistV2] {
+        guard targets.count > 1 else { return targets }
         return FavoritesScopeV2.favoritesFirst(
-            targets,
-            favoriteSlugs: FavoritesScopeV2.slugsWithFavorites(refs),
-            slug: { $0.slug })
+            targets, favoriteSlugs: favoriteSlugs(), slug: { $0.slug })
     }
 
     private func runLoad(for targets: [PlaylistV2], guideIsEmpty: Bool) async {
@@ -361,7 +370,7 @@ final class GuideLoadRunner: ObservableObject {
             isLoadingMissing = false
             onLoadsFinished?()
         }
-        let missing = favoritesFirst(targets).filter { playlist in
+        let missing = currentProfileFirst(targets).filter { playlist in
             playlist.lastFetchedAt == nil
                 || checkpoints.marker(slug: playlist.slug)?.work == .playlist
         }
@@ -399,7 +408,7 @@ final class GuideLoadRunner: ObservableObject {
             isLoading = false
             onLoadsFinished?()
         }
-        for playlist in favoritesFirst(targets) {
+        for playlist in currentProfileFirst(targets) {
             if Task.isCancelled { break }
             if let report = await loadOne(playlist) {
                 let line = "\(playlist.name): \(report.summary)"
@@ -773,7 +782,7 @@ final class GuideLoadRunner: ObservableObject {
             center.setInterrupted(checkpoints.allMarkers())
             onLoadsFinished?()
         }
-        for playlist in favoritesFirst(playlistTargets) {
+        for playlist in currentProfileFirst(playlistTargets) {
             if Task.isCancelled { return }
             _ = await loadOne(playlist)
         }
@@ -782,7 +791,7 @@ final class GuideLoadRunner: ObservableObject {
         // talk the resume out of it); a resumed playlist
         // whose guide never loaded gets the ordinary
         // missing-guide phase behind it.
-        for playlist in favoritesFirst(guideTargets) {
+        for playlist in currentProfileFirst(guideTargets) {
             if Task.isCancelled { return }
             guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
                   freshFacts(slug: playlist.slug)?.channelsLoaded == true

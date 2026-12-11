@@ -24,6 +24,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — the feature list, worked through", lines: [
+            "Loads start with the person watching: your sources and favorites first, everyone else's behind them, for playlist loads, refreshes, interrupted loads picking back up, and the guide alike. Nothing is skipped, it just goes in your order. Recently Viewed is part of the profile loading screen now too, so its channels and guide data are ready when you land.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — the loading window, used", lines: [
             "Films in the VLC player have real controls now: scrub, back and forward 10 seconds, play and pause, and the time, right on the picture. A channel that never starts no longer hangs forever either - it times out, says exactly where it got stuck, and tries the next source or the other player. Diagnostics copy buttons are at the top everywhere, the guide file streams from disk like the playlist does, and TMDB rails stay put when you swap around On Demand instead of reloading.",
             "Picking a profile actually uses the loading time now. On the Apple TV it was landing almost immediately and the Guide then owed everything; now the screen loads your favorites, categories, real guide rows and their guide data first, then On Demand and artwork with whatever time is left, naming each step as it goes. Ten seconds, a little longer only if the essentials are still loading, Start now whenever you want, and no waiting at all when it finishes early. Settings, Data shows exactly how long each step took.",
