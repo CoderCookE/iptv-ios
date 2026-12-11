@@ -2954,3 +2954,77 @@ seconds). Bigger options, not rushed: per-record KVS keys (1024-key limit,
 favorites/history alone could exhaust it, migration plus garbage collection)
 or CloudKit (containers, schema, provisioning, real conflict machinery; the
 right move only if sync outgrows settings-scale data).
+
+**Feature list run + ABC playback (Eric, Dec 10, 2026 23:42 EST - Dec 11
+00:02).** Decisions, all Eric's: "we can keep 2 pins" (profile PIN and parent
+PIN stay separate); dynamic Top Shelf PUNTED Dec 10, 2026 ("o we don't need
+that right now lets punt on it") - no target, no app group; "yep" to favorites
+per profile, bundle IDs unify, kids category approvals as snapshot, parent PIN
+syncs as salted hash; "we don't have any users it doesn't matter, it's just me"
+- simplest correct path, no preservation ceremony.
+
+Landed: load ordering by current profile everywhere (current favorites-bearing,
+current other, others' favorites, rest; stable, nothing dropped) + Recently
+Viewed in preload core. PIN-gated profile delete (locked: own or parent; kids:
+parent only, none offered without one; 3 wrong = 30s). Rail switches per
+profile (all rails + hidden sets in ProfileSettings; missing fields seed from
+the old device globals once; new kids TMDB rails off; global rail sync keys
+removed). Parent PIN salted-hash sync (KVS parentPin.v2, first device wins
+migration, deliberate change wins after). Recently Viewed + imported sync
+(per-profile composite keys, re-watch timestamp in sameFields, 30/profile 150
+total, imported 500, tombstones for clears). iCloud Keychain: playlist secrets
++ TMDB key synchronizable, parent PIN explicitly not; LIMIT - different bundle
+IDs mean different default access groups, so iPhone/TV do not cross until the
+IDs unify; no shared group guessed blind. Kids category snapshot (channels):
+count before confirming, individual approvals, new arrivals excluded, refused
+over 1,000 new / 2,000 list (KVS guard); movie categories not yet.
+
+ABC on TV (plays on iOS, TV cycled origins to "couldn't use", then source 2
+played with periodic freezes): prefetch was newest-segment, could duplicate a
+served segment and run beside the player's fetch - now serial next-needed,
+never served/cached, relay waits on an in-flight prefetch of the same segment.
+Buffer target clamped to the published window (6x6s = 30s, not 40). Watchdogs
+device-aware (under 3 GB: live 12/30/60, film 12/40/75, VLC 60). TS sniff now
+sees HEVC 0x24 and MPEG-2; first prefetched segment logs codec/audio, HEVC
+note names A8 hardware limits; no resolution/frame-rate probe, no codec routing
+yet. Short freezes teach: 0.5s polling, >=1s minor, 3 minors/2 min = stall,
+raise cooldown 90s -> 30s, stalls+target+window in diagnostics, republished.
+TV diagnostics before: failure summary in a non-scrolling view and a copy button
+that copied nothing. Now: full Details on TV error screens, Settings last
+playback + proxy log, KVS lastDiagnostics.v2 (one attempt, 12k cap, redacted)
+read on iPhone as Settings, Data, From Apple TV. Source choice: one-press
+default (last-worked per device, URL hashes only, cap 300), Play from in TV
+context menu / iOS channel detail, Try another source on errors with tried
+results by host; TV picker paints immediately with focus re-landing (black box
+was an iOS List presented after an actor fetch); alternate-source notice is a
+4s toast. Gaps: VLC-routed live error has no picker, VLC success does not
+remember last-worked, origin rows show host/format only.
+
+Type-checker timeouts are a recurring class (TVGuideView:280 earlier,
+GuideViewV2:495 Dec 11): giant string + chains and giant builder bodies. Typed
+parts/lets, small subviews; anchor extractions to the owning struct, never the
+first var body. Scripted edits: beware first-match anchors (SetupSync scope
+error Dec 10 23:53 came from an identical tail in two functions).
+
+Deferred with costs: favorites per profile - schema fields + composite key,
+29 references, ingest/EPG tiers need current-first not current-only, sync
+caps/tombstones, deleted-profile cleanup; a focused run, not a tail-end edit
+on a huge store. Imported on TV - list syncs already; player is ~1,000
+iOS-gated lines (WebKit embed, MobileVLCKit); clean slice extracts the model,
+TVVLCKit, plain no-embed message. Movie quality dedupe - identity pass at
+1.17M rows, hash-scan + kill switch, picker exists as its surface. LAN config
+listener - new network/security surface, off by default + code gate; KVS
+diagnostics removed its urgency.
+
+Bundle IDs unify - STEPS ONLY, deliberately: the local pbxproj may lag Eric's
+own commits, and pushing it blind could clobber his project. In Xcode: iptv-tv
+target, Build Settings, PRODUCT_BUNDLE_IDENTIFIER codercooke.iptv-tv ->
+codercooke.iptv-ios (Debug and Release; pbxproj lines ~748/783 locally); let
+automatic signing regenerate provisioning; KVS entitlement already names
+codercooke.iptv-ios, and after unification Xcode rewriting it to
+$(PRODUCT_BUNDLE_IDENTIFIER) is harmless - the trap dissolves. Keychain service
+unchanged; same bundle ID = same default access group, so iCloud Keychain items
+finally cross iPhone/TV. First TV launch: new sandbox, so the app starts empty,
+iCloud sync returns profiles/sources/favorites/history, catalog re-downloads,
+credentials arrive via iCloud Keychain if enabled (else re-enter), one App
+Store Connect record instead of two. Delete the old TV app after.
