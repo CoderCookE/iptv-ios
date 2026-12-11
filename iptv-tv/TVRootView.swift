@@ -312,9 +312,19 @@ struct TVRootView: View {
     /// Playlists feeding the Guide for the active
     /// profile — the launch load's targets. User-scale
     /// rows only; the catalog is never read here.
-    private var livePlaylists: [PlaylistV2] {
-        let profile = ProfileStoreV2.activeProfile(profiles: profiles)
-        return playlists.filter {
+    /// The enabled live playlists, read from the store at the
+    /// launch load's boundary (see the call site: the
+    /// seed and the setup copy both write in their own
+    /// contexts during this same sequence). Profiles are
+    /// re-read too, for the same reason. User-scale rows
+    /// only, once per launch.
+    private func launchLivePlaylists() -> [PlaylistV2] {
+        let rows = (try? modelContext.fetch(FetchDescriptor<PlaylistV2>(
+            sortBy: [SortDescriptor(\.createdAt)]))) ?? playlists
+        let profileRows = (try? modelContext.fetch(
+            FetchDescriptor<ViewingProfileV2>())) ?? profiles
+        let profile = ProfileStoreV2.activeProfile(profiles: profileRows)
+        return rows.filter {
             ProfileStoreV2.isPlaylistEnabled($0, profile: profile) && $0.kind.isLive
         }
     }
@@ -335,6 +345,37 @@ struct TVRootView: View {
         // sources are switched on for it — same as
         // ContentView on iPhone.
         ProfileStoreV2.ensureDefaultProfile(context: modelContext)
+        // The demo seed, at last on TV too (Eric, Dec 10,
+        // 2026: "the Apple TV version should have the same
+        // sample play list behavior as the iOS version").
+        // This was the real gap: the 51-row catalogue in
+        // Settings -> Sources was already the shared
+        // SampleCatalogueV2, but seedIfEmpty was called
+        // only from ProfileGateView, which is iOS-gated -
+        // so a fresh iPhone opened with Free-TV and the
+        // Internet Archive feature films already in its
+        // store and a fresh TV opened on "No sources yet".
+        // Same service, same both-empty guard, same two
+        // rows, same slugs, and the iPhone's order: after
+        // the setup copy (a copied install is not empty),
+        // before iCloud sync starts (the iPhone seeds in
+        // the gate, sync starts in ContentView - a fresh
+        // device with cloud sources gets the samples and
+        // then its real sources, on both platforms, and
+        // the samples are ordinary removable rows).
+        // Awaited, so the missing load below can see the
+        // seeded Free-TV row. The Archive row's titles are
+        // NOT fetched here, exactly as on iPhone: seeding
+        // inserts rows, On Demand's missing-load bar
+        // offers the 30k-film fetch, and nothing downloads
+        // a catalogue nobody asked for. Kids profiles need
+        // no special case: the seed is Free-TV (no adult
+        // groups) plus public-domain films, and
+        // KidsRestrictionV2 is captured by every catalog
+        // filter at construction, so an approved-only
+        // profile shows none of it until a parent approves
+        // it - sample rows are not an exemption.
+        _ = await SampleSeedService(container: container).seedIfEmpty()
         // iCloud settings sync (Key-Value Storage, Apple
         // only, no server). Start after the default
         // profile exists so the first push has a profile
@@ -361,7 +402,14 @@ struct TVRootView: View {
         await runner.resumeInterruptedLoads()
         await runner.refreshStaleGuides()
         if loadGate.shouldLoad(forKey: "loadMissing") {
-            let targets = livePlaylists
+            // Fetched fresh, not the @Query snapshot this
+            // view was built with: the seed above may have
+            // inserted Free-TV seconds ago in another
+            // context, and a stale empty target list would
+            // leave a fresh TV seeded but never loaded -
+            // the same race the iPhone closed by awaiting
+            // the seed before its preload snapshot.
+            let targets = launchLivePlaylists()
             runner.startLoad(
                 for: targets,
                 guideIsEmpty: targets.allSatisfy { $0.lastFetchedAt == nil })
