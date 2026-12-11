@@ -77,8 +77,12 @@ struct SetupSyncV2Tests {
     @Test("No previous document means no tombstones; a vanished row after one does")
     func tombstoneGeneration() {
         let item = playlist("https://a.example/x.m3u", updated: day(1))
+        // Typed empty dictionary: with no previous document
+        // either, nothing pins stamp's generic Item and it
+        // defaults to Any (CI, Dec 11, 2026).
         let first = SetupSyncLogicV2.stamp(
-            current: [:], previous: nil, kind: "playlist", now: day(5))
+            current: [String: SyncedPlaylistV2](), previous: nil,
+            kind: "playlist", now: day(5))
         #expect(first.tombstones.isEmpty)
         let later = SetupSyncLogicV2.stamp(
             current: [:], previous: [item.syncId: item],
