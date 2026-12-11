@@ -827,7 +827,15 @@ struct GuideContentViewV2: View {
                 Divider()
             }
             VStack(spacing: 0) {
-                loadStatusBar
+                // One status area (Dec 10, 2026): while the
+                // full-screen load view below is up, the bar
+                // stands down - both said the name, phase and
+                // counts, which is a lot of the overlapping
+                // text Eric saw on the first loading screen.
+                if !(runner.isLoading && visibleChannels.isEmpty
+                     && runner.loadError == nil) {
+                    loadStatusBar
+                }
                 if livePlaylists.isEmpty, playlists.contains(where: { $0.kind.isLive }) {
                     // Stored channels, every live source
                     // switched off for this profile — never

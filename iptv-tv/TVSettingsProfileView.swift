@@ -85,10 +85,27 @@ struct TVSettingsProfileView: View {
                             to: profile, profiles: profiles, context: modelContext)
                         message = "Now watching as \(profile.name). The Guide and On Demand follow this profile's sources and filters."
                     } label: {
-                        HStack(spacing: 20) {
+                        HStack(spacing: 24) {
+                            // A real avatar at TV distance
+                            // (Dec 10, 2026): 76pt initial
+                            // circle, the same mark as the
+                            // iPhone picker, checkmark kept.
+                            ZStack {
+                                Circle()
+                                    .fill(Color.accentColor.opacity(
+                                        profile.id == activeProfile?.id ? 0.9 : 0.35))
+                                    .frame(width: 76, height: 76)
+                                Text(String(profile.name.prefix(1)).uppercased())
+                                    .font(.system(size: 34, weight: .semibold))
+                                    .foregroundStyle(.white)
+                                    .lineLimit(1)
+                            }
                             Image(systemName: profile.id == activeProfile?.id
                                   ? "checkmark.circle.fill" : "circle")
-                            Text(profile.name).font(.title3)
+                            Text(profile.name)
+                                .font(.system(size: 30, weight: .semibold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                             Spacer()
                             if profile.id == activeProfile?.id {
                                 Text("Watching").foregroundStyle(.secondary)

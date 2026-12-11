@@ -97,7 +97,12 @@ struct ProfileGateView: View {
                 ProgressView("Loading…")
             }
         }
-        .overlay(alignment: .bottom) {
+        // A safe-area inset, not an overlay (Dec 10, 2026):
+        // the timestamp stamp is long, and an overlay draws
+        // it OVER the picker's footnote and the loading
+        // text on short screens. Real layout: the content
+        // ends where the stamp begins.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             // The build identity, on every pre-entry screen
             // (the initial spinner, the picker, the loading
             // screen) and gone once the app is entered: Eric
@@ -109,9 +114,13 @@ struct ProfileGateView: View {
             // RebuildInfo (Rebuild/RebuildInfo.swift).
             if !entered {
                 Text(RebuildInfo.versionLabel)
-                    .font(.caption2)
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                    .padding(.bottom, 10)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
             }
         }
         .task {
@@ -206,7 +215,10 @@ struct ProfileLoadingView: View {
             Text("Loading your guide…")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
+        .padding(24)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

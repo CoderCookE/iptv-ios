@@ -31,6 +31,7 @@ struct ProfilePickerViewV2: View {
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     var onChosen: (ViewingProfileV2) -> Void
 
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showingAddProfile = false
     @State private var newProfileName = ""
 
@@ -38,15 +39,35 @@ struct ProfilePickerViewV2: View {
         ProfileStoreV2.activeProfile(profiles: profiles)
     }
 
+    /// Profiles are the hero (Dec 10, 2026, Eric: "make
+    /// the profile icons bigger, they are kind of weirdly
+    /// small on the side" - 56pt circles in 116pt cards,
+    /// left-aligned in a horizontal scroll, which on an
+    /// iPad is a small cluster against one edge). Who's-
+    /// watching sizes, centred: iPad 132pt avatars in
+    /// 200x272 cards, phone 100pt in 156x224. Explicit
+    /// numbers, no text styles deciding a fixed frame.
+    private var metrics: ProfileCardMetricsV2 {
+        horizontalSizeClass == .regular
+            ? ProfileCardMetricsV2(
+                cardWidth: 200, cardHeight: 272, avatar: 132,
+                initialSize: 58, nameSize: 21)
+            : ProfileCardMetricsV2(
+                cardWidth: 156, cardHeight: 224, avatar: 100,
+                initialSize: 44, nameSize: 18)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 24) {
+                GeometryReader { geo in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 16) {
+                    HStack(spacing: 20) {
                         ForEach(profiles) { profile in
                             ProfileCardViewV2(
                                 name: profile.name,
-                                isActive: profile.id == activeProfile?.id
+                                isActive: profile.id == activeProfile?.id,
+                                metrics: metrics
                             ) {
                                 choose(profile)
                             }
@@ -54,34 +75,45 @@ struct ProfilePickerViewV2: View {
                         Button {
                             showingAddProfile = true
                         } label: {
-                            ProfileCardShellV2 {
-                                VStack(spacing: 10) {
+                            ProfileCardShellV2(metrics: metrics) {
+                                VStack(spacing: 14) {
                                     ZStack {
                                         Circle()
-                                            .strokeBorder(style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
-                                            .frame(width: 56, height: 56)
+                                            .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [6, 5]))
+                                            .frame(width: metrics.avatar, height: metrics.avatar)
                                         Image(systemName: "plus")
-                                            .font(.title3)
+                                            .font(.system(size: metrics.initialSize * 0.8))
                                     }
                                     .foregroundStyle(.secondary)
                                     Text("Add profile")
-                                        .font(.subheadline)
+                                        .font(.system(size: metrics.nameSize))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(2)
                                         .multilineTextAlignment(.center)
+                                        .frame(minHeight: metrics.nameSize * 2.6,
+                                               maxHeight: metrics.nameSize * 2.6)
+                                    Text(" ")
+                                        .font(.system(size: 13))
                                 }
+                                .padding(12)
                             }
                         }
                         .buttonStyle(.plain)
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 8)
+                    // Centred when they fit, scrollable when
+                    // they do not - never a cluster on the side.
+                    .frame(minWidth: geo.size.width)
                 }
+                }
+                .frame(height: metrics.cardHeight + 16)
 
                 Text("Profiles share your playlists — a profile only remembers which sources are shown and which filters are on. Pick one to continue; you can switch profiles any time in Settings → Profile.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+                    .frame(maxWidth: 560)
                     .padding(.horizontal, 32)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -120,13 +152,23 @@ struct ProfilePickerViewV2: View {
 
 /// The shared card shape for the picker row: one fixed
 /// size for profile cards and the "+" tile alike.
+struct ProfileCardMetricsV2 {
+    var cardWidth: CGFloat
+    var cardHeight: CGFloat
+    var avatar: CGFloat
+    var initialSize: CGFloat
+    var nameSize: CGFloat
+}
+
 private struct ProfileCardShellV2<Content: View>: View {
+    let metrics: ProfileCardMetricsV2
     @ViewBuilder var content: () -> Content
 
     var body: some View {
         content()
-            .frame(width: 116, height: 148)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 16))
+            .frame(width: metrics.cardWidth, height: metrics.cardHeight)
+            .clipped()
+            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 20))
     }
 }
 
@@ -136,36 +178,50 @@ private struct ProfileCardShellV2<Content: View>: View {
 private struct ProfileCardViewV2: View {
     let name: String
     let isActive: Bool
+    let metrics: ProfileCardMetricsV2
     var onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
-            ProfileCardShellV2 {
-                VStack(spacing: 10) {
+            ProfileCardShellV2(metrics: metrics) {
+                VStack(spacing: 14) {
                     ZStack {
                         Circle()
                             .fill(Color.accentColor.opacity(isActive ? 0.9 : 0.35))
-                            .frame(width: 56, height: 56)
+                            .frame(width: metrics.avatar, height: metrics.avatar)
                         Text(String(name.prefix(1)).uppercased())
-                            .font(.title2.weight(.semibold))
+                            .font(.system(size: metrics.initialSize, weight: .semibold))
                             .foregroundStyle(.white)
+                            .lineLimit(1)
                     }
+                    // Reserved two-line name region and a
+                    // reserved Active line: every card's
+                    // avatar sits at the same height whatever
+                    // the name does.
                     Text(name)
-                        .font(.subheadline.weight(isActive ? .semibold : .regular))
+                        .font(.system(
+                            size: metrics.nameSize,
+                            weight: isActive ? .semibold : .regular))
                         .lineLimit(2)
+                        .truncationMode(.tail)
                         .multilineTextAlignment(.center)
+                        .frame(minHeight: metrics.nameSize * 2.6,
+                               maxHeight: metrics.nameSize * 2.6)
+                        .clipped()
                     if isActive {
                         Label("Active", systemImage: "checkmark.circle.fill")
-                            .font(.caption2)
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
+                    } else {
+                        Text(" ").font(.system(size: 13))
                     }
                 }
-                .padding(10)
+                .padding(12)
             }
             .overlay {
                 if isActive {
-                    RoundedRectangle(cornerRadius: 16)
-                        .strokeBorder(Color.accentColor, lineWidth: 2)
+                    RoundedRectangle(cornerRadius: 20)
+                        .strokeBorder(Color.accentColor, lineWidth: 3)
                 }
             }
         }

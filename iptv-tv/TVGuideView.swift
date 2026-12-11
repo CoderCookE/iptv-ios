@@ -362,15 +362,25 @@ struct TVGuideView: View {
                     .lineLimit(1)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if let loading = loadAggregate.loadingText {
+                // One status area (Dec 10, 2026): the
+                // full-screen load view owns the counts while
+                // it is up; the header repeats none of it.
+                // Explicit size, bounded width - tvOS text
+                // styles in a shared HStack are how header
+                // lines collide.
+                if let loading = loadAggregate.loadingText,
+                   model.hasLoadedOnce, !model.rows.isEmpty {
                     HStack(spacing: 12) {
                         ProgressView()
                         Text(loading)
-                            .font(.callout)
+                            .font(.system(size: 22))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                     }
-                } else if !loadAggregate.allUpToDate {
+                    .frame(maxWidth: 760, alignment: .trailing)
+                    .clipped()
+                } else if !loadAggregate.allUpToDate, loadAggregate.loadingText == nil {
                     Text(loadAggregate.offerText)
                         .font(.callout)
                         .foregroundStyle(.secondary)
