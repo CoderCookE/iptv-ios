@@ -817,8 +817,8 @@ struct TVRecentlyWatchedView: View {
                             }
                             Spacer()
                             Button("Remove", role: .destructive) {
-                                modelContext.delete(row)
-                                try? modelContext.save()
+                                WatchHistoryV2.removeChannel(
+                                    key: row.contentKey, context: modelContext)
                             }
                         }
                         .padding(.vertical, 6)
@@ -837,8 +837,7 @@ struct TVRecentlyWatchedView: View {
         .confirmationDialog("Clear Recently Watched?",
                             isPresented: $showingClearConfirm) {
             Button("Clear all", role: .destructive) {
-                for row in rows { modelContext.delete(row) }
-                try? modelContext.save()
+                WatchHistoryV2.clearChannels(context: modelContext)
             }
             Button("Cancel", role: .cancel) { }
         } message: {

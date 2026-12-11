@@ -375,6 +375,7 @@ actor PlaybackService {
             }
             try? context.save()
         }
+        CatalogInvalidationV2.shared.bump()
         return result
     }
 

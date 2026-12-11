@@ -192,6 +192,12 @@ struct GuideContentViewV2: View {
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
     @State private var confirmingClearRecents = false
+    /// One invalidation signal (Dec 11, 2026): see
+    /// CatalogInvalidationV2. Fresh user-scale inputs
+    /// when it moves; a mutation never debounces.
+    @ObservedObject private var invalidation = CatalogInvalidationV2.shared
+    @State private var freshInputs: GuideUserInputsV2?
+    @State private var rebuiltEpoch = -1
 
     @ObservedObject var services: GuideServicesV2
     @ObservedObject var runner: GuideLoadRunner
@@ -309,6 +315,11 @@ struct GuideContentViewV2: View {
     @State private var channelsVersion = 0
     @State private var derivedCountries: [(code: String, count: Int)] = []
     @State private var derivedCategories: [(name: String, count: Int)] = []
+    /// Slugs carrying each category (hide writes Settings'
+    /// per-playlist store; see GuideCategoryActionsV2).
+    @State private var derivedCategorySlugs: [String: [String]] = [:]
+    @State private var pendingCategoryShare: CategorySharePendingV2?
+    @State private var categoryActionNote: String?
     /// Total channels held by the enabled playlists (from
     /// the last rebuild's scan) — the "N channels loaded"
     /// figure and the nothing-stored test.
@@ -415,7 +426,7 @@ struct GuideContentViewV2: View {
     }
 
     private var favoriteKeys: Set<String> {
-        Set(favorites.map(\.contentKey))
+        freshInputs?.favoriteKeys ?? Set(favorites.map(\.contentKey))
     }
 
     /// This profile's recents, most recent first, capped.
@@ -423,16 +434,14 @@ struct GuideContentViewV2: View {
         allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
     }
     private var recentlyViewedKeys: [String] {
-        RecentlyViewedV2.orderedKeys(
+        freshInputs?.recentsKeys ?? RecentlyViewedV2.orderedKeys(
             recentRows.map { (key: $0.contentKey, watchedAt: $0.watchedAt) })
     }
     private func removeRecent(_ key: String) {
-        for row in recentRows where row.contentKey == key { modelContext.delete(row) }
-        try? modelContext.save()
+        WatchHistoryV2.removeChannel(key: key, context: modelContext)
     }
     private func clearRecents() {
-        for row in recentRows { modelContext.delete(row) }
-        try? modelContext.save()
+        WatchHistoryV2.clearChannels(context: modelContext)
     }
 
     /// The Guide's country filter: the Settings-chosen
@@ -464,9 +473,10 @@ struct GuideContentViewV2: View {
             // time offset — is exactly where Cancel lands.
             searchQuery: "",
             programmeTvgKeys: [],
-            hiddenCategories: HiddenCategoriesV2.names(
-                GuideProfileSelection.settings(of: activeProfile).hiddenCategories,
-                kind: .live),
+            hiddenCategories: freshInputs?.hiddenLive
+                ?? HiddenCategoriesV2.names(
+                    GuideProfileSelection.settings(of: activeProfile).hiddenCategories,
+                    kind: .live),
             recentlyViewedOnly: recentlyViewedOnly,
             recentlyViewedKeys: recentlyViewedKeys
         )
@@ -530,6 +540,7 @@ struct GuideContentViewV2: View {
         parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw)
         parts.append("recents:" + String(recentlyViewedOnly) + ":"
             + recentlyViewedKeys.joined(separator: ","))
+        parts.append("epoch:" + String(invalidation.epoch))
         return parts.joined(separator: "|")
     }
 
@@ -694,6 +705,7 @@ struct GuideContentViewV2: View {
         derivedAdultCategoryNames = result.adultCategoryNames
         derivedAdultCategoryBlockers = result.adultCategoryBlockers
         derivedCategoriesHiddenByReason = result.categoriesHiddenByReason
+        derivedCategorySlugs = result.categorySlugs
         derivedFavoritesCount = result.favoritesCount
         derivedRecentlyViewedCount = result.recentlyViewedCount
         derivedRecentsPresent = result.recentlyViewedPresent
@@ -710,6 +722,7 @@ struct GuideContentViewV2: View {
             .map { (name: $0, count: categoryCounts[$0] ?? 0) }
 
         hasRebuiltOnce = true
+        rebuiltEpoch = invalidation.epoch
         derivedKeys = result.keys
         matchingCount = result.matchingCount
         derivedKeysLoaded = pageKeyCount
@@ -1175,7 +1188,13 @@ struct GuideContentViewV2: View {
                 // A filter change — category, search, a
                 // toggle — rebuilds at once, over the
                 // catalog's held light rows.
+                // A mutation never debounces (Dec 11, 2026):
+                // filterSignature carries no recents,
+                // favorites, hidden or approvals, so those
+                // used to sleep here and every load tick
+                // restarted the sleep.
                 if loadInFlight, hasRebuiltOnce,
+                   invalidation.epoch == rebuiltEpoch,
                    filterSignature == lastDerivedFilterSignature {
                     do {
                         try await Task.sleep(nanoseconds: 2_000_000_000)
@@ -1198,7 +1217,14 @@ struct GuideContentViewV2: View {
                 }
                 await searchModel.run(query: searchText, inputs: searchInputs)
             }
+            .onChange(of: invalidation.epoch) { _, _ in
+                freshInputs = GuideUserInputsV2.read(context: modelContext)
+            }
+            .onAppear {
+                freshInputs = GuideUserInputsV2.read(context: modelContext)
+            }
             .onChange(of: activeProfileIdRaw) { _, _ in
+                freshInputs = GuideUserInputsV2.read(context: modelContext)
                 // A new profile lands on its Favorites (or
                 // its default); the last profile's Recently
                 // Viewed is session state, not a landing.
@@ -1395,6 +1421,15 @@ struct GuideContentViewV2: View {
                             }
                         }
                     }
+                    .contextMenu {
+                        CategoryContextMenuItemsV2(
+                            category: category.name,
+                            activeIsKids: isKidsProfile,
+                            kids: myKids,
+                            onOpen: { selectCategory(category.name) },
+                            onHide: { hideCategory(category.name) },
+                            onShare: { shareCategory(category.name, to: $0) })
+                    }
                 }
             }
             .listStyle(.plain)
@@ -1441,6 +1476,47 @@ struct GuideContentViewV2: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This profile's recently viewed channels, on every device. Favorites and approvals are untouched.")
+        }
+        .modifier(CategoryShareDialogsV2(
+            pending: $pendingCategoryShare,
+            note: $categoryActionNote, profiles: profiles))
+    }
+
+    /// This parent's kids, day to day (KidsParentV2) -
+    /// the approval buttons' rule, so the category menu
+    /// can reach strictly less than Settings can.
+    private var myKids: [ViewingProfileV2] {
+        guard let activeProfile, !isKidsProfile else { return [] }
+        return KidsParentV2.kids(of: activeProfile, in: profiles)
+    }
+
+    /// Hide in Settings' own store (GuideCategoryActionsV2):
+    /// the row leaves at once, the rebuild behind the
+    /// hidden signature confirms it, and Settings ->
+    /// the playlist -> Categories switches it back on.
+    private func hideCategory(_ name: String) {
+        guard GuideCategoryActionsV2.hide(
+            category: name, slugs: derivedCategorySlugs[name] ?? [],
+            profile: activeProfile, context: modelContext) else {
+            categoryActionNote =
+                "\(name) could not be hidden from here - no switched-on playlist carries it in the current scan. Settings, the playlist, Categories still can."
+            return
+        }
+        derivedCategories.removeAll { $0.name == name }
+        selectedCategory = CategoryActionsLogicV2.selectionAfterHiding(
+            hidden: name, selected: selectedCategory)
+        categoryActionNote =
+            "\(name) is hidden for this profile. Favorite channels in it still show. Switch it back on in Settings, the playlist, Categories."
+    }
+
+    private func shareCategory(_ name: String, to kids: [ViewingProfileV2]) {
+        Task {
+            switch await GuideCategoryActionsV2.prepareShare(
+                category: name, kids: kids, playlists: playlists,
+                container: modelContext.container) {
+            case .pending(let share): pendingCategoryShare = share
+            case .refused(let why): categoryActionNote = why
+            }
         }
     }
 

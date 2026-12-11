@@ -74,6 +74,9 @@ final class TVChannelListModel: ObservableObject {
     /// counts (adult rule already applied while
     /// counting, in the service).
     @Published private(set) var categories: [(name: String, count: Int)] = []
+    /// Slugs carrying each category, for hiding a merged
+    /// category in Settings' per-playlist store.
+    @Published private(set) var categorySlugs: [String: [String]] = [:]
     /// Facts the empty-state wording needs, from the scan.
     @Published private(set) var hasAdultChannels = false
     /// Adult categories by stored name, before filters —
@@ -236,6 +239,7 @@ final class TVChannelListModel: ObservableObject {
         guideDataBlockedCount = result.guideDataBlockedCount
         hasUnplayableChannels = result.hasUnplayableChannels
         categories = TVGuideFilterLogic.categories(from: result.categoryCounts)
+        categorySlugs = result.categorySlugs
         categoriesHiddenByFilters = result.categoriesHiddenByFilters
         favoritesCount = result.favoritesCount
         recentlyViewedCount = result.recentlyViewedCount

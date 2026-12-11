@@ -2248,16 +2248,15 @@ struct SettingsContentViewV2: View {
                     }
                     .contextMenu {
                         Button("Remove", systemImage: "trash", role: .destructive) {
-                            modelContext.delete(row)
-                            try? modelContext.save()
+                            WatchHistoryV2.removeChannel(
+                                key: row.contentKey, context: modelContext)
                         }
                     }
                 }
                 .onDelete { offsets in
-                    for index in offsets {
-                        modelContext.delete(recentlyWatched[index])
+                    for key in offsets.map({ recentlyWatched[$0].contentKey }) {
+                        WatchHistoryV2.removeChannel(key: key, context: modelContext)
                     }
-                    try? modelContext.save()
                 }
                 Button("Clear all", role: .destructive) {
                     showingClearRecentlyWatched = true
@@ -2270,10 +2269,7 @@ struct SettingsContentViewV2: View {
         }
         .confirmationDialog("Clear Recently Watched?", isPresented: $showingClearRecentlyWatched) {
             Button("Clear all", role: .destructive) {
-                for row in recentlyWatched {
-                    modelContext.delete(row)
-                }
-                try? modelContext.save()
+                WatchHistoryV2.clearChannels(context: modelContext)
             }
             Button("Cancel", role: .cancel) { }
         } message: {

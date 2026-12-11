@@ -84,6 +84,14 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// below.
     var countryCounts: [String: Int] = [:]
     var categoryCounts: [String: Int] = [:]
+    /// Which playlist slugs carry each live category
+    /// (Dec 11, 2026): a Guide category is merged across
+    /// playlists, but the hidden-categories store Settings
+    /// toggles is per slug, so hiding from the Guide needs
+    /// to know every slug to write. Noticed before every
+    /// filter, hidden categories included, sorted; bounded
+    /// by categories x playlists, never by channels.
+    var categorySlugs: [String: [String]] = [:]
     /// Every live category the enabled playlists hold,
     /// before any filter — the number Settings' live
     /// section reconciles with (same stored categoryKeys,
@@ -615,6 +623,7 @@ actor GuideCatalogService {
         var allCategories = Set<String>()
         var adultCategories: Set<String> = []
         var blockedByCategory: [String: Set<String>] = [:]
+        var categorySlugSets: [String: Set<String>] = [:]
 
         let rowsKey = HeldRowsKey(
             slugs: slugs, refreshEpoch: refreshEpoch,
@@ -658,6 +667,10 @@ actor GuideCatalogService {
                 let cats = row.categoryKeys
                     .split(separator: ";").map { String($0) }
                 allCategories.formUnion(cats)
+                for category in cats
+                where !(categorySlugSets[category]?.contains(row.playlistSlug) ?? false) {
+                    categorySlugSets[category, default: []].insert(row.playlistSlug)
+                }
                 // Adult names before every filter, hidden
                 // categories included (see the result field).
                 for category in cats where AdultCategoryV2.isAdult(category) {
@@ -816,6 +829,7 @@ actor GuideCatalogService {
             matched.append((name: row.name, key: row.key, preferred: preferred))
         }
         result.liveCategoryCount = allCategories.count
+        result.categorySlugs = categorySlugSets.mapValues { $0.sorted() }
         result.adultCategoryNames = adultCategories.sorted {
             $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }

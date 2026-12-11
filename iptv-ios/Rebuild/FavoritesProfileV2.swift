@@ -181,6 +181,7 @@ extension FavoritesProfileV2 {
                 streamURL: channel.primaryStreamURL))
         }
         try? context.save()
+        CatalogInvalidationV2.shared.bump()
     }
 }
 

@@ -857,7 +857,7 @@ enum SetupSyncEngineV2 {
             }
         }
 
-        if changed { try? context.save() }
+        if changed { try? context.save(); CatalogInvalidationV2.shared.bump() }
         // Legacy shared stars that just arrived split now,
         // not at the next launch: the snapshot still holds
         // the bare ids, so the next stamped sync tombstones

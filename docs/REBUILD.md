@@ -3166,3 +3166,40 @@ log says HEVC, the answer is a lower-bitrate or H.264 source and a plain
 in-player notice is the follow-up; if H.264, the HEVC theory falls and
 bitrate/profile/VideoToolbox fallback is the audit. A/B retest: Web
 Young TV Auto then Software, ABC regression, an MKV film.
+
+**00:47-00:54, category long-press and the stale Guide (Eric, Dec 11,
+2026).** "Pressing and holding the recently viewed doesn't let me clear
+it", then "pressing and holding a category should also let me hide or
+share it to a kids profile", "we have an unhide path in settings
+already", "I cleared my recently watched form the settings and the guide
+didn't update". Platform limit, proven on the couch: a SwiftUI Menu
+consumes the press and its items cannot carry context menus on tvOS or
+iOS, so the TV Menu-plus-.contextMenu Clear all could never fire. TV
+categories are a real screen of focusable rows now (TVGuideCategoryView;
+iPhone already had List rows), and neither new action is a new system.
+Hide writes ProfileSettings.hiddenCategories, the SAME per-profile synced
+store Settings > playlist > Categories toggles - the scan now records
+which slugs carry each merged category, hiding writes live|Name under
+each, unhiding stays per playlist in Settings, favorites/recents exempt
+as before, pinned rows not hideable, kids not offered it. Share is the
+existing kids snapshot from the category: this parent's kids only (no
+second PIN inside the parent's own profile, the approval buttons' rule),
+exact new count, individual approvals, new arrivals excluded, 1,000/2,000
+KVS guards, adult categories absent from the menu AND refused in logic,
+adultVisible false in the scan so a compound channel never rides along.
+Stale Guide: rebuild and scan keys already carried recents/favorites/
+hidden/kids/slugs, but they are computed from @Query values an off-screen
+TabView view may not refresh (playback and sync write in other contexts
+entirely), and the iPhone load debounce keyed on a signature without
+those mutations, so a mutation during a load could starve tick by tick.
+One mechanism: CatalogInvalidationV2 epoch, bumped at the mutation seams
+(WatchHistoryV2 - every recents delete now routes through it - favorites
+toggle, playback recording, sync apply, and the profiles-changed note
+that already covers hidden/approvals/sources); Guides key on it, re-read
+user-scale inputs fresh from the store, and mutations never debounce. The
+rescan is the held-light-rows scan in the actor, selection and focus
+untouched. Already correct: source add/remove/load stamps, profile
+switch, adult/country/only-guide-data, preload signature. On Demand is
+deliberately not epoch-keyed - a recents clear must not rescan a million
+films; its key already carries hidden and kids. Tests written, not run;
+the hold itself and TV focus after a hide are device-only.

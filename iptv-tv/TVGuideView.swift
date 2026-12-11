@@ -142,6 +142,12 @@ struct TVGuideView: View {
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
     @State private var recentlyViewedOnly = false
     @State private var showingCategories = false
+    /// One invalidation signal (Dec 11, 2026, cleared in
+    /// Settings and the Guide never noticed): when it
+    /// moves, user-scale inputs are re-read fresh from
+    /// the store, never trusted to an off-screen query.
+    @ObservedObject private var invalidation = CatalogInvalidationV2.shared
+    @State private var freshInputs: GuideUserInputsV2?
     @State private var sourcePickerData: ChannelPlayDataV2?
     @State private var showingSourcePicker = false
     @State private var sourcePickerName = ""
@@ -219,18 +225,19 @@ struct TVGuideView: View {
         TVChannelSurface.livePlaylists(playlists: playlists, profiles: profiles)
     }
 
-    private var favoriteKeys: Set<String> { Set(favorites.map(\.contentKey)) }
+    private var favoriteKeys: Set<String> {
+        freshInputs?.favoriteKeys ?? Set(favorites.map(\.contentKey))
+    }
 
     private var recentRows: [RecentlyWatchedV2] {
         allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
     }
     private var recentlyViewedKeys: [String] {
-        RecentlyViewedV2.orderedKeys(
+        freshInputs?.recentsKeys ?? RecentlyViewedV2.orderedKeys(
             recentRows.map { (key: $0.contentKey, watchedAt: $0.watchedAt) })
     }
     private func removeRecent(_ key: String) {
-        for row in recentRows where row.contentKey == key { modelContext.delete(row) }
-        try? modelContext.save()
+        WatchHistoryV2.removeChannel(key: key, context: modelContext)
     }
     /// Hold-Select removal (Eric, Dec 11, 2026): this
     /// profile's row only, tombstoned by the next recents
@@ -244,12 +251,12 @@ struct TVGuideView: View {
         detailChannelKey = landing
     }
     private func clearRecents() {
-        for row in recentRows { modelContext.delete(row) }
-        try? modelContext.save()
+        WatchHistoryV2.clearChannels(context: modelContext)
     }
 
     private var hiddenLiveCategories: [String: Set<String>] {
-        HiddenCategoriesV2.names(
+        if let freshInputs { return freshInputs.hiddenLive }
+        return HiddenCategoriesV2.names(
             ProfileStoreV2.activeProfile(profiles: profiles)?.settings.hiddenCategories ?? [:],
             kind: .live)
     }
@@ -271,6 +278,7 @@ struct TVGuideView: View {
         parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw)
         parts.append("recents:" + String(recentlyViewedOnly) + ":"
             + recentlyViewedKeys.joined(separator: ","))
+        parts.append("epoch:" + String(invalidation.epoch))
         return parts.joined(separator: "|")
     }
 
@@ -448,12 +456,31 @@ struct TVGuideView: View {
                 categories: model.categories,
                 favoritesCount: model.favoritesCount,
                 recentsCount: model.recentlyViewedCount,
-                recentsStored: !recentRows.isEmpty,
+                recentsStored: freshInputs?.recentsStored ?? !recentRows.isEmpty,
                 current: currentCategoryPick,
+                categorySlugs: model.categorySlugs,
+                activeIsKids: isKidsProfile,
+                activeProfile: ProfileStoreV2.activeProfile(profiles: profiles),
+                kids: isKidsProfile ? [] : (ProfileStoreV2.activeProfile(profiles: profiles)
+                    .map { KidsParentV2.kids(of: $0, in: profiles) } ?? []),
+                profiles: profiles,
+                playlists: playlists,
                 onPick: { applyCategoryPick($0) },
-                onClearRecents: { clearRecents() })
+                onClearRecents: { clearRecents() },
+                onHidden: { name in
+                    // Hiding the standing pick lands on All
+                    // categories; any other hide leaves the
+                    // session selection exactly alone.
+                    selectedCategory = CategoryActionsLogicV2
+                        .selectionAfterHiding(
+                            hidden: name, selected: selectedCategory)
+                })
+        }
+        .onChange(of: invalidation.epoch) { _, _ in
+            freshInputs = GuideUserInputsV2.read(context: modelContext)
         }
         .onChange(of: activeProfileIdRaw) { _, _ in
+            freshInputs = GuideUserInputsV2.read(context: modelContext)
             // A new profile lands on its Favorites (or its
             // default), never the last profile's Recently
             // Viewed session state.
@@ -491,6 +518,9 @@ struct TVGuideView: View {
                 rows: model.rows.count, surface: "Guide")
         }
         .onAppear {
+            // Back from Settings above all: what changed
+            // there is read fresh, not remembered.
+            freshInputs = GuideUserInputsV2.read(context: modelContext)
             ProfilePreloadLogV2.shared.noteFirstPaint(
                 rows: model.rows.count, surface: "Guide")
             // Back from a player: focus re-lands on a row

@@ -32,6 +32,7 @@
 // inspection only.
 
 #if os(tvOS)
+import SwiftData
 import SwiftUI
 
 /// One category pick, as a value the Guide applies to
@@ -57,9 +58,25 @@ enum TVGuideCategoryPick: Equatable, Hashable {
 
 struct TVGuideCategoryView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var modelContext
 
-    /// The held scan's categories and counts, values only.
-    let categories: [(name: String, count: Int)]
+    /// Slugs carrying each category, and who is asking -
+    /// hide and share live in GuideCategoryActionsV2,
+    /// shared with the phone.
+    let categorySlugs: [String: [String]]
+    let activeIsKids: Bool
+    let activeProfile: ViewingProfileV2?
+    /// This parent's kids only.
+    let kids: [ViewingProfileV2]
+    let profiles: [ViewingProfileV2]
+    let playlists: [PlaylistV2]
+    /// The Guide clears a hidden standing pick to All.
+    let onHidden: (String) -> Void
+    @State private var pendingShare: CategorySharePendingV2?
+    @State private var actionNote: String?
+    /// The held scan's categories and counts; state so a
+    /// hide leaves the screen at once.
+    @State private var categories: [(name: String, count: Int)]
     let favoritesCount: Int
     /// The standing session pick: default focus and the
     /// checkmark. Menu/back leaves it exactly as it was.
@@ -85,10 +102,24 @@ struct TVGuideCategoryView: View {
         recentsCount: Int,
         recentsStored: Bool,
         current: TVGuideCategoryPick,
+        categorySlugs: [String: [String]],
+        activeIsKids: Bool,
+        activeProfile: ViewingProfileV2?,
+        kids: [ViewingProfileV2],
+        profiles: [ViewingProfileV2],
+        playlists: [PlaylistV2],
         onPick: @escaping (TVGuideCategoryPick) -> Void,
-        onClearRecents: @escaping () -> Void
+        onClearRecents: @escaping () -> Void,
+        onHidden: @escaping (String) -> Void
     ) {
-        self.categories = categories
+        _categories = State(initialValue: categories)
+        self.categorySlugs = categorySlugs
+        self.activeIsKids = activeIsKids
+        self.activeProfile = activeProfile
+        self.kids = kids
+        self.profiles = profiles
+        self.playlists = playlists
+        self.onHidden = onHidden
         self.favoritesCount = favoritesCount
         self.current = current
         self.onPick = onPick
@@ -101,7 +132,7 @@ struct TVGuideCategoryView: View {
         VStack(alignment: .leading, spacing: 16) {
             Text("Categories")
                 .font(.system(size: 44, weight: .bold))
-            Text("Select picks a category. Hold Select on a category for more - Recently Viewed can be cleared there. Menu goes back without changing anything.")
+            Text("Select picks a category. Hold Select on a category to hide it or share it to a kids profile; Recently Viewed can be cleared there too. Menu goes back without changing anything.")
                 .font(.system(size: 23))
                 .foregroundStyle(.secondary)
                 .lineLimit(2)
@@ -168,6 +199,45 @@ struct TVGuideCategoryView: View {
         } message: {
             Text("This profile's recently viewed channels, on every device. Favorites and approvals are untouched.")
         }
+        .modifier(CategoryShareDialogsV2(
+            pending: $pendingShare, note: $actionNote,
+            profiles: profiles))
+    }
+
+    /// Hide in Settings' own store; focus hands to the
+    /// next row, else the previous, else All categories -
+    /// never nowhere, and never left on a row that went.
+    private func hideCategory(_ name: String) {
+        guard GuideCategoryActionsV2.hide(
+            category: name, slugs: categorySlugs[name] ?? [],
+            profile: activeProfile, context: modelContext) else {
+            actionNote =
+                "\(name) could not be hidden from here - no switched-on playlist carries it in the current scan. Settings, the playlist, Categories still can."
+            return
+        }
+        let index = categories.firstIndex { $0.name == name }
+        categories.removeAll { $0.name == name }
+        onHidden(name)
+        if let index, index < categories.count {
+            focusedId = TVGuideCategoryPick.named(categories[index].name).rowId
+        } else if let last = categories.last {
+            focusedId = TVGuideCategoryPick.named(last.name).rowId
+        } else {
+            focusedId = TVGuideCategoryPick.all.rowId
+        }
+        actionNote =
+            "\(name) is hidden for this profile. Favorite channels in it still show. Switch it back on in Settings, the playlist, Categories."
+    }
+
+    private func shareCategory(_ name: String, to kids: [ViewingProfileV2]) {
+        Task {
+            switch await GuideCategoryActionsV2.prepareShare(
+                category: name, kids: kids, playlists: playlists,
+                container: modelContext.container) {
+            case .pending(let share): pendingShare = share
+            case .refused(let why): actionNote = why
+            }
+        }
     }
 
     // MARK: - Rows
@@ -192,6 +262,14 @@ struct TVGuideCategoryView: View {
 
     private func namedRow(_ name: String, count: Int) -> some View {
         row(.named(name), title: name, count: count, systemImage: nil)
+            .contextMenu {
+                CategoryContextMenuItemsV2(
+                    category: name, activeIsKids: activeIsKids,
+                    kids: kids,
+                    onOpen: { pick(.named(name)) },
+                    onHide: { hideCategory(name) },
+                    onShare: { shareCategory(name, to: $0) })
+            }
     }
 
     private func row(

@@ -60,6 +60,7 @@ enum WatchHistoryV2 {
             predicate: #Predicate { $0.key == key }))) ?? []
         for row in watched { context.delete(row) }
         try? context.save()
+        CatalogInvalidationV2.shared.bump()
     }
 
     /// Clear Continue Watching: every resume row, and
@@ -71,6 +72,7 @@ enum WatchHistoryV2 {
             predicate: #Predicate { $0.profileId == mine }))) ?? []
         for row in resumes { context.delete(row) }
         try? context.save()
+        CatalogInvalidationV2.shared.bump()
     }
 
     /// Remove one channel from Recently Watched.
@@ -80,6 +82,7 @@ enum WatchHistoryV2 {
             predicate: #Predicate { $0.key == key }))) ?? []
         for row in watched { context.delete(row) }
         try? context.save()
+        CatalogInvalidationV2.shared.bump()
     }
 
     /// Clear the channel history, and nothing else.
@@ -89,6 +92,7 @@ enum WatchHistoryV2 {
             predicate: #Predicate { $0.profileId == mine }))) ?? []
         for row in watched { context.delete(row) }
         try? context.save()
+        CatalogInvalidationV2.shared.bump()
     }
 }
 
