@@ -523,6 +523,17 @@ final class LocalProxyServer {
         return String(data: data, encoding: .utf8)
     }
 
+    /// A proxy path safe to log: query dropped whole,
+    /// session ids to the prefix the diagnostics already
+    /// use.
+    nonisolated static func redactedProxyPath(_ raw: String) -> String {
+        let path = raw.split(separator: "?", maxSplits: 1).first.map(String.init) ?? raw
+        let parts = path.split(separator: "/").map(String.init)
+        guard parts.count >= 2, parts[0] == "play" || parts[0] == "seg"
+        else { return String(path.prefix(60)) }
+        return "/\(parts[0])/\(String(parts[1].prefix(8)))"
+    }
+
     // MARK: - HTTP serving
 
     private func handle(_ connection: NWConnection) {
@@ -563,10 +574,29 @@ final class LocalProxyServer {
             return
         }
         let parts = requestLine.split(separator: " ")
-        guard parts.count >= 2, parts[0] == "GET" else {
+        // Every early exit logs now (Eric, Dec 11, 2026
+        // 00:13 EST: a VLC live channel errored in the
+        // same second and the proxy log held only
+        // "session created"). Silence was NOT proof no
+        // request arrived - a non-GET method, an odd path
+        // or a bad upstream all answered and left no line,
+        // so the one fact that would settle it was the one
+        // fact thrown away. Method and path shape only:
+        // session ids to their prefix, query never (a
+        // proxied address rides in it, credentials and all).
+        guard parts.count >= 2, parts[0] == "GET" || parts[0] == "HEAD" else {
+            ProxyLog.shared.append(
+                method: parts.first.map(String.init) ?? "?",
+                host: "local proxy",
+                path: Self.redactedProxyPath(parts.count >= 2 ? String(parts[1]) : ""),
+                status: 405, bytes: 0,
+                note: "player sent a method the proxy does not serve")
             send(connection, status: 405, contentType: "text/plain", body: Data("Only GET is supported".utf8))
             return
         }
+        // HEAD is served as GET: libvlc may probe before it
+        // plays, this is a loopback player proxy, and a 405
+        // to a probe reads to the player as a dead stream.
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
             if let colon = line.firstIndex(of: ":") {
@@ -603,6 +633,10 @@ final class LocalProxyServer {
             return
         }
         guard pathParts.count == 2, pathParts[0] == "play" || pathParts[0] == "seg" else {
+            ProxyLog.shared.append(
+                method: String(parts[0]), host: "local proxy",
+                path: Self.redactedProxyPath(rawPath), status: 404, bytes: 0,
+                note: "player asked for a path the proxy does not have")
             send(connection, status: 404, contentType: "text/plain", body: Data("Not found".utf8))
             return
         }
@@ -623,8 +657,23 @@ final class LocalProxyServer {
             upstreamString = firstOrigin.url
         }
         guard let upstreamString, let upstreamURL = URL(string: upstreamString) else {
+            ProxyLog.shared.append(
+                method: String(parts[0]), host: "local proxy",
+                path: Self.redactedProxyPath(rawPath), status: 400, bytes: 0,
+                note: "the session's stream address is not a URL the proxy can fetch")
             send(connection, status: 400, contentType: "text/plain", body: Data("Bad upstream URL".utf8))
             return
+        }
+        if kind == "play" {
+            // The player's own arrival, before any upstream
+            // work: "session created" alone now really does
+            // mean the player never asked.
+            ProxyLog.shared.append(
+                method: String(parts[0]), host: "local proxy",
+                path: "/play/\(String(sessionId.prefix(8)))",
+                status: nil, bytes: 0,
+                note: "player requested the stream\(headers["range"].map { " (Range: \($0))" } ?? "")\(headers["user-agent"].map { " — \($0.prefix(40))" } ?? "")",
+                sessionTag: String(sessionId.prefix(8)))
         }
 
         await ProxyLogContextV2.$sessionTag.withValue(

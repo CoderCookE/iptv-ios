@@ -334,6 +334,11 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         media.delegate = self
         player.media = media
         mediaPlayer = player
+        recordStep("VLC media", VlcDiagnosticsV2.line(
+            proxyURL: url, cachingMilliseconds: caching,
+            originURL: origin.url,
+            drawableInWindow: drawableView?.window != nil,
+            drawablePresent: drawableView != nil))
         player.play()
         // MobileVLCKit's play() returns nothing — a play
         // libvlc silently refuses produces no state
@@ -564,9 +569,18 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
 
 extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
     nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
-        let state = (aNotification.object as? VLCMediaPlayer)?.state
+        let player = aNotification.object as? VLCMediaPlayer
+        let state = player?.state
+        let identity = player.map(ObjectIdentifier.init)
         Task { @MainActor in
-            guard let state else { return }
+            // Only the player this opening owns: a stopped
+            // player's late state, already in flight to the
+            // main actor when stop() cleared its delegate,
+            // must never error the channel that replaced it
+            // (the Dec 11, 2026 instant-error audit).
+            guard let state, let identity,
+                  self.mediaPlayer.map(ObjectIdentifier.init) == identity
+            else { return }
             let stateClass = VlcStartupPolicy.stateClass(of: state)
             // Every state CHANGE is a diagnostics step
             // (the "2 Guns" lesson); repeats coalesce
@@ -679,6 +693,11 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var triedOrigins: Int = 0
     @Published private(set) var isBuffering = false
+    /// Terminal failures, the AVPlayer live model's
+    /// counter mirrored, so a VLC opening can fall back
+    /// the other way instead of dead-ending (Dec 11,
+    /// 2026: instant VLC error, one origin, no next step).
+    @Published private(set) var terminalStreamFailures = 0
     private var stateCoalescer = PlayerStateCoalescerV2()
     @Published private(set) var diagnostic: PlayDiagnostic?
     private var currentDiagnostic: PlayDiagnostic?
@@ -905,6 +924,11 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         media.delegate = self
         player.media = media
         mediaPlayer = player
+        recordStep("VLC media", VlcDiagnosticsV2.line(
+            proxyURL: url, cachingMilliseconds: caching,
+            originURL: playable.url,
+            drawableInWindow: drawableView?.window != nil,
+            drawablePresent: drawableView != nil))
         player.play()
         recordStep("Player start requested", "play() called — waiting for the playing state")
         startStartupWatchdog(generation: playGeneration)
@@ -1006,6 +1030,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         isLoading = false
         isPlaying = false
         finishDiagnostic(errorChain: detail ?? "VLC player error")
+        terminalStreamFailures += 1
         if let detail {
             errorMessage = origins.count > 1
                 ? "None of this channel's \(origins.count) sources played. Last error: \(detail)"
@@ -1022,9 +1047,18 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
 
 extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
     nonisolated func mediaPlayerStateChanged(_ aNotification: Notification) {
-        let state = (aNotification.object as? VLCMediaPlayer)?.state
+        let player = aNotification.object as? VLCMediaPlayer
+        let state = player?.state
+        let identity = player.map(ObjectIdentifier.init)
         Task { @MainActor in
-            guard let state else { return }
+            // Only the player this opening owns: a stopped
+            // player's late state, already in flight to the
+            // main actor when stop() cleared its delegate,
+            // must never error the channel that replaced it
+            // (the Dec 11, 2026 instant-error audit).
+            guard let state, let identity,
+                  self.mediaPlayer.map(ObjectIdentifier.init) == identity
+            else { return }
             let stateClass = VlcStartupPolicy.stateClass(of: state)
             let noted = self.stateCoalescer.note(stateClass.rawValue)
             for line in noted.lines { self.recordStep("Player state", line) }
@@ -1376,6 +1410,29 @@ enum VlcStartupPolicy {
 
 /// The surface VLC renders into: a plain black UIView the
 /// view model registers as the player's drawable.
+/// What libvlc was actually handed, one diagnostics
+/// line (Dec 11, 2026 instant-error audit): the proxy
+/// URL's shape with the session to its prefix, the one
+/// option applied, the origin's extension (why this
+/// engine), and whether a drawable existed and was in a
+/// window when play() was called. libvlc gives no error
+/// sentence of its own, so the construction has to be
+/// in the record before the error is.
+nonisolated enum VlcDiagnosticsV2 {
+    static func line(
+        proxyURL: URL, cachingMilliseconds: Int, originURL: String,
+        drawableInWindow: Bool, drawablePresent: Bool
+    ) -> String {
+        let session = proxyURL.pathComponents.last ?? ""
+        let ext = URL(string: originURL)?.pathExtension.lowercased() ?? ""
+        let drawable = !drawablePresent ? "no drawable"
+            : drawableInWindow ? "drawable in window" : "drawable NOT in a window"
+        return "http://127.0.0.1:\(proxyURL.port ?? 0)/play/\(String(session.prefix(8)))…"
+            + " · :network-caching=\(cachingMilliseconds)"
+            + " · origin .\(ext.isEmpty ? "(none)" : ext) · \(drawable)"
+    }
+}
+
 struct VlcVideoSurface: UIViewRepresentable {
     let onMake: (UIView) -> Void
 

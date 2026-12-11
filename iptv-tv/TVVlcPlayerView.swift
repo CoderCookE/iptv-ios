@@ -52,11 +52,24 @@ struct TVVlcPlayerView: View {
     /// at play time, the playlist's VPN-only flag carried on
     /// the value).
     let data: ChannelPlayDataV2
+    /// False when AVPlayer handed this channel here:
+    /// the engines hand over once, never bounce.
+    var allowFallback = true
     @State private var showDetails = false
+    @State private var failureBaseline: Int?
+    @State private var handedToAv = false
     @State private var hintShown = true
     @State private var hintWake = 0
 
     var body: some View {
+        if handedToAv {
+            TVPlayerView(data: data)
+        } else {
+            vlcBody
+        }
+    }
+
+    private var vlcBody: some View {
         ZStack {
             Color.black.ignoresSafeArea()
             if let error = viewModel.errorMessage, !viewModel.isPlaying {
@@ -110,7 +123,29 @@ struct TVVlcPlayerView: View {
             viewModel.togglePlayPause()
         }
         .onChange(of: viewModel.isPlaying) { _, _ in hintWake += 1 }
+        .onChange(of: viewModel.terminalStreamFailures) { _, count in
+            // The iPhone contract on the TV (Dec 11, 2026):
+            // one fresh VLC retry, then the native player,
+            // then the error with its Details.
+            guard allowFallback, let failureBaseline else { return }
+            switch LiveFallbackV2.step(
+                terminalFailuresThisOpening: count - failureBaseline) {
+            case .retrySamePlayer:
+                Task {
+                    await viewModel.retry(
+                        vpnDetected: VpnMonitor.shared.isVpnDetected)
+                }
+            case .otherPlayer:
+                viewModel.stop()
+                handedToAv = true
+            case .showError:
+                break
+            }
+        }
         .task {
+            if failureBaseline == nil {
+                failureBaseline = viewModel.terminalStreamFailures
+            }
             // Only start playback when this is not the channel
             // already playing: reopening the player for the same
             // channel must resume the same session, not restart

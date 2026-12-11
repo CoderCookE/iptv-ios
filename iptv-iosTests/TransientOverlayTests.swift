@@ -19,3 +19,28 @@ import Testing
         #expect(!TransientNoticeV2.shouldClear(current: nil, shown: "a"))
     }
 }
+
+@Suite struct VlcInstantErrorAuditTests {
+    @Test func proxyPathsLogShapeNeverQueryOrWholeSession() {
+        #expect(LocalProxyServer.redactedProxyPath(
+            "/play/12345678-aaaa-bbbb?u=secretstuff") == "/play/12345678")
+        #expect(LocalProxyServer.redactedProxyPath("/favicon.ico") == "/favicon.ico")
+    }
+    @Test func vlcLineNamesConstructionWithoutCredentials() {
+        let line = VlcDiagnosticsV2.line(
+            proxyURL: URL(string: "http://127.0.0.1:51234/play/12345678-aaaa")!,
+            cachingMilliseconds: 9000,
+            originURL: "http://panel.example/live/user/pass/1.ts",
+            drawableInWindow: false, drawablePresent: true)
+        #expect(line.contains("127.0.0.1:51234/play/12345678"))
+        #expect(line.contains(":network-caching=9000"))
+        #expect(line.contains("origin .ts"))
+        #expect(line.contains("NOT in a window"))
+        #expect(!line.contains("pass"))
+    }
+    @Test func fallbackIsBoundedBothWays() {
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 1) == .retrySamePlayer)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 2) == .otherPlayer)
+        #expect(LiveFallbackV2.step(terminalFailuresThisOpening: 3) == .showError)
+    }
+}

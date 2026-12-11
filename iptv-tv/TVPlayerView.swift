@@ -72,7 +72,7 @@ struct TVPlayerView: View {
 
     var body: some View {
         if handedToVlc {
-            TVVlcPlayerView(data: data)
+            TVVlcPlayerView(data: data, allowFallback: false)
         } else {
             avBody
         }

@@ -93,6 +93,12 @@ final class PlaybackCenterV2: ObservableObject {
     /// hand-off alone.
     private var liveFailureBaseline: Int?
     private var liveFallbackData: ChannelPlayDataV2?
+    /// The VLC-first opening's own baseline (Dec 11,
+    /// 2026): set only when routing chose VLC, cleared
+    /// by every hand-off, so the two engines can hand a
+    /// channel over once and never bounce it.
+    private var vlcFailureBaseline: Int?
+    private var vlcFallbackData: ChannelPlayDataV2?
     private var cancellables: Set<AnyCancellable> = []
 
     init(container: ModelContainer) {
@@ -120,6 +126,48 @@ final class PlaybackCenterV2: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+        vlcLivePlayer.$terminalStreamFailures
+            .dropFirst()
+            .sink { [weak self] count in
+                Task { @MainActor in
+                    self?.vlcTerminalFailure(count: count)
+                }
+            }
+            .store(in: &cancellables)
+    }
+
+    /// A VLC-first channel that terminally failed (Eric,
+    /// Dec 11, 2026 00:13 EST: opening, buffering, error
+    /// in the same second, one origin, dead end). The
+    /// same bounded contract as AVPlayer's: one
+    /// fresh-session VLC retry, then the native player,
+    /// then the error. A raw .ts is the format AVPlayer
+    /// refuses outright, so the native try will often
+    /// refuse too - but panels serve HLS and redirects
+    /// behind .ts addresses often enough that the try is
+    /// honest, and its diagnostics name the stage either
+    /// way. No baseline is set for that try: it is the
+    /// last engine, never a loop back.
+    private func vlcTerminalFailure(count: Int) {
+        guard let baseline = vlcFailureBaseline,
+              let data = vlcFallbackData,
+              vlcLivePlayer.lastPlayData?.channelKey == data.channelKey
+        else { return }
+        switch LiveFallbackV2.step(
+            terminalFailuresThisOpening: count - baseline) {
+        case .retrySamePlayer:
+            let vpnDetected = VpnMonitor.shared.isVpnDetected
+            Task { await vlcLivePlayer.retry(vpnDetected: vpnDetected) }
+        case .otherPlayer:
+            vlcFailureBaseline = nil
+            vlcFallbackData = nil
+            vlcLivePlayer.stop()
+            activeSheet = .liveAVPlayer(data)
+            let vpnDetected = VpnMonitor.shared.isVpnDetected
+            Task { await livePlayer.play(data: data, vpnDetected: vpnDetected) }
+        case .showError:
+            break
+        }
     }
 
     /// One terminal AVPlayer failure for the channel this
@@ -175,6 +223,8 @@ final class PlaybackCenterV2: ObservableObject {
         switch engine {
         case .avPlayer:
             vlcLivePlayer.stop()
+            vlcFailureBaseline = nil
+            vlcFallbackData = nil
             liveFailureBaseline = livePlayer.terminalStreamFailures
             liveFallbackData = data
             activeSheet = .liveAVPlayer(data)
@@ -182,6 +232,8 @@ final class PlaybackCenterV2: ObservableObject {
         case .vlc:
             liveFailureBaseline = nil
             liveFallbackData = nil
+            vlcFailureBaseline = vlcLivePlayer.terminalStreamFailures
+            vlcFallbackData = data
             livePlayer.stop()
             activeSheet = .liveVLC(data)
             Task { await vlcLivePlayer.play(data: data, vpnDetected: vpnDetected) }
