@@ -217,6 +217,7 @@ struct ProfileGateView: View {
         guard !ready else { return }
         _ = await SetupCopyService(container: rebuildContainer).copyIfNeeded()
         ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
+        WatchHistoryV2.migrateSharedHistory(context: ModelContext(rebuildContainer))
         // The demo seed (Dec 9, 2026 decision,
         // docs/REBUILD.md): two sample sources on a
         // completely empty v2 store, so a fresh install

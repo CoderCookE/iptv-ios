@@ -378,9 +378,9 @@ actor DedupeService {
         var resumesByKey: [String: [ResumePositionV2]] = [:]
         for chunk in keyChunks(resumeKeys) {
             let rows = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
-                predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+                predicate: #Predicate { chunk.contains($0.contentKey) }))) ?? []
             for row in rows {
-                resumesByKey[row.key, default: []].append(row)
+                resumesByKey[row.contentKey, default: []].append(row)
             }
         }
 
@@ -508,27 +508,34 @@ actor DedupeService {
             let awayKeys = Set(entry.memberKeys.filter { $0 != survivorFinalKey })
             if !awayKeys.isEmpty {
                 let resumes = awayKeys.flatMap { resumesByKey[$0] ?? [] }
-                var kept = resumesByKey[survivorFinalKey]?.first
+                // Per profile: each profile's place contests
+                // only its own, and the re-key keeps the owner.
+                var keptByProfile: [String: ResumePositionV2] = [:]
+                for row in resumesByKey[survivorFinalKey] ?? [] {
+                    keptByProfile[row.profileId] = row
+                }
                 for resume in resumes {
-                    if let keptResume = kept {
-                        // Both have a row: the newer wins.
+                    if let keptResume = keptByProfile[resume.profileId] {
                         if resume.updatedAt > keptResume.updatedAt {
                             context.delete(keptResume)
-                            resumesByKey[survivorFinalKey] = []
-                            resume.key = survivorFinalKey
-                            kept = resume
+                            resume.contentKey = survivorFinalKey
+                            resume.key = HistoryProfileV2.key(
+                                profileId: resume.profileId,
+                                contentKey: survivorFinalKey)
+                            keptByProfile[resume.profileId] = resume
                         } else {
                             context.delete(resume)
                         }
                     } else {
-                        resume.key = survivorFinalKey
-                        kept = resume
+                        resume.contentKey = survivorFinalKey
+                        resume.key = HistoryProfileV2.key(
+                            profileId: resume.profileId,
+                            contentKey: survivorFinalKey)
+                        keptByProfile[resume.profileId] = resume
                     }
                     outcome.resumesRekeyed += 1
                 }
-                if let kept {
-                    resumesByKey[survivorFinalKey] = [kept]
-                }
+                resumesByKey[survivorFinalKey] = Array(keptByProfile.values)
                 for key in awayKeys {
                     resumesByKey[key] = nil
                 }

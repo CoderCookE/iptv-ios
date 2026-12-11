@@ -258,10 +258,10 @@ struct TVOnDemandView: View {
 
     private var continueWatching: [ResumeSnapshotV2] {
         TVContinueWatchingLogic.filmEntries(resumeRows
-            .filter { KidsRestrictionV2.current().allowsFilm($0.key) }
+            .filter { $0.profileId == HistoryProfileV2.currentId() && KidsRestrictionV2.current().allowsFilm($0.contentKey) }
             .map {
             ResumeSnapshotV2(
-                key: $0.key, title: $0.title, year: $0.year,
+                key: $0.contentKey, title: $0.title, year: $0.year,
                 posterURL: $0.posterURL, group: $0.group,
                 positionSeconds: $0.positionSeconds,
                 durationSeconds: $0.durationSeconds, updatedAt: $0.updatedAt)
@@ -739,10 +739,10 @@ struct TVOnDemandView: View {
     /// recently-watched row for the same film (the
     /// iPhone's remove did both).
     private func removeContinueWatching(_ entry: ResumeSnapshotV2) {
-        if let row = resumeRows.first(where: { $0.key == entry.key }) {
+        if let row = resumeRows.first(where: { $0.contentKey == entry.key && $0.profileId == HistoryProfileV2.currentId() }) {
             modelContext.delete(row)
         }
-        let key = entry.key
+        let key = HistoryProfileV2.currentKey(entry.key)
         let watched = (try? modelContext.fetch(
             FetchDescriptor<RecentlyWatchedV2>(
                 predicate: #Predicate { $0.key == key }))) ?? []

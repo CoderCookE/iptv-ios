@@ -446,14 +446,14 @@ struct OnDemandContentViewV2: View {
     /// RailFreeze exception): resume rows copied to
     /// snapshots, newest first.
     private var continueWatching: [ResumeSnapshotV2] {
-        // History is shared across profiles; a kids profile
-        // sees only approved titles in it (Dec 10, 2026).
+        // This profile's history only (Dec 10, 2026), and
+        // a kids profile only its approved titles in it.
         let restriction = KidsRestrictionV2.current()
         return ContinueWatchingBuilderV2.entries(resumeRows
-            .filter { restriction.allowsFilm($0.key) }
+            .filter { $0.profileId == HistoryProfileV2.currentId() && restriction.allowsFilm($0.contentKey) }
             .map {
             ResumeSnapshotV2(
-                key: $0.key, title: $0.title, year: $0.year,
+                key: $0.contentKey, title: $0.title, year: $0.year,
                 posterURL: $0.posterURL, group: $0.group,
                 positionSeconds: $0.positionSeconds,
                 durationSeconds: $0.durationSeconds, updatedAt: $0.updatedAt)
@@ -1628,7 +1628,7 @@ struct OnDemandContentViewV2: View {
     ) async {
         let inputs = await Task.detached {
             rows.map {
-                TmdbFilmInputV2(key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
+                TmdbFilmInputV2(key: $0.contentKey, title: $0.title, year: $0.year, kind: $0.kind)
             }
         }.value
         guard heldFilterSignature == filter.signature else { return }
@@ -1733,10 +1733,10 @@ struct OnDemandContentViewV2: View {
     /// goes, and any recently-watched row for the same
     /// film with it (v1's remove did both).
     private func removeContinueWatching(_ entry: ResumeSnapshotV2) {
-        if let row = resumeRows.first(where: { $0.key == entry.key }) {
+        if let row = resumeRows.first(where: { $0.contentKey == entry.key && $0.profileId == HistoryProfileV2.currentId() }) {
             modelContext.delete(row)
         }
-        let key = entry.key
+        let key = HistoryProfileV2.currentKey(entry.key)
         let watched = (try? modelContext.fetch(
             FetchDescriptor<RecentlyWatchedV2>(
                 predicate: #Predicate { $0.key == key }))) ?? []

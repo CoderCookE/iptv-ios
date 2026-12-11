@@ -701,12 +701,21 @@ final class FavoriteV2 {
 /// or a favourite.
 @Model
 final class RecentlyWatchedV2 {
+    /// "hist|<profileId>|<contentKey>" (Dec 10, 2026
+    /// per-profile history). Legacy shared rows carry the
+    /// bare content key until the launch migration gives
+    /// them to the oldest standard profile.
     @Attribute(.unique) var key: String
+    var profileId: String = ""
+    var contentKey: String = ""
     var name: String
     var watchedAt: Date
 
-    init(key: String, name: String, watchedAt: Date = Date()) {
-        self.key = key
+    init(key: String, name: String, watchedAt: Date = Date(),
+         profileId: String = HistoryProfileV2.currentId()) {
+        self.profileId = profileId
+        self.contentKey = key
+        self.key = HistoryProfileV2.key(profileId: profileId, contentKey: key)
         self.name = name
         self.watchedAt = watchedAt
     }
@@ -720,7 +729,12 @@ final class RecentlyWatchedV2 {
 /// decode (B.8.9).
 @Model
 final class ResumePositionV2 {
+    /// "hist|<profileId>|<contentKey>", as above. Sync
+    /// ids and tombstones are this key, so they are
+    /// per-profile by construction.
     @Attribute(.unique) var key: String
+    var profileId: String = ""
+    var contentKey: String = ""
     var positionSeconds: Double
     var durationSeconds: Double
     var updatedAt: Date
@@ -738,9 +752,12 @@ final class ResumePositionV2 {
         title: String = "",
         year: Int = 0,
         posterURL: String = "",
-        group: String = ""
+        group: String = "",
+        profileId: String = HistoryProfileV2.currentId()
     ) {
-        self.key = key
+        self.profileId = profileId
+        self.contentKey = key
+        self.key = HistoryProfileV2.key(profileId: profileId, contentKey: key)
         self.positionSeconds = positionSeconds
         self.durationSeconds = durationSeconds
         self.updatedAt = updatedAt

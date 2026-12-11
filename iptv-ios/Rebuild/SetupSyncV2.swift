@@ -194,7 +194,14 @@ nonisolated struct SetupSyncDocumentV2: Codable, Equatable, Sendable {
 
 nonisolated enum SetupSyncLogicV2 {
     static let favoriteCap = 500
-    static let resumeCap = 200
+    /// Per-profile history (Dec 10, 2026): 50 places a
+    /// profile, 250 across all of them. A resume is a few
+    /// hundred bytes of JSON, so the history half stays
+    /// well under ~100KB of the 1MB KVS budget even with
+    /// a full family - the old flat 200 would have let one
+    /// profile evict everyone else's places.
+    static let resumeCap = 250
+    static let resumeCapPerProfile = 50
     static let tombstoneDays: Double = 180
 
     /// An address with every secret removed: URL
@@ -310,6 +317,24 @@ nonisolated enum SetupSyncLogicV2 {
         return Dictionary(uniqueKeysWithValues: kept.map { ($0.syncId, $0) })
     }
 
+    /// Newest per profile first, then the total bound:
+    /// one heavy watcher never evicts a child's places.
+    static func cappedHistory(
+        _ items: [String: SyncedResumeV2], perProfile: Int, total: Int
+    ) -> [String: SyncedResumeV2] {
+        var byProfile: [String: [SyncedResumeV2]] = [:]
+        for item in items.values {
+            byProfile[HistoryProfileV2.profileId(ofHistoryKey: item.syncId),
+                      default: []].append(item)
+        }
+        let kept = byProfile.values.flatMap {
+            $0.sorted { $0.updatedAt > $1.updatedAt }.prefix(perProfile)
+        }
+        return capped(
+            Dictionary(uniqueKeysWithValues: kept.map { ($0.syncId, $0) }),
+            cap: total)
+    }
+
     /// The whole merge: this device's stamped state and
     /// the cloud's, unioned, tombstones combined
     /// (newest per key) and pruned, activity capped.
@@ -334,10 +359,10 @@ nonisolated enum SetupSyncLogicV2 {
             merge(local.favorites, cloud.favorites,
                   kind: "favorite", tombstones: &tombstones),
             cap: favoriteCap)
-        doc.resumes = capped(
+        doc.resumes = cappedHistory(
             merge(local.resumes, cloud.resumes,
                   kind: "resume", tombstones: &tombstones),
-            cap: resumeCap)
+            perProfile: resumeCapPerProfile, total: resumeCap)
         doc.tombstones = tombstones
         return doc
     }
@@ -444,7 +469,7 @@ enum SetupSyncEngineV2 {
 
         let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>())) ?? []
         var resumeItems: [String: SyncedResumeV2] = [:]
-        for row in resumes {
+        for row in resumes where !row.profileId.isEmpty {
             resumeItems[row.key] = SyncedResumeV2(
                 syncId: row.key, updatedAt: row.updatedAt,
                 positionSeconds: row.positionSeconds,
@@ -638,12 +663,19 @@ enum SetupSyncEngineV2 {
                     changed = true
                 }
             } else {
+                // Composite id = profile + content. A
+                // legacy bare id lands unassigned and the
+                // launch migration gives it to the oldest
+                // standard profile - never the active one,
+                // who might be a child.
                 context.insert(ResumePositionV2(
-                    key: id, positionSeconds: item.positionSeconds,
+                    key: HistoryProfileV2.contentKey(ofHistoryKey: id),
+                    positionSeconds: item.positionSeconds,
                     durationSeconds: item.durationSeconds,
                     updatedAt: item.updatedAt, title: item.title,
                     year: item.year, posterURL: item.posterURL,
-                    group: item.group))
+                    group: item.group,
+                    profileId: HistoryProfileV2.profileId(ofHistoryKey: id)))
                 changed = true
             }
         }

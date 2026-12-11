@@ -886,11 +886,28 @@ struct ResumeSnapshotV2: Equatable, Sendable, Identifiable {
 }
 
 enum ContinueWatchingBuilderV2 {
-    /// Newest first — the order the rail has always used.
+    /// Newest first — the order the rail has always used -
+    /// and one entry per show (Dec 10, 2026): the newest
+    /// episode place wins, named show + SxxExx, position
+    /// zero after a finish reading as up next. Movies and
+    /// markerless titles are themselves.
     static func entries(_ snapshots: [ResumeSnapshotV2]) -> [ResumeSnapshotV2] {
-        snapshots.sorted {
+        let ordered = snapshots.sorted {
             if $0.updatedAt != $1.updatedAt { return $0.updatedAt > $1.updatedAt }
             return $0.key < $1.key
+        }
+        guard SeriesGroupingStateV2.isReady() else { return ordered }
+        var seenShows: Set<String> = []
+        return ordered.compactMap { entry in
+            guard let identity = ShowIdentityV2.episode(
+                title: entry.title, storedYear: entry.year)
+            else { return entry }
+            guard seenShows.insert(identity.showKey).inserted else { return nil }
+            var entry = entry
+            entry.title = entry.positionSeconds > 5
+                ? "\(identity.showTitle) · \(identity.label)"
+                : "\(identity.showTitle) · Up next \(identity.label)"
+            return entry
         }
     }
 }

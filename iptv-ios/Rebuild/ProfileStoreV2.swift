@@ -385,6 +385,7 @@ enum ProfileStoreV2 {
             forKey: ProfileTombstonesV2.localKey) as? [String: Double] ?? [:]
         tombstones[profile.id] = Date().timeIntervalSince1970
         UserDefaults.standard.set(tombstones, forKey: ProfileTombstonesV2.localKey)
+        WatchHistoryV2.deleteHistory(profileId: profile.id, context: context)
         context.delete(profile)
         try? context.save()
         let remaining = profiles.filter { $0.id != profile.id }

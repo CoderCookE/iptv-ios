@@ -250,7 +250,8 @@ actor PlaybackService {
     // MARK: - Resume + recently watched (writes)
 
     /// The saved position for a film key, if any.
-    func resumePosition(forKey key: String) async -> ResumeReadResultV2 {
+    func resumePosition(forKey contentKey: String) async -> ResumeReadResultV2 {
+        let key = HistoryProfileV2.currentKey(contentKey)
         probe.record()
         var result = ResumeReadResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -266,7 +267,7 @@ actor PlaybackService {
     /// Watching display record as scalar fields on the
     /// row (B.8.9).
     func saveResume(
-        key: String,
+        key contentKey: String,
         positionSeconds: Double,
         durationSeconds: Double,
         title: String,
@@ -274,6 +275,7 @@ actor PlaybackService {
         posterURL: String,
         group: String
     ) async -> PlaybackWriteResultV2 {
+        let key = HistoryProfileV2.currentKey(contentKey)
         probe.record()
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -289,7 +291,7 @@ actor PlaybackService {
             existing.updatedAt = Date()
         } else {
             context.insert(ResumePositionV2(
-                key: key,
+                key: contentKey,
                 positionSeconds: positionSeconds,
                 durationSeconds: durationSeconds,
                 title: title,
@@ -304,7 +306,8 @@ actor PlaybackService {
     /// Delete a resume row (the film is finished — a
     /// position within 10 seconds of the end, decided by
     /// the player models, A.7).
-    func deleteResume(forKey key: String) async -> PlaybackWriteResultV2 {
+    func deleteResume(forKey contentKey: String) async -> PlaybackWriteResultV2 {
+        let key = HistoryProfileV2.currentKey(contentKey)
         probe.record()
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -313,13 +316,34 @@ actor PlaybackService {
             predicate: #Predicate { $0.key == key })))?.first {
             context.delete(existing)
             try? context.save()
+            // A finished episode queues the next one for
+            // THIS profile (Dec 10, 2026): Continue
+            // Watching is at show level, position zero is
+            // "up next", and an existing place in the next
+            // episode is never overwritten.
+            if SeriesGroupingStateV2.isReady(),
+               let next = await SeriesGroupingService(container: container)
+                   .nextEpisode(afterFilmKey: contentKey) {
+                let nextKey = HistoryProfileV2.currentKey(next.key)
+                let held = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
+                    predicate: #Predicate { $0.key == nextKey })))?.first
+                if held == nil {
+                    context.insert(ResumePositionV2(
+                        key: next.key, positionSeconds: 0,
+                        durationSeconds: Double(next.durationSec),
+                        title: next.title, year: next.year,
+                        posterURL: next.posterURL, group: next.group))
+                    try? context.save()
+                }
+            }
         }
         return result
     }
 
     /// Upsert the recently-watched row a live play
     /// records when it starts playing (v1's rule).
-    func recordRecentlyWatched(key: String, name: String) async -> PlaybackWriteResultV2 {
+    func recordRecentlyWatched(key contentKey: String, name: String) async -> PlaybackWriteResultV2 {
+        let key = HistoryProfileV2.currentKey(contentKey)
         probe.record()
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
@@ -329,7 +353,7 @@ actor PlaybackService {
             existing.watchedAt = Date()
             existing.name = name
         } else {
-            context.insert(RecentlyWatchedV2(key: key, name: name))
+            context.insert(RecentlyWatchedV2(key: contentKey, name: name))
         }
         try? context.save()
         return result

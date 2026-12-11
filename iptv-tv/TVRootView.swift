@@ -386,6 +386,7 @@ struct TVRootView: View {
         // sources are switched on for it — same as
         // ContentView on iPhone.
         ProfileStoreV2.ensureDefaultProfile(context: modelContext)
+        WatchHistoryV2.migrateSharedHistory(context: ModelContext(container))
         // The demo seed, at last on TV too (Eric, Dec 10,
         // 2026: "the Apple TV version should have the same
         // sample play list behavior as the iOS version").

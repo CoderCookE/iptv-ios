@@ -149,9 +149,15 @@ struct SettingsContentViewV2: View {
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     @Query(sort: \OnDemandSourceV2.createdAt) private var archiveSources: [OnDemandSourceV2]
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
-    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var recentlyWatched: [RecentlyWatchedV2]
+    @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse) private var allRecentlyWatched: [RecentlyWatchedV2]
+    private var recentlyWatched: [RecentlyWatchedV2] {
+        allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
     @Query(sort: \ImportedVideoV2.importedAt) private var importedVideos: [ImportedVideoV2]
-    @Query(sort: \ResumePositionV2.updatedAt, order: .reverse) private var resumeRows: [ResumePositionV2]
+    @Query(sort: \ResumePositionV2.updatedAt, order: .reverse) private var allResumeRows: [ResumePositionV2]
+    private var resumeRows: [ResumePositionV2] {
+        allResumeRows.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
 
     @ObservedObject var center: GuideLoadCenter
     @ObservedObject var runner: GuideLoadRunner
@@ -2115,12 +2121,12 @@ struct SettingsContentViewV2: View {
                     }
                     .contextMenu {
                         Button("Remove", systemImage: "trash", role: .destructive) {
-                            WatchHistoryV2.removeFilm(key: row.key, context: modelContext)
+                            WatchHistoryV2.removeFilm(key: row.contentKey, context: modelContext)
                         }
                     }
                 }
                 .onDelete { offsets in
-                    for key in offsets.map({ resumeRows[$0].key }) {
+                    for key in offsets.map({ resumeRows[$0].contentKey }) {
                         WatchHistoryV2.removeFilm(key: key, context: modelContext)
                     }
                 }
@@ -2131,7 +2137,7 @@ struct SettingsContentViewV2: View {
         } header: {
             Text("Continue Watching")
         } footer: {
-            Text("Swipe left to remove one title, or clear them all. Removing a title also removes its saved place, on this device and — through sync — the other one. Watch history is shared by profiles on this device; favourites and your library stay.")
+            Text("Swipe left to remove one title, or clear them all. Removing a title also removes its saved place, on this device and — through sync — the other one. This is this profile's history only; favourites are still shared, and your library stays.")
         }
         .confirmationDialog("Clear Continue Watching?", isPresented: $showingClearContinueWatching) {
             Button("Clear all", role: .destructive) {

@@ -403,10 +403,13 @@ actor SeriesGroupingService {
         }.map(FilmRow.init)
         let keys = Set(result.rows.map(\.key))
         if !keys.isEmpty {
+            let mine = HistoryProfileV2.currentId()
             let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
-                predicate: #Predicate { keys.contains($0.key) }))) ?? []
+                predicate: #Predicate {
+                    $0.profileId == mine && keys.contains($0.contentKey)
+                }))) ?? []
             for row in resumes where row.positionSeconds > 5 {
-                result.resumes[row.key] = row.positionSeconds
+                result.resumes[row.contentKey] = row.positionSeconds
             }
         }
         return result

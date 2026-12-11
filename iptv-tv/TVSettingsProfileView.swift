@@ -46,7 +46,10 @@ struct TVSettingsProfileView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \ViewingProfileV2.createdAt) private var profiles: [ViewingProfileV2]
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse)
-    private var recentlyWatched: [RecentlyWatchedV2]
+    private var allRecentlyWatched: [RecentlyWatchedV2]
+    private var recentlyWatched: [RecentlyWatchedV2] {
+        allRecentlyWatched.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
 
     let container: ModelContainer
 
@@ -628,9 +631,15 @@ struct TVWatchProvidersView: View {
 struct TVRecentlyWatchedView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \RecentlyWatchedV2.watchedAt, order: .reverse)
-    private var rows: [RecentlyWatchedV2]
+    private var allRows: [RecentlyWatchedV2]
     @Query(sort: \ResumePositionV2.updatedAt, order: .reverse)
-    private var resumeRows: [ResumePositionV2]
+    private var allResumeRows: [ResumePositionV2]
+    private var rows: [RecentlyWatchedV2] {
+        allRows.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
+    private var resumeRows: [ResumePositionV2] {
+        allResumeRows.filter { $0.profileId == HistoryProfileV2.currentId() }
+    }
     @State private var showingClearConfirm = false
     @State private var showingClearFilmsConfirm = false
 
@@ -660,7 +669,7 @@ struct TVRecentlyWatchedView: View {
                             Spacer()
                             Button("Remove", role: .destructive) {
                                 WatchHistoryV2.removeFilm(
-                                    key: row.key, context: modelContext)
+                                    key: row.contentKey, context: modelContext)
                             }
                         }
                         .padding(.vertical, 6)
@@ -671,7 +680,7 @@ struct TVRecentlyWatchedView: View {
                 } header: {
                     Text("Continue Watching")
                 } footer: {
-                    Text("Removing a title also removes its saved place, here and on your other device. Watch history is shared by profiles; favourites and your library stay.")
+                    Text("Removing a title also removes its saved place, here and on your other device. This is this profile's history only; favourites are still shared, and your library stays.")
                 }
             }
             if rows.isEmpty {

@@ -39,12 +39,10 @@
 // device can still arrive from the other device's copy,
 // because absence before a first sync is not deletion.
 //
-// Profiles: these records carry no profile in v2 (nor do
-// favourites) — watch history is the device's, shared by
-// profiles, and the Settings copy says so rather than
-// pretending a per-profile delete exists. Scoping
-// playback writes per profile is its own design change,
-// recorded in docs/REBUILD.md, not smuggled in here.
+// Profiles (Dec 10, 2026, later): history is per profile
+// - see HistoryProfileV2 below. Deletes here touch only
+// the active profile's rows. Favourites stay shared in
+// this slice, stated there.
 
 import Foundation
 import SwiftData
@@ -53,7 +51,8 @@ enum WatchHistoryV2 {
 
     /// Remove one film / imported video: its resume row
     /// and any channel row under the same key.
-    static func removeFilm(key: String, context: ModelContext) {
+    static func removeFilm(key contentKey: String, context: ModelContext) {
+        let key = HistoryProfileV2.currentKey(contentKey)
         let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
             predicate: #Predicate { $0.key == key }))) ?? []
         for row in resumes { context.delete(row) }
@@ -67,14 +66,16 @@ enum WatchHistoryV2 {
     /// nothing else. The sync tombstones follow from the
     /// rows being gone (see the header).
     static func clearFilms(context: ModelContext) {
-        let resumes = (try? context.fetch(
-            FetchDescriptor<ResumePositionV2>())) ?? []
+        let mine = HistoryProfileV2.currentId()
+        let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
+            predicate: #Predicate { $0.profileId == mine }))) ?? []
         for row in resumes { context.delete(row) }
         try? context.save()
     }
 
     /// Remove one channel from Recently Watched.
-    static func removeChannel(key: String, context: ModelContext) {
+    static func removeChannel(key contentKey: String, context: ModelContext) {
+        let key = HistoryProfileV2.currentKey(contentKey)
         let watched = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>(
             predicate: #Predicate { $0.key == key }))) ?? []
         for row in watched { context.delete(row) }
@@ -83,9 +84,104 @@ enum WatchHistoryV2 {
 
     /// Clear the channel history, and nothing else.
     static func clearChannels(context: ModelContext) {
-        let watched = (try? context.fetch(
-            FetchDescriptor<RecentlyWatchedV2>())) ?? []
+        let mine = HistoryProfileV2.currentId()
+        let watched = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>(
+            predicate: #Predicate { $0.profileId == mine }))) ?? []
         for row in watched { context.delete(row) }
         try? context.save()
+    }
+}
+
+/// Who history belongs to (Eric, Dec 10, 2026: "shared
+/// history is definitely a problem"). Resume, Continue
+/// Watching and recently watched are per profile;
+/// favourites stay shared in this slice, deliberately -
+/// favourites-first loading and the EPG tiers are built
+/// on one favourite set, and splitting them deserves its
+/// own pass rather than riding along silently.
+///
+/// Migration, least-surprising: legacy shared history goes
+/// to the OLDEST STANDARD profile (Eric's, in practice),
+/// never copied to everyone and never to a kids profile -
+/// kids inheriting adult history is the problem itself.
+/// With no standard profile it stays unassigned and
+/// invisible until one exists.
+nonisolated enum HistoryProfileV2 {
+    static func currentId(defaults: UserDefaults = .standard) -> String {
+        defaults.string(forKey: AppSettingsKey.activeProfileId) ?? ""
+    }
+    static func key(profileId: String, contentKey: String) -> String {
+        profileId.isEmpty ? contentKey : "hist|\(profileId)|\(contentKey)"
+    }
+    static func currentKey(_ contentKey: String) -> String {
+        key(profileId: currentId(), contentKey: contentKey)
+    }
+    /// The profile a synced history id belongs to, for caps.
+    static func profileId(ofHistoryKey key: String) -> String {
+        let parts = key.split(separator: "|", maxSplits: 2).map(String.init)
+        return parts.count == 3 && parts[0] == "hist" ? parts[1] : ""
+    }
+    static func contentKey(ofHistoryKey key: String) -> String {
+        let parts = key.split(separator: "|", maxSplits: 2).map(String.init)
+        return parts.count == 3 && parts[0] == "hist" ? parts[2] : key
+    }
+}
+
+extension WatchHistoryV2 {
+    /// Give legacy shared rows to the oldest standard
+    /// profile. Runs at launch after the Default ensure;
+    /// a no-op once nothing is unassigned. A collision
+    /// with a row the profile already made keeps the newer.
+    @MainActor
+    static func migrateSharedHistory(context: ModelContext) {
+        let profiles = (try? context.fetch(FetchDescriptor<ViewingProfileV2>(
+            sortBy: [SortDescriptor(\.createdAt)]))) ?? []
+        guard let owner = profiles.first(where: { $0.settings.kind == .standard })
+        else { return }
+        let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>())) ?? []
+        let assigned = Dictionary(
+            resumes.filter { !$0.profileId.isEmpty }.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first })
+        for row in resumes where row.profileId.isEmpty {
+            let content = row.contentKey.isEmpty ? row.key : row.contentKey
+            let target = HistoryProfileV2.key(profileId: owner.id, contentKey: content)
+            if let held = assigned[target] {
+                if row.updatedAt <= held.updatedAt { context.delete(row); continue }
+                context.delete(held)
+            }
+            row.profileId = owner.id
+            row.contentKey = content
+            row.key = target
+        }
+        let watched = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? []
+        let watchedAssigned = Dictionary(
+            watched.filter { !$0.profileId.isEmpty }.map { ($0.key, $0) },
+            uniquingKeysWith: { first, _ in first })
+        for row in watched where row.profileId.isEmpty {
+            let content = row.contentKey.isEmpty ? row.key : row.contentKey
+            let target = HistoryProfileV2.key(profileId: owner.id, contentKey: content)
+            if let held = watchedAssigned[target] {
+                if row.watchedAt <= held.watchedAt { context.delete(row); continue }
+                context.delete(held)
+            }
+            row.profileId = owner.id
+            row.contentKey = content
+            row.key = target
+        }
+        try? context.save()
+    }
+
+    /// A deleted profile's history goes with it.
+    @MainActor
+    static func deleteHistory(profileId: String, context: ModelContext) {
+        let wanted = profileId
+        for row in (try? context.fetch(FetchDescriptor<ResumePositionV2>(
+            predicate: #Predicate { $0.profileId == wanted }))) ?? [] {
+            context.delete(row)
+        }
+        for row in (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>(
+            predicate: #Predicate { $0.profileId == wanted }))) ?? [] {
+            context.delete(row)
+        }
     }
 }
