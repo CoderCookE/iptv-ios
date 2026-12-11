@@ -185,20 +185,35 @@ enum TVPlaySelection: Identifiable {
 struct TVPlayOpeningView: View {
     let opening: PlayOpeningV2
     let onCancel: () -> Void
+    @FocusState private var cancelFocused: Bool
 
     var body: some View {
-        VStack(spacing: 28) {
-            ProgressView()
-                .controlSize(.large)
-            Text(opening.title.isEmpty
-                 ? "Opening…" : "Opening \(opening.title)…")
-                .font(.title3)
-                .lineLimit(2)
-                .multilineTextAlignment(.center)
-            Button("Cancel") { onCancel() }
+        // Solid black, the player's own background (Eric,
+        // Dec 11, 2026: "when it's opening the channel
+        // it's weird that the background is transparent").
+        // The shell had no background at all, so the cover
+        // floated the spinner over the Guide like a ghost;
+        // opening a channel should look like the player
+        // loading, because that is what it is.
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 28) {
+                ProgressView()
+                    .controlSize(.large)
+                    .tint(.white)
+                Text(opening.title.isEmpty
+                     ? "Opening…" : "Opening \(opening.title)…")
+                    .font(.title3)
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.center)
+                Button("Cancel") { onCancel() }
+                    .focused($cancelFocused)
+            }
+            .padding(60)
         }
-        .padding(60)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { cancelFocused = true }
         .onExitCommand { onCancel() }
     }
 }
