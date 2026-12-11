@@ -151,13 +151,18 @@ actor EnrichmentService {
         // One bulk job at a time (BulkWorkGateV2): this
         // scan holds whole-catalog arrays, so it never
         // overlaps dedupe or series grouping.
+        guard !BulkWorkPauseV2.isPaused else { return outcome }
         guard await BulkWorkGateV2.shared.acquire("enrichment") else {
             return outcome
         }
         defer { BulkWorkGateV2.shared.release("enrichment") }
+        LaunchMarkerV2.noteBulkStarted()
+        defer { LaunchMarkerV2.noteBulkFinished() }
 
-        // Light scan of the whole catalog.
-        let context = ModelContext(container)
+        // Light scan of the whole catalog, a fresh
+        // context per page: one context registered all
+        // 1.17M films for the pass's whole life (Dec 10,
+        // 2026 launch audit; dedupe had the same shape).
         var films: [TmdbFilmInputV2] = []
         var genreless: [TmdbFilmInputV2] = []
         var offset = 0
@@ -172,7 +177,8 @@ actor EnrichmentService {
             let page: [(input: TmdbFilmInputV2, hasGenres: Bool)] =
                 autoreleasepool {
                     probe.record()
-                    return ((try? context.fetch(descriptor)) ?? []).map { film in
+                    let pageContext = ModelContext(container)
+                    return ((try? pageContext.fetch(descriptor)) ?? []).map { film in
                         (input: TmdbFilmInputV2(
                             key: film.key, title: film.title,
                             year: film.year, kind: film.kind),
@@ -230,7 +236,8 @@ actor EnrichmentService {
         // Apply: union into the stored genreKeys, one
         // context, one save — never a clobber.
         if !genresByKey.isEmpty {
-            outcome.genresApplied = applyGenres(genresByKey, in: context)
+            outcome.genresApplied = applyGenres(
+                genresByKey, in: ModelContext(container))
         }
 
         // Provider priming: cache-only for the whole

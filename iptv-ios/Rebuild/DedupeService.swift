@@ -259,11 +259,18 @@ actor DedupeService {
         // Dec 10 TV log had two store threads and
         // 1.4 GB). Per-instance single-flight was not
         // enough: several instances exist.
+        // Safe mode (LaunchSafetyV2): a launch that died
+        // early or mid-pass pauses whole-catalog work
+        // until Eric resumes it - including the post-load
+        // and Settings calls into here, so no side door
+        // restarts the suspect.
+        guard !BulkWorkPauseV2.isPaused else { return outcome }
         guard await BulkWorkGateV2.shared.acquire("dedupe") else {
             return outcome
         }
         defer { BulkWorkGateV2.shared.release("dedupe") }
-        let context = ModelContext(container)
+        LaunchMarkerV2.noteBulkStarted()
+        defer { LaunchMarkerV2.noteBulkFinished() }
 
         // Light scan: identity fields only, and NO SORT.
         // Eric's Dec 10 trace: this pass burned 140 s of
@@ -290,7 +297,15 @@ actor DedupeService {
             let rows: [(key: String, title: String, year: Int, kind: String)] =
                 autoreleasepool {
                     probe.record()
-                    return ((try? context.fetch(descriptor)) ?? []).map {
+                    // A fresh context per page (Dec 10,
+                    // 2026 launch audit): one context for
+                    // the scan registered all 1.17M films
+                    // and held them for the whole pass -
+                    // the autoreleasepool never unregisters
+                    // a model. The page's models die here;
+                    // only the value tuples leave.
+                    let pageContext = ModelContext(container)
+                    return ((try? pageContext.fetch(descriptor)) ?? []).map {
                         (key: $0.key, title: $0.title, year: $0.year, kind: $0.kind)
                     }
                 }
@@ -304,6 +319,11 @@ actor DedupeService {
             if rows.count < DedupeConstants.scanPageSize { break }
             await Task.yield()
         }
+
+        // The apply phase's own context, made only now:
+        // it registers grouped rows and sources, never
+        // the whole catalog the scan just walked.
+        let context = ModelContext(container)
 
         // Source counts decide survivors; only groups with
         // more than one member can merge, so count sources

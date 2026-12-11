@@ -148,6 +148,15 @@ extension WatchHistoryV2 {
             if let held = assigned[target] {
                 if row.updatedAt <= held.updatedAt { context.delete(row); continue }
                 context.delete(held)
+                // Save the delete before re-keying onto its
+                // unique key: two rows holding one unique
+                // value in a single save is a constraint
+                // failure the try? below would swallow,
+                // leaving the migration to retry - and
+                // re-fail - every launch (Dec 10, 2026
+                // launch audit). History is user-scale, so
+                // the extra save is nothing.
+                try? context.save()
             }
             row.profileId = owner.id
             row.contentKey = content
@@ -163,6 +172,7 @@ extension WatchHistoryV2 {
             if let held = watchedAssigned[target] {
                 if row.watchedAt <= held.watchedAt { context.delete(row); continue }
                 context.delete(held)
+                try? context.save()
             }
             row.profileId = owner.id
             row.contentKey = content

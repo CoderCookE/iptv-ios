@@ -386,7 +386,9 @@ struct TVRootView: View {
         // sources are switched on for it — same as
         // ContentView on iPhone.
         ProfileStoreV2.ensureDefaultProfile(context: modelContext)
-        WatchHistoryV2.migrateSharedHistory(context: ModelContext(container))
+        LaunchSafetyCenterV2.shared.runOrDefer {
+            WatchHistoryV2.migrateSharedHistory(context: ModelContext(container))
+        }
         // The demo seed, at last on TV too (Eric, Dec 10,
         // 2026: "the Apple TV version should have the same
         // sample play list behavior as the iOS version").
@@ -418,16 +420,28 @@ struct TVRootView: View {
         // profile shows none of it until a parent approves
         // it - sample rows are not an exemption.
         _ = await SampleSeedService(container: container).seedIfEmpty()
-        // Series grouping: background and resumable, never
-        // a gate; TV flips to show cards whole when the
-        // first pass completes (SeriesGroupingV2).
-        SeriesGroupingCenterV2.shared.start(container: container)
         // iCloud settings sync (Key-Value Storage, Apple
         // only, no server). Start after the default
         // profile exists so the first push has a profile
         // to send — on the v2 container, as of the M10
         // sync port.
         ICloudSettingsSync.shared.start(context: ModelContext(container))
+        // Everything suspect - grouping, interrupted
+        // loads, stale guides, the missing load - goes
+        // through safe mode whole (LaunchSafetyV2): a
+        // normal launch runs it now, a launch after a
+        // dead one shows the Guide from stored rows and
+        // waits for Resume.
+        LaunchSafetyCenterV2.shared.runOrDefer {
+            Task { await launchBackgroundWork() }
+        }
+    }
+
+    private func launchBackgroundWork() async {
+        // Series grouping: background and resumable, never
+        // a gate; TV flips to show cards whole when the
+        // first pass completes (SeriesGroupingV2).
+        SeriesGroupingCenterV2.shared.start(container: container)
         // Once per root lifetime: the runner itself
         // decides what is missing (never-fetched
         // playlists, never-loaded guides); the targets

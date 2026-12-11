@@ -194,8 +194,13 @@ struct ProfileGateView: View {
         startV2Preload(preloadV2)
         await preloadV2.waitForEntry()
         entered = true
-        Task {
-            await preloadV2.runPostEntrySequence()
+        // Safe mode holds the whole post-entry stretch -
+        // interrupted loads, stale guides, dedupe,
+        // enrichment - for the banner's Resume.
+        LaunchSafetyCenterV2.shared.runOrDefer {
+            Task {
+                await preloadV2.runPostEntrySequence()
+            }
         }
     }
 
@@ -217,7 +222,12 @@ struct ProfileGateView: View {
         guard !ready else { return }
         _ = await SetupCopyService(container: rebuildContainer).copyIfNeeded()
         ProfileStoreV2.ensureDefaultProfile(context: ModelContext(rebuildContainer))
-        WatchHistoryV2.migrateSharedHistory(context: ModelContext(rebuildContainer))
+        // History migration is small and idempotent, but
+        // in safe mode even small launch writes wait for
+        // Resume (LaunchSafetyV2) - opens first.
+        LaunchSafetyCenterV2.shared.runOrDefer {
+            WatchHistoryV2.migrateSharedHistory(context: ModelContext(rebuildContainer))
+        }
         // The demo seed (Dec 9, 2026 decision,
         // docs/REBUILD.md): two sample sources on a
         // completely empty v2 store, so a fresh install
@@ -230,7 +240,9 @@ struct ProfileGateView: View {
         // resumable, never a gate on entry. First launch
         // with a catalog stamps it page by page while TV
         // stays episodes; the flip is whole.
-        SeriesGroupingCenterV2.shared.start(container: rebuildContainer)
+        LaunchSafetyCenterV2.shared.runOrDefer {
+            SeriesGroupingCenterV2.shared.start(container: rebuildContainer)
+        }
         let holder = AppPreloadV2(container: rebuildContainer)
         preloadV2 = holder
         startV2Preload(holder)

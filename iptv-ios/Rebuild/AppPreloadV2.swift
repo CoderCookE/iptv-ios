@@ -377,6 +377,10 @@ final class AppPreloadV2: ObservableObject {
     /// The loading screen's minimum time on screen, so a
     /// fast preload doesn't flash it for a single frame.
     nonisolated static let entryMinimum: Duration = .milliseconds(300)
+    /// Quiet stretch after entry loads before dedupe and
+    /// enrichment may walk the catalog (see
+    /// runPostEntrySequence).
+    nonisolated static let bulkLaunchDelaySeconds: Double = 45
 
     /// The v2 store everything here reads.
     let container: ModelContainer
@@ -634,6 +638,21 @@ final class AppPreloadV2: ObservableObject {
         // 2026): before dedupe, because programmes on
         // screen outrank a background walk.
         await loadRunner.refreshStaleGuides()
+        // The whole-catalog passes do not start at launch
+        // any more (Dec 10, 2026 launch audit): dedupe and
+        // enrichment each walk 1.17M rows and hold
+        // whole-catalog value arrays, and they used to
+        // begin the moment entry and the guide loads
+        // settled - exactly when the tabs are painting,
+        // posters are decoding and Eric is deciding
+        // whether the app opened. Loads and guides above
+        // are what he is waiting on; these are not, so
+        // they wait out a quiet stretch first. The
+        // cursor-paged rewrite of the arrays themselves
+        // stays deferred item 1 in docs/REBUILD.md.
+        try? await Task.sleep(
+            for: .seconds(Self.bulkLaunchDelaySeconds))
+        guard !BulkWorkPauseV2.isPaused else { return }
         let dedupe = dedupeService
         let enrichment = enrichmentService
         let warmMode = UserDefaults.standard.string(

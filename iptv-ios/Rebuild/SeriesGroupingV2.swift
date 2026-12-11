@@ -1050,7 +1050,12 @@ final class SeriesGroupingCenterV2: ObservableObject {
     func start(container: ModelContainer,
                initialDelaySeconds: Double? = nil) {
         status = SeriesGroupingStateV2.status()
-        guard status.enabled, !status.pausedAfterCrash else { return }
+        // Safe mode pauses grouping too (LaunchSafetyV2);
+        // Resume re-runs the launch stretch that starts
+        // it, and the Settings switch stays the manual
+        // door once resumed.
+        guard status.enabled, !status.pausedAfterCrash,
+              !BulkWorkPauseV2.isPaused else { return }
         if task != nil {
             // A load landed beside the pass: one follow-up,
             // so its tail rows are never left unstamped.
