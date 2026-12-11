@@ -32,11 +32,27 @@ final class PosterImageCache {
     private let cache = NSCache<NSString, UIImage>()
 
     private init() {
-        cache.countLimit = 300
+        // Sized for the floor device (Dec 10, 2026 audit:
+        // Eric's AppleTV5,3 has 1.97 GB total, and this
+        // cache was 300 full-size decoded posters with no
+        // cost limit - a 1000x1500 panel poster is 6 MB
+        // decoded, so the count alone allowed gigabytes
+        // and NSCache eviction under pressure is a hope,
+        // not a budget). Cost is decoded bytes; images
+        // are thumbnailed on the way in, below.
+        #if os(tvOS)
+        cache.countLimit = 160
+        cache.totalCostLimit = 48 * 1024 * 1024
+        let urlMemory = 24 * 1024 * 1024
+        #else
+        cache.countLimit = 240
+        cache.totalCostLimit = 96 * 1024 * 1024
+        let urlMemory = 48 * 1024 * 1024
+        #endif
         // Give the shared URL session a real cache too, so a poster
         // survives an app relaunch without re-downloading.
         URLCache.shared = URLCache(
-            memoryCapacity: 64 * 1024 * 1024,
+            memoryCapacity: urlMemory,
             diskCapacity: 256 * 1024 * 1024
         )
     }
@@ -46,7 +62,30 @@ final class PosterImageCache {
     }
 
     func store(_ image: UIImage, for urlString: String) {
-        cache.setObject(image, forKey: urlString as NSString)
+        let pixels = (image.cgImage?.width ?? Int(image.size.width))
+            * (image.cgImage?.height ?? Int(image.size.height))
+        cache.setObject(image, forKey: urlString as NSString,
+                        cost: max(1, pixels * 4))
+    }
+
+    /// Fetch and shrink off the main actor: no screen in
+    /// the app shows a poster wider than about 500 pixels,
+    /// so nothing larger is ever decoded into the cache
+    /// whole. Decoration stays decoration - any failure
+    /// is nil and the placeholder stays.
+    @concurrent
+    nonisolated static func fetchPoster(from url: URL) async -> UIImage? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 20
+        guard let (data, _) = try? await URLSession.shared.data(for: request),
+              data.count <= 12 * 1024 * 1024,
+              let full = UIImage(data: data) else { return nil }
+        let longest = max(full.size.width, full.size.height)
+        guard longest > 500 else { return full }
+        let scale = 500 / longest
+        return full.preparingThumbnail(of: CGSize(
+            width: full.size.width * scale,
+            height: full.size.height * scale)) ?? full
     }
 }
 
@@ -92,14 +131,10 @@ struct CachedPosterImage: View {
             image = cached
             return
         }
-        do {
-            let (data, _) = try await URLSession.shared.data(from: url)
-            guard let uiImage = UIImage(data: data) else { return }
-            PosterImageCache.shared.store(uiImage, for: urlString)
-            image = uiImage
-        } catch {
-            // Posters are decoration: a failed load stays a placeholder.
-        }
+        guard let uiImage = await PosterImageCache.fetchPoster(from: url)
+        else { return }
+        PosterImageCache.shared.store(uiImage, for: urlString)
+        image = uiImage
     }
 }
 

@@ -310,13 +310,19 @@ actor DedupeService {
         // only for grouped rows — one indexed pass over
         // FilmSourceV2 for those keys, never a per-film
         // fetch.
-        var groupSizes: [String: Int] = [:]
-        for identity in identities {
-            groupSizes[FilmDedupeV2.groupKey(title: identity.title, kind: identity.kind), default: 0] += 1
+        // The group key once per identity: it lowercases,
+        // splits and re-scans the title, and the first cut
+        // computed it three times per row over 1.17M rows.
+        let groupKeys = identities.map {
+            FilmDedupeV2.groupKey(title: $0.title, kind: $0.kind)
         }
-        let groupedKeys = Set(identities
-            .filter { (groupSizes[FilmDedupeV2.groupKey(title: $0.title, kind: $0.kind)] ?? 0) > 1 }
-            .map(\.key))
+        var groupSizes: [String: Int] = [:]
+        for key in groupKeys { groupSizes[key, default: 0] += 1 }
+        var groupedKeys: Set<String> = []
+        for (identity, key) in zip(identities, groupKeys)
+        where (groupSizes[key] ?? 0) > 1 {
+            groupedKeys.insert(identity.key)
+        }
         if !groupedKeys.isEmpty {
             var counts: [String: Int] = [:]
             for chunk in keyChunks(groupedKeys) {

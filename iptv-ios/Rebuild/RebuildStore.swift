@@ -163,6 +163,25 @@ nonisolated final class BulkWorkGateV2: @unchecked Sendable {
     static let shared = BulkWorkGateV2()
     private let lock = NSLock()
     private var holder: String?
+    /// Playlist/guide load flows in flight. Loads never
+    /// wait for the gate - Eric is waiting on them - but
+    /// series grouping's next page does: a load landing
+    /// is exactly when the store is busiest and the
+    /// screen is about to rebuild.
+    private var loadFlows = 0
+
+    func loadFlowStarted() {
+        lock.lock(); loadFlows += 1; lock.unlock()
+    }
+
+    func loadFlowEnded() {
+        lock.lock(); loadFlows = max(0, loadFlows - 1); lock.unlock()
+    }
+
+    func loadsInFlight() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return loadFlows > 0
+    }
 
     func tryAcquire(_ name: String) -> Bool {
         lock.lock()
@@ -186,9 +205,11 @@ nonisolated final class BulkWorkGateV2: @unchecked Sendable {
 
     /// Wait, sleeping, until the gate is ours or the
     /// task is cancelled. False = cancelled, do no work.
-    func acquire(_ name: String) async -> Bool {
+    func acquire(_ name: String, yieldToLoads: Bool = false) async -> Bool {
         while !Task.isCancelled {
-            if tryAcquire(name) { return true }
+            if !(yieldToLoads && loadsInFlight()), tryAcquire(name) {
+                return true
+            }
             try? await Task.sleep(for: .seconds(2))
         }
         return false
@@ -222,7 +243,12 @@ nonisolated enum AppMemoryV2 {
     static func line() -> String? {
         guard let bytes = residentBytes() else { return nil }
         let megabytes = bytes / (1024 * 1024)
-        var text = "App memory right now: \(megabytes.formatted()) MB."
+        #if DEBUG
+        let configuration = "Debug build, so timings run several times slower than Release"
+        #else
+        let configuration = "Release build"
+        #endif
+        var text = "App memory right now: \(megabytes.formatted()) MB (\(configuration))."
         if let holder = BulkWorkGateV2.shared.currentHolder() {
             text += " Background work running: \(holder)."
         }

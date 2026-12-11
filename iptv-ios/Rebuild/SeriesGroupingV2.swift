@@ -561,7 +561,7 @@ actor SeriesGroupingService {
                 // beside the backfill waits at most one
                 // page, then the backfill sleeps here
                 // until that pass is done.
-                guard await BulkWorkGateV2.shared.acquire("series grouping")
+                guard await BulkWorkGateV2.shared.acquire("series grouping", yieldToLoads: true)
                 else { return status }
                 let started = Date()
                 let outcome: PageOutcome

@@ -100,7 +100,18 @@ final class GuideLoadRunner: ObservableObject {
     @Published private(set) var isLoading = false
     /// The missing-load flow specifically is running
     /// (its single-flight guard).
-    @Published private(set) var isLoadingMissing = false
+    @Published private(set) var isLoadingMissing = false {
+        didSet {
+            // The bulk-work gate's load signal: grouping's
+            // next page waits out a load flow, a load never
+            // waits for anything (BulkWorkGateV2).
+            if isLoadingMissing, !oldValue {
+                BulkWorkGateV2.shared.loadFlowStarted()
+            } else if !isLoadingMissing, oldValue {
+                BulkWorkGateV2.shared.loadFlowEnded()
+            }
+        }
+    }
     /// The last load failure's plain-language message,
     /// for the empty state's error form. Cleared at the
     /// start of a full refresh.
