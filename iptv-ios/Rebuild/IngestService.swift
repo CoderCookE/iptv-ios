@@ -1559,6 +1559,13 @@ actor IngestService {
                resident > 600 * 1024 * 1024 {
                 try? await Task.sleep(for: .milliseconds(300))
             }
+            // A load Eric pressed while something plays is
+            // never refused (BulkWorkPauseV2's rule), but it
+            // breathes between chunks so the stream keeps
+            // the cores and the store.
+            if BulkWorkPauseV2.isPlaybackPaused {
+                try? await Task.sleep(for: .milliseconds(250))
+            }
             // No post-chunk report (Dec 10, 2026 — Eric:
             // "it flashes loading 5000 on and off"). The
             // old loop reported every chunk twice, in

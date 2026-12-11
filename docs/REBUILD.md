@@ -3325,3 +3325,66 @@ window was never trimmed, so that was not its no-audio cause - hard-stall
 rebuild + audio-track check + manual Restart stream are the ABC answers).
 Display/frame-rate matching deferred: judder, not reliability, API-sensitive
 blind. Release build remains the biggest single lever on the A8.
+
+**01:46-01:52, ABC freezing into "Reconnecting" - in Release (Eric, Dec 11,
+2026).** "Still running into connection issues, it freezes and says
+'reconnecting' now at least." Then "I thought I turned off debug," and a
+scheme screenshot at 01:48 EST: **iptv-tv Run is Release** (the debugger was
+still attached in that screenshot - Debug executable checked - a minor caveat
+at most, and his Xcode side to uncheck). **Recorded so future runs stop
+assuming Debug: TV testing as of Dec 11, 2026 01:48 EST is Release.** Every
+playback record, the KVS "From Apple TV" record and the version label now
+state Debug/Release from the compilation itself, so the question is settled
+by the log. The recovery thresholds were re-examined for Release and stay
+(12s live is longer than any segment, shorter than patience; it was never a
+Debug allowance in effect).
+
+What the code proved, no log needed. (1) Serial discipline ran ONE way:
+prefetch refused to start beside a relay, but a relay started beside a
+prefetch of a different segment - two multi-MB downloads splitting one VPN
+pipe and a second stream on a 1-2 connection panel, exactly while the player
+starved; a same-segment prefetch was duplicated after a 10s wait; prefetch
+retried every non-2xx (403/429 included, against its own comments) and marked
+refusals dead for the skip. (2) No runway existed: the window was served whole
+and the player starts about three segments from the edge, so a 25-45s target
+on ABC's 36s window was unreachable by construction, and the ring could only
+hold what was published ahead of the player. (3) Reconnect discarded the ring
+and started from zero at the edge - recovery looping by design. (4) Recovery
+ignored whether bytes were still arriving, so a slow segment was thrown away
+and downloaded again. (5) VLC never told the proxy its learned target. (6) No
+background file checked playback at all.
+
+Shipped: the player's segment preempts (cancels) any prefetch, same-segment
+waits never duplicate, retries are 5xx/network only, refusals are not dead;
+EXT-X-START on the first serve of a playlist per session, the buffer target
+behind the edge clamped to the window minus one segment (ABC: 25s behind, 30s
+ceiling), delay logged plainly; ring and numbers adopted by the same-origin
+recovery session (full-URL keys - a changed edge never hits); one 10s deferral
+when bytes arrived inside 3s; Auto-only throughput step-down on reconnect when
+a master offers variants and the pipe measured under the last one;
+background work stands down during playback on small hardware, witnessed by
+the proxy's session count (automatic loads/guides wait between items and
+resume themselves, grouping waits between pages holding nothing, dedupe and
+enrichment stop unstamped at their next page rather than hold catalog arrays
+through a film, rails serve held, artwork stops, a hand-pressed load runs
+duty-cycled; phone unchanged, safe mode semantics untouched).
+
+What only Eric's next log can settle, now instrumented in one line every four
+segments and at every recovery: average fetch against segment duration
+(worst), measured Mbps against the stream's own, variants offered or "no
+master playlist, one quality", head milliseconds (redirect hops, DNS, TLS,
+panel think-time - our fetch path's overhead, separable from body speed),
+redirected count, ring hits/misses, seconds held now and best, preemptions,
+reconnects. Connection reuse: one shared URLSession pool already existed and
+relative segment URLs resolve against the pinned edge, but absolute panel
+segment URLs may still redirect per segment - counted now, and rewriting
+segment hosts to a learned edge is held until a log shows redirects are real
+and path-preserving, because tokenized Xtream URLs can break under a guessed
+rewrite. ABC as logged so far is one quality (~5.28 MB per 6s, about 7 Mbps),
+so if fetch time exceeds segment duration in Release there is no variant to
+drop to and no buffer that fixes it: the record says so, and the levers are
+another source, the VPN route, or the panel. Caveat on the numbers: a relayed
+segment's fetch time can include the player reading slowly; a prefetched one
+cannot, and head time is clean either way. EXT-X-START honoring by AVPlayer
+and VLC, first-frame time with runway, and whether the ring now holds seconds
+in practice are device-only. Tests written, not run; nothing compiled here.

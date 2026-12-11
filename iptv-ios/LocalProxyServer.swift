@@ -523,6 +523,7 @@ final class LocalProxyServer {
         let id = UUID().uuidString
         let adopted: Int = queue.sync {
             sessions[id] = ProxySession(id: id, origins: origins, createdAt: Date())
+            BulkWorkPauseV2.notePlaybackSessions(sessions.count)
             sessionAcceptedBaseline[id] = acceptedConnections
             sessionRequestCounts[id] = 0
             guard let stash = ringStash,
@@ -577,6 +578,7 @@ final class LocalProxyServer {
                 // rendition) still get answered instead of 410.
                 self.retiredSessions[id] = (session, Date())
             }
+            BulkWorkPauseV2.notePlaybackSessions(self.sessions.count)
             self.prefetchTasks[id]?.cancel()
             self.prefetchTasks[id] = nil
             self.prefetchInFlight.remove(id)

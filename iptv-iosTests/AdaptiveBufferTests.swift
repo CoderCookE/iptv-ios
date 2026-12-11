@@ -166,4 +166,10 @@ import Testing
         #expect(!RecoveryPolicyV2.shouldDefer(
             secondsSinceUpstreamByte: nil, alreadyDeferred: false))
     }
+
+    @Test func playbackPausesOnlySmallHardware() {
+        #expect(BulkWorkPauseV2.playbackPauses(sessions: 1, lowMemory: true))
+        #expect(!BulkWorkPauseV2.playbackPauses(sessions: 1, lowMemory: false))
+        #expect(!BulkWorkPauseV2.playbackPauses(sessions: 0, lowMemory: true))
+    }
 }

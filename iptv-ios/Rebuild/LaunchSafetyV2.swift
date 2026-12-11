@@ -373,18 +373,84 @@ nonisolated enum LaunchMarkerV2 {
 /// is the only writer.
 nonisolated enum BulkWorkPauseV2 {
     private static let lock = NSLock()
-    private static var paused = false
+    private static var safeModePaused = false
+    private static var playbackSessions = 0
 
+    /// Safe mode OR playback on small hardware. The
+    /// playback half (Dec 11, 2026 01:46 EST, ABC freezing
+    /// in Release on the A8): this pause was written only by
+    /// safe mode and no background file checked playback at
+    /// all, so dedupe, grouping, enrichment, guide loads
+    /// and artwork could all compete with a 7 Mbps stream
+    /// for two A8 cores, one SQLite file and the same VPN
+    /// pipe. The witness is the local proxy's live session
+    /// count - one door every live and film engine on both
+    /// platforms already goes through, ended on stop and on
+    /// terminal failure, so no player model can forget to
+    /// say it is playing. Small memory only: a phone has
+    /// cores to spare and starving its background work for
+    /// every channel surf would be its own bug.
+    ///
+    /// The rule, whole: automatic work stands down -
+    /// interrupted and stale loads and guides wait between
+    /// items and resume by themselves when playback ends,
+    /// grouping waits between pages holding no lock, dedupe
+    /// and enrichment stop unstamped at their next page
+    /// (waiting would hold their catalog arrays in a 2 GB
+    /// box for a whole film; the next launch sequence owes
+    /// them again), TMDB rails serve what they hold, artwork
+    /// prefetch stops. A load Eric pressed himself is never
+    /// refused - it runs, duty-cycled between chunks while
+    /// something is playing, because he asked for it and
+    /// the load bar and Cancel are his.
     static var isPaused: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return paused
+        return safeModePaused || playbackPausedLocked
+    }
+
+    static var isSafeModePaused: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return safeModePaused
+    }
+
+    static var isPlaybackPaused: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return playbackPausedLocked
+    }
+
+    private static var playbackPausedLocked: Bool {
+        playbackSessions > 0 && BulkMemoryGuardV2.isLowMemory()
+    }
+
+    /// Pure, so the tests pin the rule without a device.
+    static func playbackPauses(sessions: Int, lowMemory: Bool) -> Bool {
+        sessions > 0 && lowMemory
     }
 
     static func setPaused(_ value: Bool) {
         lock.lock()
-        paused = value
+        safeModePaused = value
         lock.unlock()
+    }
+
+    /// The proxy, on every session create and end.
+    static func notePlaybackSessions(_ count: Int) {
+        lock.lock()
+        playbackSessions = max(0, count)
+        lock.unlock()
+    }
+
+    /// Automatic work waiting its turn: two-second polls,
+    /// no lock or catalog held by the callers that use it,
+    /// cancellation honored. Safe mode is the caller's own
+    /// guard - this only ever waits out playback.
+    static func waitOutPlayback() async {
+        while isPlaybackPaused, !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(2))
+        }
     }
 }
 
@@ -1175,8 +1241,11 @@ struct BackgroundWorkDiagnosticsV2: View {
     }
 
     private var runningLine: String {
-        if BulkWorkPauseV2.isPaused {
+        if BulkWorkPauseV2.isSafeModePaused {
             return "Background work: paused (safe mode)."
+        }
+        if BulkWorkPauseV2.isPlaybackPaused {
+            return "Background work: standing down while something plays (this device gives the stream its cores and pipe; automatic work resumes by itself)."
         }
         if let holder = BulkWorkGateV2.shared.currentHolder() {
             return "Background work running now: \(holder), at half speed so the screen keeps the library."

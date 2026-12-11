@@ -722,6 +722,7 @@ final class GuideLoadRunner: ObservableObject {
     /// picks the load back up on this build's first launch
     /// instead of waiting for a better-handled future quit.
     func resumeInterruptedLoads() async {
+        await BulkWorkPauseV2.waitOutPlayback()
         guard job == nil else { return }
         let context = ModelContext(container)
         let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
@@ -791,6 +792,10 @@ final class GuideLoadRunner: ObservableObject {
             onLoadsFinished?()
         }
         for playlist in currentProfileFirst(playlistTargets) {
+            // Automatic work yields between items; a load
+            // already downloading finishes its item rather
+            // than wasting the bytes.
+            await BulkWorkPauseV2.waitOutPlayback()
             if Task.isCancelled { return }
             _ = await loadOne(playlist)
         }
@@ -800,6 +805,7 @@ final class GuideLoadRunner: ObservableObject {
         // whose guide never loaded gets the ordinary
         // missing-guide phase behind it.
         for playlist in currentProfileFirst(guideTargets) {
+            await BulkWorkPauseV2.waitOutPlayback()
             if Task.isCancelled { return }
             guard playlist.kind.isLive, !playlist.epgURL.isEmpty,
                   freshFacts(slug: playlist.slug)?.channelsLoaded == true
@@ -1011,8 +1017,10 @@ final class GuideLoadRunner: ObservableObject {
         // names it the same way.
         LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.loads)
         defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.loads) }
+        await BulkWorkPauseV2.waitOutPlayback()
         await epg.pruneStaleProgrammes()
         for playlist in currentProfileFirst(stale) {
+            await BulkWorkPauseV2.waitOutPlayback()
             if Task.isCancelled { break }
             await loadGuide(playlist, force: false)
         }
@@ -1037,8 +1045,10 @@ final class GuideLoadRunner: ObservableObject {
                 && !$0.epgURL.isEmpty && $0.lastFetchedAt != nil
         }
         guard !owed.isEmpty else { return }
+        await BulkWorkPauseV2.waitOutPlayback()
         await epg.pruneStaleProgrammes()
         for playlist in currentProfileFirst(owed) {
+            await BulkWorkPauseV2.waitOutPlayback()
             if Task.isCancelled { break }
             await loadGuide(playlist, force: false)
         }

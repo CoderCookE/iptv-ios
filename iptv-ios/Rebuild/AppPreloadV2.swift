@@ -815,7 +815,13 @@ final class AppPreloadV2: ObservableObject {
         // stays deferred item 1 in docs/REBUILD.md.
         try? await Task.sleep(
             for: .seconds(Self.bulkLaunchDelaySeconds))
-        guard !BulkWorkPauseV2.isPaused else { return }
+        guard !BulkWorkPauseV2.isSafeModePaused else { return }
+        // Playing something already? The whole-catalog
+        // passes wait here and run when playback ends,
+        // instead of being abandoned until the next launch
+        // or, worse, running beside the stream.
+        await BulkWorkPauseV2.waitOutPlayback()
+        guard !BulkWorkPauseV2.isSafeModePaused, !Task.isCancelled else { return }
         let dedupe = dedupeService
         let enrichment = enrichmentService
         let warmMode = UserDefaults.standard.string(

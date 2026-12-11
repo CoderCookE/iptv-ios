@@ -556,6 +556,13 @@ actor SeriesGroupingService {
         var sweeps = 0
         while true {
             while !Task.isCancelled, SeriesGroupingStateV2.isEnabled() {
+                // Playback first (BulkWorkPauseV2): wait
+                // between pages, no gate or context held,
+                // and pick the cursor back up by itself.
+                await BulkWorkPauseV2.waitOutPlayback()
+                if Task.isCancelled || BulkWorkPauseV2.isSafeModePaused {
+                    return status
+                }
                 // One bulk job at a time, taken per page:
                 // a dedupe or enrichment pass that starts
                 // beside the backfill waits at most one
@@ -1054,8 +1061,12 @@ final class SeriesGroupingCenterV2: ObservableObject {
         // Resume re-runs the launch stretch that starts
         // it, and the Settings switch stays the manual
         // door once resumed.
+        // Playback is NOT a refusal here: the pass waits
+        // between pages, so starting while something plays
+        // costs a waiting task, while refusing would lose
+        // grouping until the next launch.
         guard status.enabled, !status.pausedAfterCrash,
-              !BulkWorkPauseV2.isPaused else { return }
+              !BulkWorkPauseV2.isSafeModePaused else { return }
         if task != nil {
             // A load landed beside the pass: one follow-up,
             // so its tail rows are never left unstamped.

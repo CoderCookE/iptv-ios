@@ -276,7 +276,7 @@ enum ProfilePreloadImagesV2 {
         var fetched = 0
         var index = 0
         while index < wanted.count {
-            if Task.isCancelled { break }
+            if Task.isCancelled || BulkWorkPauseV2.isPlaybackPaused { break }
             let batch = Array(wanted[index..<min(index + batchSize, wanted.count)])
             index += batch.count
             let images = await withTaskGroup(

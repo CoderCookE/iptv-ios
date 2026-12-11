@@ -483,6 +483,7 @@ struct TVRootView: View {
         guard !BulkJobHoldV2.isHeld(BulkJobV2.loads) else { return }
         await runner.resumeInterruptedLoads()
         await runner.refreshStaleGuides()
+        await BulkWorkPauseV2.waitOutPlayback()
         if loadGate.shouldLoad(forKey: "loadMissing") {
             // Fetched fresh, not the @Query snapshot this
             // view was built with: the seed above may have

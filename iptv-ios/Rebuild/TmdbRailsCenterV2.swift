@@ -111,6 +111,11 @@ final class TmdbRailsCenterV2: ObservableObject {
         filter: FilmLoadFilterV2, container: ModelContainer
     ) async -> Entry? {
         let key = Self.currentKey(filter: filter)
+        // Playing on small hardware: what is held is what
+        // there is. A rail read is TMDB traffic plus a
+        // catalog match, and neither outranks the stream;
+        // the next visit after playback revalidates.
+        if BulkWorkPauseV2.isPlaybackPaused { return entries[key] }
         if let held = entries[key] {
             if Date().timeIntervalSince(held.fetchedAt) >= Self.freshSeconds {
                 _ = startRead(key: key, filter: filter, container: container)
