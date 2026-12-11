@@ -97,14 +97,6 @@ actor EnrichmentService {
     /// Per-run cap for network provider primings
     /// (v1's providerPrimeCap, unchanged).
     nonisolated static let providerPrimeCap = 30
-    /// Light rows per scan page.
-    private static var pageSize: Int {
-        #if os(tvOS)
-        10_000
-        #else
-        50_000
-        #endif
-    }
 
     private let container: ModelContainer
     let tmdb: TmdbServiceV2
@@ -155,7 +147,7 @@ actor EnrichmentService {
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
         guard await tmdb.hasKey else { return outcome }
         // One bulk job at a time (BulkWorkGateV2): this
-        // scan holds whole-catalog arrays, so it never
+        // scan walks the whole catalog, so it never
         // overlaps dedupe or series grouping.
         guard !BulkWorkPauseV2.isPaused else { return outcome }
         guard !BulkJobHoldV2.isHeld(BulkJobV2.enrichment),
@@ -173,21 +165,50 @@ actor EnrichmentService {
         LaunchMarkerV2.noteBulkStarted(job: BulkJobV2.enrichment)
         defer { LaunchMarkerV2.noteBulkFinished(job: BulkJobV2.enrichment) }
 
-        // Light scan of the whole catalog, a fresh
-        // context per page: one context registered all
-        // 1.17M films for the pass's whole life (Dec 10,
-        // 2026 launch audit; dedupe had the same shape).
-        var films: [TmdbFilmInputV2] = []
-        var genreless: [TmdbFilmInputV2] = []
+        // A page at a time, whole (Dec 10, 2026, deferred
+        // #1, now a blocker: the TV crashed a minute after
+        // Resume). What this replaces held the catalog
+        // twice - every film, every genre-less film - plus
+        // a lifetime claim set of every genre-less key,
+        // before doing any work: on 1.17M rows that is the
+        // pass's whole memory story. Nothing here needs
+        // the catalog together: genres are per film,
+        // provider priming is per film, and the two network
+        // halves were always capped at 30 a run. So each
+        // light page is finished and dropped - cache genres
+        // read and applied, providers primed from cache -
+        // and the only things that cross pages are counts
+        // and two claim lists bounded by those caps, filled
+        // in scan order exactly as the whole-array pass
+        // filled them. The store pass no longer adds to the
+        // lifetime cache claim set either: the completion
+        // fingerprint is what stops an unchanged catalog
+        // being walked again, and a set of a million keys
+        // to remember that was the bug wearing a rule's
+        // clothes. (The held-rows pass keeps its claims;
+        // its input is what a screen holds.)
+        //
+        // Paging honesty: unsorted offset pages, as
+        // before, because a sort re-orders a million rows
+        // per page (the Dec 10 trace law) and this pass
+        // mutates only genreKeys, never row identity or
+        // count - its own writes cannot shift its offsets.
+        // A load landing mid-pass can, exactly as it could
+        // before; the load moves the fingerprint, so the
+        // next pass covers whatever shifted. Per-film work
+        // is idempotent, so a row seen twice costs a cache
+        // read, never a wrong genre.
+        let pageSize = BulkMemoryGuardV2.scanPageSize()
+        var genreFetchClaims: [TmdbFilmInputV2] = []
+        var providerClaims: [TmdbFilmInputV2] = []
         var offset = 0
         while true {
             if Task.isCancelled { return outcome }
+            if BulkWorkPauseV2.isPaused { return outcome }
             let pageStarted = Date()
-            // No sort: sorted offset pages re-sort the
-            // whole catalog per page (Dec 10 trace law).
             var descriptor = FetchDescriptor<FilmV2>()
             descriptor.propertiesToFetch = [\.key, \.title, \.year, \.kind, \.genreKeys]
-            descriptor.fetchLimit = Self.pageSize
+            descriptor.fetchLimit = pageSize
             descriptor.fetchOffset = offset
             let page: [(input: TmdbFilmInputV2, hasGenres: Bool)] =
                 autoreleasepool {
@@ -201,79 +222,79 @@ actor EnrichmentService {
                     }
                 }
             if page.isEmpty { break }
-            for row in page {
-                films.append(row.input)
-                if !row.hasGenres { genreless.append(row.input) }
+            outcome.filmsScanned += page.count
+            let films = page.map(\.input)
+            let genreless = page.filter { !$0.hasGenres }.map(\.input)
+            outcome.genrelessFilms += genreless.count
+
+            // Genres, cache half, this page only.
+            let cacheClaims = genreless.filter { !cacheChecked.contains($0.key) }
+            var genresByKey: [String: [String]] = [:]
+            if !cacheClaims.isEmpty {
+                let cached = await tmdb.cachedGenres(for: cacheClaims)
+                for (key, genres) in cached where !genres.isEmpty {
+                    genresByKey[key] = genres
+                }
+                outcome.cacheGenreHits += genresByKey.count
             }
+            if !genresByKey.isEmpty {
+                outcome.genresApplied += applyGenres(
+                    genresByKey, in: ModelContext(container))
+            }
+            // The network half's claims, first come in scan
+            // order, capped - the whole-array rule, kept.
+            for film in genreless
+            where genresByKey[film.key] == nil
+                && !genreFetched.contains(film.key)
+                && genreFetchClaims.count < Self.genreFetchCap {
+                genreFetchClaims.append(film)
+            }
+            // Provider priming, cache half, this page only.
+            outcome.providersPrimedFromCache +=
+                await tmdb.primeProviderCategoriesFromCache(films: films)
+            for film in films
+            where !providerPrimed.contains(film.key)
+                && providerClaims.count < Self.providerPrimeCap {
+                providerClaims.append(film)
+            }
+
             offset += page.count
-            if page.count < Self.pageSize { break }
+            if page.count < pageSize { break }
             try? await Task.sleep(for: .seconds(
                 BulkJobBookkeepingV2.restSeconds(
                     afterWorkSeconds: Date().timeIntervalSince(pageStarted))))
         }
-        outcome.filmsScanned = films.count
-        outcome.genrelessFilms = genreless.count
 
-        // Genres, cache half: claim the unclaimed
-        // genre-less films and read the cache in ONE
-        // batched pass.
-        let cacheClaims = genreless.filter { !cacheChecked.contains($0.key) }
-        cacheChecked.formUnion(cacheClaims.map(\.key))
-        var genresByKey: [String: [String]] = [:]
-        if !cacheClaims.isEmpty {
-            let cached = await tmdb.cachedGenres(for: cacheClaims)
-            for (key, genres) in cached where !genres.isEmpty {
-                genresByKey[key] = genres
-            }
-            outcome.cacheGenreHits = genresByKey.count
-        }
-
-        // Genres, network half: details for the
-        // still-genre-less remainder, capped, claimed
-        // by film so a later run never refetches a
-        // film this one already tried.
-        let uncached = genreless.filter { genresByKey[$0.key] == nil }
-        let fetchClaims = Array(
-            uncached.filter { !genreFetched.contains($0.key) }
-                .prefix(Self.genreFetchCap))
-        genreFetched.formUnion(fetchClaims.map(\.key))
-        for film in fetchClaims {
+        // Genres, network half: at most the cap, claimed
+        // by film so a later run never refetches a film
+        // this one already tried.
+        genreFetched.formUnion(genreFetchClaims.map(\.key))
+        var fetchedGenres: [String: [String]] = [:]
+        for film in genreFetchClaims {
             if Task.isCancelled { break }
             outcome.genreFetches += 1
             if let details = await tmdb.details(
                 title: film.title, year: film.year, mediaKind: film.mediaKind) {
                 let genres = FilmGenresV2.canonicalNames(details.genresList)
                 if !genres.isEmpty {
-                    genresByKey[film.key] = genres
+                    fetchedGenres[film.key] = genres
                 }
             }
             await Task.yield()
         }
-
-        // Apply: union into the stored genreKeys, one
-        // context, one save — never a clobber.
-        if !genresByKey.isEmpty {
-            outcome.genresApplied = applyGenres(
-                genresByKey, in: ModelContext(container))
+        if !fetchedGenres.isEmpty {
+            outcome.genresApplied += applyGenres(
+                fetchedGenres, in: ModelContext(container))
         }
 
-        // Provider priming: cache-only for the whole
-        // catalog, then network calls for the
-        // unprimed remainder, capped.
-        if !films.isEmpty {
-            outcome.providersPrimedFromCache =
-                await tmdb.primeProviderCategoriesFromCache(films: films)
-            let primeClaims = Array(
-                films.filter { !providerPrimed.contains($0.key) }
-                    .prefix(Self.providerPrimeCap))
-            providerPrimed.formUnion(primeClaims.map(\.key))
-            for film in primeClaims {
-                if Task.isCancelled { break }
-                outcome.providerFetches += 1
-                _ = await tmdb.watchProviders(
-                    title: film.title, year: film.year, mediaKind: film.mediaKind)
-                await Task.yield()
-            }
+        // Provider priming, network half, capped the same.
+        providerPrimed.formUnion(providerClaims.map(\.key))
+        for film in providerClaims {
+            if Task.isCancelled { break }
+            outcome.providerFetches += 1
+            _ = await tmdb.watchProviders(
+                title: film.title, year: film.year, mediaKind: film.mediaKind)
+            await Task.yield()
         }
         BulkJobBookkeepingV2.noteCompleted(
             job: "enrichment",

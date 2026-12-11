@@ -223,9 +223,21 @@ actor TmdbCacheStoreV2 {
         guard !keys.isEmpty else { return [:] }
         let scoped = Set(keys.map { TmdbCacheEntryV2.storeKey(kind: "metadata", key: $0) })
         let context = makeContext()
-        let kind = "metadata"
-        let rows = (try? context.fetch(FetchDescriptor<TmdbCacheEntryV2>(
-            predicate: #Predicate { $0.kind == kind }))) ?? []
+        // The named keys only, chunked (Dec 10, 2026):
+        // this fetched every row of the kind and filtered
+        // in memory, which per catalog page would have
+        // re-read the whole cache a hundred times a pass.
+        // The kind is inside the store key, so the IN is
+        // already kind-exact.
+        var rows: [TmdbCacheEntryV2] = []
+        let sorted = scoped.sorted()
+        var index = 0
+        while index < sorted.count {
+            let chunk = Set(sorted[index..<min(index + 4000, sorted.count)])
+            rows += (try? context.fetch(FetchDescriptor<TmdbCacheEntryV2>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+            index += 4000
+        }
         var out: [String: TmdbDetailsV2] = [:]
         for row in rows where scoped.contains(row.key) && row.isFresh(ttlDays: ttlDays) {
             if let details: TmdbDetailsV2 = decode(row) {
@@ -243,9 +255,21 @@ actor TmdbCacheStoreV2 {
         guard !keys.isEmpty else { return [:] }
         let scoped = Set(keys.map { TmdbCacheEntryV2.storeKey(kind: "providers", key: $0) })
         let context = makeContext()
-        let kind = "providers"
-        let rows = (try? context.fetch(FetchDescriptor<TmdbCacheEntryV2>(
-            predicate: #Predicate { $0.kind == kind }))) ?? []
+        // The named keys only, chunked (Dec 10, 2026):
+        // this fetched every row of the kind and filtered
+        // in memory, which per catalog page would have
+        // re-read the whole cache a hundred times a pass.
+        // The kind is inside the store key, so the IN is
+        // already kind-exact.
+        var rows: [TmdbCacheEntryV2] = []
+        let sorted = scoped.sorted()
+        var index = 0
+        while index < sorted.count {
+            let chunk = Set(sorted[index..<min(index + 4000, sorted.count)])
+            rows += (try? context.fetch(FetchDescriptor<TmdbCacheEntryV2>(
+                predicate: #Predicate { chunk.contains($0.key) }))) ?? []
+            index += 4000
+        }
         var out: [String: TmdbWatchProvidersResponseV2] = [:]
         for row in rows where scoped.contains(row.key) && row.isFresh(ttlDays: ttlDays) {
             if let response: TmdbWatchProvidersResponseV2 = decode(row) {

@@ -259,7 +259,7 @@ nonisolated enum BulkMemoryGuardV2 {
 
     /// Jobs still holding whole-catalog arrays. A pass
     /// leaves this list in the commit that bounds it.
-    static let deferredJobs = [BulkJobV2.dedupe, BulkJobV2.enrichment]
+    static let deferredJobs = [BulkJobV2.dedupe]
 
     static func defers(_ job: String) -> Bool {
         isLowMemory() && deferredJobs.contains(job)
