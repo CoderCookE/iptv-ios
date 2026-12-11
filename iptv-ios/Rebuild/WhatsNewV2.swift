@@ -24,6 +24,11 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 10, 2026 — late night", lines: [
+            "Kids approval is findable now. An empty kids profile says whose list is empty and offers Parent: approve content right there - enter the parent PIN, then search channels, movies and TV episodes and select what that kid can see, without leaving their profile. It locks again when you close it.",
+            "Each kid has their own list and one parent, picked first when you add them. The parent approves day to day - buttons named for each kid under Play and in the Guide, Approve for all your kids when there are several, and a full Approved content screen in Settings to add or remove anything. Another adult can always use the parent-control PIN.",
+            "A PIN on the parent's own profile is suggested when you add a kid, never required. Kids added before parents existed were assigned to your oldest profile, and their Approved content screen says so and lets you change it. A parent profile cannot be deleted while kids still point at it.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — night", lines: [
             "TV Shows are shows now: one card per series with its seasons and episodes inside, quality versions together, your place kept per episode, and Continue Watching offers the next episode. The first launch groups your catalog in the background and says how far it has got - TV stays as episodes until it finishes, then flips all at once.",
             "History belongs to the profile: Continue Watching, resume places and recently watched are separate for everyone. Your existing history went to your main profile, never to a kids one.",

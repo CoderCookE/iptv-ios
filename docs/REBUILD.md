@@ -2420,3 +2420,91 @@ and imported sync + imported on TV; movie quality dedupe;
 LAN listener, iCloud Keychain, dynamic Top Shelf; health
 checks skipped unless reopened; remux B2/B3 last, only
 with Eric's explicit go.
+
+**Kids approval you can find; one parent per kid** (Dec 10,
+2026 21:32–21:37, Eric: "I can't figure out how to approve
+content for kids profile"; "I can't long press a channel from
+a kids profile because, there's no content"; "each kid gets
+their own approval list"; "we can have 'Approve for all kids'
+too"; "when you create a kids profile you should select the
+parent profile first"; "a single parent per kid, the pin on
+the parent profile should be optional but suggested"). Audit
+first, honestly: the model was already per kid (approved keys
+in each profile's synced settings JSON; no shared list ever
+existed) and the surfaces hid it — TV channels hold-Select
+only, TV films below the TMDB cast, shows with no hint,
+invisible inside kids and without a kids profile, empty
+states about filters, Settings counts only, Guide cache keys
+ignoring approvals. Shipped (KidsApprovalV2.swift, shared):
+one kid's Approved content screen (counts, list with remove,
+browse/search channels/movies/TV episodes over the bounded
+actor services with an explicitly empty restriction, the
+kid's sources/hidden categories/toggles, adult never
+approvable, episodes individual, copy another kid's list as
+a union, missing keys named and removable); the PIN-gated
+parent door on empty Guide/On Demand/Search/Settings inside
+a kids session (sets the parent-control PIN first if none;
+unlock only in view state, re-locks on close/background, kids
+surfaces underneath never loosened; active-kid approvals
+rewrite the filter defaults and every cache key carries
+them); visible named approval under Play, Guide strip menu on
+TV, card long-press on iPhone, show hint; new kid goes
+straight to approving. **Parent**: `parentProfileId` in the
+kid's synced settings; parent picked first in all four
+creation flows; kid starts from the parent's sources/filters;
+the named parent manages day to day (buttons and direct
+Settings rows in the parent's profile; "Approve for all your
+kids" = that parent's kids, each list written on its own);
+the parent-control PIN is another adult's override; legacy
+kids resolve to the oldest standard profile, named as an
+automatic assignment with confirm/change; a parent with kids
+cannot be deleted until reassigned (UI + deleteProfile
+backstop). Single parent confirmed — no multi-parent UI; a
+widening would be a second id and rights union, not a model
+change. Two PINs distinct: profile PIN locks entry and syncs,
+parent-control PIN guards kids settings per device; suggested
+parent profile PIN skippable at creation, nudged in settings.
+Unification proposed, not shipped: one household PIN could do
+both jobs, but it would either sync a kids-settings secret to
+every device or stop profile locks syncing — Eric's call.
+**Category approvals deliberately NOT shipped**: per
+title/channel is the contract Eric picked when he vetoed
+show-level approval, and a category grant silently approves
+whatever a playlist adds to it tomorrow. Reopen only on his
+explicit word. Approved-list management, pulled from the
+queue, is done above.
+
+**Queue, updated Dec 10 late night.** Next: **Recently viewed
+channels** (Eric, 21:40: "a 'recently viewed' for channels,
+though like recently viewed for content we want to make sure
+the user can delete it from that list") — first-class, not
+rushed in behind an uncompiled kids run. Design to build: a
+Recently viewed category pinned beside Favorites in both
+Guides (the Favorites category is the coherent precedent:
+one state, shown at zero, empty state teaches it), most
+recent first — which means the Guide scan needs a recency
+order path, not the name sort — deduped by channel (history
+rows already are, per profile), EPG now/next from the same
+window fetch, cap 30. Viewed = actual playback start (the
+existing RecentlyWatchedV2 write in PlaybackService), never a
+detail open; no minimum watch time in v1 of it, named as a
+tuning call. Remove from the list itself (long-press/hold
+Select + Clear all), Settings deletion stays; per profile;
+kids see only approved channels by construction (the filter
+restriction applies, so an un-approved channel disappears).
+Hidden-category/source-off: follow Favorites (favourites are
+exempt from hidden categories; decide the same for recents and
+say so on screen). Sync: local per profile first, like
+recently-watched today; syncing needs per-profile KVS caps and
+delete tombstones, queued with the existing
+recently-watched/imported sync item rather than invented
+twice. Tests: dedupe/order/cap, delete/clear, kids un-approve
+disappearance, viewed rule. Then the rest of the approved
+queue in order: playlist-load ordering by current profile +
+entries/sec ETA; poster/logo prefetch + iOS preload budget
+reuse; PIN-gated profile delete; adult-toggle EPG owed
+trigger; rail switches per-profile; recently-watched and
+imported sync + imported on TV; movie quality dedupe; LAN
+listener, iCloud Keychain, dynamic Top Shelf; remux B2/B3
+last, only with Eric's explicit go. None of those shipped in
+the kids run — the approval fix was the run.
