@@ -3028,3 +3028,79 @@ finally cross iPhone/TV. First TV launch: new sandbox, so the app starts empty,
 iCloud sync returns profiles/sources/favorites/history, catalog re-downloads,
 credentials arrive via iCloud Keychain if enabled (else re-enter), one App
 Store Connect record instead of two. Delete the old TV app after.
+
+**Console noise, favorites per profile, and the 00:08-00:15 reports (Eric,
+Dec 11, 2026, live-testing past midnight).** ABC New York on TV "seems ok"
+with the adaptive buffer, next-needed prefetch and A8 budgets - first real
+verdict on that stack, recorded as his, not ours.
+
+Console, three lines, three answers. (1) `person.2.swap` was ours and was
+not a symbol at all; both switch-profile labels use
+`person.2.arrow.trianglehead.counterclockwise`, every symbol literal in the
+app was swept (55 symbols, the only invention was that one), and
+`tools/check-symbols.py` is an allowlist run before every push beside
+check-imports, proven to fail on the old name. (2) CoreData WAL checkpoint
+debug: NO flag exists in the repo - no shared schemes at all, nothing in
+the project file, plist or code, no setenv, no launch arguments we set.
+If Eric's local scheme carries one it is Product > Scheme > Edit Scheme >
+Run > Arguments: uncheck `-com.apple.CoreData.SQLDebug`,
+`-com.apple.CoreData.ConcurrencyDebug`, `-com.apple.CoreData.Logging.stderr`
+and any `SQLITE_AUTO_TRACE` environment variable. If none is there, it is
+SwiftData/CoreData's own checkpoint chatter in a Debug run - harmless (a
+checkpoint is the store folding its write-ahead log in, which a million-row
+store does often), not our logging, and not suppressible from app code
+honestly; filter the console. The pbxproj was not touched. (3)
+`<<< timebase >>> signalled err=-12753`: CoreMedia-internal, not a
+documented CMTimebaseError, and nothing in our players provokes it by
+inspection - no rate is ever set directly, periodic time observers are
+removed on every stop and replacement, seeks are ordinary CMTime. Harmless
+until a capture ties it to a visible stall; no code changed for it, on
+purpose.
+
+Favorites per profile LANDED, history's shape: composite unique key,
+defaulted profile/content fields (lightweight migration, no rows rewritten
+by the schema), shared stars copied to every standard profile and kids
+none, idempotent at launch behind safe mode and again after a sync apply
+so a legacy bare star splits immediately and tombstones next stamped sync.
+Current first, never current only: ingest scans everyone's stars
+de-duplicated, EPG tier one is the current profile's own with everyone
+else's and kids-approved in tier three, load ordering puts the current
+profile's favorites-bearing sources first. Sync 200 a profile / 500 house,
+per-profile tombstones, deleted-profile cleanup. Cache keys carry the
+stars, not the count. Films still cannot be starred anywhere - there was
+no film half to split. Risks, unbuilt: the lightweight migration on Eric's
+real store is the first-launch unknown (behind the loading screen and
+recovery path, but unproven), and an un-updated second device will read
+composite favorite ids as bare keys until it updates - update both, TV
+first is fine, sync self-heals after.
+
+The 00:08-00:15 reports, each its own commit. The Menu hint was an
+else-branch, so a healthy stream showed it forever; one transient overlay
+(four seconds, state-pinned only) now covers both TV live hints and the TV
+VLC film transport, and the TV fallback note that never cleared on success
+clears. iOS top bar and VLC transport stay pinned deliberately: they are
+the only close and scrub controls there, and hiding them behind an
+unproven tap-reveal over AVKit risks trapping someone in a player. A swipe
+that only summons AVKit's chrome is not observable; the AV hint wakes on
+play, pause and buffering. The iOS Guide star was 36pt at a clipped edge
+under a drag gesture and overlay, with a toggle trusting a captured list
+behind an EquatableView; one 48pt full-height button and one fresh-read
+toggle now serve Guide, search, detail and TV context menus. The instant
+VLC error (one origin, .ts, error in the same second, proxy log only
+"session created"): URL and :network-caching=9000 largely exonerated (VLC
+films played with the identical construction), but proxy early exits
+(405/404/400) logged nothing, so silence proved nothing - every exit and
+every /play arrival logs now, HEAD is served, VLC delegate states are
+identity-guarded, construction is in the diagnostics, and a VLC-first
+channel falls back bounded to the native player on both platforms. Cause
+NOT proven until Eric replays that channel; the record will name it in one
+line. Guide landing: Favorites at cold launch and profile switch when the
+profile has any, decided in switchProfile before the preload so warmed
+rows are landing rows; kids get their own stars or their approved list;
+manual picks stick for the session.
+
+Movie quality dedupe DEFERRED plainly, again and on purpose: six unbuilt
+commits landed in ten minutes while Eric is live-testing, and an identity
+pass at 1.17M rows is not the seventh. It stays next after these build:
+hash-scan bounded pass in the dedupe style, Settings > Data kill switch,
+Play from as the variant surface, identity rules written here first.

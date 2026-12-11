@@ -24,6 +24,11 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 11, 2026 — past midnight", lines: [
+            "Favorites belong to the profile now. Your existing stars were copied to every standard profile and none to the kids, whose approved lists stay their own thing. From here each person stars, un-stars and syncs their own list, loads and guide data put the person watching first without dropping anyone else's, and deleting a profile takes its favorites with it.",
+            "The Guide lands on Favorites when you have any, on launch and when you switch profiles, with those channels and their guide data loaded during the profile window so nothing flashes first. Pick another category and it stays picked for the session. The star on an iPhone guide row is a real, full-height button now, and search rows have one too.",
+            "Press Menu to stop and go back stops living at the bottom of the TV picture: it shows when a stream starts and when you press something, then fades. The VLC film controls do the same, and a channel that fails in one player now tries the other instead of dead-ending, with diagnostics that say exactly what the player was handed and whether it ever asked for the stream.",
+        ]),
         WhatsNewEntryV2(date: "December 10, 2026 — the feature list, worked through", lines: [
             "Loads start with the person watching: your sources and favorites first, everyone else's behind them, for playlist loads, refreshes, interrupted loads picking back up, and the guide alike. Nothing is skipped, it just goes in your order. Recently Viewed is part of the profile loading screen now too, so its channels and guide data are ready when you land.",
             "Deleting a profile asks for the right PIN now: a locked profile asks its own PIN (the parent PIN works too), and a kids profile asks the parent PIN - never the kid's. With no parent PIN set, a kids profile cannot be deleted at all. Two PINs stay two PINs.",
