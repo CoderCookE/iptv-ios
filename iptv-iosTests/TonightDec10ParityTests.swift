@@ -219,3 +219,47 @@ struct SyncStatusTests {
         #expect(empty == ProfileSettings())
     }
 }
+
+@Suite("EPG priority tiers")
+struct EpgTierTests {
+    @Test("Current favourites, current visible, kids approved, other visible")
+    func tiers() {
+        var current = EpgProfileWantV2(
+            isKids: false, playlistEnabled: true, adultVisible: false,
+            hiddenLiveCategories: ["Sports"], approvedChannelKeys: [])
+        current.isCurrent = true
+        let other = EpgProfileWantV2(
+            isKids: false, playlistEnabled: true, adultVisible: false,
+            hiddenLiveCategories: [], approvedChannelKeys: [])
+        let kids = EpgProfileWantV2(
+            isKids: true, playlistEnabled: true, adultVisible: false,
+            hiddenLiveCategories: [], approvedChannelKeys: ["p|kid"])
+        let all = [current, other, kids]
+        func tier(_ key: String, _ cats: [String], favs: Set<String> = []) -> Int? {
+            EpgWantedLogicV2.tier(
+                channelKey: key, categories: cats, profiles: all,
+                favoriteKeys: favs)
+        }
+        // Favourite in a hidden category still leads (the
+        // scan's exemption); plain visible next; a kids
+        // approval the current profile hides is tier 3;
+        // Sports only the other profile sees is tier 4.
+        #expect(tier("p|a", ["Sports"], favs: ["p|a"]) == 1)
+        #expect(tier("p|b", ["News"]) == 2)
+        #expect(tier("p|kid", ["Sports"]) == 3)
+        #expect(tier("p|c", ["Sports"]) == 4)
+        // Switch: the other profile current re-tiers Sports
+        // to 2 without any data moving.
+        var switched = all
+        switched[0].isCurrent = false
+        switched[1].isCurrent = true
+        #expect(EpgWantedLogicV2.tier(
+            channelKey: "p|c", categories: ["Sports"],
+            profiles: switched, favoriteKeys: []) == 2)
+        // Disabled everywhere stays unwanted.
+        var off = current; off.playlistEnabled = false
+        #expect(EpgWantedLogicV2.tier(
+            channelKey: "p|b", categories: ["News"],
+            profiles: [off], favoriteKeys: []) == nil)
+    }
+}

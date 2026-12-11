@@ -285,6 +285,39 @@ final class GuideLoadRunner: ObservableObject {
     /// or guide. Stable within each half; no stars
     /// anywhere, the order it always was. The star table
     /// is user-scale, read fresh per flow on this actor.
+    /// Guide fetch order (Dec 10, 2026): the current
+    /// profile's sources first - switched on for it, or
+    /// holding a kids approval when a kid is current -
+    /// favourites-bearing first inside each half, stable
+    /// otherwise. Read fresh per flow, so a profile switch
+    /// re-prioritises the NEXT flow; a guide already
+    /// downloading is never cancelled to re-sort (the
+    /// single-flight ingest joins, committed tiers stand,
+    /// and the Guides' owed fetch on switch puts the new
+    /// profile's owed guide next rather than behind a
+    /// queue). Playlist channel loads keep their existing
+    /// order: their targets are already the active
+    /// profile's, and interrupted resumes must all resume.
+    private func currentProfileFirst(_ targets: [PlaylistV2]) -> [PlaylistV2] {
+        guard targets.count > 1 else { return targets }
+        let context = ModelContext(container)
+        let profiles = (try? context.fetch(
+            FetchDescriptor<ViewingProfileV2>())) ?? []
+        guard let current = ProfileStoreV2.activeProfile(profiles: profiles)
+        else { return favoritesFirst(targets) }
+        let settings = current.settings
+        let approvedSlugs = Set(settings.approvedChannelKeys.compactMap {
+            FavoritesScopeV2.slug(ofChannelKey: $0)
+        })
+        func mine(_ playlist: PlaylistV2) -> Bool {
+            settings.kind == .kids
+                ? approvedSlugs.contains(playlist.slug)
+                : ProfileStoreV2.isPlaylistEnabled(playlist, profile: current)
+        }
+        return favoritesFirst(targets.filter(mine))
+            + favoritesFirst(targets.filter { !mine($0) })
+    }
+
     private func favoritesFirst(_ targets: [PlaylistV2]) -> [PlaylistV2] {
         guard targets.count > 1 else { return targets }
         let context = ModelContext(container)
@@ -754,7 +787,7 @@ final class GuideLoadRunner: ObservableObject {
         }
         guard !eligible.isEmpty else { return }
         await epg.pruneStaleProgrammes()
-        for playlist in favoritesFirst(eligible) {
+        for playlist in currentProfileFirst(eligible) {
             if Task.isCancelled { break }
             await loadGuide(playlist, force: force)
         }
@@ -920,7 +953,7 @@ final class GuideLoadRunner: ObservableObject {
         }
         guard !stale.isEmpty else { return }
         await epg.pruneStaleProgrammes()
-        for playlist in favoritesFirst(stale) {
+        for playlist in currentProfileFirst(stale) {
             if Task.isCancelled { break }
             await loadGuide(playlist, force: false)
         }
@@ -946,7 +979,7 @@ final class GuideLoadRunner: ObservableObject {
         }
         guard !owed.isEmpty else { return }
         await epg.pruneStaleProgrammes()
-        for playlist in favoritesFirst(owed) {
+        for playlist in currentProfileFirst(owed) {
             if Task.isCancelled { break }
             await loadGuide(playlist, force: false)
         }

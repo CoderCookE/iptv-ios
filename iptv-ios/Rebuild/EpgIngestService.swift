@@ -279,6 +279,7 @@ nonisolated struct EpgProfileWantV2: Equatable, Sendable {
     var adultVisible: Bool
     var hiddenLiveCategories: Set<String>
     var approvedChannelKeys: Set<String>
+    var isCurrent: Bool = false
 }
 
 nonisolated enum EpgWantedLogicV2 {
@@ -310,6 +311,48 @@ nonisolated enum EpgWantedLogicV2 {
         return profiles.contains {
             $0.isKids ? !$0.approvedChannelKeys.isEmpty : $0.playlistEnabled
         }
+    }
+
+    /// Priority tier, 1 first (Eric, Dec 10, 2026:
+    /// "prioritize guides in the current profile"):
+    /// 1 favourites the current profile can see,
+    /// 2 the current profile's other visible channels,
+    /// 3 the remaining favourites and kids-approved
+    ///   channels (a kid switching in finds a guide),
+    /// 4 other profiles' visible. Nil is unwanted.
+    /// Favourites are GLOBAL in the data model (FavoriteV2
+    /// has no profile), so tier 1 is honestly "favourites
+    /// visible to the current profile", not a per-profile
+    /// star list that does not exist. A favourite is exempt
+    /// from hidden categories (the scan's rule) but not
+    /// from the adult rule or a switched-off source; a
+    /// kids current profile sees only its approvals.
+    nonisolated static func tier(
+        channelKey: String, categories: [String],
+        profiles: [EpgProfileWantV2], favoriteKeys: Set<String>
+    ) -> Int? {
+        guard isWanted(channelKey: channelKey, categories: categories,
+                       profiles: profiles, favoriteKeys: favoriteKeys)
+        else { return nil }
+        let isAdult = categories.contains(where: AdultCategoryV2.isAdult)
+        let favorite = favoriteKeys.contains(channelKey)
+        func visible(_ profile: EpgProfileWantV2, favoriteExempt: Bool) -> Bool {
+            if profile.isKids {
+                return profile.approvedChannelKeys.contains(channelKey)
+            }
+            return profile.playlistEnabled
+                && (favoriteExempt && favorite
+                    || profile.hiddenLiveCategories.isDisjoint(with: categories))
+                && (!isAdult || profile.adultVisible)
+        }
+        if let current = profiles.first(where: \.isCurrent) {
+            if favorite, visible(current, favoriteExempt: true) { return 1 }
+            if visible(current, favoriteExempt: true) { return 2 }
+        }
+        if favorite || profiles.contains(where: {
+            $0.isKids && $0.approvedChannelKeys.contains(channelKey)
+        }) { return 3 }
+        return 4
     }
 }
 
@@ -502,50 +545,76 @@ actor EpgIngestService {
             // one. Unmatched guide ids are still never stored.
             let knownIds = Set(allCandidates.map(\.tvgKey).filter { !$0.isEmpty })
                 .union(storedKeys.values.flatMap { $0 })
-            let favoriteIds = favoriteChannelIds(slug: slug, in: context)
-                .intersection(knownIds)
-            var favoriteEntries: [EpgProgrammeEntryV2] = []
-            var restEntries: [EpgProgrammeEntryV2] = []
+            // Tiered commits (Dec 10, 2026): the file was
+            // already downloaded and parsed whole by the
+            // existing two passes - that memory shape is
+            // unchanged, no sort copy added - so priority
+            // orders the WRITES: each tier's old programmes
+            // go, its new ones land, the Guide rebuilds,
+            // then the next tier. A cancel or kill leaves
+            // unreached tiers showing yesterday's
+            // programmes, and rows owed in a later tier keep
+            // saying Loading... because the load centre
+            // still reports the guide stage. Unwanted and
+            // unmatched ids are deleted last, with tier 4's
+            // leftovers, so cleanup never blanks a row the
+            // current profile is watching.
+            var tierByStoredKey: [String: Int] = [:]
+            for candidate in candidates {
+                guard let tier = EpgWantedLogicV2.tier(
+                    channelKey: candidate.key,
+                    categories: candidate.categoryKeys
+                        .split(separator: ";").map { String($0) },
+                    profiles: wants, favoriteKeys: favoriteKeys)
+                else { continue }
+                let storedKey = candidate.tvgKey.isEmpty
+                    ? match.guideIdByChannelKey[candidate.key] ?? ""
+                    : candidate.tvgKey
+                guard !storedKey.isEmpty else { continue }
+                tierByStoredKey[storedKey] = min(
+                    tierByStoredKey[storedKey] ?? tier, tier)
+            }
+            var entriesByTier: [Int: [EpgProgrammeEntryV2]] = [:]
             for entry in entries {
                 for storedKey in storedKeys[entry.channelId] ?? [] {
                     var placed = entry
                     placed.channelId = storedKey
-                    if favoriteIds.contains(storedKey) {
-                        favoriteEntries.append(placed)
-                    } else {
-                        restEntries.append(placed)
-                    }
+                    entriesByTier[tierByStoredKey[storedKey] ?? 4, default: []]
+                        .append(placed)
                 }
             }
             var stored = 0
             var favoritesStored = 0
-            if !favoriteIds.isEmpty {
-                deleteProgrammes(forChannelIds: favoriteIds, in: context)
+            var reachedIds: Set<String> = []
+            for tier in 1...4 {
+                if Task.isCancelled { break }
+                let ids = Set(tierByStoredKey.filter { $0.value == tier }.keys)
+                let tierEntries = entriesByTier[tier] ?? []
+                if ids.isEmpty && tierEntries.isEmpty { continue }
+                deleteProgrammes(forChannelIds: ids, in: context)
+                reachedIds.formUnion(ids)
                 stored = try insertProgrammes(
-                    favoriteEntries, fetchedAt: now, in: context,
+                    tierEntries, fetchedAt: now, in: context,
                     startingAt: stored) { total in
                     progress?(EpgIngestProgress(
-                        coveredChannels: covered, programmesStored: total))
+                        coveredChannels: covered, programmesStored: total,
+                        favoritesStored: favoritesStored))
                 }
-                favoritesStored = favoriteIds.count
-                // Even when the guide held no programmes for
-                // a star: its old rows are gone and its row
-                // owes the honest "Unknown", not a
-                // "Loading…" that outlives the work.
+                if tier == 1 { favoritesStored = ids.count }
+                // Rebuild cue per tier: current-profile rows
+                // fill first, visibly, not at the end.
                 progress?(EpgIngestProgress(
                     coveredChannels: covered, programmesStored: stored,
                     favoritesStored: favoritesStored,
                     favoritesJustStored: true))
             }
-            deleteProgrammes(
-                forChannelIds: knownIds.subtracting(favoriteIds), in: context)
-            stored = try insertProgrammes(
-                restEntries, fetchedAt: now, in: context,
-                startingAt: stored) { total in
-                progress?(EpgIngestProgress(
-                    coveredChannels: covered, programmesStored: total,
-                    favoritesStored: favoritesStored))
+            if !Task.isCancelled {
+                deleteProgrammes(
+                    forChannelIds: knownIds.subtracting(reachedIds),
+                    in: context)
             }
+
+            try Task.checkCancellation()
 
             // Success stamps: the guide stage's facts, on
             // the row this service fetched at the start.
@@ -714,7 +783,8 @@ actor EpgIngestService {
                 hiddenLiveCategories: HiddenCategoriesV2.names(
                     settings.hiddenCategories, kind: .live)[slug] ?? [],
                 approvedChannelKeys: Set(settings.approvedChannelKeys
-                    .filter { FavoritesScopeV2.slug(ofChannelKey: $0) == slug }))
+                    .filter { FavoritesScopeV2.slug(ofChannelKey: $0) == slug }),
+                isCurrent: profile.id == ProfileStoreV2.activeProfileId)
         }
     }
 
@@ -727,28 +797,6 @@ actor EpgIngestService {
         let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
         return Set(rows.map(\.key).filter {
             FavoritesScopeV2.slug(ofChannelKey: $0) == slug
-        })
-    }
-
-    /// This playlist's starred channel ids, normalised as
-    /// programmes store them (the star row kept the raw
-    /// tvg-id; IngestProjection.tvgKey is the one spelling
-    /// of the rule). A name-only star has no tvg-id and can
-    /// never have programmes, so it contributes nothing.
-    /// User-scale table, read on this actor.
-    private func favoriteChannelIds(
-        slug: String, in context: ModelContext
-    ) -> Set<String> {
-        probe.record()
-        let rows = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
-        let refs = FavoritesScopeV2.favorites(
-            rows.map {
-                FavoriteChannelRefV2(key: $0.key, name: $0.name, tvgId: $0.tvgId)
-            },
-            forSlug: slug)
-        return Set(refs.compactMap { ref in
-            let id = IngestProjection.tvgKey(tvgId: ref.tvgId)
-            return id.isEmpty ? nil : id
         })
     }
 

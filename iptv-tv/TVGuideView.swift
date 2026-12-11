@@ -321,7 +321,8 @@ struct TVGuideView: View {
             }
         }
         .task(id: livePlaylists.filter(\.epgRefetchOwed)
-            .map(\.slug).joined(separator: ",")) {
+            .map(\.slug).joined(separator: ",")
+            + "|" + (ProfileStoreV2.activeProfileId ?? "")) {
             await runner.fetchOwedGuides()
         }
         .task(id: derivedKey) {
