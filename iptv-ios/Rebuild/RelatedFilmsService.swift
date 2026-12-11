@@ -255,3 +255,111 @@ actor RelatedFilmsService {
         return visible
     }
 }
+
+// MARK: - You may also like (Dec 11, 2026)
+//
+// Eric, 07:23 EST: "We also lost the 'you may also like
+// section on the card'". He was right twice over. The
+// TMDB sheet - the card every TMDB rail opened on the
+// phone - never had the section at all. The library
+// detail had it renamed "Related", last on the screen,
+// and loaded last of all: ten catalog searches to
+// resolve TMDB's picks, then RelatedFilmsService's walk
+// over EVERY card row in the store with an unbounded
+// result (same group or within a decade matches most of
+// a panel). At a million rows that is a section that
+// arrives minutes after anyone stopped looking, if the
+// sheet is still open - lost in every way that matters.
+//
+// This is the replacement both details use: TMDB's
+// recommendations (the service's own cache: 7 days,
+// stale fallback, throttled and deduped there), capped,
+// then ONE indexed library lookup for the whole set
+// (FilmCatalogService.libraryRows - exact title /
+// show title, the rails' own read), matched by the one
+// match rule. No catalog walk, no per-title search.
+// Kids sees only picks that are in the library AND
+// approved (the filter carries the restriction, and
+// not-in-library cards are dropped for kids outright);
+// adult follows the profile's setting, where the old
+// path hard-coded adultVisible: true.
+
+nonisolated struct YouMayAlsoLikeItemV2: Equatable, Sendable, Identifiable {
+    var title: TmdbTitleV2
+    /// The visible library row, when there is one.
+    var libraryFilm: FilmRow?
+    var id: String { "\(title.resolvedMediaKind)|\(title.id)" }
+}
+
+nonisolated enum YouMayAlsoLikeV2 {
+    nonisolated static let limit = 18
+
+    /// Pure half: TMDB order kept, the title itself and
+    /// its own show dropped, no library row twice, kids
+    /// in-library only.
+    static func items(
+        recommendations: [TmdbTitleV2], libraryRows: [FilmRow],
+        excludingKey: String, excludingShowKey: String,
+        isKids: Bool
+    ) -> [YouMayAlsoLikeItemV2] {
+        var out: [YouMayAlsoLikeItemV2] = []
+        var seenFilms: Set<String> = []
+        for title in recommendations {
+            if out.count >= limit { break }
+            guard !title.displayTitle.isEmpty else { continue }
+            let film = TmdbLibraryMatchV2.match(for: title, among: libraryRows)
+            if let film {
+                if film.key == excludingKey { continue }
+                if !excludingShowKey.isEmpty,
+                   film.showKey == excludingShowKey { continue }
+                if !seenFilms.insert(film.key).inserted { continue }
+            } else if isKids {
+                continue
+            }
+            out.append(YouMayAlsoLikeItemV2(title: title, libraryFilm: film))
+        }
+        return out
+    }
+
+    /// The whole read, shared by phone and TV so the two
+    /// details cannot drift: cached recommendations,
+    /// one indexed lookup, the pure rule above. Runs
+    /// behind the local detail - callers load play,
+    /// sources and episodes first and never block them
+    /// on this.
+    static func load(
+        tmdb: TmdbServiceV2, catalog: FilmCatalogService,
+        title: String, year: Int, kind: String,
+        enabledSourceIds: Set<String>,
+        hiddenCategories: [String: Set<String>] = [:],
+        excludingKey: String = "", excludingShowKey: String = ""
+    ) async -> [YouMayAlsoLikeItemV2] {
+        let mediaKind = kind == "tv" ? "tv" : "movie"
+        let recommendations = await tmdb.recommendations(
+            title: title, year: year, mediaKind: mediaKind)
+        guard !recommendations.isEmpty, !Task.isCancelled else { return [] }
+        let restriction = KidsRestrictionV2.current()
+        var filter = FilmLoadFilterV2(
+            sourceIds: enabledSourceIds, mode: kind,
+            localOnly: false, hideWebmOnly: false,
+            hideUnplayable: false,
+            adultVisible: !restriction.isKids
+                && UserDefaults.standard.bool(
+                    forKey: AppSettingsKey.adultVisible),
+            hiddenCategories: hiddenCategories)
+        filter.kidsRestriction = restriction
+        let titles = recommendations.prefix(limit * 2).flatMap { title in
+            [title.displayTitle, title.displayTitle.lowercased(),
+             TmdbServiceV2.cleanTitle(title.displayTitle),
+             TmdbServiceV2.cleanTitle(title.displayTitle).lowercased()]
+        }
+        let rows = await catalog.libraryRows(titled: titles, filter: filter)
+        guard !Task.isCancelled else { return [] }
+        return items(
+            recommendations: Array(recommendations.prefix(limit * 2)),
+            libraryRows: rows.rows,
+            excludingKey: excludingKey,
+            excludingShowKey: excludingShowKey,
+            isKids: restriction.isKids)
+    }
+}

@@ -137,6 +137,26 @@ nonisolated enum SeriesGroupingStateV2 {
         isEnabled(defaults: defaults) && defaults.bool(forKey: prefix + "ready")
     }
 
+    /// Whether a DETAIL may open as a show (Dec 11,
+    /// 2026, Eric on the phone: a TV card showed only
+    /// "the regular play button"). Deliberately NOT
+    /// isReady: browse waits for the whole first pass so
+    /// it never flips half-grouped, but a row already
+    /// stamped with a showKey knows its show, and its
+    /// episodes are one indexed fetch. Gating detail on
+    /// ready meant a stamped card could look grouped in
+    /// a rail and still open as one arbitrary episode
+    /// with a Play button while the pass was pending,
+    /// paused, or had errored - silently. The off
+    /// switch still wins; the section says plainly when
+    /// grouping has not finished, so a short episode
+    /// list is never passed off as the whole show.
+    static func opensAsShow(
+        isEpisode: Bool, defaults: UserDefaults = .standard
+    ) -> Bool {
+        isEpisode && isEnabled(defaults: defaults)
+    }
+
     /// On unless Eric switched it off; absent = on, so
     /// existing installs keep tonight's behavior.
     static func isEnabled(defaults: UserDefaults = .standard) -> Bool {
@@ -380,6 +400,13 @@ nonisolated enum SeriesGroupingLogicV2 {
             .variants.first
     }
 
+    /// Season 0 is the panels' specials, named as such
+    /// instead of "Season 0" (Dec 11, 2026). Order is
+    /// unchanged: specials sort first, as stored.
+    static func seasonLabel(_ season: Int) -> String {
+        season == 0 ? "Specials" : "Season \(season)"
+    }
+
     /// Search's grouping: one hit per show, and the hit
     /// kept is the FIRST matching episode - so an
     /// episode-title search still finds the show and the
@@ -456,10 +483,15 @@ nonisolated struct ShowEpisodesResultV2: Equatable, Sendable {
     var rows: [FilmRow] = []
     /// Resume seconds by episode film key.
     var resumes: [String: Double] = [:]
+    /// The bounded fetch hit its cap: the list says so
+    /// instead of pretending to be the whole show.
+    var truncated = false
     var ranOnMainThread = false
 }
 
 actor SeriesGroupingService {
+    /// See episodes(): the detail's row cap.
+    nonisolated static let episodeRowCap = 4000
     private let container: ModelContainer
     let probe = ExecutorProbe()
 
@@ -765,7 +797,8 @@ actor SeriesGroupingService {
     /// Playback toggles do not hide episodes - an unplayable
     /// episode is badged in the list, not missing from it.
     func episodes(
-        showKey: String, enabledSourceIds: Set<String>
+        showKey: String, enabledSourceIds: Set<String>,
+        hiddenCategories: [String: Set<String>] = [:]
     ) async -> ShowEpisodesResultV2 {
         probe.record()
         var result = ShowEpisodesResultV2(
@@ -773,20 +806,47 @@ actor SeriesGroupingService {
         guard !showKey.isEmpty else { return result }
         let context = ModelContext(container)
         let wanted = showKey
-        let rows = (try? context.fetch(FetchDescriptor<FilmV2>(
+        // Bounded (Dec 11, 2026): this fetch was the one
+        // unbounded read in the detail - a daily show
+        // with quality variants across panels can hold
+        // many thousands of rows, and the A8 TV is the
+        // floor. One indexed showKey fetch, capped, one
+        // row past the cap so truncation is known and
+        // said on screen, never silent. 4,000 rows is
+        // far past any scripted series with variants;
+        // season-at-a-time paging is the upgrade if a
+        // real show ever hits it.
+        var descriptor = FetchDescriptor<FilmV2>(
             predicate: #Predicate { $0.showKey == wanted },
             sortBy: [SortDescriptor(\.season), SortDescriptor(\.episode),
-                     SortDescriptor(\.title)]))) ?? []
+                     SortDescriptor(\.title)])
+        descriptor.fetchLimit = Self.episodeRowCap + 1
+        let fetched = (try? context.fetch(descriptor)) ?? []
+        result.truncated = fetched.count > Self.episodeRowCap
+        let rows = Array(fetched.prefix(Self.episodeRowCap))
         let slugs = sourceSlugs(forKeys: rows.map(\.key), in: context)
         let restriction = KidsRestrictionV2.current()
+        // Adult as the catalog reads it (the profile's
+        // setting mirrored to this key), not kids-only:
+        // a variant filed under an adult group must not
+        // leak into a clean show's episode list while
+        // adult is off.
+        let adultVisible = !restriction.isKids
+            && UserDefaults.standard.bool(
+                forKey: AppSettingsKey.adultVisible)
         result.rows = rows.filter { film in
             guard restriction.allowsFilm(film.key, showKey: film.showKey)
             else { return false }
-            if restriction.isKids, AdultCategoryV2.isAdult(film.group) {
+            if !adultVisible, AdultCategoryV2.isAdult(film.group) {
                 return false
             }
             let held = slugs[film.key] ?? []
-            return held.contains { enabledSourceIds.contains($0) || $0.isEmpty }
+            // An enabled source that does not hide this
+            // row's category - the catalog's own rule.
+            return held.contains { slug in
+                (enabledSourceIds.contains(slug) || slug.isEmpty)
+                    && !(hiddenCategories[slug]?.contains(film.group) ?? false)
+            }
         }.map(FilmRow.init)
         let keys = Set(result.rows.map(\.key))
         if !keys.isEmpty {
@@ -800,6 +860,18 @@ actor SeriesGroupingService {
             }
         }
         return result
+    }
+
+    /// TV rows with no show: markerless titles, specials
+    /// panels never numbered, loose listings. One
+    /// fetchCount in this actor for Settings -> Data,
+    /// so "mostly a card per show" (Eric, Dec 11, 2026)
+    /// has a real number beside it instead of a guess.
+    func ungroupedTVCount() async -> Int {
+        probe.record()
+        let context = ModelContext(container)
+        return (try? context.fetchCount(FetchDescriptor<FilmV2>(
+            predicate: #Predicate { $0.kind == "tv" && $0.showKey == "" }))) ?? 0
     }
 
     /// The next episode after a finished one, unfiltered
