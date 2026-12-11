@@ -78,7 +78,7 @@ struct GlobalSearchViewV2: View {
             ? "Favorites first in Live"
             : results.origin.liveCategory.map { "\($0) first in Live" }
                 ?? "\(results.origin.section.title) first"
-        return "Searching Live, Movies and TV Shows — \(first). Category and guide filters paused; hidden categories, adult and source switches still apply."
+        return "Searching Live, Movies and TV Shows — \(first). Category and guide filters paused; hidden categories and source switches still apply."
     }
 
     @ViewBuilder

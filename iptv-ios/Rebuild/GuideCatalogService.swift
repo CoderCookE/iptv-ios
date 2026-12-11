@@ -826,13 +826,18 @@ actor GuideCatalogService {
         result.adultCategoryBlockers = missing
             .filter { AdultCategoryV2.isAdult($0.key) }
             .mapValues { $0.sorted() }
-        for reasons in missing.values {
+        // Adult categories are silent in the Guide's
+        // accounting too (Eric, Dec 11, 2026, twice): not
+        // counted, not reasoned about, Settings governs.
+        for (name, reasons) in missing
+        where !AdultCategoryV2.isAdult(name) {
             for reason in reasons {
                 result.categoriesHiddenByReason[reason, default: 0] += 1
             }
         }
         result.categoriesHiddenByFilters = allCategories
-            .subtracting(result.categoryCounts.keys).count
+            .subtracting(result.categoryCounts.keys)
+            .filter { !AdultCategoryV2.isAdult($0) }.count
 
         // Name order, as the Guide has always shown; key as
         // the tie-break so the order — and therefore the
@@ -1210,7 +1215,7 @@ nonisolated enum GuideFavoritesCategoryV2 {
         if storedFavorites == 0 {
             return "No favorites yet. \(starHowTo) and it will live here, whatever category it belongs to."
         }
-        return "None of your \(storedFavorites) favorite\(storedFavorites == 1 ? "" : "s") can show under the current filters — a switched-off source, the Settings country, Only guide data, the adult or playable switches. The stars themselves are untouched."
+        return "None of your \(storedFavorites) favorite\(storedFavorites == 1 ? "" : "s") can show under the current filters — a switched-off source, the Settings country, Only guide data, or the playable switch. The stars themselves are untouched."
     }
 }
 

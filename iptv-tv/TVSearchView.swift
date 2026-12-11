@@ -282,7 +282,7 @@ struct TVSearchView: View {
             stateWithClear {
                 Label("No matches", systemImage: "magnifyingglass")
                     .font(.system(size: 34, weight: .semibold))
-                Text("No channel, upcoming program, movie or show matches “\(query)” in the sources that are switched on. Hidden categories, adult and source switches still apply.")
+                Text("No channel, upcoming program, movie or show matches “\(query)” in the sources that are switched on. Hidden categories and source switches still apply.")
                     .font(.system(size: 24))
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)

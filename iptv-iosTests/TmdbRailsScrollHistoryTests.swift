@@ -314,7 +314,10 @@ struct TmdbRailsScrollHistoryTests {
         let blockers = scan.adultCategoryBlockers["XXX Adult"] ?? []
         #expect(blockers.contains { $0.contains("country: US") })
         #expect(blockers.contains { $0.contains("no country") })
-        #expect(scan.categoriesHiddenByReason.keys.contains {
+        // Silent in the Guide accounting (Dec 11, 2026):
+        // the internal blockers know, the surface count
+        // and reasons never mention an adult category.
+        #expect(!scan.categoriesHiddenByReason.keys.contains {
             $0.contains("country: US")
         })
 
