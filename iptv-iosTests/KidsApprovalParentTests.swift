@@ -173,3 +173,34 @@ struct KidsApprovalParentTests {
         #expect(sam.settings.approvedFilmKeys == ["film1"])
     }
 }
+
+/// The 21:44 loading-screen hang: the budget must land
+/// even when the work never finishes. The fake is
+/// cancellable and cancelled - no leaked never-ending
+/// task (the AppPreloadV2Tests lesson).
+@Suite(.serialized)
+@MainActor
+struct PreloadHardBudgetTests {
+
+    @Test func neverFinishingWorkCannotExtendTheBudget() async {
+        let completion = PreloadCompletionV2()
+        let work = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            if !Task.isCancelled { completion.isDone = true }
+        }
+        let started = Date()
+        await PreloadBudgetV2.landWithin(seconds: 0.3, completion: completion)
+        let elapsed = Date().timeIntervalSince(started)
+        work.cancel()
+        #expect(elapsed < 2.0)
+        #expect(!completion.isDone)
+    }
+
+    @Test func fastWorkLandsAtOnce() async {
+        let completion = PreloadCompletionV2()
+        completion.isDone = true
+        let started = Date()
+        await PreloadBudgetV2.landWithin(seconds: 8, completion: completion)
+        #expect(Date().timeIntervalSince(started) < 1.0)
+    }
+}

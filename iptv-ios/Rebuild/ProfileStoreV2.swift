@@ -657,6 +657,40 @@ nonisolated enum PreloadBudgetV2 {
         let ready = "\(favoritesReady) \(subject) ready"
         return guideLoading ? ready + " · guide loading…" : ready
     }
+
+    /// The hard budget (Dec 10, 2026 21:44, Eric stuck
+    /// on "1 favourite, loading guide" on the real TV).
+    /// Root cause of the hang: the gate polled the budget
+    /// by racing the fetch in a task group - one child
+    /// awaiting the fetch task's value, one sleeping a
+    /// beat - and a task group CANNOT return while a
+    /// child is still running, and awaiting an
+    /// unstructured task's value does not respond to the
+    /// group's cancellation. So the first budget check
+    /// blocked until the whole owed-guide fetch finished:
+    /// whole XMLTV downloads, on a TV, however long the
+    /// panel took. The 8 seconds never got a second look.
+    /// This wait never awaits the work at all: it sleeps
+    /// in slices and reads a flag the work sets when it
+    /// happens to finish. Nothing the network, the runner
+    /// or a panel does can extend it.
+    @MainActor
+    static func landWithin(
+        seconds: Double, completion: PreloadCompletionV2
+    ) async {
+        let deadline = Date().addingTimeInterval(max(0, seconds))
+        while !completion.isDone, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+}
+
+/// "The background work finished", as a flag - the only
+/// thing the budget wait ever reads (see landWithin).
+@MainActor
+final class PreloadCompletionV2 {
+    var isDone = false
+    init() {}
 }
 
 /// PIN gate logic, pure: only leaving kids for standard

@@ -492,34 +492,23 @@ struct TVProfileGateView: View {
             : favorites.count
         loadingLine = PreloadBudgetV2.statusLine(
             favoritesReady: ready, kids: kids, guideLoading: true)
+        let completion = PreloadCompletionV2()
+        // The fetch runs on its own and is NEVER awaited
+        // by the gate (the 21:44 hang: a task-group race
+        // against task.value blocks until the fetch ends,
+        // budget or no budget). It sets a flag if it
+        // finishes in time; either way it keeps going in
+        // the runner behind Loading... rows.
         Task { @MainActor in
-            let work = Task { await runner.fetchOwedGuides() }
-            let started = Date()
-            while !work.isCancelled {
-                let elapsed = Date().timeIntervalSince(started)
-                // Poll the budget; the fetch itself keeps
-                // running in the runner after we land.
-                if elapsed >= PreloadBudgetV2.networkSeconds { break }
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                if await isFinished(work) { break }
-            }
+            await runner.fetchOwedGuides()
+            completion.isDone = true
+        }
+        Task { @MainActor in
+            await PreloadBudgetV2.landWithin(
+                seconds: PreloadBudgetV2.networkSeconds,
+                completion: completion)
             loadingLine = nil
             onChosen()
-        }
-    }
-
-    private func isFinished(_ task: Task<Void, Never>) async -> Bool {
-        // A finished task returns immediately; race it
-        // against a beat rather than blocking the gate.
-        await withTaskGroup(of: Bool.self) { group in
-            group.addTask { await task.value; return true }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: 10_000_000)
-                return false
-            }
-            let first = await group.next() ?? false
-            group.cancelAll()
-            return first
         }
     }
 }
