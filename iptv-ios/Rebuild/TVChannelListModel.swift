@@ -80,6 +80,7 @@ final class TVChannelListModel: ObservableObject {
     /// the menu accounts for any not listed (Dec 10, 2026).
     @Published private(set) var adultCategoryNames: [String] = []
     @Published private(set) var adultCategoryBlockers: [String: [String]] = [:]
+    @Published private(set) var categoriesHiddenByReason: [String: Int] = [:]
     @Published private(set) var guideDataCount = 0
     @Published private(set) var guideDataBlockedCount = 0
     @Published private(set) var hasUnplayableChannels = false
@@ -177,6 +178,7 @@ final class TVChannelListModel: ObservableObject {
         hasAdultChannels = result.hasAdultChannels
         adultCategoryNames = result.adultCategoryNames
         adultCategoryBlockers = result.adultCategoryBlockers
+        categoriesHiddenByReason = result.categoriesHiddenByReason
         guideDataCount = result.guideDataCount
         guideDataBlockedCount = result.guideDataBlockedCount
         hasUnplayableChannels = result.hasUnplayableChannels

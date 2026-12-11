@@ -314,6 +314,7 @@ struct GuideContentViewV2: View {
     /// accounts for any not in the list, by name.
     @State private var derivedAdultCategoryNames: [String] = []
     @State private var derivedAdultCategoryBlockers: [String: [String]] = [:]
+    @State private var derivedCategoriesHiddenByReason: [String: Int] = [:]
     /// The Favorites category's count, from the scan.
     @State private var derivedFavoritesCount = 0
     /// The stage-1 scan's key list for the current
@@ -570,6 +571,7 @@ struct GuideContentViewV2: View {
         derivedCategoriesHiddenByFilters = result.categoriesHiddenByFilters
         derivedAdultCategoryNames = result.adultCategoryNames
         derivedAdultCategoryBlockers = result.adultCategoryBlockers
+        derivedCategoriesHiddenByReason = result.categoriesHiddenByReason
         derivedFavoritesCount = result.favoritesCount
         let countryCounts = result.countryCounts
         let categoryCounts = result.categoryCounts
@@ -1234,10 +1236,31 @@ struct GuideContentViewV2: View {
             }
             .listStyle(.plain)
             if derivedCategoriesHiddenByFilters > 0 {
-                Text("\(derivedCategoriesHiddenByFilters) live categor\(derivedCategoriesHiddenByFilters == 1 ? "y" : "ies") hidden by your filters (country, guide data, hidden categories, unplayable, search). Settings lists every category, On Demand included.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(12)
+                // By reason, with the clear in place (Eric,
+                // Dec 10, 2026, finding his own missing
+                // category: "o I see it was the country
+                // filter" - the panel says it now, so the
+                // next one explains itself).
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("\(derivedCategoriesHiddenByFilters) live categor\(derivedCategoriesHiddenByFilters == 1 ? "y" : "ies") not listed: " + derivedCategoriesHiddenByReason
+                        .sorted { $0.value > $1.value }
+                        .map { "\($0.value) by \($0.key)" }
+                        .joined(separator: " · ")
+                        + ". Settings lists every category, On Demand included.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if settingsCountry != nil {
+                        Button("Clear the country filter") {
+                            defaultGuideCountry = ""
+                        }
+                        .font(.footnote.weight(.semibold))
+                    }
+                    if onlyGuideData {
+                        Button("Turn off Only guide data") { onlyGuideData = false }
+                            .font(.footnote.weight(.semibold))
+                    }
+                }
+                .padding(12)
             }
         }
         .frame(width: 280)

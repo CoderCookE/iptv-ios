@@ -120,6 +120,23 @@ struct GuideScanResultV2: Equatable, Sendable {
     /// per-playlist hidden category. Guessing which from
     /// here would be fiction; the scan knows, so it says.
     var adultCategoryBlockers: [String: [String]] = [:]
+    /// Every missing live category, counted by the
+    /// clauses that blocked it (Eric, Dec 10, 2026,
+    /// diagnosing his own missing XXX Adult: "o I see it
+    /// was the country filter"). He should not have had
+    /// to: the panel now reads "3 categories hidden by
+    /// country: US (channels with no country included) ·
+    /// 1 by Only guide data", with the clear beside it.
+    /// A category blocked two ways counts under both, so
+    /// the reasons can sum past the missing total - each
+    /// number is what clearing that filter is about.
+    /// Unknown country: a country filter means that
+    /// country, so no-country channels stay excluded -
+    /// but said, in the reason itself, never silently.
+    /// An include-unknown toggle is a setting Eric has
+    /// not asked for; the one-tap clear is the honest
+    /// smaller thing.
+    var categoriesHiddenByReason: [String: Int] = [:]
     var hasUnplayableChannels: Bool = false
     /// Rows that pass EVERY filter clause except Only guide
     /// data and are excluded by that clause alone — the count
@@ -479,7 +496,7 @@ actor GuideCatalogService {
         var seenKeys = Set<String>()
         var allCategories = Set<String>()
         var adultCategories: Set<String> = []
-        var adultBlocked: [String: Set<String>] = [:]
+        var blockedByCategory: [String: Set<String>] = [:]
 
         let rowsKey = HeldRowsKey(
             slugs: slugs, refreshEpoch: refreshEpoch,
@@ -523,8 +540,8 @@ actor GuideCatalogService {
                 if let hidden = filter.hiddenCategories[row.playlistSlug],
                    !hidden.isDisjoint(with: cats),
                    !favoriteKeys.contains(row.key) {
-                    for category in cats where AdultCategoryV2.isAdult(category) {
-                        adultBlocked[category, default: []]
+                    for category in cats {
+                        blockedByCategory[category, default: []]
                             .insert("hidden for this playlist in Settings")
                     }
                     continue
@@ -609,10 +626,16 @@ actor GuideCatalogService {
                     if !passesAdult { reasons.append("adult categories off for this profile") }
                     if !passesPlayable { reasons.append("unplayable channels hidden") }
                     if !passesGuide { reasons.append("Only guide data (no EPG for these channels)") }
-                    if !passesCountry { reasons.append("the Settings country") }
+                    if !passesCountry {
+                        reasons.append(filter.country.map {
+                            $0.isEmpty
+                                ? "country: unknown only"
+                                : "country: \($0.uppercased()) (channels with no country excluded)"
+                        } ?? "the Settings country")
+                    }
                     if !passesSearch { reasons.append("the search") }
-                    for category in cats where AdultCategoryV2.isAdult(category) {
-                        adultBlocked[category, default: []].formUnion(reasons)
+                    for category in cats {
+                        blockedByCategory[category, default: []].formUnion(reasons)
                     }
                 }
                 guard passesAdult, passesFavourites, passesPlayable,
@@ -646,9 +669,16 @@ actor GuideCatalogService {
         }
         // Only the missing ones: a listed category needs
         // no explanation, whatever blocked some of its rows.
-        result.adultCategoryBlockers = adultBlocked
+        let missing = blockedByCategory
             .filter { result.categoryCounts[$0.key] == nil }
+        result.adultCategoryBlockers = missing
+            .filter { AdultCategoryV2.isAdult($0.key) }
             .mapValues { $0.sorted() }
+        for reasons in missing.values {
+            for reason in reasons {
+                result.categoriesHiddenByReason[reason, default: 0] += 1
+            }
+        }
         result.categoriesHiddenByFilters = allCategories
             .subtracting(result.categoryCounts.keys).count
 

@@ -462,7 +462,7 @@ struct TVGuideView: View {
 
     private var footer: some View {
         Text(model.categoriesHiddenByFilters > 0
-            ? "Select plays · hold Select to favorite · \(model.categoriesHiddenByFilters) live categories hidden by your filters — Settings lists every category."
+            ? "Select plays · hold Select to favorite · \(model.categoriesHiddenByFilters) live categories not listed: " + model.categoriesHiddenByReason.sorted { $0.value > $1.value }.map { "\($0.value) by \($0.key)" }.joined(separator: " · ") + " — Settings lists every category."
             : "Select plays · hold Select to favorite · Earlier/Later steps the grid an hour. Sources are in Settings.")
             .font(.system(size: 19))
             .foregroundStyle(.secondary)
