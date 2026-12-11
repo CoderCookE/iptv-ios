@@ -217,7 +217,6 @@ struct TVGuideSettingsView: View {
     @Query(sort: \PlaylistV2.createdAt) private var playlists: [PlaylistV2]
     let container: ModelContainer
 
-    @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
@@ -229,7 +228,7 @@ struct TVGuideSettingsView: View {
     var body: some View {
         List {
             Section {
-                Toggle("Favorites only", isOn: $favoritesOnly)
+                // No Favorites toggle (Dec 10): a Guide category now.
                 Toggle("Only guide data", isOn: $onlyGuideData)
                 Toggle("Show adult playlists", isOn: $adultVisible)
             } footer: {

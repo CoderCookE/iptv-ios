@@ -734,16 +734,20 @@ struct TVFilmCard: View {
                 width: Self.width, height: Self.posterHeight,
                 cornerRadius: 12,
                 placeholderSystemImage: "film")
+            // Reserved boxes (Dec 10, 2026 layout sweep):
+            // a one-line title or a missing year used to
+            // make a shorter card, so rails and grids
+            // reflowed by title. Explicit sizes, same
+            // card every time.
             Text(title)
-                .font(.callout)
-                .bold()
+                .font(.system(size: 23, weight: .semibold))
                 .lineLimit(2)
-                .frame(width: Self.width, alignment: .leading)
-            if year > 0 {
-                Text(String(year))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
+                .frame(width: Self.width, height: 60, alignment: .topLeading)
+            Text(year > 0 ? String(year) : " ")
+                .font(.system(size: 19))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .frame(height: 24, alignment: .leading)
         }
         .frame(width: Self.width, alignment: .leading)
     }

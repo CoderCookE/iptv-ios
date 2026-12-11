@@ -58,7 +58,6 @@ import SwiftData
 enum TVGuideFocus: Hashable {
     case channel(String)
     case category
-    case favorites
     case earlier
     case now
     case later
@@ -188,7 +187,7 @@ struct TVGuideView: View {
     private var derivedKey: String {
         TVChannelSurface.derivedKey(
             signals: signals,
-            category: selectedCategory,
+            category: favoritesOnly ? nil : selectedCategory,
             favoritesOnly: favoritesOnly,
             adultVisible: adultVisible,
             defaultCountry: defaultGuideCountry,
@@ -295,7 +294,7 @@ struct TVGuideView: View {
                 key: derivedKey,
                 filter: TVGuideFilterLogic.filter(
                     slugs: livePlaylists.map(\.slug),
-                    category: selectedCategory,
+                    category: favoritesOnly ? nil : selectedCategory,
                     favoritesOnly: favoritesOnly,
                     favoriteKeys: Array(favoriteKeys),
                     adultVisible: adultVisible,
@@ -339,13 +338,14 @@ struct TVGuideView: View {
     // MARK: - Header
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 24) {
                 Text("Guide")
-                    .font(.largeTitle)
-                    .bold()
+                    .font(.system(size: 42, weight: .bold))
+                    .lineLimit(1)
                 Text("\(model.matchingCount) channels · \(livePlaylists.count) sources")
-                    .font(.title3)
+                    .font(.system(size: 24))
+                    .lineLimit(1)
                     .foregroundStyle(.secondary)
                 Spacer()
                 if let loading = loadAggregate.loadingText {
@@ -371,13 +371,8 @@ struct TVGuideView: View {
             }
             HStack(spacing: 20) {
                 categoryMenu
-                Button {
-                    favoritesOnly.toggle()
-                } label: {
-                    Label(favoritesOnly ? "Favorites only: On" : "Favorites only: Off",
-                          systemImage: favoritesOnly ? "star.fill" : "star")
-                }
-                .focused($focus, equals: .favorites)
+                // No Favorites pill (Dec 10, 2026): Favorites
+                // is a pinned category in the menu beside this.
                 Spacer()
                 Button {
                     hourOffset = TVGuideGridMath.clampedHourOffset(hourOffset - 1)
@@ -411,49 +406,74 @@ struct TVGuideView: View {
     /// drawer's contents in the shape a remote can walk.
     private var categoryMenu: some View {
         Menu {
-            Button("All categories") { selectedCategory = nil }
+            Button("All categories") { pick(category: nil) }
+            // Favorites, pinned, even at zero; the count
+            // predicts the pick under the current filters.
+            Button("★ Favorites (\(model.favoritesCount))") {
+                let state = GuideFavoritesCategoryV2.state(
+                    pickingFavorites: true, category: nil)
+                selectedCategory = state.category
+                favoritesOnly = state.favoritesOnly
+            }
             ForEach(model.categories, id: \.name) { category in
                 Button("\(category.name) (\(category.count))") {
-                    selectedCategory = category.name
+                    pick(category: category.name)
                 }
             }
         } label: {
-            Label(selectedCategory ?? "Categories",
+            Label(favoritesOnly ? "★ Favorites" : selectedCategory ?? "Categories",
                   systemImage: "line.3.horizontal.decrease")
+                .lineLimit(1)
         }
         .focused($focus, equals: .category)
+    }
+
+    /// One category pick, one state (Favorites included).
+    private func pick(category: String?) {
+        let state = GuideFavoritesCategoryV2.state(
+            pickingFavorites: false, category: category)
+        selectedCategory = state.category
+        favoritesOnly = state.favoritesOnly
     }
 
     private var footer: some View {
         Text(model.categoriesHiddenByFilters > 0
             ? "Select plays · hold Select to favorite · \(model.categoriesHiddenByFilters) live categories hidden by your filters — Settings lists every category."
             : "Select plays · hold Select to favorite · Earlier/Later steps the grid an hour. Sources are in Settings.")
-            .font(.footnote)
+            .font(.system(size: 19))
             .foregroundStyle(.secondary)
-            .padding(.vertical, 8)
+            .lineLimit(1)
+            .padding(.vertical, 6)
     }
 
     // MARK: - Detail strip
 
-    /// Now/next for the last focused channel. Fixed
-    /// height whether or not the channel has a guide, so
-    /// the grid never jumps as focus walks it.
+    /// Now/next for the last focused channel, in a region
+    /// that is really its own (Dec 10, 2026 — Eric's
+    /// screenshot: the strip drawn through the ruler and
+    /// the first row). The cause was arithmetic nobody had
+    /// done: 132pt reserved for five lines of tvOS text
+    /// styles — title plus title3 plus callouts is well
+    /// past 200pt — and a frame does not clip, so the
+    /// overflow painted over the grid below. Now explicit
+    /// sizes (34/27/21/21 plus a possible VPN line, one
+    /// line each, ~164pt worst case), 168pt reserved, clipped: the strip can
+    /// neither overlap nor reflow, whatever focus lands on.
     private var detailStrip: some View {
         Group {
             if let row = TVGuideSelectionLogic.detailRow(
                 rows: model.rows, detailKey: detailChannelKey) {
                 let programmes = windowStore.programmes(for: row.tvgKey)
                 let nowNext = TVNowNextLogic.nowNext(programmes: programmes, now: now)
-                HStack(alignment: .top, spacing: 24) {
+                HStack(alignment: .top, spacing: 20) {
                     CachedPosterImage(
                         urlString: row.logoURL,
-                        width: 160, height: 120,
+                        width: 128, height: 96,
                         placeholderSystemImage: "tv")
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 12) {
                             Text(row.name)
-                                .font(.title)
-                                .bold()
+                                .font(.system(size: 34, weight: .bold))
                                 .lineLimit(1)
                             if favoriteKeys.contains(row.key) {
                                 Image(systemName: "star.fill")
@@ -462,24 +482,27 @@ struct TVGuideView: View {
                             if let playlist = playlists.first(
                                 where: { $0.slug == row.playlistSlug }) {
                                 Text(playlist.name)
-                                    .font(.callout)
+                                    .font(.system(size: 21))
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                             }
                         }
                         if vpnLockedSlugs.contains(row.playlistSlug) {
                             Label(VpnMonitor.vpnRestrictedMessage,
                                   systemImage: "lock.fill")
-                                .font(.callout)
+                                .font(.system(size: 21))
                                 .foregroundStyle(.red)
+                                .lineLimit(1)
                         }
                         if let current = nowNext.current {
                             Text("Now: \(current.title)")
-                                .font(.title3)
+                                .font(.system(size: 27, weight: .semibold))
                                 .lineLimit(1)
                             HStack(spacing: 16) {
                                 Text("\(TVTimeFormat.time.string(from: current.start)) – \(TVTimeFormat.time.string(from: current.end)) · \(current.minutesLeft(from: now)) min left")
-                                    .font(.callout)
+                                    .font(.system(size: 21))
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
                                 ProgressView(value: current.progress(at: now))
                                     .frame(width: 320)
                             }
@@ -487,16 +510,18 @@ struct TVGuideView: View {
                             Text(epgLoadingSlugs.contains(row.playlistSlug)
                                 ? "Guide data is loading…"
                                 : "No guide data for this channel.")
-                                .font(.title3)
+                                .font(.system(size: 27))
+                                .lineLimit(1)
                                 .foregroundStyle(.secondary)
                         } else {
                             Text("Nothing listed right now.")
-                                .font(.title3)
+                                .font(.system(size: 27))
+                                .lineLimit(1)
                                 .foregroundStyle(.secondary)
                         }
                         if let next = nowNext.next {
                             Text("Next: \(next.title) · \(TVTimeFormat.time.string(from: next.start))")
-                                .font(.callout)
+                                .font(.system(size: 21))
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         }
@@ -505,7 +530,8 @@ struct TVGuideView: View {
                 }
             }
         }
-        .frame(height: 132, alignment: .topLeading)
+        .frame(maxWidth: .infinity, minHeight: 168, maxHeight: 168, alignment: .topLeading)
+        .clipped()
     }
 
     // MARK: - States
@@ -548,6 +574,12 @@ struct TVGuideView: View {
     /// active filters by name (the shared wording). The
     /// header above holds the controls that change it.
     private var emptyReason: String {
+        if let favorites = GuideFavoritesCategoryV2.emptyMessage(
+            favoritesSelected: favoritesOnly,
+            storedFavorites: favorites.count,
+            starHowTo: "Hold Select on any channel and choose Add favorite") {
+            return favorites
+        }
         if let loadError = runner.loadError { return loadError }
         if loadInFlight {
             return loadAggregate.loadingText ?? "Sources are loading…"
@@ -572,7 +604,7 @@ struct TVGuideView: View {
             searchText: "",
             country: GuideSettingsCountryV2.filterValue(
                 forDefaultCountry: defaultGuideCountry),
-            category: selectedCategory,
+            category: favoritesOnly ? nil : selectedCategory,
             favoritesOnly: favoritesOnly,
             onlyGuideData: onlyGuideData,
             adultVisible: adultVisible,

@@ -68,9 +68,18 @@ struct TVGuideGridView: View {
     let onToggleFavorite: (ChannelRow) -> Void
     let onRowAppeared: (String) -> Void
 
-    private let channelColumnWidth: CGFloat = 400
-    private let rowHeight: CGFloat = 88
-    private let rulerHeight: CGFloat = 40
+    // Density (Dec 10, 2026 — Eric's screenshot: five
+    // shouting rows, names truncating): explicit point
+    // sizes, not tvOS text styles (whose callout alone is
+    // ~29pt and made every fixed frame here a lie). A
+    // 460pt channel column, 76pt rows 6pt apart, 24pt
+    // names, 21pt programme titles in a reserved two-line
+    // box: with the compact header/strip in TVGuideView
+    // that is seven-plus rows on a 1080pt screen, and no
+    // text can outgrow its region.
+    private let channelColumnWidth: CGFloat = 460
+    private let rowHeight: CGFloat = 76
+    private let rulerHeight: CGFloat = 36
 
     private var visibleStart: Date {
         TVGuideGridMath.visibleStart(windowStart: windowStart, hourOffset: hourOffset)
@@ -83,7 +92,7 @@ struct TVGuideGridView: View {
             VStack(spacing: 0) {
                 ruler(hourWidth: hourWidth)
                 ScrollView(.vertical, showsIndicators: false) {
-                    LazyVStack(spacing: 10) {
+                    LazyVStack(spacing: 6) {
                         ForEach(rows) { row in
                             channelRow(row, hourWidth: hourWidth)
                                 .onAppear { onRowAppeared(row.key) }
@@ -114,8 +123,9 @@ struct TVGuideGridView: View {
                     ) { hour in
                         VStack(alignment: .leading, spacing: 2) {
                             Text(SharedFormatters.hour.string(from: hour))
-                                .font(.callout)
+                                .font(.system(size: 20, weight: .semibold))
                                 .foregroundStyle(.secondary)
+                                .lineLimit(1)
                             Rectangle()
                                 .fill(Color.secondary.opacity(0.4))
                                 .frame(height: 1)
@@ -172,14 +182,13 @@ struct TVGuideGridView: View {
         HStack(spacing: 16) {
             CachedPosterImage(
                 urlString: row.logoURL,
-                width: 84, height: 63,
+                width: 68, height: 51,
                 placeholderSystemImage: "tv")
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(row.name)
-                        .font(.title3)
-                        .bold()
-                        .lineLimit(2)
+                        .font(.system(size: 24, weight: .semibold))
+                        .lineLimit(1)
                     if favoriteKeys.contains(row.key) {
                         Image(systemName: "star.fill")
                             .foregroundStyle(.yellow)
@@ -190,7 +199,7 @@ struct TVGuideGridView: View {
                     }
                 }
                 Text(IngestProjection.keys(in: row.categoryKeys).first ?? "Uncategorized")
-                    .font(.callout)
+                    .font(.system(size: 19))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
@@ -217,10 +226,23 @@ struct TVGuideGridView: View {
             ).map { TVPlacedBlock(programme: programme, layout: $0) }
         }
         return ZStack(alignment: .topLeading) {
+            // The now line FIRST, under the blocks (Dec 10:
+            // it struck through programme text). Block
+            // fills are translucent, so the line shows
+            // through the tint and under every word; the
+            // ruler's line above stays full strength.
+            if let x = TVGuideGridMath.nowLineX(
+                now: now, visibleStart: start, hourWidth: Double(hourWidth)) {
+                Rectangle()
+                    .fill(Color.red.opacity(0.8))
+                    .frame(width: 3, height: rowHeight)
+                    .offset(x: CGFloat(x))
+            }
             if blocks.isEmpty {
                 Text(emptyLabel(programmes: programmes, row: row))
-                    .font(.callout)
+                    .font(.system(size: 20))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                     .padding(.leading, 12)
                     .frame(height: rowHeight, alignment: .leading)
             } else {
@@ -228,13 +250,6 @@ struct TVGuideGridView: View {
                     programmeBlock(block.programme, layout: block.layout)
                         .offset(x: CGFloat(block.layout.x) + 1, y: 4)
                 }
-            }
-            if let x = TVGuideGridMath.nowLineX(
-                now: now, visibleStart: start, hourWidth: Double(hourWidth)) {
-                Rectangle()
-                    .fill(Color.red)
-                    .frame(width: 3, height: rowHeight)
-                    .offset(x: CGFloat(x))
             }
         }
         .frame(
@@ -261,16 +276,19 @@ struct TVGuideGridView: View {
         _ programme: ProgrammeRow, layout: TVProgrammeBlockLayout
     ) -> some View {
         let width = CGFloat(layout.width)
-        return VStack(alignment: .leading, spacing: 4) {
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 Text(programme.title)
-                    .font(.callout)
-                    .fontWeight(layout.isCurrent ? .semibold : .regular)
+                    .font(.system(
+                        size: 21,
+                        weight: layout.isCurrent ? .semibold : .regular))
                     .lineLimit(2)
                 Spacer(minLength: 2)
                 if layout.isCurrent, width >= 260 {
                     Text("\(programme.minutesLeft(from: now)) min")
-                        .font(.caption)
+                        .font(.system(size: 18))
+                        .lineLimit(1)
+                        .fixedSize()
                         .fontWeight(.semibold)
                         .foregroundStyle(Color.accentColor)
                 }
@@ -282,18 +300,21 @@ struct TVGuideGridView: View {
                         .tint(.accentColor)
                 } else if !layout.startsBeforeSlice {
                     Text(TVTimeFormat.time.string(from: programme.start))
-                        .font(.caption)
+                        .font(.system(size: 17))
+                        .lineLimit(1)
                         .foregroundStyle(.secondary)
                 }
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 4)
         .frame(width: max(8, width - 2), height: rowHeight - 8, alignment: .topLeading)
         .background(layout.isCurrent
             ? Color.accentColor.opacity(0.22)
             : Color.secondary.opacity(0.12))
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        // A block's text ends at its block, always.
+        .clipped()
     }
 }
 
@@ -333,7 +354,14 @@ private struct TVRowBody<Label: View>: View {
                 ? Color.accentColor.opacity(0.28)
                 : Color.secondary.opacity(0.08))
             .clipShape(RoundedRectangle(cornerRadius: 14))
-            .scaleEffect(isFocused ? 1.01 : 1.0)
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
+                    .strokeBorder(
+                        isFocused ? Color.accentColor : Color.clear,
+                        lineWidth: 3))
+            // No scaleEffect (Dec 10): a focused row growing
+            // 1% overlaps its neighbours in a 6pt-spaced
+            // grid. Tint plus ring, same footprint.
     }
 }
 #endif // os(tvOS)

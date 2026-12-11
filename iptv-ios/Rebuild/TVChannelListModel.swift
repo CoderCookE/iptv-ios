@@ -83,6 +83,8 @@ final class TVChannelListModel: ObservableObject {
     /// said in the footer, never silently shorter than
     /// Settings (Eric, Dec 10).
     @Published private(set) var categoriesHiddenByFilters = 0
+    /// The Favorites category's count (Dec 10, 2026).
+    @Published private(set) var favoritesCount = 0
     @Published private(set) var hasMorePages = false
     /// False until the first rebuild lands, so a tab can
     /// say "loading" instead of flashing an empty state
@@ -174,6 +176,7 @@ final class TVChannelListModel: ObservableObject {
         hasUnplayableChannels = result.hasUnplayableChannels
         categories = TVGuideFilterLogic.categories(from: result.categoryCounts)
         categoriesHiddenByFilters = result.categoriesHiddenByFilters
+        favoritesCount = result.favoritesCount
         keys = result.keys
         keysLoaded = pageKeyCount
         rows = firstPage
