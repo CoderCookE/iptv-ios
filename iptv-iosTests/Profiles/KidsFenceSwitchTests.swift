@@ -159,11 +159,18 @@ struct KidsFenceSwitchTests {
         film("b", "Unapproved Film")
         try context.save()
 
-        let savedDefaults = snapshotDefaults()
-        defer { restoreDefaults(savedDefaults) }
-        ProfileStoreV2.activeProfileId = parent.id
-        ProfileStoreV2.switchProfile(
-            to: kid, profiles: [parent, kid], context: context)
+        // The state a switch leaves behind (active id =
+        // the kid) without calling switchProfile here:
+        // this suite runs in parallel with the catalog
+        // suites in one process, and switchProfile's
+        // apply() writes kids mirrors into the shared
+        // defaults other suites read through filter
+        // defaults. The switch itself is exercised in
+        // switchParentToKidMakesTheKidTheActiveRestriction;
+        // this test pins the fence the switch must produce.
+        let savedActive = ProfileStoreV2.activeProfileId
+        defer { ProfileStoreV2.activeProfileId = savedActive }
+        ProfileStoreV2.activeProfileId = kid.id
 
         // The filter exactly as On Demand now builds it:
         // restriction from the active profile's row.
