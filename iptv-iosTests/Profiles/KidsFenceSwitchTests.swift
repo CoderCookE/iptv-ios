@@ -160,11 +160,11 @@ struct KidsFenceSwitchTests {
         let empty = TVFilmRail(id: "Action", title: "Action", rows: [], totalCount: 0)
         let one = TVFilmRail(
             id: "Drama", title: "Drama",
-            rows: [FilmRow(key: "a", title: "A", year: 2000, group: "Movies",
-                           durationSec: 0, posterURL: "", kind: "movies",
-                           genreKeys: "", nameSearch: "a", isPlayable: true,
-                           isWebmOnly: false, primaryURL: "",
-                           primaryFormat: "mp4", fetchedAt: Date(timeIntervalSince1970: 0))],
+            rows: [FilmRow(FilmV2(
+                key: "a", title: "A", year: 2000, group: "Movies",
+                kind: "movies", nameSearch: "a",
+                isPlayable: true, isWebmOnly: false,
+                primaryURL: "", primaryFormat: "mp4"))],
             totalCount: 1)
         #expect(TVRailVisibilityLogic.shown(
             [empty, one], masterOn: true, hiddenRaw: "").map(\.id) == ["Drama"])

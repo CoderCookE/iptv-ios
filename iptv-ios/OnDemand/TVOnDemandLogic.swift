@@ -119,8 +119,11 @@ enum TVRailVisibilityLogic {
     ) -> [TVFilmRail] {
         guard masterOn else { return [] }
         // Settled-empty rails never render (RailVisibilityV2):
-        // a genre whose titles the fence removed is not a shelf.
-        let nonEmpty = rails.filter { !$0.rows.isEmpty }
+        // a genre whose titles the fence removed is not a
+        // shelf. Empty means no rows AND no count - a rail
+        // whose rows have not materialised yet (count
+        // known, rows on their way) still exists.
+        let nonEmpty = rails.filter { !$0.rows.isEmpty || $0.totalCount > 0 }
         let hidden = HiddenRailSet.decode(hiddenRaw)
         guard !hidden.isEmpty else { return nonEmpty }
         return nonEmpty.filter { !hidden.contains($0.id) }
