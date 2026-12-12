@@ -143,6 +143,7 @@ struct TVProfileGateView: View {
                 if loadingLine != nil { return ["loading"] }
                 if pendingProfile != nil || settingPin || pendingAdd {
                     return Set((0...9).map { "pin-\($0)" })
+                        .union(["pin-delete", "pin-enter", "pin-back"])
                 }
                 if addingProfile { return ["add-standard"] }
                 return Set(profiles.map(\.id) + ["add-profile"])
@@ -286,12 +287,20 @@ struct TVProfileGateView: View {
                     }
                 }
                 HStack(spacing: 16) {
+                    // Every key bound to the ONE focus
+                    // state (Dec 11, 2026): Delete / Enter /
+                    // Back were unbound here, so the focus
+                    // engine's highlight and the tracked
+                    // focus parted company and digits kept
+                    // stale highlights.
                     Button("Delete") {
                         if !pinEntry.isEmpty { pinEntry.removeLast() }
                     }
+                    .focused($focusedId, equals: "pin-delete")
                     digitButton(0)
                     Button("Enter") { submitPin() }
                         .buttonStyle(.borderedProminent)
+                        .focused($focusedId, equals: "pin-enter")
                 }
                 Button("Back") {
                     pendingProfile = nil
@@ -300,6 +309,7 @@ struct TVProfileGateView: View {
                     pinEntry = ""
                     pinMessage = nil
                 }
+                .focused($focusedId, equals: "pin-back")
             }
             .focusSection()
         }

@@ -1438,7 +1438,7 @@ struct SettingsContentViewV2: View {
                                 KidsApprovedContentViewV2(profile: kid)
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(kid.name) — Approved content")
+                                    Text("\(kid.name) — Approved content, categories & ratings")
                                     Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
                                          + " · " + KidsApprovalLogicV2.countsLine(
                                             titles: kid.settings.approvedFilmKeys.count,

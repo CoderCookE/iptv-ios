@@ -395,8 +395,13 @@ extension KidsApprovalV2 {
     static func menuKids(
         profiles: [ViewingProfileV2], activeIsKids: Bool
     ) -> [ViewingProfileV2] {
-        guard !activeIsKids,
-              let active = ProfileStoreV2.activeProfile(profiles: profiles)
+        guard let active = ProfileStoreV2.activeProfile(profiles: profiles)
+        else { return [] }
+        // The caller's flag comes from a defaults mirror;
+        // the active profile's ROW is the truth. A kids
+        // session never sees approval items, even when
+        // the mirror lags a switch (Dec 11, 2026).
+        guard !activeIsKids, active.settings.kind != .kids
         else { return [] }
         return KidsParentV2.kids(of: active, in: profiles)
     }
@@ -433,6 +438,16 @@ struct ChannelKidsMenuItemsV2: View {
     /// caller already is that menu (the TV detail strip's
     /// visible button), so nothing nests twice.
     var asSubmenu: Bool = true
+    /// tvOS context menus FLATTEN a nested Menu into the
+    /// hold menu itself (Dec 11, 2026: Eric still saw
+    /// every per-kid item at top level on the TV Guide,
+    /// after the submenu move). Where a host passes this,
+    /// the builder renders ONE "Kids approvals\u{2026}"
+    /// button instead, and the host presents
+    /// ChannelKidsApprovalSheetV2 with the same items.
+    /// iOS hosts pass nil: a Menu inside a context menu
+    /// is a real submenu there.
+    var onOpenApprovals: (() -> Void)? = nil
     @Environment(\.modelContext) private var modelContext
 
     private func isApproved(_ kid: ViewingProfileV2) -> Bool {
@@ -447,7 +462,14 @@ struct ChannelKidsMenuItemsV2: View {
 
     var body: some View {
         if !shownKids.isEmpty {
-            if asSubmenu {
+            if asSubmenu, let onOpenApprovals {
+                Divider()
+                Button {
+                    onOpenApprovals()
+                } label: {
+                    Label("Kids approvals\u{2026}", systemImage: "figure.child")
+                }
+            } else if asSubmenu {
                 Divider()
                 Menu {
                     items
@@ -483,6 +505,32 @@ struct ChannelKidsMenuItemsV2: View {
                         context: modelContext)
                 }
             }
+    }
+}
+
+/// The tvOS hold menu's kids sheet: the builder's
+/// items (asSubmenu: false) on their own screen, reached
+/// from the ONE "Kids approvals\u{2026}" button the TV
+/// context menus show (see ChannelKidsMenuItemsV2).
+struct ChannelKidsApprovalSheetV2: View {
+    let key: String
+    let categoryKeys: String
+    let kids: [ViewingProfileV2]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 28) {
+            Text("Kids approvals")
+                .font(.system(size: 38, weight: .bold))
+            ChannelKidsMenuItemsV2(
+                key: key, categoryKeys: categoryKeys,
+                kids: kids, asSubmenu: false)
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(56)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .focusSection()
     }
 }
 
@@ -537,8 +585,8 @@ struct KidsApprovedContentViewV2: View {
             parentSection
             ParentControlsKidSectionV2(profile: profile)
             addSection
-            resultsSection
             if addKind == .channels { snapshotSection } else { filmSnapshotSection }
+            resultsSection
             approvedSection
             if !otherKids.isEmpty { copySection }
         }
@@ -566,7 +614,7 @@ struct KidsApprovedContentViewV2: View {
     }
 
     private var snapshotSection: some View {
-        Section("Approve a whole category") {
+        Section("Add by category - approve a whole category") {
             if categoryCounts.isEmpty {
                 Text("Categories appear once the channels above have loaded.")
                     .foregroundStyle(.secondary)
@@ -667,7 +715,7 @@ struct KidsApprovedContentViewV2: View {
     }
 
     private var filmSnapshotSection: some View {
-        Section("Approve a whole category") {
+        Section("Add by category - approve a whole category") {
             if let counts = filmCategoryCounts[filmMode] {
                 if counts.isEmpty {
                     Text("No categories in this kid's sources yet.")
@@ -736,7 +784,7 @@ struct KidsApprovedContentViewV2: View {
         Section {
             Text("\(profile.name)'s own list — \(KidsApprovalLogicV2.countsLine(titles: settings.approvedFilmKeys.count, channels: settings.approvedChannelKeys.count)).")
                 .font(.headline)
-            Text("Only what is approved here shows in \(profile.name)'s profile: no other channels or titles, in the Guide, On Demand or search. Episodes are approved one by one, never a whole show, and adult categories can never be approved. Changes sync to your other devices with \(profile.name)'s profile.")
+            Text("Three ways to add, all on this screen: by title (search below), by category (Add by category), and by rating (Add by rating - everything at or under a rating you pick). Only what is approved here, or admitted by a rating ceiling, shows in \(profile.name)'s profile. Episodes are approved one by one, never a whole show, and adult categories can never be approved. Changes sync to your other devices with \(profile.name)'s profile.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }
@@ -777,7 +825,7 @@ struct KidsApprovedContentViewV2: View {
     }
 
     private var addSection: some View {
-        Section("Add to \(profile.name)'s list") {
+        Section("Add by title - search") {
             HStack(spacing: 12) {
                 ForEach(AddKind.allCases, id: \.self) { kind in
                     Button {
@@ -1584,8 +1632,17 @@ struct ParentPinDoorViewV2: View {
     @FocusState private var pinFocusedDigit: String?
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 20) {
+        // NOT a ScrollView (Dec 11, 2026): the pad is
+        // fixed-size, and wrapping it in a scroll view
+        // made tvOS scroll on every focus move - and
+        // buttons outside the @FocusState (Delete, 0,
+        // Clear, Unlock were never bound) left the last
+        // digit's highlight standing next to the real
+        // focus. Now: a fixed grid, EVERY key bound to
+        // the one focus state, and each key's highlight
+        // drawn FROM that state, so two highlights at
+        // once is impossible by construction.
+        VStack(spacing: 20) {
                 Image(systemName: "lock.fill")
                     .font(.title)
                     .foregroundStyle(.secondary)
@@ -1610,7 +1667,6 @@ struct ParentPinDoorViewV2: View {
             }
             .padding()
             .frame(maxWidth: .infinity)
-        }
         .task {
             #if os(tvOS)
             try? await Task.sleep(nanoseconds: 150_000_000)
@@ -1630,6 +1686,28 @@ struct ParentPinDoorViewV2: View {
         }
     }
 
+    /// One pad key: a plain button whose highlight is
+    /// read from the single focus state - focused key
+    /// filled, every other key quiet, always.
+    private func pinKey(_ label: String, id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.title3.weight(.semibold))
+                .frame(minWidth: 64, minHeight: 48)
+                .padding(.horizontal, 10)
+                .background(
+                    pinFocusedDigit == id
+                        ? Color.accentColor
+                        : Color.secondary.opacity(0.18),
+                    in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(
+                    pinFocusedDigit == id ? Color.white : Color.primary)
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .focused($pinFocusedDigit, equals: id)
+    }
+
     private var pad: some View {
         VStack(spacing: 20) {
             Text(pinEntry.isEmpty ? "\u{2014}"
@@ -1643,23 +1721,23 @@ struct ParentPinDoorViewV2: View {
                          ["7", "8", "9"]], id: \.self) { row in
                     HStack(spacing: 12) {
                         ForEach(row, id: \.self) { digit in
-                            Button(digit) {
+                            pinKey(digit, id: digit) {
                                 if pinEntry.count < 12 { pinEntry += digit }
                             }
-                            .focused($pinFocusedDigit, equals: digit)
                         }
                     }
                 }
                 HStack(spacing: 12) {
-                    Button("Delete") {
+                    pinKey("Delete", id: "delete") {
                         if !pinEntry.isEmpty { pinEntry.removeLast() }
                     }
-                    Button("0") {
+                    pinKey("0", id: "0") {
                         if pinEntry.count < 12 { pinEntry += "0" }
                     }
-                    Button("Clear") { pinEntry = "" }
+                    pinKey("Clear", id: "clear") { pinEntry = "" }
                 }
             }
+            .focusSection()
             Button {
                 submit()
             } label: {
@@ -1667,6 +1745,7 @@ struct ParentPinDoorViewV2: View {
                       systemImage: "lock.open")
             }
             .buttonStyle(.borderedProminent)
+            .focused($pinFocusedDigit, equals: "unlock")
             .disabled(!ParentPinV2.isValidShape(pinEntry))
         }
     }

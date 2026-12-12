@@ -1,0 +1,172 @@
+// KidsFenceSwitchTests.swift
+//
+// Dec 11, 2026, Eric (real device): "the kids profiles
+// are totally messed up, if you switch to a kids profile
+// from a parent account they show all of the parents
+// content, the on-demand shows everything and doesn't
+// filter it just down to approved."
+//
+// The data was never wrong: Paige's parent menu read
+// "0 Channels, 2 titles approved" while her On Demand
+// showed everything. The fence lived in a defaults
+// snapshot (KidsRestrictionV2.current()) captured as a
+// filter DEFAULT, and On Demand - unlike both Guides -
+// never observed CatalogInvalidationV2, the signal a
+// profile switch bumps. Its catalog key could stay at
+// the parent's value and its held rows kept serving.
+//
+// Pinned here:
+//   - the restriction derives from the profile ROW
+//     (KidsRestrictionV2.from / .active), not mirrors;
+//   - after switchProfile parent -> kid IN ONE SESSION,
+//     the active restriction is the kid's, and a film
+//     catalog page under a filter built from it returns
+//     exactly the cold-launch kid set (approved only);
+//   - the two filters' signatures differ, so no cache
+//     built under the parent can serve the kid;
+//   - the Guide hold menu offers NO kids items when the
+//     active ROW is a kid, even if the caller's mirror
+//     flag is stale (menuKids);
+//   - settled-empty rails do not render, loading rails
+//     do (RailVisibilityV2), and TV's shown() drops
+//     rails the fence emptied.
+
+import Foundation
+import SwiftData
+import Testing
+@testable import iptv_ios
+
+@Suite(.serialized)
+@MainActor
+struct KidsFenceSwitchTests {
+
+    private func makeProfiles() throws -> (ModelContainer, ViewingProfileV2, ViewingProfileV2) {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        let parent = ViewingProfileV2(name: "Parent")
+        var parentSettings = ProfileSettings()
+        parentSettings.kind = .standard
+        parent.settings = parentSettings
+        let kid = ViewingProfileV2(name: "Paige")
+        var kidSettings = ProfileSettings()
+        kidSettings.kind = .kids
+        kidSettings.approvedFilmKeys = ["a"]
+        kidSettings.approvedChannelKeys = []
+        kid.settings = kidSettings
+        context.insert(parent)
+        context.insert(kid)
+        try context.save()
+        return (container, parent, kid)
+    }
+
+    @Test func restrictionComesFromTheRowNotTheMirrors() throws {
+        let (_, parent, kid) = try makeProfiles()
+        let kidRestriction = KidsRestrictionV2.from(settings: kid.settings)
+        #expect(kidRestriction.isKids)
+        #expect(kidRestriction.approvedFilmKeys == ["a"])
+        #expect(kidRestriction.allowsFilm("a"))
+        #expect(!kidRestriction.allowsFilm("b"))
+        let parentRestriction = KidsRestrictionV2.from(settings: parent.settings)
+        #expect(!parentRestriction.isKids)
+        #expect(parentRestriction.allowsFilm("b"))
+        // Signatures differ, so a parent-built cache can
+        // never serve the kid.
+        #expect(kidRestriction.signature != parentRestriction.signature)
+    }
+
+    @Test func switchParentToKidMakesTheKidTheActiveRestriction() throws {
+        let (container, parent, kid) = try makeProfiles()
+        let context = ModelContext(container)
+        let savedActive = ProfileStoreV2.activeProfileId
+        defer { ProfileStoreV2.activeProfileId = savedActive }
+        ProfileStoreV2.activeProfileId = parent.id
+        #expect(!KidsRestrictionV2.active(profiles: [parent, kid]).isKids)
+        ProfileStoreV2.switchProfile(
+            to: kid, profiles: [parent, kid], context: context)
+        let after = KidsRestrictionV2.active(profiles: [parent, kid])
+        #expect(after.isKids)
+        #expect(after.approvedFilmKeys == ["a"])
+        // And the mirrors agree (apply wrote them) - the
+        // row is the truth, the mirrors a courtesy.
+        #expect(KidsRestrictionV2.current() == after)
+    }
+
+    @Test func kidFilterPagesOnlyApprovedAfterSwitch() async throws {
+        let (container, parent, kid) = try makeProfiles()
+        let context = ModelContext(container)
+        func film(_ key: String, _ title: String) {
+            context.insert(FilmV2(
+                key: key, title: title, year: 2000, group: "Movies",
+                kind: "movies", nameSearch: title.lowercased(),
+                isPlayable: true, isWebmOnly: false,
+                primaryURL: "https://files.example/\(key).mp4",
+                primaryFormat: "mp4"))
+            context.insert(FilmSourceV2(
+                filmKey: key, url: "https://files.example/\(key).mp4",
+                format: "mp4", sourceSlug: "v1", rank: 0,
+                engineRaw: "avPlayer"))
+        }
+        film("a", "Approved Film")
+        film("b", "Unapproved Film")
+        try context.save()
+
+        let savedActive = ProfileStoreV2.activeProfileId
+        defer { ProfileStoreV2.activeProfileId = savedActive }
+        ProfileStoreV2.activeProfileId = parent.id
+        ProfileStoreV2.switchProfile(
+            to: kid, profiles: [parent, kid], context: context)
+
+        // The filter exactly as On Demand now builds it:
+        // restriction from the active profile's row.
+        var filter = FilmLoadFilterV2(
+            sourceIds: ["v1"], mode: "movies", localOnly: false,
+            hideWebmOnly: false, hideUnplayable: true,
+            adultVisible: false)
+        filter.kidsRestriction = KidsRestrictionV2.active(profiles: [parent, kid])
+        let service = FilmCatalogService(container: container)
+        let kidSlice = await service.page(filter: filter, offset: 0)
+        #expect(kidSlice.keys == ["a"])
+
+        // The parent's filter over the same store sees
+        // both - and its signature differs from the kid's.
+        var parentFilter = filter
+        parentFilter.kidsRestriction = KidsRestrictionV2.from(settings: parent.settings)
+        #expect(parentFilter.signature != filter.signature)
+        let parentSlice = await service.page(filter: parentFilter, offset: 0)
+        #expect(Set(parentSlice.keys) == ["a", "b"])
+    }
+
+    @Test func menuKidsIsEmptyInAKidsSessionEvenWithAStaleFlag() throws {
+        let (_, parent, kid) = try makeProfiles()
+        let savedActive = ProfileStoreV2.activeProfileId
+        defer { ProfileStoreV2.activeProfileId = savedActive }
+        ProfileStoreV2.activeProfileId = kid.id
+        // The caller claims "not a kids session" (a mirror
+        // that lagged the switch); the ROW says otherwise.
+        #expect(KidsApprovalV2.menuKids(
+            profiles: [parent, kid], activeIsKids: false).isEmpty)
+        // And in the parent's session the kid is offered.
+        ProfileStoreV2.activeProfileId = parent.id
+        #expect(KidsApprovalV2.menuKids(
+            profiles: [parent, kid], activeIsKids: false).map(\.id) == [kid.id])
+    }
+
+    @Test func settledEmptyRailsHideLoadingRailsShow() {
+        #expect(!RailVisibilityV2.shouldShow(visibleCount: 0, settled: true))
+        #expect(RailVisibilityV2.shouldShow(visibleCount: 0, settled: false))
+        #expect(RailVisibilityV2.shouldShow(visibleCount: 3, settled: true))
+        // TV's shown() drops a rail the fence emptied,
+        // keeps one with rows.
+        let empty = TVFilmRail(id: "Action", title: "Action", rows: [], totalCount: 0)
+        let one = TVFilmRail(
+            id: "Drama", title: "Drama",
+            rows: [FilmRow(key: "a", title: "A", year: 2000, group: "Movies",
+                           durationSec: 0, posterURL: "", kind: "movies",
+                           genreKeys: "", nameSearch: "a", isPlayable: true,
+                           isWebmOnly: false, primaryURL: "",
+                           primaryFormat: "mp4", fetchedAt: Date(timeIntervalSince1970: 0))],
+            totalCount: 1)
+        #expect(TVRailVisibilityLogic.shown(
+            [empty, one], masterOn: true, hiddenRaw: "").map(\.id) == ["Drama"])
+    }
+}

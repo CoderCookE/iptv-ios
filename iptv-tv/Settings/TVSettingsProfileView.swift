@@ -571,7 +571,7 @@ struct TVKidsParentPinView: View {
     private func kidRow(_ kid: ViewingProfileV2) -> some View {
         if KidsParentV2.canManage(active: activeProfile, kid: kid, in: profiles) {
             TVSettingsSubRow(
-                title: "\(kid.name) — Approved content",
+                title: "\(kid.name) — Approved content, categories & ratings",
                 subtitle: KidsParentV2.relationshipLine(kid: kid, in: profiles)
                     + " · " + KidsApprovalLogicV2.countsLine(
                         titles: kid.settings.approvedFilmKeys.count,
@@ -582,7 +582,7 @@ struct TVKidsParentPinView: View {
             Button {
                 overrideKid = kid
             } label: {
-                Label("\(kid.name) — Approved content (parent-control PIN)",
+                Label("\(kid.name) — Approved content, categories & ratings (parent-control PIN)",
                       systemImage: "lock")
             }
             Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
