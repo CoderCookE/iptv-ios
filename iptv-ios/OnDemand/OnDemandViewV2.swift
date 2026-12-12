@@ -1203,6 +1203,7 @@ struct OnDemandContentViewV2: View {
         filmRailSection(title: rail.title, rows: rail.rows)
     }
 
+    @ViewBuilder
     private func filmRailSection(title: String, rows: [FilmRow]) -> some View {
         // Settled-empty rails do not render (RailVisibilityV2):
         // header and shelf go together.

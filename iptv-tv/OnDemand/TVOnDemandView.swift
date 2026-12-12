@@ -694,6 +694,7 @@ struct TVOnDemandView: View {
         tmdbMatchesLoaded = entry.matchesLoaded
     }
 
+    @ViewBuilder
     private func railSection(
         title: String, rows: [FilmRow], total: Int?
     ) -> some View {

@@ -508,6 +508,19 @@ struct ChannelKidsMenuItemsV2: View {
     }
 }
 
+extension View {
+    /// focusSection where it exists (tvOS); a no-op
+    /// elsewhere - shared files compile for both and
+    /// that modifier is tvOS-only API.
+    @ViewBuilder func pinFocusSection() -> some View {
+        #if os(tvOS)
+        self.focusSection()
+        #else
+        self
+        #endif
+    }
+}
+
 /// The tvOS hold menu's kids sheet: the builder's
 /// items (asSubmenu: false) on their own screen, reached
 /// from the ONE "Kids approvals\u{2026}" button the TV
@@ -530,7 +543,7 @@ struct ChannelKidsApprovalSheetV2: View {
         }
         .padding(56)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .focusSection()
+        .pinFocusSection()
     }
 }
 
@@ -1737,7 +1750,7 @@ struct ParentPinDoorViewV2: View {
                     pinKey("Clear", id: "clear") { pinEntry = "" }
                 }
             }
-            .focusSection()
+            .pinFocusSection()
             Button {
                 submit()
             } label: {
