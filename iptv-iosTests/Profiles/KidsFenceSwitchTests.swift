@@ -40,6 +40,55 @@ import Testing
 @MainActor
 struct KidsFenceSwitchTests {
 
+
+    // MARK: - Defaults hygiene
+    //
+    // switchProfile's apply() writes the whole mirror
+    // set into UserDefaults.standard, which every other
+    // suite in this process reads through filter
+    // defaults. Snapshot and restore ALL of it, or this
+    // suite poisons the catalog suites (it did: their
+    // filters inherited Paige's restriction).
+
+    private var mirrorKeys: [String] {
+        [AppSettingsKey.activeProfileId, AppSettingsKey.activeProfileKind,
+         AppSettingsKey.kidsApprovedFilms, AppSettingsKey.kidsApprovedChannels,
+         AppSettingsKey.kidsHiddenFilms, AppSettingsKey.kidsMovieCeiling,
+         AppSettingsKey.kidsTVCeiling, AppSettingsKey.kidsRequirePinToSwitch,
+         AppSettingsKey.favoritesOnly, AppSettingsKey.onlyGuideData,
+         AppSettingsKey.adultVisible, AppSettingsKey.hideUnplayable,
+         AppSettingsKey.hideWebmOnly, AppSettingsKey.localOnly,
+         AppSettingsKey.showTmdbDetails, AppSettingsKey.showWhereToWatch,
+         AppSettingsKey.showTrending, AppSettingsKey.showSuggestions,
+         AppSettingsKey.showFeatured, AppSettingsKey.showCuratedRails,
+         AppSettingsKey.showGenreRails, AppSettingsKey.showDecadeRails,
+         AppSettingsKey.showContinueWatching, AppSettingsKey.showImportedVideos,
+         AppSettingsKey.showNewlyAdded, AppSettingsKey.showHighestRated,
+         AppSettingsKey.hiddenGenreRails, AppSettingsKey.hiddenCuratedRails,
+         AppSettingsKey.hiddenDecadeRails, AppSettingsKey.moviesOrTV,
+         AppSettingsKey.defaultGuideCountry, AppSettingsKey.defaultGuideCategory]
+    }
+
+    private func snapshotDefaults() -> [String: Any] {
+        var snap: [String: Any] = [:]
+        for key in mirrorKeys {
+            if let value = UserDefaults.standard.object(forKey: key) {
+                snap[key] = value
+            }
+        }
+        return snap
+    }
+
+    private func restoreDefaults(_ snap: [String: Any]) {
+        for key in mirrorKeys {
+            if let value = snap[key] {
+                UserDefaults.standard.set(value, forKey: key)
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+    }
+
     private func makeProfiles() throws -> (ModelContainer, ViewingProfileV2, ViewingProfileV2) {
         let container = try RebuildSchema.makeContainer(inMemory: true)
         let context = ModelContext(container)
@@ -77,8 +126,8 @@ struct KidsFenceSwitchTests {
     @Test func switchParentToKidMakesTheKidTheActiveRestriction() throws {
         let (container, parent, kid) = try makeProfiles()
         let context = ModelContext(container)
-        let savedActive = ProfileStoreV2.activeProfileId
-        defer { ProfileStoreV2.activeProfileId = savedActive }
+        let savedDefaults = snapshotDefaults()
+        defer { restoreDefaults(savedDefaults) }
         ProfileStoreV2.activeProfileId = parent.id
         #expect(!KidsRestrictionV2.active(profiles: [parent, kid]).isKids)
         ProfileStoreV2.switchProfile(
@@ -110,8 +159,8 @@ struct KidsFenceSwitchTests {
         film("b", "Unapproved Film")
         try context.save()
 
-        let savedActive = ProfileStoreV2.activeProfileId
-        defer { ProfileStoreV2.activeProfileId = savedActive }
+        let savedDefaults = snapshotDefaults()
+        defer { restoreDefaults(savedDefaults) }
         ProfileStoreV2.activeProfileId = parent.id
         ProfileStoreV2.switchProfile(
             to: kid, profiles: [parent, kid], context: context)
