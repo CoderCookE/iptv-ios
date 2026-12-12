@@ -88,9 +88,10 @@ enum TVFilmFilterLogic {
         hideUnplayable: Bool = true,
         hideWebmOnly: Bool = false,
         localOnly: Bool = false,
-        hiddenCategories: [String: Set<String>] = [:]
+        hiddenCategories: [String: Set<String>] = [:],
+        kidsRestriction: KidsRestrictionV2 = KidsRestrictionV2.current()
     ) -> FilmLoadFilterV2 {
-        FilmLoadFilterV2(
+        var filter = FilmLoadFilterV2(
             sourceIds: sourceIds,
             mode: mode == "tv" ? "tv" : "movies",
             localOnly: localOnly,
@@ -98,6 +99,8 @@ enum TVFilmFilterLogic {
             hideUnplayable: hideUnplayable,
             adultVisible: adultVisible,
             hiddenCategories: hiddenCategories)
+        filter.kidsRestriction = kidsRestriction
+        return filter
     }
 }
 
@@ -115,9 +118,12 @@ enum TVRailVisibilityLogic {
         _ rails: [TVFilmRail], masterOn: Bool, hiddenRaw: String
     ) -> [TVFilmRail] {
         guard masterOn else { return [] }
+        // Settled-empty rails never render (RailVisibilityV2):
+        // a genre whose titles the fence removed is not a shelf.
+        let nonEmpty = rails.filter { !$0.rows.isEmpty }
         let hidden = HiddenRailSet.decode(hiddenRaw)
-        guard !hidden.isEmpty else { return rails }
-        return rails.filter { !hidden.contains($0.id) }
+        guard !hidden.isEmpty else { return nonEmpty }
+        return nonEmpty.filter { !hidden.contains($0.id) }
     }
 }
 

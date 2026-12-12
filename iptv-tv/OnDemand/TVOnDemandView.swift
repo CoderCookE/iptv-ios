@@ -148,6 +148,10 @@ struct TVOnDemandView: View {
     @EnvironmentObject private var signals: TVLoadSignals
     @EnvironmentObject private var presenter: TVPlaybackPresenter
     @ObservedObject private var dedupeCompletion = FilmDedupeCompletionV2.shared
+    /// See OnDemandViewV2: On Demand never observed the
+    /// invalidation signal, so a profile switch could
+    /// leave the previous profile's catalog standing.
+    @ObservedObject private var invalidation = CatalogInvalidationV2.shared
 
     let container: ModelContainer
     @StateObject private var model: TVOnDemandModel
@@ -248,7 +252,8 @@ struct TVOnDemandView: View {
             hideUnplayable: hideUnplayable,
             hideWebmOnly: hideWebmOnly,
             localOnly: localOnly,
-            hiddenCategories: hiddenVodCategories)
+            hiddenCategories: hiddenVodCategories,
+            kidsRestriction: KidsRestrictionV2.active(profiles: profiles))
     }
 
     /// What the rails are built from: the filter, every
@@ -263,6 +268,8 @@ struct TVOnDemandView: View {
             + "|" + TVFilmSurface.stampSignature(
                 vodPlaylists: vodPlaylists, archiveSources: enabledArchive)
             + "|kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw + kidsHiddenFilmsRaw + kidsMovieCeilingRaw + kidsTVCeilingRaw
+            + "|profile:" + (ProfileStoreV2.activeProfileId ?? "")
+            + "|epoch:" + String(invalidation.epoch)
     }
 
     private var missingPlaylists: [PlaylistV2] {
@@ -585,7 +592,19 @@ struct TVOnDemandView: View {
 
     private func tmdbRailSection(title: String, titles: [TmdbTitleV2]) -> some View {
         let visibility = tmdbVisibility(titles)
-        return VStack(alignment: .leading, spacing: 14) {
+        // Settled-empty rails do not render (RailVisibilityV2);
+        // a match still loading keeps header and note.
+        return Group {
+            if RailVisibilityV2.shouldShow(
+                visibleCount: visibility.shown.count,
+                settled: tmdbMatchesLoaded) {
+                tmdbRailContent(title: title, visibility: visibility)
+            }
+        }
+    }
+
+    private func tmdbRailContent(title: String, visibility: TmdbRailVisibilityV2) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.title2).bold()
             if let note = visibility.note {
                 Text(note).font(.callout).foregroundStyle(.secondary)
@@ -678,6 +697,8 @@ struct TVOnDemandView: View {
     private func railSection(
         title: String, rows: [FilmRow], total: Int?
     ) -> some View {
+        // Settled-empty rails do not render (RailVisibilityV2).
+        if RailVisibilityV2.shouldShow(visibleCount: rows.count, settled: true) {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 16) {
                 Text(title)
@@ -706,6 +727,7 @@ struct TVOnDemandView: View {
                 .padding(.horizontal, 8)
             }
             .focusSection()
+        }
         }
     }
 

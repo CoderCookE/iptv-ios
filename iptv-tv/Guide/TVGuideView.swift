@@ -370,7 +370,8 @@ struct TVGuideView: View {
             onlyGuideData: onlyGuideData,
             hiddenCategories: hiddenLiveCategories,
             recentlyViewedOnly: recentlyViewedOnly,
-            recentlyViewedKeys: recentlyViewedKeys)
+            recentlyViewedKeys: recentlyViewedKeys,
+            kidsRestriction: KidsRestrictionV2.active(profiles: profiles))
         let tick: Int = signals.loadProgressTick + signals.guideTick
         await model.rebuild(
             key: derivedKey, filter: filter,

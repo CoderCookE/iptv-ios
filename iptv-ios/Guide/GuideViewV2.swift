@@ -456,7 +456,7 @@ struct GuideContentViewV2: View {
 
     /// The current filters as a catalog value.
     private var guideFilter: GuideFilterV2 {
-        GuideFilterV2(
+        var filter = GuideFilterV2(
             slugs: livePlaylists.map(\.slug),
             country: settingsCountry,
             // Favorites IS a category: while it is selected
@@ -480,6 +480,12 @@ struct GuideContentViewV2: View {
             recentlyViewedOnly: recentlyViewedOnly,
             recentlyViewedKeys: recentlyViewedKeys
         )
+        // Row-derived fence, like On Demand (Dec 11,
+        // 2026 kids-fence fix): the default would read
+        // the defaults mirrors captured at construction.
+        filter.kidsRestriction = KidsRestrictionV2.from(
+            settings: GuideProfileSelection.settings(of: activeProfile))
+        return filter
     }
 
     private var filterSignature: String {
