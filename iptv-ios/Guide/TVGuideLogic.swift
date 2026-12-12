@@ -253,9 +253,10 @@ enum TVGuideFilterLogic {
         programmeTvgKeys: Set<String> = [],
         hiddenCategories: [String: Set<String>] = [:],
         recentlyViewedOnly: Bool = false,
-        recentlyViewedKeys: [String] = []
+        recentlyViewedKeys: [String] = [],
+        kidsRestriction: KidsRestrictionV2 = KidsRestrictionV2.current()
     ) -> GuideFilterV2 {
-        GuideFilterV2(
+        var filter = GuideFilterV2(
             slugs: slugs,
             country: GuideSettingsCountryV2.filterValue(
                 forDefaultCountry: defaultCountry),
@@ -270,6 +271,8 @@ enum TVGuideFilterLogic {
             hiddenCategories: hiddenCategories,
             recentlyViewedOnly: recentlyViewedOnly,
             recentlyViewedKeys: recentlyViewedKeys)
+        filter.kidsRestriction = kidsRestriction
+        return filter
     }
 
     /// The category menu's entries from a scan's

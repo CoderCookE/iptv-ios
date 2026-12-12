@@ -54,6 +54,21 @@ import Foundation
 /// `refresh` at a named boundary (see the file header).
 /// Between boundaries the underlying data may change
 /// freely — the frozen value does not.
+/// Whether a rail renders at all (Dec 11, 2026, Eric:
+/// "hide any empty rails"). A rail with zero VISIBLE
+/// items once its fence and filters have settled does
+/// not render - no header, no empty shelf. A rail still
+/// loading is not empty: it renders its loading state
+/// until it settles. In a kids profile, once the fence
+/// actually filters, most rails settle empty - this is
+/// what makes a kids On Demand feel like a kids On
+/// Demand instead of a wall of bare headers.
+nonisolated enum RailVisibilityV2 {
+    static func shouldShow(visibleCount: Int, settled: Bool) -> Bool {
+        visibleCount > 0 || !settled
+    }
+}
+
 struct RailFreezeV2<Frozen: Equatable>: Equatable {
     private(set) var current: Frozen?
 

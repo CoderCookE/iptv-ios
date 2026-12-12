@@ -172,6 +172,35 @@ nonisolated struct KidsRestrictionV2: Equatable, Sendable {
             : "standard"
     }
 
+    /// The restriction a profile's OWN settings row
+    /// carries - no defaults in between (Dec 11, 2026,
+    /// the kids-fence fix). Paige's row said "0 channels,
+    /// 2 titles approved" in the parent's menu while her
+    /// On Demand showed everything: the data was right,
+    /// and the surfaces were reading a defaults snapshot
+    /// captured under the previous profile. Every catalog
+    /// filter now takes its restriction from the active
+    /// profile's row, through here.
+    static func from(settings: ProfileSettings) -> KidsRestrictionV2 {
+        guard settings.kind == .kids else { return KidsRestrictionV2() }
+        return KidsRestrictionV2(
+            isKids: true,
+            approvedFilmKeys: Set(settings.approvedFilmKeys),
+            approvedChannelKeys: Set(settings.approvedChannelKeys),
+            hiddenFilmKeys: Set(settings.hiddenFilmKeys),
+            movieCeiling: settings.movieCeiling,
+            tvCeiling: settings.tvCeiling)
+    }
+
+    /// The active profile's restriction, from its row:
+    /// the id is read from defaults directly (always
+    /// current), the restriction from the row it names.
+    static func active(profiles: [ViewingProfileV2]) -> KidsRestrictionV2 {
+        guard let active = ProfileStoreV2.activeProfile(profiles: profiles)
+        else { return current() }
+        return from(settings: active.settings)
+    }
+
     static func current(defaults: UserDefaults = .standard) -> KidsRestrictionV2 {
         guard defaults.string(forKey: AppSettingsKey.activeProfileKind)
             == ProfileKindV2.kids.rawValue else { return KidsRestrictionV2() }

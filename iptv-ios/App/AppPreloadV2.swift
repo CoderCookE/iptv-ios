@@ -212,7 +212,7 @@ enum V2PreloadBuilder {
         func bool(_ key: String, default defaultValue: Bool) -> Bool {
             defaults.object(forKey: key) as? Bool ?? defaultValue
         }
-        return FilmLoadFilterV2(
+        var filmFilter = FilmLoadFilterV2(
             sourceIds: sourceIds,
             mode: defaults.string(forKey: AppSettingsKey.moviesOrTV) ?? "movies",
             localOnly: bool(AppSettingsKey.localOnly, default: false),
@@ -225,6 +225,17 @@ enum V2PreloadBuilder {
             hiddenCategories: HiddenCategoriesV2.names(
                 profileSettings.hiddenCategories, kind: .vod)
         )
+        // The warmed slice must carry the CHOSEN
+        // profile's fence from its row: the memberwise
+        // default reads the defaults mirrors, which at
+        // warm time can still describe the profile being
+        // left - a parent's warmed slice must never be
+        // adoptable inside a kid's session (its signature
+        // now cannot match the kid's filter, by
+        // construction).
+        filmFilter.kidsRestriction = KidsRestrictionV2.from(
+            settings: profileSettings)
+        return filmFilter
     }
 }
 
