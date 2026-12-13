@@ -593,17 +593,28 @@ struct KidsApprovedContentViewV2: View {
     }
 
     var body: some View {
+        // Content first (Eric, Dec 13, 2026: "I still
+        // don't see where I'd go to add and remove
+        // content for a Kid"). This screen IS the kid's
+        // content home - reached from Settings → Profiles
+        // → the kid, and from Settings → Sources while
+        // the kid's own profile is active - so its first
+        // section is "Content for <kid>" with what is
+        // approved now (removable) at the top, then the
+        // three ways to add, then ratings/sources/
+        // imported/hidden. The profile's other controls
+        // (parent, exit PIN) sit below the content.
         List {
             headerSection
-            parentSection
-            ParentControlsKidSectionV2(profile: profile)
+            approvedSection
             addSection
             if addKind == .channels { snapshotSection } else { filmSnapshotSection }
             resultsSection
-            approvedSection
+            ParentControlsKidSectionV2(profile: profile)
+            parentSection
             if !otherKids.isEmpty { copySection }
         }
-        .navigationTitle("\(profile.name) — Approved content")
+        .navigationTitle("Content for \(profile.name)")
         .task(id: approvedIdentity) { await loadApproved() }
         .task { if !didSearch { await loadResults() } }
         .confirmationDialog(
@@ -794,10 +805,10 @@ struct KidsApprovedContentViewV2: View {
     }
 
     private var headerSection: some View {
-        Section {
+        Section("Content for \(profile.name)") {
             Text("\(profile.name)'s own list — \(KidsApprovalLogicV2.countsLine(titles: settings.approvedFilmKeys.count, channels: settings.approvedChannelKeys.count)).")
                 .font(.headline)
-            Text("Three ways to add, all on this screen: by title (search below), by category (Add by category), and by rating (Add by rating - everything at or under a rating you pick). Only what is approved here, or admitted by a rating ceiling, shows in \(profile.name)'s profile. Episodes are approved one by one, never a whole show, and adult categories can never be approved. Changes sync to your other devices with \(profile.name)'s profile.")
+            Text("Add or remove everything \(profile.name) can see, right here: what is approved is listed first (select one to remove it), then the three ways to add - by title (search), by category, and by rating (everything at or under a rating you pick). Sources on for \(profile.name), imported videos and the hidden list are on this screen too. Episodes are approved one by one, never a whole show, and adult categories can never be approved. Changes sync to your other devices with \(profile.name)'s profile.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
         }

@@ -180,6 +180,35 @@ struct KidsLoadPriorityTests {
         #expect(slice.isExhausted)
     }
 
+    @Test func unapprovingFromTheContentScreenTakesEffectOnTheNextRead() async throws {
+        // The Content screen's remove path is the same
+        // toggle the rows call; the fence is row-derived,
+        // so the very next catalog read under a filter
+        // built from the kid's row must already exclude
+        // the removed title - no restart, no stale list.
+        let container = try makeStore(unapprovedCount: 20, approvedKeys: ["a"])
+        let context = ModelContext(container)
+        let kid = ViewingProfileV2(name: "Paige")
+        var kidSettings = ProfileSettings()
+        kidSettings.kind = .kids
+        kidSettings.approvedFilmKeys = ["a"]
+        kid.settings = kidSettings
+        context.insert(kid)
+        try context.save()
+        let service = FilmCatalogService(container: container)
+        let before = await service.page(
+            filter: kidFilter(approved: ["a"]), offset: 0, limit: 60)
+        #expect(before.keys == ["a"])
+        KidsApprovalV2.toggle(
+            key: "a", isFilm: true, profile: kid, context: context)
+        #expect(kid.settings.approvedFilmKeys.isEmpty)
+        var filter = kidFilter(approved: [])
+        filter.kidsRestriction = KidsRestrictionV2.from(settings: kid.settings)
+        let after = await service.page(filter: filter, offset: 0, limit: 60)
+        #expect(after.keys.isEmpty)
+        #expect(after.isExhausted)
+    }
+
     @Test func ceilingAdmittedTitlesSettleBesideApprovedOnes() async throws {
         let container = try makeStore(
             unapprovedCount: 120, approvedKeys: ["a"],
