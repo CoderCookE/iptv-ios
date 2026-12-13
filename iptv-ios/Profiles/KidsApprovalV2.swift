@@ -1143,7 +1143,6 @@ struct KidsParentApprovalGateV2: View {
     @State private var unlocked = false
     @State private var pinEntry = ""
     @State private var pinMessage: String?
-    @FocusState private var pinFocusedDigit: String?
 
     private var settingPin: Bool { !ParentPinV2.isSet }
 
@@ -1632,6 +1631,149 @@ extension KidsApprovalV2 {
 /// create the parent PIN and approve anything. Its one
 /// button goes to Who's watching, where an adult profile
 /// is asked to set the PIN before entering.
+/// Pad metrics, one set per platform (pure, tested).
+nonisolated enum PinPadMetricsV2 {
+    #if os(tvOS)
+    nonisolated static let keyWidth: CGFloat = 104
+    nonisolated static let keyHeight: CGFloat = 64
+    nonisolated static let spacing: CGFloat = 14
+    #else
+    nonisolated static let keyWidth: CGFloat = 76
+    nonisolated static let keyHeight: CGFloat = 54
+    nonisolated static let spacing: CGFloat = 10
+    #endif
+    /// The submit row spans the grid: three keys plus
+    /// the two gaps between them.
+    nonisolated static var submitWidth: CGFloat {
+        keyWidth * 3 + spacing * 2
+    }
+}
+
+/// THE PIN pad (Dec 13, 2026, second rework). Eric on
+/// device, on the first rework: "it doesn't even have a
+/// way to submit, it leaves things highlighted after
+/// you select them and the sizing is awkward."
+///
+/// What was actually wrong, per pad:
+///   - The TV gate pad used DEFAULT button styles: the
+///     system draws its own focus card, and its Enter
+///     key was .borderedProminent - permanently
+///     accent-filled whether focused or not, a stuck
+///     highlight by design. Digit keys had a width and
+///     no height, so the grid stretched unevenly.
+///   - The shared door drew its highlight from its
+///     focus state, but its Unlock key was ALSO
+///     .borderedProminent (permanently lit), it sat
+///     OUTSIDE the pad's focus section below the grid -
+///     in the TV Settings sheet it fell below the fold
+///     of a pad that no longer scrolls, so on the TV
+///     there was effectively no submit - and a pressed
+///     digit keeps focus, so its accent fill standing
+///     after a press read as a stuck selection.
+///
+/// The unified rules, both pads, one component:
+///   - Every key is .plain; EVERY visual - digits,
+///     Delete, Clear/Back, and the submit key - is
+///     drawn from the ONE focus state in this file.
+///     No system button style contributes a fill, so
+///     nothing can stay lit except the key focus is
+///     actually on, and the submit is never pre-lit.
+///   - Submit is a labelled key INSIDE the grid, full
+///     grid width, always focusable (never disabled -
+///     a disabled key is a focus hole on tvOS);
+///     submitting too short a PIN is the caller's
+///     message, not a dead key.
+///   - Fixed key sizes from PinPadMetricsV2, centered,
+///     no container stretching, no scrolling.
+///   - Entered digits show ONLY in the caller's dots
+///     row; a key press changes no key's appearance.
+struct PinPadV2: View {
+    @Binding var entry: String
+    var maxDigits: Int = 12
+    var submitTitle: String
+    /// Row 4's third key: Clear (the door) or Back
+    /// (the TV gate). Delete is always row 4 left.
+    var thirdKeyTitle: String
+    var onThirdKey: () -> Void
+    var onSubmit: () -> Void
+
+    @FocusState private var focusedKey: String?
+
+    private func keyLabel(
+        _ label: String, id: String, font: Font,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(font)
+                .frame(width: PinPadMetricsV2.keyWidth,
+                       height: PinPadMetricsV2.keyHeight)
+                .background(
+                    focusedKey == id
+                        ? Color.accentColor
+                        : Color.secondary.opacity(0.18),
+                    in: RoundedRectangle(cornerRadius: 12))
+                .foregroundStyle(focusedKey == id ? Color.white : Color.primary)
+                .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .focused($focusedKey, equals: id)
+    }
+
+    var body: some View {
+        VStack(spacing: PinPadMetricsV2.spacing) {
+            ForEach([["1", "2", "3"], ["4", "5", "6"],
+                     ["7", "8", "9"]], id: \.self) { row in
+                HStack(spacing: PinPadMetricsV2.spacing) {
+                    ForEach(row, id: \.self) { digit in
+                        keyLabel(digit, id: digit,
+                                 font: .title3.weight(.semibold)) {
+                            if entry.count < maxDigits { entry += digit }
+                        }
+                    }
+                }
+            }
+            HStack(spacing: PinPadMetricsV2.spacing) {
+                keyLabel("Delete", id: "delete", font: .callout.weight(.semibold)) {
+                    if !entry.isEmpty { entry.removeLast() }
+                }
+                keyLabel("0", id: "0", font: .title3.weight(.semibold)) {
+                    if entry.count < maxDigits { entry += "0" }
+                }
+                keyLabel(thirdKeyTitle, id: "third",
+                         font: .callout.weight(.semibold),
+                         action: onThirdKey)
+            }
+            Button(action: onSubmit) {
+                Text(submitTitle)
+                    .font(.title3.weight(.bold))
+                    .frame(width: PinPadMetricsV2.submitWidth,
+                           height: PinPadMetricsV2.keyHeight)
+                    .background(
+                        focusedKey == "submit"
+                            ? Color.accentColor
+                            : Color.secondary.opacity(0.30),
+                        in: RoundedRectangle(cornerRadius: 12))
+                    .foregroundStyle(
+                        focusedKey == "submit" ? Color.white : Color.primary)
+                    .contentShape(RoundedRectangle(cornerRadius: 12))
+            }
+            .buttonStyle(.plain)
+            .focused($focusedKey, equals: "submit")
+            #if os(iOS)
+            .keyboardShortcut(.return, modifiers: [])
+            #endif
+        }
+        .pinFocusSection()
+        .task {
+            #if os(tvOS)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            if focusedKey == nil { focusedKey = "1" }
+            #endif
+        }
+    }
+}
+
 struct ParentPinDoorViewV2: View {
     let door: ParentControlsV2.Door
     /// What is behind this door, in one sentence.
@@ -1642,19 +1784,14 @@ struct ParentPinDoorViewV2: View {
     @State private var pinMessage: String?
     @State private var wrongAttempts = 0
     @State private var pausedUntil: Date?
-    @FocusState private var pinFocusedDigit: String?
 
     var body: some View {
         // NOT a ScrollView (Dec 11, 2026): the pad is
         // fixed-size, and wrapping it in a scroll view
-        // made tvOS scroll on every focus move - and
-        // buttons outside the @FocusState (Delete, 0,
-        // Clear, Unlock were never bound) left the last
-        // digit's highlight standing next to the real
-        // focus. Now: a fixed grid, EVERY key bound to
-        // the one focus state, and each key's highlight
-        // drawn FROM that state, so two highlights at
-        // once is impossible by construction.
+        // made tvOS scroll on every focus move. The pad
+        // itself is PinPadV2 (Dec 13, 2026): one focus
+        // state, every key's visual drawn from it, the
+        // submit a labelled key inside the grid.
         VStack(spacing: 20) {
                 Image(systemName: "lock.fill")
                     .font(.title)
@@ -1680,12 +1817,6 @@ struct ParentPinDoorViewV2: View {
             }
             .padding()
             .frame(maxWidth: .infinity)
-        .task {
-            #if os(tvOS)
-            try? await Task.sleep(nanoseconds: 150_000_000)
-            if pinFocusedDigit == nil { pinFocusedDigit = "1" }
-            #endif
-        }
     }
 
     private var explanation: String {
@@ -1699,28 +1830,6 @@ struct ParentPinDoorViewV2: View {
         }
     }
 
-    /// One pad key: a plain button whose highlight is
-    /// read from the single focus state - focused key
-    /// filled, every other key quiet, always.
-    private func pinKey(_ label: String, id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.title3.weight(.semibold))
-                .frame(minWidth: 64, minHeight: 48)
-                .padding(.horizontal, 10)
-                .background(
-                    pinFocusedDigit == id
-                        ? Color.accentColor
-                        : Color.secondary.opacity(0.18),
-                    in: RoundedRectangle(cornerRadius: 12))
-                .foregroundStyle(
-                    pinFocusedDigit == id ? Color.white : Color.primary)
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-        .focused($pinFocusedDigit, equals: id)
-    }
-
     private var pad: some View {
         VStack(spacing: 20) {
             Text(pinEntry.isEmpty ? "\u{2014}"
@@ -1729,37 +1838,17 @@ struct ParentPinDoorViewV2: View {
             if let pinMessage {
                 Text(pinMessage).font(.callout).foregroundStyle(.red)
             }
-            VStack(spacing: 12) {
-                ForEach([["1", "2", "3"], ["4", "5", "6"],
-                         ["7", "8", "9"]], id: \.self) { row in
-                    HStack(spacing: 12) {
-                        ForEach(row, id: \.self) { digit in
-                            pinKey(digit, id: digit) {
-                                if pinEntry.count < 12 { pinEntry += digit }
-                            }
-                        }
-                    }
-                }
-                HStack(spacing: 12) {
-                    pinKey("Delete", id: "delete") {
-                        if !pinEntry.isEmpty { pinEntry.removeLast() }
-                    }
-                    pinKey("0", id: "0") {
-                        if pinEntry.count < 12 { pinEntry += "0" }
-                    }
-                    pinKey("Clear", id: "clear") { pinEntry = "" }
-                }
-            }
-            .pinFocusSection()
-            Button {
-                submit()
-            } label: {
-                Label(door == .needsSetup ? "Save parent PIN" : "Unlock",
-                      systemImage: "lock.open")
-            }
-            .buttonStyle(.borderedProminent)
-            .focused($pinFocusedDigit, equals: "unlock")
-            .disabled(!ParentPinV2.isValidShape(pinEntry))
+            // The one pad (PinPadV2): submit is a labelled
+            // key inside the grid, always focusable - the
+            // old Unlock sat below the grid, disabled until
+            // the PIN was long enough, and in the TV sheet
+            // below the fold: no submit Eric could reach.
+            PinPadV2(
+                entry: $pinEntry,
+                submitTitle: door == .needsSetup ? "Save parent PIN" : "Unlock",
+                thirdKeyTitle: "Clear",
+                onThirdKey: { pinEntry = "" },
+                onSubmit: { submit() })
         }
     }
 
@@ -1775,6 +1864,13 @@ struct ParentPinDoorViewV2: View {
             pinEntry = ""
             pinMessage = nil
             onUnlock()
+            return
+        }
+        guard ParentPinV2.isValidShape(pinEntry) else {
+            // The submit key is never disabled (a dead
+            // key is a focus hole), so a too-short entry
+            // is answered here, plainly.
+            pinMessage = "Enter at least 4 digits."
             return
         }
         if ParentPinV2.isSet, ParentPinV2.verify(pinEntry) {
