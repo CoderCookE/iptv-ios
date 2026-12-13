@@ -1074,6 +1074,29 @@ final class GuideLoadRunner: ObservableObject {
     /// still stands; failures stamp the row and the Guide
     /// names them. Called post-entry on iPhone and in the
     /// TV launch sequence, after interrupted loads.
+    /// The kids-session guide gate (KidsLoadPriorityV2,
+    /// Dec 13, 2026): when the CURRENT profile is a kid,
+    /// session-started guide fetches spend only on
+    /// sources holding that kid's approved channels -
+    /// a parent-only source's stale guide waits for a
+    /// session that can show it. Nil for a standard
+    /// session, where nothing is gated. Read from the
+    /// active profile's row, the same source the fence
+    /// reads.
+    private func kidsGuideGate(
+        profiles: [ViewingProfileV2]
+    ) -> (slug: String) -> Bool {
+        guard let current = ProfileStoreV2.activeProfile(profiles: profiles),
+              current.settings.kind == .kids
+        else { return { _ in true } }
+        let approved = KidsLoadPriorityV2.approvedSlugs(
+            approvedChannelKeys: Set(current.settings.approvedChannelKeys))
+        return { slug in
+            KidsLoadPriorityV2.guideFetchAllowed(
+                isKids: true, slug: slug, approvedSlugs: approved)
+        }
+    }
+
     func refreshStaleGuides(now: Date = Date()) async {
         let context = ModelContext(container)
         let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
@@ -1081,8 +1104,10 @@ final class GuideLoadRunner: ObservableObject {
         for playlist in playlists { healDerivedGuideURL(playlist) }
         let profiles = (try? context.fetch(
             FetchDescriptor<ViewingProfileV2>())) ?? []
+        let kidsGate = kidsGuideGate(profiles: profiles)
         let stale = playlists.filter { playlist in
             playlist.kind.isLive
+                && kidsGate(playlist.slug)
                 && anyProfileEnabled(playlist, profiles: profiles)
                 && !playlist.epgURL.isEmpty
                 // Stored channels count, stamp or no stamp
@@ -1128,8 +1153,12 @@ final class GuideLoadRunner: ObservableObject {
         let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>(
             sortBy: [SortDescriptor(\.createdAt)]))) ?? []
         for playlist in playlists { healDerivedGuideURL(playlist) }
+        let profiles = (try? context.fetch(
+            FetchDescriptor<ViewingProfileV2>())) ?? []
+        let kidsGate = kidsGuideGate(profiles: profiles)
         let owed = playlists.filter { playlist in
             playlist.epgRefetchOwed && playlist.kind.isLive
+                && kidsGate(playlist.slug)
                 && !playlist.epgURL.isEmpty
                 && EpgFetchEligibilityV2.hasChannelsToGuide(
                     channelsLoadedAt: playlist.lastFetchedAt,
