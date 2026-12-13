@@ -97,6 +97,25 @@ struct TVSourcesView: View {
 
     var body: some View {
         List {
+            // In a kid's own session (Settings unlocked by
+            // a parent), Sources is the kid-content home
+            // (Eric, Dec 13, 2026): one row into the same
+            // management view the Profiles screen opens.
+            if let activeProfile, activeProfile.settings.kind == .kids {
+                Section("Sources & content for \(activeProfile.name)") {
+                    TVSettingsSubRow(
+                        title: "Content for \(activeProfile.name)",
+                        subtitle: KidsApprovalLogicV2.countsLine(
+                            titles: activeProfile.settings.approvedFilmKeys.count,
+                            channels: activeProfile.settings.approvedChannelKeys.count)
+                            + " — add or remove, by title, category or rating") {
+                        List { KidsApprovedContentViewV2(profile: activeProfile) }
+                            .navigationTitle("Content for \(activeProfile.name)")
+                    }
+                    Text("The switches in this screen are \(activeProfile.name)'s: a source off here is off for \(activeProfile.name) only.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
             if !unloadedVod.isEmpty || !unloadedArchive.isEmpty {
                 Section("Missing titles") {
                     Button(isLoadingMissing ? "Loading missing titles…" : "Load missing titles") {

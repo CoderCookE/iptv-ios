@@ -76,6 +76,10 @@ struct TVGuideGridView: View {
     /// their hold menu any more.
     var kidsProfiles: [ViewingProfileV2] = []
     let onRowAppeared: (String) -> Void
+    /// The channel whose Kids approvals sheet is up
+    /// (tvOS: one button in the hold menu, the items on
+    /// their own screen - a nested Menu flattens there).
+    @State private var kidsSheetRow: ChannelRow?
 
     // Density (Dec 10, 2026 — Eric's screenshot: five
     // shouting rows, names truncating): explicit point
@@ -115,6 +119,11 @@ struct TVGuideGridView: View {
                 // leaves again — no trap either way.
                 .focusSection()
             }
+        }
+        .sheet(item: $kidsSheetRow) { row in
+            ChannelKidsApprovalSheetV2(
+                key: row.key, categoryKeys: row.categoryKeys,
+                kids: kidsProfiles)
         }
     }
 
@@ -192,7 +201,8 @@ struct TVGuideGridView: View {
             }
             ChannelKidsMenuItemsV2(
                 key: row.key, categoryKeys: row.categoryKeys,
-                kids: kidsProfiles)
+                kids: kidsProfiles,
+                onOpenApprovals: { kidsSheetRow = row })
         }
     }
 

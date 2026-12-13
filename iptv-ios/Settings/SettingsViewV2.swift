@@ -746,8 +746,37 @@ struct SettingsContentViewV2: View {
     /// status on every row, detail one tap in, and the
     /// things that add sources at the top and bottom
     /// where they belong.
+    /// In a kid's own session (Settings already unlocked
+    /// by a parent), Sources is where that kid's content
+    /// is managed (Eric, Dec 13, 2026: "if you are in a
+    /// kids profile, it should just be the sources tab?").
+    /// One management view, two doors: here, and
+    /// Settings → Profiles → the kid's row.
+    @ViewBuilder
+    private var kidContentSection: some View {
+        if let activeProfile, activeProfile.settings.kind == .kids {
+            Section("Sources & content for \(activeProfile.name)") {
+                NavigationLink {
+                    KidsApprovedContentViewV2(profile: activeProfile)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Content for \(activeProfile.name)")
+                        Text(KidsApprovalLogicV2.countsLine(
+                                titles: activeProfile.settings.approvedFilmKeys.count,
+                                channels: activeProfile.settings.approvedChannelKeys.count)
+                            + " — add or remove channels and titles, by title, category or rating")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Text("The switches below are \(activeProfile.name)'s: a source off here is off for \(activeProfile.name) only. Approving content switches its source on for \(activeProfile.name).")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     private var sourcesScreen: some View {
         List {
+            kidContentSection
             missingTitlesSection
             livePlaylistsSection
             onDemandSourcesSections
@@ -1438,7 +1467,7 @@ struct SettingsContentViewV2: View {
                                 KidsApprovedContentViewV2(profile: kid)
                             } label: {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("\(kid.name) — Approved content")
+                                    Text("Content for \(kid.name) — approved, categories & ratings")
                                     Text(KidsParentV2.relationshipLine(kid: kid, in: profiles)
                                          + " · " + KidsApprovalLogicV2.countsLine(
                                             titles: kid.settings.approvedFilmKeys.count,

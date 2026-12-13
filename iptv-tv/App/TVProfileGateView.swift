@@ -97,7 +97,9 @@ struct TVProfileGateView: View {
 
     private var defaultFocusId: String? {
         if loadingLine != nil { return "loading" }
-        if pendingProfile != nil || settingPin || pendingAdd { return "pin-1" }
+        // The PIN pad owns its focus (PinPadV2); the gate
+        // assigns nothing while it shows.
+        if pendingProfile != nil || settingPin || pendingAdd { return nil }
         if addingProfile { return "add-standard" }
         return active?.id ?? profiles.first?.id ?? "add-profile"
     }
@@ -142,7 +144,9 @@ struct TVProfileGateView: View {
             let valid: Set<String> = {
                 if loadingLine != nil { return ["loading"] }
                 if pendingProfile != nil || settingPin || pendingAdd {
-                    return Set((0...9).map { "pin-\($0)" })
+                    // PinPadV2 owns pad focus; nothing for
+                    // the gate to assign or validate.
+                    return []
                 }
                 if addingProfile { return ["add-standard"] }
                 return Set(profiles.map(\.id) + ["add-profile"])
@@ -277,42 +281,30 @@ struct TVProfileGateView: View {
             if let pinMessage {
                 Text(pinMessage).font(.system(size: 24)).foregroundStyle(.secondary)
             }
-            VStack(spacing: 16) {
-                ForEach(0..<3, id: \.self) { row in
-                    HStack(spacing: 16) {
-                        ForEach(1...3, id: \.self) { column in
-                            digitButton(row * 3 + column)
-                        }
-                    }
-                }
-                HStack(spacing: 16) {
-                    Button("Delete") {
-                        if !pinEntry.isEmpty { pinEntry.removeLast() }
-                    }
-                    digitButton(0)
-                    Button("Enter") { submitPin() }
-                        .buttonStyle(.borderedProminent)
-                }
-                Button("Back") {
+            // The one pad (PinPadV2, Dec 13, 2026): this
+            // pad used to be default-style buttons - the
+            // system focus card on the digits, a
+            // .borderedProminent Enter lit accent at all
+            // times, width-only digit frames. The shared
+            // component draws every key from its own one
+            // focus state and carries the submit inside
+            // the grid. It owns pad focus; the gate's
+            // focus task below stands down while it shows.
+            PinPadV2(
+                entry: $pinEntry,
+                maxDigits: 8,
+                submitTitle: "Enter",
+                thirdKeyTitle: "Back",
+                onThirdKey: {
                     pendingProfile = nil
                     pendingAdd = false
                     settingPin = false
                     pinEntry = ""
                     pinMessage = nil
-                }
-            }
-            .focusSection()
+                },
+                onSubmit: { submitPin() })
         }
         .padding(64)
-    }
-
-    private func digitButton(_ digit: Int) -> some View {
-        Button("\(digit)") {
-            if pinEntry.count < 8 { pinEntry += String(digit) }
-        }
-        .frame(width: 110)
-        .focused($focusedId, equals: "pin-\(digit)")
-        .prefersDefaultFocus(digit == 1, in: gateFocusScope)
     }
 
     private func pick(_ profile: ViewingProfileV2) {

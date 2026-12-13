@@ -75,11 +75,21 @@ struct AppPreloadV2Tests {
     }
 
     private var defaultFilter: GuideFilterV2 {
+        // The restriction is pinned explicitly (Dec 13,
+        // 2026): the memberwise default is a
+        // KidsRestrictionV2.current() snapshot of global
+        // mirrors, and a parallel suite flipping the
+        // active profile mid-test made two "identical"
+        // signatures compare unequal, so the second
+        // start re-ran the work. The test's contract is
+        // same-signatures-no-op; the signature must be a
+        // fixed value, not a live snapshot.
         GuideFilterV2(
             slugs: ["live1"], country: nil, category: nil,
             favoritesOnly: false, favoriteKeys: [],
             onlyGuideData: false, hideUnplayable: true,
-            adultVisible: false, searchQuery: "", programmeTvgKeys: [])
+            adultVisible: false, searchQuery: "", programmeTvgKeys: [],
+            kidsRestriction: KidsRestrictionV2(isKids: false))
     }
 
     private var defaultSignature: GuidePreloadSignatureV2 {
@@ -87,9 +97,13 @@ struct AppPreloadV2Tests {
     }
 
     private var defaultFilmFilter: FilmLoadFilterV2 {
+        // Same pin as defaultFilter above: the film
+        // signature embeds the restriction, so it must
+        // be the same fixed value on every access.
         FilmLoadFilterV2(
             sourceIds: ["vod1"], mode: "movies", localOnly: false,
-            hideWebmOnly: false, hideUnplayable: true, adultVisible: false)
+            hideWebmOnly: false, hideUnplayable: true, adultVisible: false,
+            kidsRestriction: KidsRestrictionV2(isKids: false))
     }
 
     // MARK: - Builders

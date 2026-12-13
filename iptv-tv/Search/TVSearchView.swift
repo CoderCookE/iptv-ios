@@ -71,6 +71,7 @@ struct TVSearchView: View {
     @StateObject private var model: GlobalSearchModelV2
     @StateObject private var windowStore = GuideWindowStoreV2()
     @State private var filmCatalog: FilmCatalogService
+    @State private var kidsSheetRow: ChannelRow?
     @State private var filmServices: TVOnDemandServices
 
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisibleSetting: Bool = false
@@ -206,6 +207,12 @@ struct TVSearchView: View {
             content
                 .navigationTitle("Search")
                 .searchable(text: $searchText, prompt: "Search Live, Movies and TV Shows")
+                .sheet(item: $kidsSheetRow) { row in
+                    ChannelKidsApprovalSheetV2(
+                        key: row.key, categoryKeys: row.categoryKeys,
+                        kids: KidsApprovalV2.menuKids(
+                            profiles: profiles, activeIsKids: isKidsProfile))
+                }
                 .navigationDestination(item: $selectedFilm) { film in
                     TVFilmDetailView(
                         film: film,
@@ -433,7 +440,7 @@ struct TVSearchView: View {
     private func programmeRow(_ row: ProgrammingRowV2) -> some View {
         let locked = vpnLockedSlugs.contains(row.channel.playlistSlug)
         return Button {
-            if !locked { presenter.play(channelKey: row.channel.key, name: row.channel.name) }
+            if !locked { presenter.play(channelKey: row.channel.key) }
         } label: {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 10) {
@@ -506,7 +513,7 @@ struct TVSearchView: View {
         let programmes = windowStore.programmes(for: row.tvgKey)
         let nowNext = TVNowNextLogic.nowNext(programmes: programmes, now: now)
         return Button {
-            if !locked { presenter.play(channelKey: row.key, name: row.name) }
+            if !locked { presenter.play(channelKey: row.key) }
         } label: {
             HStack(spacing: 20) {
                 CachedPosterImage(
@@ -568,7 +575,7 @@ struct TVSearchView: View {
         .buttonStyle(TVRowButtonStyle())
         .contextMenu {
             if !locked {
-                Button("Play") { presenter.play(channelKey: row.key, name: row.name) }
+                Button("Play") { presenter.play(channelKey: row.key) }
             }
             Button(favoriteKeys.contains(row.key)
                 ? "Remove favorite" : "Add favorite") {
@@ -580,7 +587,8 @@ struct TVSearchView: View {
             ChannelKidsMenuItemsV2(
                 key: row.key, categoryKeys: row.categoryKeys,
                 kids: KidsApprovalV2.menuKids(
-                    profiles: profiles, activeIsKids: isKidsProfile))
+                    profiles: profiles, activeIsKids: isKidsProfile),
+                onOpenApprovals: { kidsSheetRow = row })
         }
     }
 }

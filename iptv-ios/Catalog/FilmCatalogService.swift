@@ -454,6 +454,65 @@ actor FilmCatalogService {
     ///
     /// `scanPageSize` exists for the tests (v1's seam);
     /// production uses FilmCatalogConstants.scanPageSize.
+    /// The kids candidate set (Dec 13, 2026): every row
+    /// a kids fence could POSSIBLY admit, fetched
+    /// directly instead of by walking the store. A kid's
+    /// fence admits a row only two ways - a parent
+    /// approved its key, or its US certification stamp
+    /// is at or under the kid's ceiling (unrated is out
+    /// unless approved) - so the candidates are the
+    /// approved keys (unique-key fetch, chunked) plus
+    /// every row carrying a certification stamp (a
+    /// small set: stamps come only from the bounded
+    /// parent ratings pass and opened details). Both
+    /// fetches are indexed and bounded by the fence, not
+    /// by the catalog: Paige's 2 approved titles over a
+    /// 1.17M-row store settle from these, while the
+    /// general walk below would cross every row in
+    /// title order before it could ever say "exhausted"
+    /// - her library said Loading effectively forever.
+    /// The full filter still judges every candidate
+    /// (passes(), below), so this narrows the FETCH,
+    /// never the rule. Sorted (title, key), the walk's
+    /// own order.
+    private func kidsCandidates(
+        context: ModelContext, filter: FilmLoadFilterV2
+    ) -> [FilmLightRow] {
+        var byKey: [String: FilmLightRow] = [:]
+        let approved = Array(filter.kidsRestriction.approvedFilmKeys)
+        var index = 0
+        while index < approved.count {
+            let chunk = Set(approved[index..<min(
+                index + FilmCatalogConstants.keyChunkSize, approved.count)])
+            var descriptor = FetchDescriptor<FilmV2>(
+                predicate: #Predicate { chunk.contains($0.key) })
+            descriptor.propertiesToFetch = [
+                \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
+                \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey,
+                \.isCatalogCard, \.usCertification]
+            for film in (try? context.fetch(descriptor)) ?? [] {
+                byKey[film.key] = FilmLightRow(film)
+            }
+            index += chunk.count
+        }
+        let mode = filter.mode
+        var stamped = FetchDescriptor<FilmV2>(
+            predicate: #Predicate {
+                $0.kind == mode && $0.usCertification != ""
+            },
+            sortBy: [SortDescriptor(\.title), SortDescriptor(\.key)])
+        stamped.propertiesToFetch = [
+            \.key, \.title, \.year, \.kind, \.group, \.genreKeys,
+            \.nameSearch, \.isPlayable, \.isWebmOnly, \.showKey,
+            \.isCatalogCard, \.usCertification]
+        for film in (try? context.fetch(stamped)) ?? [] {
+            if byKey[film.key] == nil { byKey[film.key] = FilmLightRow(film) }
+        }
+        return byKey.values.sorted {
+            ($0.title, $0.key) < ($1.title, $1.key)
+        }
+    }
+
     func page(
         filter: FilmLoadFilterV2,
         offset: Int,
@@ -462,6 +521,10 @@ actor FilmCatalogService {
         genre: String? = nil
     ) async -> FilmSliceValuesV2 {
         probe.record()
+        if filter.kidsRestriction.isKids {
+            return kidsPage(
+                filter: filter, offset: offset, limit: limit, genre: genre)
+        }
         var slice = FilmSliceValuesV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
         let context = ModelContext(container)
@@ -586,6 +649,71 @@ actor FilmCatalogService {
         }
     }
 
+    /// A kids slice over the candidate set: the same
+    /// verdicts, peek and resume bookkeeping as page(),
+    /// over a bounded array instead of the whole store,
+    /// so the slice - and with it the loading state -
+    /// settles as soon as the candidates are judged,
+    /// whether they number 2 or 0. Offsets here count
+    /// CANDIDATES processed; a filter's signature
+    /// carries its restriction, so a kids offset is only
+    /// ever read back by a kids slice.
+    private func kidsPage(
+        filter: FilmLoadFilterV2, offset: Int, limit: Int, genre: String?
+    ) -> FilmSliceValuesV2 {
+        var slice = FilmSliceValuesV2(
+            ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        guard limit > 0 else {
+            slice.nextOffset = offset
+            return slice
+        }
+        let context = ModelContext(container)
+        let candidates = kidsCandidates(context: context, filter: filter)
+        let visible = enabledSlugsByKey(
+            forPageKeys: candidates.map(\.key),
+            enabled: filter.sourceIds, in: context)
+        var seenKidsShows: Set<String> = []
+        func verdict(_ row: FilmLightRow) -> Int {
+            if filter.passes(row, enabledSlugs: visible[row.key] ?? []) {
+                let duplicateShow = filter.seriesGrouped && !row.showKey.isEmpty
+                    && !seenKidsShows.insert(row.showKey).inserted
+                return !duplicateShow && (genre == nil || row.hasGenre(genre ?? ""))
+                    ? 0 : 2
+            }
+            return filter.isToggleHidden(
+                row, enabledSlugs: visible[row.key] ?? []) ? 1 : 2
+        }
+        var filledAt: Int?
+        var tailHidden = 0
+        var index = offset
+        while index < candidates.count {
+            let row = candidates[index]
+            switch verdict(row) {
+            case 0:
+                if let filledAt {
+                    slice.nextOffset = filledAt
+                    slice.isExhausted = false
+                    return slice
+                }
+                slice.keys.append(row.key)
+                if slice.keys.count >= limit {
+                    filledAt = index + 1
+                    seenKidsShows = []
+                }
+            case 1:
+                if filledAt == nil { slice.toggleHiddenCount += 1 }
+                else { tailHidden += 1 }
+            default:
+                break
+            }
+            index += 1
+        }
+        slice.toggleHiddenCount += tailHidden
+        slice.nextOffset = filledAt ?? candidates.count
+        slice.isExhausted = true
+        return slice
+    }
+
     /// One raw page of the store in title order — light
     /// values only, copied out inside an autoreleasepool.
     /// The sort is (title, key): v1 sorted by title alone,
@@ -696,6 +824,33 @@ actor FilmCatalogService {
         var hidden = 0
         var offset = 0
         var seenKidsShows: Set<String> = []
+        if filter.kidsRestriction.isKids {
+            // Kids: the candidate set, not the whole
+            // store (see kidsCandidates) - the shelves
+            // settle with the grid instead of a whole-
+            // catalog walk behind them.
+            let candidates = kidsCandidates(context: context, filter: filter)
+            let visible = enabledSlugsByKey(
+                forPageKeys: candidates.map(\.key),
+                enabled: filter.sourceIds, in: context)
+            for row in candidates {
+                let hasSource = visible[row.key] ?? []
+                if filter.passes(row, enabledSlugs: hasSource),
+                   !(filter.seriesGrouped
+                     && !row.showKey.isEmpty
+                     && !seenKidsShows.insert(row.showKey).inserted) {
+                    accumulator.add(FilmRailScanRowV2(
+                        key: row.key, title: row.title,
+                        year: row.year, genreKeys: row.genreKeys))
+                } else if filter.isToggleHidden(row, enabledSlugs: hasSource) {
+                    hidden += 1
+                }
+            }
+            var kidsResult = accumulator.finish()
+            kidsResult.toggleHiddenCount = hidden
+            kidsResult.ranOnMainThread = probe.lastRunOnMainThread ?? true
+            return kidsResult
+        }
         while !Task.isCancelled {
             let rows = rawPage(context: context, offset: offset, limit: scanPageSize, kind: filter.mode, filter: filter)
             if rows.isEmpty { break }
