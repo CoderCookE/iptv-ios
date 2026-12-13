@@ -1085,7 +1085,7 @@ final class GuideLoadRunner: ObservableObject {
     /// reads.
     private func kidsGuideGate(
         profiles: [ViewingProfileV2]
-    ) -> (slug: String) -> Bool {
+    ) -> (String) -> Bool {
         guard let current = ProfileStoreV2.activeProfile(profiles: profiles),
               current.settings.kind == .kids
         else { return { _ in true } }
