@@ -71,7 +71,18 @@ struct GuidePreloadSignatureV2: Equatable, Sendable {
     /// True when `other` is exactly the first-rebuild
     /// filter this preload was computed for.
     func matches(_ other: GuideFilterV2) -> Bool {
-        Set(filter.slugs) == Set(other.slugs)
+        // The fence is part of the identity (Dec 13, 2026):
+        // this comparison used to omit the kids
+        // restriction, so a scan warmed for a kid -
+        // approved channels only, none of the parent's
+        // favorites in it - could be ADOPTED by the
+        // parent's Guide after switching back, which then
+        // reported "No channels to show" and "None of
+        // your favorites can show" over a full catalog.
+        // The TV model's adoption already compared it;
+        // the iPhone's now does too.
+        filter.kidsRestriction == other.kidsRestriction
+            && Set(filter.slugs) == Set(other.slugs)
             && filter.country == other.country
             && other.category == nil
             && other.searchQuery.isEmpty
@@ -150,7 +161,7 @@ enum V2PreloadBuilder {
         func bool(_ key: String, default defaultValue: Bool) -> Bool {
             defaults.object(forKey: key) as? Bool ?? defaultValue
         }
-        let filter = GuideFilterV2(
+        var filter = GuideFilterV2(
             slugs: slugs,
             country: GuideSettingsCountryV2.filterValue(
                 forDefaultCountry: defaults.string(forKey: AppSettingsKey.defaultGuideCountry) ?? ""),
@@ -184,6 +195,15 @@ enum V2PreloadBuilder {
                 GuideProfileSelection.settings(of: profile).hiddenCategories, kind: .live),
             recentlyViewedKeys: recentlyViewedKeys
         )
+        // The fence from the profile's ROW, like the film
+        // builder below (Dec 13, 2026): the memberwise
+        // default reads the defaults mirrors, which can
+        // still describe the profile being left when a
+        // warm starts - and a warmed scan carrying the
+        // wrong fence is exactly what adoption must never
+        // hand across a switch, in either direction.
+        filter.kidsRestriction = KidsRestrictionV2.from(
+            settings: GuideProfileSelection.settings(of: profile))
         return (filter, GuidePreloadSignatureV2(profileId: profile?.id, filter: filter))
     }
 

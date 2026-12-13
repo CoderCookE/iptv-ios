@@ -225,4 +225,98 @@ struct KidsFenceSwitchTests {
         #expect(TVRailVisibilityLogic.shown(
             [empty, one], masterOn: true, hiddenRaw: "").map(\.id) == ["Drama"])
     }
+
+    // MARK: - The reverse direction (Dec 13, 2026)
+    //
+    // Eric, switching kids -> parent on device: the Guide
+    // said "No channels to show" / "None of your 1
+    // favorite can show under the current filter." The
+    // stale fence runs both ways: the preload signature's
+    // matches() never compared the kids restriction, so a
+    // scan warmed under the kid (approved channels only -
+    // for Paige, none) could be adopted by the parent's
+    // Guide, whose favorites bucket then lacked the
+    // parent's star entirely.
+
+    @Test func switchKidToParentRestoresTheStandardRestriction() throws {
+        let (container, parent, kid) = try makeProfiles()
+        let context = ModelContext(container)
+        let savedDefaults = snapshotDefaults()
+        defer { restoreDefaults(savedDefaults) }
+        ProfileStoreV2.switchProfile(
+            to: kid, profiles: [parent, kid], context: context)
+        #expect(KidsRestrictionV2.active(profiles: [parent, kid]).isKids)
+        ProfileStoreV2.switchProfile(
+            to: parent, profiles: [parent, kid], context: context)
+        let after = KidsRestrictionV2.active(profiles: [parent, kid])
+        #expect(!after.isKids)
+        #expect(after == KidsRestrictionV2())
+        #expect(KidsRestrictionV2.current() == after)
+    }
+
+    @Test func parentGuideScanAfterKidScanSeesTheFavoriteAgain() async throws {
+        let container = try RebuildSchema.makeContainer(inMemory: true)
+        let context = ModelContext(container)
+        func channel(_ key: String, _ name: String) {
+            context.insert(ChannelV2(
+                key: key, playlistSlug: "p1", name: name,
+                tvgId: key, country: "us",
+                primaryStreamURL: "https://x/\(key).m3u8",
+                hasGuideData: true, isPlayable: true,
+                categoryKeys: IngestProjection.paddedKeys(["News"]),
+                nameSearch: name.lowercased(), tvgKey: key))
+        }
+        channel("fav", "Favorite News")
+        channel("other", "Other News")
+        try context.save()
+        let service = GuideCatalogService(container: container)
+
+        // The kid's scan over the same service (its actor
+        // caches are the adoption risk): approved only.
+        var kidFilter = GuideFilterV2(slugs: ["p1"])
+        kidFilter.kidsRestriction = KidsRestrictionV2(
+            isKids: true, approvedFilmKeys: [],
+            approvedChannelKeys: ["other"], hiddenFilmKeys: [],
+            movieCeiling: "", tvCeiling: "")
+        let kidScan = await service.scan(kidFilter)
+        #expect(kidScan.keys == ["other"])
+
+        // The parent's scan, same service: the whole
+        // catalog, and the Favorites selection holds the
+        // parent's star again.
+        var parentFilter = GuideFilterV2(slugs: ["p1"])
+        parentFilter.kidsRestriction = KidsRestrictionV2()
+        parentFilter.favoriteKeys = ["fav"]
+        let parentScan = await service.scan(parentFilter)
+        #expect(Set(parentScan.keys) == ["fav", "other"])
+        var favoritesFilter = parentFilter
+        favoritesFilter.favoritesOnly = true
+        let favoritesScan = await service.scan(favoritesFilter)
+        #expect(favoritesScan.keys == ["fav"])
+        #expect(favoritesScan.favoritesCount == 1)
+        // The two scans' cache keys differ, in both
+        // directions, by the fence itself.
+        #expect(GuideScanCacheKeyV2(
+            filter: kidFilter, refreshEpoch: 0, refreshCompleted: -1)
+            != GuideScanCacheKeyV2(
+                filter: parentFilter, refreshEpoch: 0, refreshCompleted: -1))
+    }
+
+    @Test func preloadSignatureNeverMatchesAcrossTheFence() {
+        var kidFilter = GuideFilterV2(slugs: ["p1"])
+        kidFilter.kidsRestriction = KidsRestrictionV2(
+            isKids: true, approvedFilmKeys: [],
+            approvedChannelKeys: [], hiddenFilmKeys: [],
+            movieCeiling: "", tvCeiling: "")
+        var parentFilter = GuideFilterV2(slugs: ["p1"])
+        parentFilter.kidsRestriction = KidsRestrictionV2()
+        let kidSignature = GuidePreloadSignatureV2(
+            profileId: "kid", filter: kidFilter)
+        let parentSignature = GuidePreloadSignatureV2(
+            profileId: "parent", filter: parentFilter)
+        #expect(!kidSignature.matches(parentFilter))
+        #expect(!parentSignature.matches(kidFilter))
+        #expect(kidSignature.matches(kidFilter))
+        #expect(parentSignature.matches(parentFilter))
+    }
 }
