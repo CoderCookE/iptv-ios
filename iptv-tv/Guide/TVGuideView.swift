@@ -790,41 +790,19 @@ struct TVGuideView: View {
                         }
                     }
                     Spacer(minLength: 0)
-                    // Visible, labelled, no gesture to know:
-                    // the focused channel can be approved for
-                    // a kid right here (hold Select on the row
-                    // still works too).
-                    kidsApprovalMenu(row)
+                    // No Kids approvals button here (Eric,
+                    // Dec 13, 2026): the detail strip at the
+                    // top of the Guide carried a persistent
+                    // one, and approvals do not belong on the
+                    // Guide's top bar. They live in the
+                    // channel hold menu (one "Kids approvals…"
+                    // button opening its sheet) and in
+                    // Settings → the kid's Approved content.
                 }
             }
         }
         .frame(maxWidth: .infinity, minHeight: 168, maxHeight: 168, alignment: .topLeading)
         .clipped()
-    }
-
-    /// The strip's visible half of the row hold menu's
-    /// kids block: same builder, same adult block, and
-    /// no Menu at all when the block would be empty
-    /// (kids profile, no kids of this parent's, or an
-    /// adult channel no kid has).
-    @ViewBuilder
-    private func kidsApprovalMenu(_ row: ChannelRow) -> some View {
-        let kids = KidsApprovalV2.menuKids(
-            profiles: profiles, activeIsKids: isKidsProfile)
-        if KidsApprovalLogicV2.showsChannelKidsMenu(
-            activeIsKids: isKidsProfile, kidsCount: kids.count,
-            categoryKeys: row.categoryKeys,
-            anyApproved: kids.contains {
-                $0.settings.approvedChannelKeys.contains(row.key)
-            }) {
-            Menu {
-                ChannelKidsMenuItemsV2(
-                    key: row.key, categoryKeys: row.categoryKeys,
-                    kids: kids, asSubmenu: false)
-            } label: {
-                Label("Kids approvals", systemImage: "figure.child")
-            }
-        }
     }
 
     // MARK: - States
