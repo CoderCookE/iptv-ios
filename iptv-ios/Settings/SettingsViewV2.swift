@@ -251,6 +251,7 @@ struct SettingsContentViewV2: View {
     @AppStorage(AppSettingsKey.favoritesOnly) private var favoritesOnly: Bool = false
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData: Bool = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible: Bool = false
+    @AppStorage(AppSettingsKey.hideAdultInRecentlyWatched) private var hideAdultInRecentlyWatched: Bool = true
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry: String = ""
     /// Country codes present in the store, for the Guide
@@ -2207,6 +2208,19 @@ struct SettingsContentViewV2: View {
             Toggle("Only guide data", isOn: $onlyGuideData)
             Toggle("Show adult categories", isOn: $adultVisible)
                 .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
+            Toggle("Hide adult content in Recently Watched", isOn: $hideAdultInRecentlyWatched)
+                .onChange(of: hideAdultInRecentlyWatched) { _, isOn in
+                    // Turning it on cleans the lists it
+                    // guards (Dec 19, 2026): the adult
+                    // rows already recorded go with it.
+                    if isOn {
+                        _ = WatchHistoryV2.clearAdultEntries(
+                            context: modelContext)
+                    }
+                }
+            Text("While this is on, adult titles and channels are never added to Recently Watched or Continue Watching. Turning it on also removes the ones already there. Titles that were never recorded do not come back if you turn it off.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             Picker("Country", selection: $defaultGuideCountry) {
                 Text("All countries").tag("")
                 Text("Unknown").tag("xx")
