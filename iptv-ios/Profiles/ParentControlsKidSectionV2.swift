@@ -95,7 +95,7 @@ struct ParentControlsKidSectionV2: View {
     }
 
     private var ceilingSection: some View {
-        Section("Rating ceilings") {
+        Section("Add by rating - Rating ceilings") {
             Text("Off means approval-only, as before. With a ceiling on, \(profile.name) also sees titles rated at or below it in the sources switched on below - unrated titles stay out unless you approve them, hidden titles stay out, adult categories never show, and live channels stay approval-only.")
                 .font(.callout).foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {

@@ -392,6 +392,18 @@ struct OnDemandContentViewV2: View {
     /// rows and the scroll stay exactly where they are).
     @State private var catalogUpdating = false
     @ObservedObject private var seriesGrouping = SeriesGroupingCenterV2.shared
+    /// The one invalidation signal (CatalogInvalidationV2):
+    /// the Guides have observed it since Dec 11, 2026 -
+    /// On Demand never did, and that is the kids-fence
+    /// bug. A profile switch posts .iptvProfilesChanged,
+    /// which bumps this epoch; without it in the catalog
+    /// key below, an off-screen tab's key - built from
+    /// @AppStorage mirrors - could stay at the PREVIOUS
+    /// profile's value indefinitely, and the parent's
+    /// held rows, frozen rails and first-paint cache kept
+    /// serving inside the kid's session. Paige's row said
+    /// 2 titles approved the whole time.
+    @ObservedObject private var invalidation = CatalogInvalidationV2.shared
 
     // MARK: Inputs as values
 
@@ -419,12 +431,18 @@ struct OnDemandContentViewV2: View {
         sourceIds.formUnion(archiveSources
             .filter { ProfileStoreV2.isSourceEnabled($0, profile: activeProfile) }
             .map(\.id))
-        return FilmLoadFilterV2(
+        var filter = FilmLoadFilterV2(
             sourceIds: sourceIds, mode: moviesOrTV, localOnly: localOnly,
             hideWebmOnly: hideWebmOnly, hideUnplayable: hideUnplayable,
             adultVisible: adultVisible,
             hiddenCategories: HiddenCategoriesV2.names(
                 settings.hiddenCategories, kind: .vod))
+        // From the active profile's row, never the
+        // defaults snapshot the memberwise default would
+        // capture (see CatalogInvalidationV2's header for
+        // why mirrors cannot be trusted off screen).
+        filter.kidsRestriction = KidsRestrictionV2.from(settings: settings)
+        return filter
     }
 
     /// What the catalog rebuild keys on: the filter, the
@@ -445,6 +463,12 @@ struct OnDemandContentViewV2: View {
         }
         parts.append(stamps.joined(separator: ","))
         parts.append("kids:" + kidsApprovedChannelsRaw + kidsApprovedFilmsRaw + kidsHiddenFilmsRaw + kidsMovieCeilingRaw + kidsTVCeilingRaw)
+        // A profile switch ALWAYS rebuilds, even before
+        // any mirror republishes: the active id read
+        // directly, plus the invalidation epoch every
+        // profiles-changed note bumps.
+        parts.append("profile:" + (ProfileStoreV2.activeProfileId ?? ""))
+        parts.append("epoch:" + String(invalidation.epoch))
         return parts.joined(separator: "|")
     }
 
@@ -987,7 +1011,22 @@ struct OnDemandContentViewV2: View {
     /// the library says so on its card.
     private func tmdbRailSection(title: String, titles: [TmdbTitleV2]) -> some View {
         let visibility = tmdbVisibility(titles)
-        return VStack(alignment: .leading, spacing: 8) {
+        // Settled-empty TMDB rails do not render either
+        // (RailVisibilityV2): while the library match is
+        // still loading the section keeps its header and
+        // note; once it has settled with nothing visible,
+        // header, note and shelf all go.
+        return Group {
+            if RailVisibilityV2.shouldShow(
+                visibleCount: visibility.shown.count,
+                settled: tmdbMatchesLoaded) {
+                tmdbRailContent(title: title, visibility: visibility)
+            }
+        }
+    }
+
+    private func tmdbRailContent(title: String, visibility: TmdbRailVisibilityV2) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.headline)
                 .padding(.horizontal)
@@ -1164,7 +1203,11 @@ struct OnDemandContentViewV2: View {
         filmRailSection(title: rail.title, rows: rail.rows)
     }
 
+    @ViewBuilder
     private func filmRailSection(title: String, rows: [FilmRow]) -> some View {
+        // Settled-empty rails do not render (RailVisibilityV2):
+        // header and shelf go together.
+        if RailVisibilityV2.shouldShow(visibleCount: rows.count, settled: true) {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
                 .font(.headline)
@@ -1198,6 +1241,7 @@ struct OnDemandContentViewV2: View {
                 }
                 .padding(.horizontal)
             }
+        }
         }
     }
 

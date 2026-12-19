@@ -214,18 +214,41 @@ actor EnrichmentService {
         // is idempotent, so a row seen twice costs a cache
         // read, never a wrong genre.
         let pageSize = BulkMemoryGuardV2.scanPageSize()
+        // Kids-session priority (KidsLoadPriorityV2, Dec
+        // 13, 2026): the network halves below are capped
+        // at 30 a run, claimed in scan order - in a kids
+        // session that could spend the whole cap on
+        // titles the kid cannot see. The restriction is
+        // read ONCE, from the active profile's row - the
+        // same KidsRestrictionV2 value the catalog
+        // filters enforce with - and admitted titles
+        // claim first. A standard session never enters
+        // the admitted lists: its claims stay pure scan
+        // order, exactly as before. The lists are bounded
+        // by the caps, never by the catalog.
+        let kidsRestriction: KidsRestrictionV2 = {
+            let context = ModelContext(container)
+            let profiles = (try? context.fetch(
+                FetchDescriptor<ViewingProfileV2>())) ?? []
+            return KidsRestrictionV2.active(profiles: profiles)
+        }()
         var genreFetchClaims: [TmdbFilmInputV2] = []
         var providerClaims: [TmdbFilmInputV2] = []
+        var admittedGenreClaims: [TmdbFilmInputV2] = []
+        var admittedProviderClaims: [TmdbFilmInputV2] = []
         var offset = 0
         while true {
             if Task.isCancelled { return outcome }
             if BulkWorkPauseV2.isPaused { return outcome }
             let pageStarted = Date()
             var descriptor = FetchDescriptor<FilmV2>()
-            descriptor.propertiesToFetch = [\.key, \.title, \.year, \.kind, \.genreKeys]
+            descriptor.propertiesToFetch = [
+                \.key, \.title, \.year, \.kind, \.genreKeys,
+                \.showKey, \.usCertification]
             descriptor.fetchLimit = pageSize
             descriptor.fetchOffset = offset
-            let page: [(input: TmdbFilmInputV2, hasGenres: Bool)] =
+            let page: [(input: TmdbFilmInputV2, hasGenres: Bool,
+                        showKey: String, certification: String)] =
                 autoreleasepool {
                     probe.record()
                     let pageContext = ModelContext(container)
@@ -233,7 +256,9 @@ actor EnrichmentService {
                         (input: TmdbFilmInputV2(
                             key: film.key, title: film.title,
                             year: film.year, kind: film.kind),
-                         hasGenres: !IngestProjection.keys(in: film.genreKeys).isEmpty)
+                         hasGenres: !IngestProjection.keys(in: film.genreKeys).isEmpty,
+                         showKey: film.showKey,
+                         certification: film.usCertification)
                     }
                 }
             if page.isEmpty { break }
@@ -258,19 +283,41 @@ actor EnrichmentService {
             }
             // The network half's claims, first come in scan
             // order, capped - the whole-array rule, kept.
-            for film in genreless
-            where genresByKey[film.key] == nil
-                && !genreFetched.contains(film.key)
-                && genreFetchClaims.count < Self.genreFetchCap {
-                genreFetchClaims.append(film)
+            // In a kids session the fence-admitted subset
+            // claims first (KidsLoadPriorityV2): page rows
+            // carry their show key and certification stamp,
+            // so the admission test is the catalog filters'
+            // own allowsFilm, not a second rule.
+            func admitted(_ entry: (input: TmdbFilmInputV2, hasGenres: Bool,
+                                    showKey: String, certification: String)) -> Bool {
+                kidsRestriction.isKids && kidsRestriction.allowsFilm(
+                    entry.input.key, showKey: entry.showKey,
+                    kind: entry.input.kind, certification: entry.certification)
+            }
+            for entry in page
+            where !entry.hasGenres
+                && genresByKey[entry.input.key] == nil
+                && !genreFetched.contains(entry.input.key) {
+                if admitted(entry) {
+                    if admittedGenreClaims.count < Self.genreFetchCap {
+                        admittedGenreClaims.append(entry.input)
+                    }
+                } else if genreFetchClaims.count < Self.genreFetchCap {
+                    genreFetchClaims.append(entry.input)
+                }
             }
             // Provider priming, cache half, this page only.
             outcome.providersPrimedFromCache +=
                 await tmdb.primeProviderCategoriesFromCache(films: films)
-            for film in films
-            where !providerPrimed.contains(film.key)
-                && providerClaims.count < Self.providerPrimeCap {
-                providerClaims.append(film)
+            for entry in page
+            where !providerPrimed.contains(entry.input.key) {
+                if admitted(entry) {
+                    if admittedProviderClaims.count < Self.providerPrimeCap {
+                        admittedProviderClaims.append(entry.input)
+                    }
+                } else if providerClaims.count < Self.providerPrimeCap {
+                    providerClaims.append(entry.input)
+                }
             }
 
             offset += page.count
@@ -279,6 +326,21 @@ actor EnrichmentService {
                 BulkJobBookkeepingV2.restSeconds(
                     afterWorkSeconds: Date().timeIntervalSince(pageStarted))))
         }
+
+        // Kids session: admitted claims lead, the rest
+        // follow in scan order, the cap unchanged. A
+        // standard session's admitted lists are empty, so
+        // its claims stay pure scan order.
+        let admittedGenreKeys = Set(admittedGenreClaims.map(\.key))
+        genreFetchClaims = KidsLoadPriorityV2.prioritized(
+            admittedGenreClaims + genreFetchClaims,
+            cap: Self.genreFetchCap,
+            admitted: { admittedGenreKeys.contains($0.key) })
+        let admittedProviderKeys = Set(admittedProviderClaims.map(\.key))
+        providerClaims = KidsLoadPriorityV2.prioritized(
+            admittedProviderClaims + providerClaims,
+            cap: Self.providerPrimeCap,
+            admitted: { admittedProviderKeys.contains($0.key) })
 
         // Genres, network half: at most the cap, claimed
         // by film so a later run never refetches a film
