@@ -638,7 +638,7 @@ enum SetupSyncEngineV2 {
     /// one the marker remembers. Best-effort: no file
     /// (tests, previews) proves nothing.
     private static func currentStoreCreatedAt() -> Date? {
-        let url = RebuildStore.storeURL
+        let url = RebuildSchema.storeURL
         let attributes = try? FileManager.default
             .attributesOfItem(atPath: url.path)
         return attributes?[.creationDate] as? Date
