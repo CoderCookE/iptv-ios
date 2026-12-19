@@ -147,6 +147,24 @@ enum KeychainHelper {
         }
     }
 
+    /// The purge guard's marker (SetupPurgeGuardV2):
+    /// counts and a hash recording that THIS device had
+    /// a setup, kept in the Keychain because Keychain
+    /// items live outside the app data container tvOS
+    /// may purge. Device-local by design — the marker
+    /// describes this device's store, so it must never
+    /// travel to another device and describe theirs.
+    static var setupMarkerRecord: String? {
+        get { read(account: "setup-marker") }
+        set {
+            if let newValue, !newValue.isEmpty {
+                write(newValue, account: "setup-marker", synchronizable: false)
+            } else {
+                delete(account: "setup-marker")
+            }
+        }
+    }
+
     // MARK: - Per-playlist secrets
 
     /// The saved secret for one playlist (password for Basic auth,
