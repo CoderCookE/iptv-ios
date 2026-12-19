@@ -320,6 +320,17 @@ final class ICloudSettingsSync: ObservableObject {
         ProfileStoreV2.saveCurrentSettings(context: fresh)
         reconcileParentPin()
         let result = reconcileProfiles(context: fresh)
+        // Restore before anything (Dec 19, 2026 purge
+        // guard): the setup document gets its reconcile
+        // HERE, inside the gate, not only in the
+        // background round — a store tvOS purged and
+        // recreated refills its playlists and sources
+        // from iCloud before the picker settles and
+        // before any catalog load or sync write can run
+        // on the fresh store. The engine is read-only
+        // until the document has actually been read, so
+        // an early call can only restore, never publish.
+        let setupNote = SetupSyncEngineV2.synchronize(context: fresh)
         if timedOut { profilesMayStillArrive = true }
         let after = profileNames(context: fresh)
         // The background reconcile start() spawned may have
@@ -332,6 +343,7 @@ final class ICloudSettingsSync: ObservableObject {
             + ": local [\(before.joined(separator: ", "))], \(cloudState)"
             + (retired ? ", retired the untouched seeded Default" : "")
             + "; showing [\(after.joined(separator: ", "))]."
+            + (setupNote.map { " \($0)" } ?? "")
         gateSyncNote = note
         UserDefaults.standard.set(note, forKey: Self.gateSyncNoteKey)
         refreshAvailability()
@@ -558,7 +570,7 @@ final class ICloudSettingsSync: ObservableObject {
         let togglesChanged = reconcileToggles()
         reconcileParentPin()
         let profiles = reconcileProfiles(context: fresh)
-        SetupSyncEngineV2.synchronize(context: fresh)
+        let setupNote = SetupSyncEngineV2.synchronize(context: fresh)
         if !seedOnlyWriteWithheld,
            let activeId = ProfileStoreV2.activeProfileId {
             NSUbiquitousKeyValueStore.default.set(
@@ -569,13 +581,15 @@ final class ICloudSettingsSync: ObservableObject {
         // posting it from a reconcile would loop forever.
         // SwiftData saves refresh the @Query pickers.
         if profiles.applied == 0, profiles.sent == 0, togglesChanged == 0 {
-            return "Already up to date - profiles, settings, sources, favorites and history match iCloud."
+            return setupNote
+                ?? "Already up to date - profiles, settings, sources, favorites and history match iCloud."
         }
         var parts: [String] = []
         if profiles.sent > 0 { parts.append("\(profiles.sent) profile\(profiles.sent == 1 ? "" : "s") sent") }
         if profiles.applied > 0 { parts.append("\(profiles.applied) profile\(profiles.applied == 1 ? "" : "s") received") }
         if togglesChanged > 0 { parts.append("\(togglesChanged) setting\(togglesChanged == 1 ? "" : "s") reconciled") }
         parts.append("sources, favorites and history merged")
+        if let setupNote { parts.append(setupNote) }
         return "Synced: " + parts.joined(separator: ", ") + "."
     }
 
