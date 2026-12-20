@@ -25,6 +25,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 19, 2026", lines: [
+            "The app icon shows on the Apple TV now. The TV build knew the picture's name on the iPhone side only, so the Apple TV got no icon at all and showed a blank tile on the Home screen; the TV target now points at its layered icon and Top Shelf image, the ones that were already drawn and in the project.",
+        ]),
+        WhatsNewEntryV2(date: "December 19, 2026", lines: [
             "A guard against the Apple TV losing your setup. Apple TV can clear an app's stored data while you are away, and when that happened the app came back to an empty library and treated the emptiness as the truth — playlists disappeared here and the empty state could travel to the phone. Now the app remembers, in a place Apple does not clear, that this device had a setup; if the store underneath it was recreated, nothing on this device can delete your sources anywhere until it has restored them from iCloud, and a sync that cannot yet see your iCloud setup publishes nothing. If your sources are ever missing from both this device and iCloud, Settings says so plainly instead of quietly starting over. The iCloud sync screen now also reports when a setup was restored and how much arrived.",
         ]),
         WhatsNewEntryV2(date: "December 19, 2026", lines: [
