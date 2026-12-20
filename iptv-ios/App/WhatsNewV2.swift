@@ -24,6 +24,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 19, 2026", lines: [
+            "The Apple TV app now shares the iPhone app's identity. Your playlist logins and TMDB key sync to the TV through iCloud Keychain instead of being typed in twice, and both apps are one app in App Store Connect. The TV app starts fresh once: profiles, sources, favorites and history come back from iCloud sync and the catalog downloads again. The old Apple TV app tile stays on the Home screen until you delete it.",
+        ]),
         WhatsNewEntryV2(date: "December 13, 2026", lines: [
             "A kids profile loads what the kid can actually see, first. Before, opening a kids library meant reading the whole catalog to find the few approved titles, so a kid with two approved movies sat on Loading your library while the app crossed a million rows it was never going to show. Now the approved titles and anything admitted by the kid's rating ceiling are fetched directly, the library settles right away - with those titles, or honestly empty - and background work in a kids session spends on the kid's own sources and titles ahead of everything else.",
             "The PIN pad is one pad everywhere, rebuilt. Every key is the same size in a fixed grid, the highlight follows the one key you are actually on and nothing else can stay lit, and Unlock (or Enter on the TV) is a big labelled key inside the pad itself, always reachable - not a tinted button below the grid that could sit out of sight.",
