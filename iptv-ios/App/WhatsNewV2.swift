@@ -25,6 +25,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 19, 2026", lines: [
+            "Adult content never lands in Recently Watched now. A new switch, Hide adult content in Recently Watched, sits in Settings, Guide on the phone and the TV, is on by default, and belongs to each profile separately. While it is on, watching an adult channel or title records nothing at all - no Recently Watched row, no Continue Watching place - and turning it on removes the adult entries already sitting in those lists. Because nothing was recorded, turning the switch off does not bring old entries back; recording just starts again from there. Your catalog, favorites and playlists are untouched, and kids profiles stay exactly as locked down as they were.",
+        ]),
+        WhatsNewEntryV2(date: "December 19, 2026", lines: [
             "The app icon shows on the Apple TV now. The TV build knew the picture's name on the iPhone side only, so the Apple TV got no icon at all and showed a blank tile on the Home screen; the TV target now points at its layered icon and Top Shelf image, the ones that were already drawn and in the project.",
         ]),
         WhatsNewEntryV2(date: "December 19, 2026", lines: [

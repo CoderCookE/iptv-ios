@@ -840,6 +840,38 @@ enum SetupSyncEngineV2 {
         var insertedSources = 0
         let container = context.container
 
+        // Per-profile Recently Watched switches (Dec 19,
+        // 2026): a profile whose Hide adult content in
+        // Recently Watched is on never RECEIVES adult
+        // resume / recent rows from sync either - the
+        // recording ban is the profile's, not the
+        // device's, so one device's looser moment cannot
+        // reseed another's lists. A profile this device
+        // has not applied yet defaults to the setting's
+        // own default: on.
+        let hideAdultByProfile: [String: Bool] = Dictionary(
+            uniqueKeysWithValues: ((try? context.fetch(
+                FetchDescriptor<ViewingProfileV2>())) ?? [])
+                .map { ($0.id, $0.settings.hideAdultInRecentlyWatched) })
+        func hidesAdultRecents(_ profileId: String) -> Bool {
+            hideAdultByProfile[profileId] ?? true
+        }
+        // The doc's recent channels, classified once by
+        // the same rule the Guide uses; a channel this
+        // device's catalog does not hold cannot be
+        // classified and is left alone.
+        let recentKeyList = Array(Set(doc.recents.keys
+            .map { HistoryProfileV2.contentKey(ofHistoryKey: $0) }))
+        let recentChannels = recentKeyList.isEmpty ? [] : ((try? context.fetch(
+            FetchDescriptor<ChannelV2>(
+                predicate: #Predicate { recentKeyList.contains($0.key) }))) ?? [])
+        let adultRecentKeys = Set(recentChannels
+            .filter {
+                AdultRecentsGuardV2.isAdultChannel(
+                    categoryKeys: $0.categoryKeys)
+            }
+            .map(\.key))
+
         // Playlists: matched by sanitized address, local
         // slug always kept, a local address carrying its
         // own credentials never overwritten by the
@@ -999,6 +1031,12 @@ enum SetupSyncEngineV2 {
         let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>())) ?? []
         let resumeByKey = Dictionary(uniqueKeysWithValues: resumes.map { ($0.key, $0) })
         for (id, item) in doc.resumes {
+            if !AdultRecentsGuardV2.shouldRecordFilm(
+                group: item.group,
+                hideAdult: hidesAdultRecents(
+                    HistoryProfileV2.profileId(ofHistoryKey: id))) {
+                continue
+            }
             if let row = resumeByKey[id] {
                 if item.updatedAt > row.updatedAt {
                     row.positionSeconds = item.positionSeconds
@@ -1035,6 +1073,12 @@ enum SetupSyncEngineV2 {
         let recents = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? []
         let recentByKey = Dictionary(uniqueKeysWithValues: recents.map { ($0.key, $0) })
         for (id, item) in doc.recents {
+            if hidesAdultRecents(
+                HistoryProfileV2.profileId(ofHistoryKey: id)),
+               adultRecentKeys.contains(
+                   HistoryProfileV2.contentKey(ofHistoryKey: id)) {
+                continue
+            }
             if let row = recentByKey[id] {
                 if item.updatedAt > row.watchedAt {
                     row.watchedAt = item.updatedAt; row.name = item.name
