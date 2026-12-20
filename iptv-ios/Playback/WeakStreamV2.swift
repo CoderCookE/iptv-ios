@@ -47,6 +47,14 @@
 //    tries the H.264 one first on that device. Unknown
 //    origins are never probed to find out.
 //
+// 5. A little more runway when help is engaged
+//    (Eric, Dec 19, 2026 21:13 EST, this branch only):
+//    an opening that starts at level 1 or higher also
+//    raises VLC's network-caching by half again the
+//    learned value, so more of the stream is in hand
+//    before the first frame is due. Openings with no
+//    help engaged keep the learned cache exactly.
+//
 // The switch is Settings -> Playback -> "Smooth
 // playback on weak streams": Auto (facts + ladder),
 // On (ladder starts one level up), Off (none of this —
@@ -308,6 +316,20 @@ nonisolated struct WeakStreamLadderV2: Equatable, Sendable {
         }
     }
 
+    /// The network cache for an opening, in
+    /// milliseconds: the learned base, raised by half
+    /// again when help is engaged at this opening
+    /// (level 1 or higher — earned by an earlier play,
+    /// or the On setting's head start). Level 0 returns
+    /// the base untouched: a stream playing without
+    /// help buffers exactly as it always did.
+    nonisolated static func cachingMilliseconds(
+        base: Int, forLevel level: Int
+    ) -> Int {
+        guard level > 0, base > 0 else { return base }
+        return base + base / 2
+    }
+
     nonisolated static func describe(level: Int) -> String {
         switch level {
         case 1: return "frame dropping at the video output"
@@ -359,7 +381,7 @@ struct WeakStreamSettingsSectionV2: View {
                 Text("On").tag("on")
                 Text("Off").tag("off")
             }
-            Text("Experimental. When a stream's own numbers say this device is losing frames — an HEVC stream software-decoding on an older Apple TV is the usual case — VLC first drops frames to stay in sync, then skips some decoder work, trading picture quality for smoothness. The help is set when a stream opens, so a level earned during one play applies from the next time that source opens. Auto watches and reacts; On starts with frame dropping already on; Off turns all of it off, including remembering stream facts. Applies to VLC playback from the next stream you open.")
+            Text("Experimental. When a stream's own numbers say this device is losing frames — an HEVC stream software-decoding on an older Apple TV is the usual case — VLC first drops frames to stay in sync, then skips some decoder work, trading picture quality for smoothness. A stream that opens with help engaged also gets half again its usual network cache, so more of it is in hand before it has to play. The help is set when a stream opens, so a level earned during one play applies from the next time that source opens. Auto watches and reacts; On starts with frame dropping already on; Off turns all of it off, including remembering stream facts. Applies to VLC playback from the next stream you open.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -376,6 +398,23 @@ import MobileVLCKit
 // MARK: - Applying at open
 
 enum WeakStreamV2 {
+    /// The level a stream from this origin opens at:
+    /// the higher of the level an earlier play earned
+    /// and the On setting's head start. Zero when the
+    /// experiment is off, and zero for an origin that
+    /// has earned nothing under Auto. The player models
+    /// ask this BEFORE setting network-caching, because
+    /// an engaged opening raises the cache (see
+    /// WeakStreamLadderV2.cachingMilliseconds) and VLC
+    /// reads the cache size at open like every option.
+    @MainActor
+    static func startLevel(originURL: String) -> Int {
+        let mode = WeakStreamSettingsV2.currentMode()
+        guard mode != "off" else { return 0 }
+        let pending = WeakStreamStoreV2.pendingLevel(forOrigin: originURL)
+        return max(pending, mode == "on" ? 1 : 0)
+    }
+
     /// Add the earned (or On-mode) level's options to a
     /// media about to open, and say what happened in one
     /// diagnostics line. Mode Off adds nothing and says
@@ -393,6 +432,7 @@ enum WeakStreamV2 {
         var line = "weak-stream mode \(mode), level \(start)"
             + " (\(WeakStreamLadderV2.describe(level: start)))"
         if pending > 0 { line += "; level earned by an earlier play of this source" }
+        if start > 0 { line += "; network-caching raised half again for this opening" }
         if let facts, facts.isKnown { line += "; known facts: \(facts.badge)" }
         line += options.isEmpty
             ? " - no options added"

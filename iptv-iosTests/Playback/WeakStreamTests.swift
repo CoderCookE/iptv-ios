@@ -84,6 +84,23 @@ struct WeakStreamTests {
 
     // MARK: Facts
 
+    @Test func engagedOpeningsGetHalfAgainTheCache() {
+        // Level 0 — help not engaged: the learned cache
+        // is used exactly. Direct streams are untouched.
+        #expect(WeakStreamLadderV2.cachingMilliseconds(
+            base: 5000, forLevel: 0) == 5000)
+        // Engaged at any level: half again the base.
+        #expect(WeakStreamLadderV2.cachingMilliseconds(
+            base: 5000, forLevel: 1) == 7500)
+        #expect(WeakStreamLadderV2.cachingMilliseconds(
+            base: 5000, forLevel: 3) == 7500)
+        #expect(WeakStreamLadderV2.cachingMilliseconds(
+            base: 1000, forLevel: 2) == 1500)
+        // Nothing to raise from nothing.
+        #expect(WeakStreamLadderV2.cachingMilliseconds(
+            base: 0, forLevel: 1) == 0)
+    }
+
     @Test func codecKindsParse() {
         #expect(StreamFactsV2.codecKind(fromCodecs: "hvc1.1.6.L120,mp4a.40.2") == "HEVC")
         #expect(StreamFactsV2.codecKind(fromCodecs: "avc1.64001f,mp4a.40.2") == "H.264")

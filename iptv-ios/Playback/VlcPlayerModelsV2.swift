@@ -523,7 +523,15 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         let monitor = AdaptiveBufferMonitorV2(urlString: origin.url, live: false)
         bufferMonitor?.stop()
         bufferMonitor = monitor
-        let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
+        let learnedCaching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
+        // Experiment branch only: an opening with weak-
+        // stream help engaged raises the learned cache by
+        // half again, so the stream has more in hand
+        // before it plays; every other opening uses the
+        // learned value exactly.
+        let caching = WeakStreamLadderV2.cachingMilliseconds(
+            base: learnedCaching,
+            forLevel: WeakStreamV2.startLevel(originURL: origin.url))
         media.addOption(":network-caching=\(caching)")
         recordStep("Decode", VlcDecodeV2.apply(media))
         let weakLine = WeakStreamV2.apply(media, originURL: origin.url)
@@ -1190,7 +1198,14 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         let monitor = AdaptiveBufferMonitorV2(urlString: playable.url, live: true)
         bufferMonitor?.stop()
         bufferMonitor = monitor
-        let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
+        let learnedCaching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
+        // Experiment branch only, as in the film model:
+        // an opening with weak-stream help engaged raises
+        // the learned cache by half again; every other
+        // opening uses the learned value exactly.
+        let caching = WeakStreamLadderV2.cachingMilliseconds(
+            base: learnedCaching,
+            forLevel: WeakStreamV2.startLevel(originURL: playable.url))
         // The proxy ring and runway follow the learned
         // target in VLC too - they were only ever told in
         // the native player, so VLC prefetched to the
