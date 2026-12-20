@@ -13,10 +13,13 @@
 // The data layer is the v2 schema (RebuildSchema) — the same
 // shape of rows as the iPhone app — but each device keeps its
 // own store: tvOS and iOS apps have separate sandboxes, and
-// nothing here syncs playlists, channels, or credentials
-// between them. Settings sync via iCloud Key-Value Storage
-// uses this target's own store id (see iptv-tv.entitlements),
-// so TV settings do not overwrite the iPhone's either.
+// the catalog itself never syncs. Setup, profiles and the
+// rest of the settings-scale data sync via iCloud Key-Value
+// Storage under ONE shared store id (see iptv-tv.entitlements),
+// and since Dec 19, 2026 this target carries the SAME bundle
+// ID as the iPhone app (codercooke.iptv-ios), so Keychain
+// secrets (playlist logins, the TMDB key) finally cross
+// between the phone and the TV too.
 //
 // M11a: the scene is TVRootView (the tab shell, launch
 // sequence and player presentation), and the load centre
