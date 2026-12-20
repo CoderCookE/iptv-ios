@@ -166,6 +166,24 @@ actor PlaybackService {
         result.origins = OriginChoiceV2.ordered(
             result.origins,
             firstHash: OriginChoiceV2.rememberedHash(channelKey: channel.key))
+        // Weak-stream experiment (Dec 11, 2026): on a
+        // low-memory device, when this channel's origins
+        // are KNOWN to include both an H.264 and an HEVC
+        // copy, the H.264 copy goes first - the A8 has
+        // no HEVC hardware decoder. The remembered
+        // last-worked origin keeps its place at the head
+        // (it earned it by playing), the rest are ranked
+        // behind it; a manual pick is never re-ranked.
+        // Unknown origins are not probed to find out.
+        if !result.manualOrigin,
+           WeakStreamSettingsV2.isEnabled(),
+           BulkMemoryGuardV2.isLowMemory() {
+            let head = result.origins.first
+            let tail = WeakStreamOriginRankV2.ranked(
+                Array(result.origins.dropFirst())
+            ) { WeakStreamStoreV2.facts(forOrigin: $0.url) }
+            result.origins = (head.map { [$0] } ?? []) + tail
+        }
         return result
     }
 
