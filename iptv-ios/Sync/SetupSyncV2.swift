@@ -588,32 +588,44 @@ enum SetupSyncEngineV2 {
                     String(decoding: data, as: UTF8.self)),
                 updatedAt: now))
         }
+        // Diagnostics land in UserDefaults ONLY when the
+        // line actually changes (Dec 19, 2026, the freeze
+        // after the merge stack): ICloudSettingsSync
+        // observes UserDefaults.didChangeNotification and
+        // schedules a push for any change it did not make
+        // itself, and the old line carried the current
+        // time, so it differed on EVERY round — each round
+        // scheduled the next, forever, a full sync per
+        // second on the main actor. The app froze,
+        // Settings spun untappably, and the constant
+        // republishing could blow the stack mid-body in
+        // Settings. The line is now built from facts only
+        // (no clock — lastRunLine) and written only when
+        // it differs from the stored one, and the alarm
+        // key is touched only when it changes: a
+        // steady-state round writes nothing here at all.
+        let line = lastRunLine(
+            storeCreatedAt: storeCreatedAt,
+            storeRecreated: assessment.storeRecreated,
+            cloudKnown: cloudKnown,
+            cloudPlaylists: cloud.playlists.count,
+            cloudSources: cloud.sources.count,
+            restoredPlaylists: applied.playlists,
+            restoredSources: applied.sources,
+            suppressedDeletions: stamped.suppressedDeletions,
+            mayWrite: assessment.mayWrite,
+            alarm: assessment.mismatchAlarm)
+        let defaults = UserDefaults.standard
+        if defaults.string(forKey: lastRunKey) != line {
+            defaults.set(line, forKey: lastRunKey)
+        }
         if let alarm = assessment.mismatchAlarm {
-            UserDefaults.standard.set(alarm, forKey: alarmKey)
-        } else {
-            UserDefaults.standard.removeObject(forKey: alarmKey)
+            if defaults.string(forKey: alarmKey) != alarm {
+                defaults.set(alarm, forKey: alarmKey)
+            }
+        } else if defaults.object(forKey: alarmKey) != nil {
+            defaults.removeObject(forKey: alarmKey)
         }
-        let created = storeCreatedAt.map {
-            $0.formatted(date: .abbreviated, time: .standard)
-        } ?? "unknown"
-        var facts: [String] = [
-            "Setup sync \(now.formatted(date: .abbreviated, time: .standard)): "
-                + "store created \(created)"
-                + (assessment.storeRecreated
-                    ? " (recreated since the last sync — deletions held back)"
-                    : ""),
-            "iCloud document \(cloudKnown ? "read (\(cloud.playlists.count) playlists, \(cloud.sources.count) sources)" : "not available yet")",
-            "restored \(applied.playlists) playlists and \(applied.sources) sources here",
-        ]
-        if stamped.suppressedDeletions > 0 {
-            facts.append("\(stamped.suppressedDeletions) deletions held back (rows vanished together — a purge reads the same as a clear-out, and a purge must not win)")
-        }
-        if !assessment.mayWrite {
-            facts.append("sync is read-only this round: nothing was published to iCloud")
-        }
-        if let alarm = assessment.mismatchAlarm { facts.append(alarm) }
-        UserDefaults.standard.set(
-            facts.joined(separator: "; ") + ".", forKey: lastRunKey)
         if let alarm = assessment.mismatchAlarm { return alarm }
         if applied.playlists > 0 || applied.sources > 0 {
             return "Restored \(applied.playlists) playlist"
@@ -631,6 +643,41 @@ enum SetupSyncEngineV2 {
                 + "has not arrived yet, so nothing was published."
         }
         return nil
+    }
+
+    /// The diagnostics line for one round, from facts
+    /// only — deliberately NO current time in it, so two
+    /// rounds with the same facts produce the same line
+    /// and the second writes nothing (see the freeze note
+    /// in synchronize). Pure; pinned by
+    /// SetupSyncDiagnosticsTests.
+    nonisolated static func lastRunLine(
+        storeCreatedAt: Date?, storeRecreated: Bool,
+        cloudKnown: Bool, cloudPlaylists: Int, cloudSources: Int,
+        restoredPlaylists: Int, restoredSources: Int,
+        suppressedDeletions: Int, mayWrite: Bool, alarm: String?
+    ) -> String {
+        let created = storeCreatedAt.map {
+            $0.formatted(date: .abbreviated, time: .standard)
+        } ?? "unknown"
+        var facts: [String] = [
+            "Setup sync: store created \(created)"
+                + (storeRecreated
+                    ? " (recreated since the last sync — deletions held back)"
+                    : ""),
+            cloudKnown
+                ? "iCloud document read (\(cloudPlaylists) playlists, \(cloudSources) sources)"
+                : "iCloud document not available yet",
+            "restored \(restoredPlaylists) playlists and \(restoredSources) sources here",
+        ]
+        if suppressedDeletions > 0 {
+            facts.append("\(suppressedDeletions) deletions held back (rows vanished together — a purge reads the same as a clear-out, and a purge must not win)")
+        }
+        if !mayWrite {
+            facts.append("sync is read-only this round: nothing was published to iCloud")
+        }
+        if let alarm { facts.append(alarm) }
+        return facts.joined(separator: "; ") + "."
     }
 
     /// When the on-disk store file was created — a

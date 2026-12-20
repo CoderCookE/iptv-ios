@@ -25,6 +25,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 19, 2026", lines: [
+            "Fixed the freeze and crash that arrived with tonight's updates. The setup sync was writing its one-line report after every round, and because the report carried the current time it was different every round — and the sync engine treats any settings change as a reason to sync again. Each round scheduled the next, forever, about one full sync a second, so the app froze, Settings showed a spinner that never settled with nothing tappable, and it could crash in the Profile section. The report line is now built from facts only, with no clock in it, and is only written when it actually changes — a quiet round writes nothing and schedules nothing. The purge guard itself is unchanged: restores, held-back deletions and the paused-sync alarm all still report exactly as before, whenever they actually happen.",
+        ]),
+        WhatsNewEntryV2(date: "December 19, 2026", lines: [
             "Adult content never lands in Recently Watched now. A new switch, Hide adult content in Recently Watched, sits in Settings, Guide on the phone and the TV, is on by default, and belongs to each profile separately. While it is on, watching an adult channel or title records nothing at all - no Recently Watched row, no Continue Watching place - and turning it on removes the adult entries already sitting in those lists. Because nothing was recorded, turning the switch off does not bring old entries back; recording just starts again from there. Your catalog, favorites and playlists are untouched, and kids profiles stay exactly as locked down as they were.",
         ]),
         WhatsNewEntryV2(date: "December 19, 2026", lines: [
