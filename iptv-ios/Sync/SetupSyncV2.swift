@@ -329,6 +329,21 @@ nonisolated enum SetupSyncLogicV2 {
         sanitizedAddress(raw) != raw.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// How many rows of one collection may vanish
+    /// between two syncs and still read as deletions.
+    /// One or two at a time is a person tidying up;
+    /// three or more at once is a store that lost its
+    /// rows (Dec 19, 2026: tvOS purged the Apple TV's
+    /// data and every playlist "vanished" at once).
+    /// Past the line the deletions are held back, not
+    /// lost: the items stay in the merged document, the
+    /// apply restores them here, and the diagnostics
+    /// line says they were held. A deliberate clear-out
+    /// of three or more between syncs is the accepted
+    /// cost — it comes back once, and deleting again
+    /// one or two at a time works as always.
+    static let massLossThreshold = 3
+
     /// Stamp one collection: unchanged items keep the
     /// timestamp this device last synced them with,
     /// changed and new items are now (or their own
@@ -336,11 +351,20 @@ nonisolated enum SetupSyncLogicV2 {
     /// `updatedAt` and `trustRowTimestamps`), and items
     /// the last document had that are gone become
     /// tombstones. No previous document, no tombstones:
-    /// first sync absence is not deletion.
+    /// first sync absence is not deletion. And absence
+    /// is not deletion either when the purge guard says
+    /// this store cannot vouch for its rows
+    /// (`allowTombstones` false), or when so many rows
+    /// vanished at once that a purge is the likelier
+    /// story (`massLossThreshold`): both hold the
+    /// deletions back and count them in
+    /// `suppressedDeletions` so the sync can say so.
     static func stamp<Item: SetupSyncItemV2>(
         current: [String: Item], previous: [String: Item]?,
-        kind: String, now: Date, trustRowTimestamps: Bool = false
-    ) -> (items: [String: Item], tombstones: [String: Date]) {
+        kind: String, now: Date, trustRowTimestamps: Bool = false,
+        allowTombstones: Bool = true
+    ) -> (items: [String: Item], tombstones: [String: Date],
+          suppressedDeletions: Int) {
         var items: [String: Item] = [:]
         for (id, item) in current {
             var item = item
@@ -356,12 +380,18 @@ nonisolated enum SetupSyncLogicV2 {
             items[id] = item
         }
         var tombstones: [String: Date] = [:]
+        var suppressed = 0
         if let previous {
-            for id in previous.keys where current[id] == nil {
-                tombstones["\(kind)|\(id)"] = now
+            let missing = previous.keys.filter { current[$0] == nil }
+            if !allowTombstones || missing.count >= massLossThreshold {
+                suppressed = missing.count
+            } else {
+                for id in missing {
+                    tombstones["\(kind)|\(id)"] = now
+                }
             }
         }
-        return (items, tombstones)
+        return (items, tombstones, suppressed)
     }
 
     /// Newest per id, tombstones honoured by time: a
@@ -480,21 +510,151 @@ enum SetupSyncEngineV2 {
     static let cloudKey = "setup.v2"
     private static let snapshotKey = "setupSync.lastDocument.v2"
 
-    static func synchronize(context: ModelContext, now: Date = Date()) {
+    /// The last synchronize in one line, for Settings →
+    /// iCloud sync and Diagnostics (Dec 19, 2026: the
+    /// next purge must be diagnosable from one screen,
+    /// not from a theory).
+    static let lastRunKey = "setupSync.lastRun.v2"
+    /// The purge guard's mismatch alarm, when it fires.
+    static let alarmKey = "setupSync.alarm.v2"
+
+    /// One synchronize, under the purge guard
+    /// (SetupPurgeGuardV2). Returns a short plain note
+    /// for the sync summary when something a person
+    /// would want to know happened — a restore, held
+    /// deletions, a paused sync, the alarm — and nil
+    /// for an ordinary round.
+    @discardableResult
+    static func synchronize(context: ModelContext, now: Date = Date()) -> String? {
         let store = NSUbiquitousKeyValueStore.default
         let previous = decode(UserDefaults.standard.data(forKey: snapshotKey))
-        let cloud = decode(store.data(forKey: cloudKey)) ?? SetupSyncDocumentV2()
-        let local = stampedLocal(context: context, previous: previous, now: now)
+        // An unread cloud document is UNKNOWN, never
+        // empty: the key may simply not have downloaded
+        // yet, and treating it as empty is how a fresh
+        // store's samples-only document replaced the
+        // household's (Dec 19, 2026).
+        let cloudDoc = decode(store.data(forKey: cloudKey))
+        let cloudKnown = cloudDoc != nil
+        let cloud = cloudDoc ?? SetupSyncDocumentV2()
+        let marker = readMarker()
+        let storeCreatedAt = currentStoreCreatedAt()
+        let recreated = SetupPurgeGuardV2.storeRecreated(
+            markerStoreCreatedAt: marker?.storeCreatedAt,
+            currentStoreCreatedAt: storeCreatedAt)
+        let hasSyncedBefore = previous != nil || marker != nil
+        // The tombstone decision needs no local counts:
+        // a recreated store, or a device that has synced
+        // before facing an unread document, cannot vouch
+        // for missing rows.
+        let mayTombstone = !(recreated || (!cloudKnown && hasSyncedBefore))
+        let stamped = stampedLocal(
+            context: context, previous: previous, now: now,
+            allowTombstones: mayTombstone)
+        let local = stamped.doc
+        let userPlaylists = local.playlists.values
+            .filter { !SetupPurgeGuardV2.isSampleSlug($0.slug) }.count
+        let userSources = local.sources.values
+            .filter { !SetupPurgeGuardV2.isSampleSlug($0.syncId) }.count
+        let assessment = SetupPurgeGuardV2.assess(
+            localUserPlaylists: userPlaylists,
+            localPlaylists: local.playlists.count,
+            localUserSources: userSources,
+            localSources: local.sources.count,
+            cloudKnown: cloudKnown, cloudPlaylists: cloud.playlists.count,
+            hasPreviousSnapshot: previous != nil, marker: marker,
+            storeRecreated: recreated, now: now)
         let merged = SetupSyncLogicV2.merged(local: local, cloud: cloud, now: now)
-        apply(merged, context: context)
-        if let data = try? JSONEncoder().encode(merged) {
+        let applied = apply(merged, context: context)
+        if assessment.mayWrite, let data = try? JSONEncoder().encode(merged) {
             if store.data(forKey: cloudKey) != data {
                 store.set(data, forKey: cloudKey)
             }
             if UserDefaults.standard.data(forKey: snapshotKey) != data {
                 UserDefaults.standard.set(data, forKey: snapshotKey)
             }
+            // The marker follows the merged truth — and
+            // ONLY a published truth: a read-only round
+            // (a purge, an unread document, the alarm)
+            // must never rewrite the memory of what this
+            // device had.
+            writeMarker(SetupPurgeGuardV2.Marker(
+                playlistCount: merged.playlists.values
+                    .filter { !SetupPurgeGuardV2.isSampleSlug($0.slug) }.count,
+                sourceCount: merged.sources.count,
+                profileCount: (try? context.fetch(
+                    FetchDescriptor<ViewingProfileV2>()))?.count ?? 0,
+                storeCreatedAt: storeCreatedAt,
+                docHash: SyncMergeV2.hash(
+                    String(decoding: data, as: UTF8.self)),
+                updatedAt: now))
         }
+        if let alarm = assessment.mismatchAlarm {
+            UserDefaults.standard.set(alarm, forKey: alarmKey)
+        } else {
+            UserDefaults.standard.removeObject(forKey: alarmKey)
+        }
+        let created = storeCreatedAt.map {
+            $0.formatted(date: .abbreviated, time: .standard)
+        } ?? "unknown"
+        var facts: [String] = [
+            "Setup sync \(now.formatted(date: .abbreviated, time: .standard)): "
+                + "store created \(created)"
+                + (assessment.storeRecreated
+                    ? " (recreated since the last sync — deletions held back)"
+                    : ""),
+            "iCloud document \(cloudKnown ? "read (\(cloud.playlists.count) playlists, \(cloud.sources.count) sources)" : "not available yet")",
+            "restored \(applied.playlists) playlists and \(applied.sources) sources here",
+        ]
+        if stamped.suppressedDeletions > 0 {
+            facts.append("\(stamped.suppressedDeletions) deletions held back (rows vanished together — a purge reads the same as a clear-out, and a purge must not win)")
+        }
+        if !assessment.mayWrite {
+            facts.append("sync is read-only this round: nothing was published to iCloud")
+        }
+        if let alarm = assessment.mismatchAlarm { facts.append(alarm) }
+        UserDefaults.standard.set(
+            facts.joined(separator: "; ") + ".", forKey: lastRunKey)
+        if let alarm = assessment.mismatchAlarm { return alarm }
+        if applied.playlists > 0 || applied.sources > 0 {
+            return "Restored \(applied.playlists) playlist"
+                + (applied.playlists == 1 ? "" : "s")
+                + " and \(applied.sources) source"
+                + (applied.sources == 1 ? "" : "s") + " from iCloud."
+        }
+        if stamped.suppressedDeletions > 0 {
+            return "\(stamped.suppressedDeletions) deletions were held back: "
+                + "that many rows vanished at once, which reads as a "
+                + "storage purge, not a clear-out."
+        }
+        if !assessment.mayWrite {
+            return "Setup sync paused this round: the iCloud document "
+                + "has not arrived yet, so nothing was published."
+        }
+        return nil
+    }
+
+    /// When the on-disk store file was created — a
+    /// purge-and-recreate shows a younger file than the
+    /// one the marker remembers. Best-effort: no file
+    /// (tests, previews) proves nothing.
+    private static func currentStoreCreatedAt() -> Date? {
+        let url = RebuildSchema.storeURL
+        let attributes = try? FileManager.default
+            .attributesOfItem(atPath: url.path)
+        return attributes?[.creationDate] as? Date
+    }
+
+    private static func readMarker() -> SetupPurgeGuardV2.Marker? {
+        guard let raw = KeychainHelper.setupMarkerRecord,
+              let data = raw.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(
+            SetupPurgeGuardV2.Marker.self, from: data)
+    }
+
+    private static func writeMarker(_ marker: SetupPurgeGuardV2.Marker) {
+        guard let data = try? JSONEncoder().encode(marker),
+              let raw = String(data: data, encoding: .utf8) else { return }
+        KeychainHelper.setupMarkerRecord = raw
     }
 
     private static func decode(_ data: Data?) -> SetupSyncDocumentV2? {
@@ -504,10 +664,12 @@ enum SetupSyncEngineV2 {
     // MARK: Local rows → stamped document
 
     private static func stampedLocal(
-        context: ModelContext, previous: SetupSyncDocumentV2?, now: Date
-    ) -> SetupSyncDocumentV2 {
+        context: ModelContext, previous: SetupSyncDocumentV2?, now: Date,
+        allowTombstones: Bool = true
+    ) -> (doc: SetupSyncDocumentV2, suppressedDeletions: Int) {
         var doc = SetupSyncDocumentV2()
         var tombstones: [String: Date] = [:]
+        var suppressed = 0
 
         let playlists = (try? context.fetch(FetchDescriptor<PlaylistV2>())) ?? []
         var playlistItems: [String: SyncedPlaylistV2] = [:]
@@ -517,8 +679,10 @@ enum SetupSyncEngineV2 {
         }
         let p = SetupSyncLogicV2.stamp(
             current: playlistItems, previous: previous?.playlists,
-            kind: "playlist", now: now)
+            kind: "playlist", now: now,
+            allowTombstones: allowTombstones)
         doc.playlists = p.items; tombstones.merge(p.tombstones) { max($0, $1) }
+        suppressed += p.suppressedDeletions
 
         let sources = (try? context.fetch(FetchDescriptor<OnDemandSourceV2>())) ?? []
         var sourceItems: [String: SyncedSourceV2] = [:]
@@ -536,8 +700,10 @@ enum SetupSyncEngineV2 {
         }
         let s = SetupSyncLogicV2.stamp(
             current: sourceItems, previous: previous?.sources,
-            kind: "source", now: now)
+            kind: "source", now: now,
+            allowTombstones: allowTombstones)
         doc.sources = s.items; tombstones.merge(s.tombstones) { max($0, $1) }
+        suppressed += s.suppressedDeletions
 
         let prefs = (try? context.fetch(FetchDescriptor<WatchProviderPrefV2>())) ?? []
         var prefItems: [String: SyncedProviderPrefV2] = [:]
@@ -550,8 +716,10 @@ enum SetupSyncEngineV2 {
         }
         let v = SetupSyncLogicV2.stamp(
             current: prefItems, previous: previous?.providerPrefs,
-            kind: "provider", now: now)
+            kind: "provider", now: now,
+            allowTombstones: allowTombstones)
         doc.providerPrefs = v.items; tombstones.merge(v.tombstones) { max($0, $1) }
+        suppressed += v.suppressedDeletions
 
         let favorites = (try? context.fetch(FetchDescriptor<FavoriteV2>())) ?? []
         var favoriteItems: [String: SyncedFavoriteV2] = [:]
@@ -566,8 +734,10 @@ enum SetupSyncEngineV2 {
         }
         let f = SetupSyncLogicV2.stamp(
             current: favoriteItems, previous: previous?.favorites,
-            kind: "favorite", now: now, trustRowTimestamps: true)
+            kind: "favorite", now: now, trustRowTimestamps: true,
+            allowTombstones: allowTombstones)
         doc.favorites = f.items; tombstones.merge(f.tombstones) { max($0, $1) }
+        suppressed += f.suppressedDeletions
 
         let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>())) ?? []
         var resumeItems: [String: SyncedResumeV2] = [:]
@@ -582,8 +752,10 @@ enum SetupSyncEngineV2 {
         }
         let r = SetupSyncLogicV2.stamp(
             current: resumeItems, previous: previous?.resumes,
-            kind: "resume", now: now, trustRowTimestamps: true)
+            kind: "resume", now: now, trustRowTimestamps: true,
+            allowTombstones: allowTombstones)
         doc.resumes = r.items; tombstones.merge(r.tombstones) { max($0, $1) }
+        suppressed += r.suppressedDeletions
 
         let recents = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>())) ?? []
         var recentItems: [String: SyncedRecentV2] = [:]
@@ -597,8 +769,10 @@ enum SetupSyncEngineV2 {
         // other resurrecting the list.
         let w = SetupSyncLogicV2.stamp(
             current: recentItems, previous: previous?.recents,
-            kind: "recent", now: now, trustRowTimestamps: true)
+            kind: "recent", now: now, trustRowTimestamps: true,
+            allowTombstones: allowTombstones)
         doc.recents = w.items; tombstones.merge(w.tombstones) { max($0, $1) }
+        suppressed += w.suppressedDeletions
 
         let imported = (try? context.fetch(FetchDescriptor<ImportedVideoV2>())) ?? []
         var importedItems: [String: SyncedImportedV2] = [:]
@@ -615,12 +789,14 @@ enum SetupSyncEngineV2 {
         }
         let i = SetupSyncLogicV2.stamp(
             current: importedItems, previous: previous?.imported,
-            kind: "imported", now: now)
+            kind: "imported", now: now,
+            allowTombstones: allowTombstones)
         doc.imported = i.items; tombstones.merge(i.tombstones) { max($0, $1) }
+        suppressed += i.suppressedDeletions
 
 
         doc.tombstones = tombstones
-        return doc
+        return (doc, suppressed)
     }
 
     private static func playlistItem(_ row: PlaylistV2) -> SyncedPlaylistV2 {
@@ -652,8 +828,16 @@ enum SetupSyncEngineV2 {
 
     // MARK: Apply
 
-    private static func apply(_ doc: SetupSyncDocumentV2, context: ModelContext) {
+    /// Applies the merged document; returns how many
+    /// playlists and sources were INSERTED here — the
+    /// restore count the purge guard reports (updating
+    /// an existing row is not a restore).
+    private static func apply(
+        _ doc: SetupSyncDocumentV2, context: ModelContext
+    ) -> (playlists: Int, sources: Int) {
         var changed = false
+        var insertedPlaylists = 0
+        var insertedSources = 0
         let container = context.container
 
         // Playlists: matched by sanitized address, local
@@ -715,6 +899,7 @@ enum SetupSyncEngineV2 {
                 row.addedByProfileId = item.addedByProfileId ?? ""
                 context.insert(row)
                 changed = true
+                insertedPlaylists += 1
             }
         }
         for (key, _) in doc.tombstones where key.hasPrefix("playlist|") {
@@ -757,6 +942,7 @@ enum SetupSyncEngineV2 {
                 row.addedByProfileId = item.addedByProfileId ?? ""
                 context.insert(row)
                 changed = true
+                insertedSources += 1
             }
         }
         for (key, _) in doc.tombstones where key.hasPrefix("source|") {
@@ -895,5 +1081,6 @@ enum SetupSyncEngineV2 {
         // the bare ids, so the next stamped sync tombstones
         // them and the copies are the only truth left.
         FavoritesProfileV2.migrateSharedFavorites(context: context)
+        return (insertedPlaylists, insertedSources)
     }
 }
