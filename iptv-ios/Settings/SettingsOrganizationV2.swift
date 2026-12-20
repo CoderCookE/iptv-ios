@@ -150,6 +150,7 @@ enum SettingsOrganizationV2 {
         SettingsItemV2(id: "guideFavoritesOnly", area: .profile, subScreen: "Guide", platforms: .both),
         SettingsItemV2(id: "guideOnlyGuideData", area: .profile, subScreen: "Guide", platforms: .both),
         SettingsItemV2(id: "adultVisible", area: .profile, subScreen: "Guide", platforms: .both),
+        SettingsItemV2(id: "hideAdultInRecentlyWatched", area: .profile, subScreen: "Guide", platforms: .both),
         SettingsItemV2(id: "guideCountry", area: .profile, subScreen: "Guide", platforms: .both),
         SettingsItemV2(id: "hideUnplayableTitles", area: .profile, subScreen: "On Demand", platforms: .both),
         SettingsItemV2(id: "hideWebmOnly", area: .profile, subScreen: "On Demand", platforms: .both),

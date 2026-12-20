@@ -296,6 +296,16 @@ actor PlaybackService {
         probe.record()
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
+        // Never recorded at all (Dec 19, 2026): an adult
+        // film under a profile whose Hide adult content
+        // in Recently Watched is on leaves no resume row
+        // and does not move one already there. (Writes
+        // here are the active profile's - the callers
+        // pass its id - so the applied mirror is the
+        // profile's own switch.)
+        guard AdultRecentsGuardV2.shouldRecordFilm(
+            group: group, hideAdult: AdultRecentsGuardV2.isEnabled())
+        else { return result }
         let context = ModelContext(container)
         if let existing = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
             predicate: #Predicate { $0.key == key })))?.first {
@@ -348,7 +358,10 @@ actor PlaybackService {
                     profileId: profileId, contentKey: next.key)
                 let held = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
                     predicate: #Predicate { $0.key == nextKey })))?.first
-                if held == nil {
+                if held == nil,
+                   AdultRecentsGuardV2.shouldRecordFilm(
+                       group: next.group,
+                       hideAdult: AdultRecentsGuardV2.isEnabled()) {
                     context.insert(ResumePositionV2(
                         key: next.key, positionSeconds: 0,
                         durationSeconds: Double(next.durationSec),
@@ -373,6 +386,19 @@ actor PlaybackService {
         let result = PlaybackWriteResultV2(
             ranOnMainThread: probe.lastRunOnMainThread ?? true)
         let context = ModelContext(container)
+        // Never recorded at all (Dec 19, 2026): an adult
+        // channel under a profile whose Hide adult
+        // content in Recently Watched is on leaves no
+        // row and does not bump one already there. A
+        // channel missing from this device's catalog
+        // cannot be classified, so it records as before.
+        if AdultRecentsGuardV2.isEnabled(),
+           let channel = (try? context.fetch(FetchDescriptor<ChannelV2>(
+               predicate: #Predicate { $0.key == contentKey })))?.first,
+           !AdultRecentsGuardV2.shouldRecordChannel(
+               categoryKeys: channel.categoryKeys, hideAdult: true) {
+            return result
+        }
         if let existing = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>(
             predicate: #Predicate { $0.key == key })))?.first {
             existing.watchedAt = Date()

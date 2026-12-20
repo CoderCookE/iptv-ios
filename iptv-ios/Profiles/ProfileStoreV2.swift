@@ -281,6 +281,18 @@ struct ProfileSettings: Codable, Equatable {
     var favoritesOnly: Bool = false
     var onlyGuideData: Bool = false
     var adultVisible: Bool = false
+    /// Hide adult content in Recently Watched (Dec 19,
+    /// 2026, Eric: "it should never end up in recently
+    /// watched at all"): while on, the history write
+    /// paths refuse adult rows entirely - nothing is
+    /// recorded, so nothing can resurface when the
+    /// switch is later turned off. Default ON, unlike
+    /// adultVisible: Recently Watched surfaces on shared
+    /// screens, and a household that wants adult titles
+    /// recorded can turn it off per profile. Kids are
+    /// fenced regardless; this switch never weakens
+    /// that (it only ever removes recordings).
+    var hideAdultInRecentlyWatched: Bool = true
     var hideUnplayable: Bool = true
     var hideWebmOnly: Bool = false
     var localOnly: Bool = false
@@ -352,6 +364,7 @@ extension ProfileSettings {
         favoritesOnly = try c.decodeIfPresent(Bool.self, forKey: .favoritesOnly) ?? d.favoritesOnly
         onlyGuideData = try c.decodeIfPresent(Bool.self, forKey: .onlyGuideData) ?? d.onlyGuideData
         adultVisible = try c.decodeIfPresent(Bool.self, forKey: .adultVisible) ?? d.adultVisible
+        hideAdultInRecentlyWatched = try c.decodeIfPresent(Bool.self, forKey: .hideAdultInRecentlyWatched) ?? d.hideAdultInRecentlyWatched
         hideUnplayable = try c.decodeIfPresent(Bool.self, forKey: .hideUnplayable) ?? d.hideUnplayable
         hideWebmOnly = try c.decodeIfPresent(Bool.self, forKey: .hideWebmOnly) ?? d.hideWebmOnly
         localOnly = try c.decodeIfPresent(Bool.self, forKey: .localOnly) ?? d.localOnly
@@ -394,6 +407,7 @@ extension ProfileSettings {
         case kindRaw, approvedFilmKeys, approvedChannelKeys, accessPinRecord, parentProfileId
         case sourceEnabled, hiddenCategories, favoritesOnly
         case onlyGuideData, adultVisible, hideUnplayable, hideWebmOnly
+        case hideAdultInRecentlyWatched
         case localOnly, showTmdbDetails, showWhereToWatch, showTrending
         case showSuggestions, moviesOrTV, defaultGuideCountry
         case defaultGuideCategory
@@ -600,6 +614,7 @@ enum ProfileStoreV2 {
             favoritesOnly: bool(AppSettingsKey.favoritesOnly, fallback: false),
             onlyGuideData: bool(AppSettingsKey.onlyGuideData, fallback: false),
             adultVisible: bool(AppSettingsKey.adultVisible, fallback: false),
+            hideAdultInRecentlyWatched: bool(AppSettingsKey.hideAdultInRecentlyWatched, fallback: true),
             hideUnplayable: bool(AppSettingsKey.hideUnplayable, fallback: true),
             hideWebmOnly: bool(AppSettingsKey.hideWebmOnly, fallback: false),
             localOnly: bool(AppSettingsKey.localOnly, fallback: false),
@@ -693,6 +708,8 @@ enum ProfileStoreV2 {
             ProfileKindV2.effectiveAdultVisible(
                 setting: settings.adultVisible, kindRaw: settings.kindRaw),
             forKey: AppSettingsKey.adultVisible)
+        defaults.set(settings.hideAdultInRecentlyWatched,
+                     forKey: AppSettingsKey.hideAdultInRecentlyWatched)
         defaults.set(settings.hideUnplayable, forKey: AppSettingsKey.hideUnplayable)
         defaults.set(settings.hideWebmOnly, forKey: AppSettingsKey.hideWebmOnly)
         defaults.set(settings.localOnly, forKey: AppSettingsKey.localOnly)

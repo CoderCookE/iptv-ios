@@ -103,6 +103,53 @@ enum WatchHistoryV2 {
         CatalogInvalidationV2.shared.bump()
     }
 
+    /// Turning "Hide adult content in Recently Watched"
+    /// on (Dec 19, 2026): remove this profile's adult
+    /// rows from BOTH halves of the history - resume
+    /// rows whose group is adult (Continue Watching),
+    /// and channel rows whose channel's categories are
+    /// adult (Recently Watched). Catalog rows are never
+    /// touched; the channel fetch only reads. The
+    /// deletions are ordinary row deletions, so the
+    /// sync tombstones carry them to the other device
+    /// like any other clear. Returns what was removed.
+    static func clearAdultEntries(
+        context: ModelContext,
+        profileId: String = HistoryProfileV2.currentId()
+    ) -> (films: Int, channels: Int) {
+        var films = 0
+        let resumes = (try? context.fetch(FetchDescriptor<ResumePositionV2>(
+            predicate: #Predicate { $0.profileId == profileId }))) ?? []
+        for row in resumes
+        where AdultRecentsGuardV2.isAdultFilm(group: row.group) {
+            context.delete(row)
+            films += 1
+        }
+        var channels = 0
+        let watched = (try? context.fetch(FetchDescriptor<RecentlyWatchedV2>(
+            predicate: #Predicate { $0.profileId == profileId }))) ?? []
+        if !watched.isEmpty {
+            let keyList = Array(Set(watched.map(\.contentKey)))
+            let found = (try? context.fetch(FetchDescriptor<ChannelV2>(
+                predicate: #Predicate { keyList.contains($0.key) }))) ?? []
+            let adultKeys = Set(found
+                .filter {
+                    AdultRecentsGuardV2.isAdultChannel(
+                        categoryKeys: $0.categoryKeys)
+                }
+                .map(\.key))
+            for row in watched where adultKeys.contains(row.contentKey) {
+                context.delete(row)
+                channels += 1
+            }
+        }
+        if films + channels > 0 {
+            try? context.save()
+            CatalogInvalidationV2.shared.bump()
+        }
+        return (films: films, channels: channels)
+    }
+
     /// Clear the channel history, and nothing else.
     static func clearChannels(
         context: ModelContext,

@@ -692,6 +692,7 @@ struct TVGuideSettingsView: View {
 
     @AppStorage(AppSettingsKey.onlyGuideData) private var onlyGuideData = false
     @AppStorage(AppSettingsKey.adultVisible) private var adultVisible = false
+    @AppStorage(AppSettingsKey.hideAdultInRecentlyWatched) private var hideAdultInRecentlyWatched = true
     @AppStorage(AppSettingsKey.activeProfileKind) private var activeProfileKind: String = "standard"
     @AppStorage(AppSettingsKey.defaultGuideCountry) private var defaultGuideCountry = ""
     /// Country codes present in the store, from ONE
@@ -706,8 +707,17 @@ struct TVGuideSettingsView: View {
                 Toggle("Only guide data", isOn: $onlyGuideData)
                 Toggle("Show adult categories", isOn: $adultVisible)
                 .disabled(activeProfileKind == ProfileKindV2.kids.rawValue)
+                Toggle("Hide adult content in Recently Watched", isOn: $hideAdultInRecentlyWatched)
+                    .onChange(of: hideAdultInRecentlyWatched) { _, isOn in
+                        // Turning it on cleans the lists
+                        // it guards (Dec 19, 2026).
+                        if isOn {
+                            _ = WatchHistoryV2.clearAdultEntries(
+                                context: ModelContext(container))
+                        }
+                    }
             } footer: {
-                Text("Only guide data hides channels with no program listings. Channels with no playable address are always hidden on this TV — a row Select cannot play is a dead stop for the remote.")
+                Text("Only guide data hides channels with no program listings. Channels with no playable address are always hidden on this TV — a row Select cannot play is a dead stop for the remote. While Hide adult content in Recently Watched is on, adult titles and channels are never added to Recently Watched or Continue Watching, and turning it on removes the ones already there; titles that were never recorded do not come back if you turn it off.")
             }
             Section("Country") {
                 countryRow("All countries", value: "")

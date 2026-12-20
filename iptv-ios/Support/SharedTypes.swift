@@ -139,6 +139,11 @@ enum AppSettingsKey {
     static let hideUnplayable = "hideUnplayable"
     static let hideWebmOnly = "hideWebmOnly"
     static let adultVisible = "adultVisible"
+    /// Per-profile switch (Dec 19, 2026): adult content
+    /// is never recorded into Recently Watched / Continue
+    /// Watching while on. A ProfileSettings field like
+    /// adultVisible, mirrored here by ProfileStoreV2.apply.
+    static let hideAdultInRecentlyWatched = "hideAdultInRecentlyWatched"
     /// The active profile's kind ("standard" / "kids"),
     /// written by ProfileStoreV2.apply so every surface can
     /// enforce kids rules without fetching the profile.
