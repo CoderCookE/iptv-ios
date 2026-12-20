@@ -61,10 +61,11 @@ changed, trust the project, not this list.
   under Signing & Capabilities is the **paid** team, not a
   personal team — a personal team cannot do TestFlight,
   iCloud, or year-long profiles.
-- **Bundle IDs are different today:** `codercooke.iptv-ios`
-  and `codercooke.iptv-tv`. This is the one decision to
-  make before creating any App Store Connect record —
-  next section.
+- **Bundle IDs unified Dec 19, 2026:** both targets are
+  `codercooke.iptv-ios` (branch `fix/unify-bundle-id`). The
+  two-IDs discussion in the next section is the history of
+  that decision; where later sections still say
+  `codercooke.iptv-tv`, read the unified ID.
 - **Version:** `1.0`, build `1`
   (`CURRENT_PROJECT_VERSION = 1` on every target). The
   first upload of each app can be exactly that. The

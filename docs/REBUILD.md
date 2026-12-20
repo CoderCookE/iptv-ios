@@ -3044,6 +3044,18 @@ iCloud sync returns profiles/sources/favorites/history, catalog re-downloads,
 credentials arrive via iCloud Keychain if enabled (else re-enter), one App
 Store Connect record instead of two. Delete the old TV app after.
 
+LANDED Dec 19, 2026 (branch `fix/unify-bundle-id`, Eric's go the same day
+the tvOS purge wiped the TV store - the fresh-container cost was already
+paid): both TV configurations now set
+`PRODUCT_BUNDLE_IDENTIFIER = codercooke.iptv-ios`. The target NAME stays
+`iptv-tv` (target names are not identity), the entitlements file was
+already identical to the phone's, and the Keychain service string was
+already `com.codercooke.iptv-ios` with synchronizable items and no
+explicit access group - so the default access group now matches the
+phone's and iCloud Keychain items cross. Eric's remaining steps are
+Xcode-side: automatic signing regenerates the TV provisioning profile
+for the unified App ID; install; delete the old TV app tile after.
+
 **Console noise, favorites per profile, and the 00:08-00:15 reports (Eric,
 Dec 11, 2026, live-testing past midnight).** ABC New York on TV "seems ok"
 with the adaptive buffer, next-needed prefetch and A8 budgets - first real
