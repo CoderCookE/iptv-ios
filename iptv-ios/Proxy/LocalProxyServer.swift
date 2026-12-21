@@ -1444,7 +1444,7 @@ final class LocalProxyServer {
                     // Codec from the segment the player
                     // actually asked for, not only a prefetch
                     // that may never land (Dec 11, 2026: the
-                    // Web Young log had no codec line at all).
+                    // the test stream log had no codec line at all).
                     if let sessionId, sniffBytes.count < 262_144 {
                         sniffBytes.append(chunk.prefix(262_144 - sniffBytes.count))
                         if sniffBytes.count >= 262_144 {

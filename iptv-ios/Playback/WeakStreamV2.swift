@@ -8,7 +8,7 @@
 // will struggle with, and do something honest about it?
 // The AppleTV5,3 floor device (A8, 2 GB, no HEVC
 // hardware decoder at any resolution) software-decodes
-// HEVC on two old cores; Web Young freezing in VLC while
+// HEVC on two old cores; the test stream freezing in VLC while
 // the phone plays it fine is what that looks like from
 // the couch. Nothing here transcodes or downsamples —
 // decode is the cost and downscaling happens after

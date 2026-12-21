@@ -72,7 +72,7 @@ import UIKit
 /// watchdogs cancel before this, and the proxy session
 /// retires asynchronously with its grace period, so stop
 /// was the one synchronous wait left.
-/// Decode, honestly (Dec 11, 2026, Web Young: fine on
+/// Decode, honestly (Dec 11, 2026, the test stream: fine on
 /// iPhone, frozen-jumpy on the Apple TV). No option in
 /// this app ever disabled hardware decoding, and VLC 3
 /// activates VideoToolbox by default on both kits - so
@@ -90,7 +90,7 @@ import UIKit
 /// A8 there is no smooth player in this app.
 /// Eric, Dec 11, 2026 00:42 EST: "alright lets try it" -
 /// hardware decoding stated explicitly, with a Settings
-/// switch so Web Young can be A/B'd on the TV without a
+/// switch so the test stream can be A/B'd on the TV without a
 /// rebuild. Spelling, verified against libvlc source
 /// rather than guessed: the videotoolbox module in VLC 3
 /// (MobileVLCKit / TVVLCKit 3.7 in the Podfile) registers
@@ -112,7 +112,7 @@ import UIKit
 /// not know is a console warning it ignores, never a
 /// failed opening, so the worst case is Hardware behaving
 /// like Auto. None of this gives an A8 an HEVC decoder it
-/// does not have: if Web Young is HEVC, all three settings
+/// does not have: if the test stream is HEVC, all three settings
 /// software-decode it on the AppleTV5,3, and the A/B
 /// proving that is itself the answer. If it is H.264 and
 /// Software is jumpy where Auto is smooth, hardware was
