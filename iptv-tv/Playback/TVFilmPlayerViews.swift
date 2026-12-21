@@ -182,6 +182,14 @@ struct TVVlcFilmPlayerView: View {
                     viewModel.attachDrawable(view)
                 }
                 .ignoresSafeArea()
+                // The weak-stream pre-roll (experiment):
+                // the loading screen the countdown owns,
+                // centred over the black surface.
+                if let preRoll = viewModel.preRollMessage {
+                    ProgressView(preRoll)
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                }
                 transportLine
             } else {
                 ProgressView("Loading \(play.data.title)…")

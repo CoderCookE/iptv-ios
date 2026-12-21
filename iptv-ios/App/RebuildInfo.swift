@@ -61,7 +61,7 @@ enum RebuildInfo {
     /// Which app-code commit this binary is — see the
     /// build-stamp rule in the file header. Bump in every
     /// commit that changes app code.
-    nonisolated static let buildStamp = "2026.12.20.23.26.44"
+    nonisolated static let buildStamp = "2026.12.21.00.25.13"
 
     /// Debug or Release, from the compilation itself (Dec
     /// 11, 2026 01:47 EST: "I thought I turned off debug" -

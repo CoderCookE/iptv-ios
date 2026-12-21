@@ -47,13 +47,21 @@
 //    tries the H.264 one first on that device. Unknown
 //    origins are never probed to find out.
 //
-// 5. A little more runway when help is engaged
-//    (Eric, Dec 19, 2026 21:13 EST, this branch only):
-//    an opening that starts at level 1 or higher also
-//    raises VLC's network-caching by half again the
-//    learned value, so more of the stream is in hand
-//    before the first frame is due. Openings with no
-//    help engaged keep the learned cache exactly.
+// 5. A pre-roll when help is engaged (Eric,
+//    Dec 21, 2026, this branch only): an opening that
+//    starts at level 1 or higher sits on the loading
+//    screen for a full 45 seconds of wall clock before
+//    playback starts, downloading the whole time —
+//    the media opens with :start-paused and a network
+//    cache opened to at least the wait, so libvlc
+//    pulls at full speed instead of filling a small
+//    cache and idling. At 45 seconds the model calls
+//    play() again and the stream plays with whatever
+//    arrived; the gate is time, never a measured
+//    amount of buffered content. On live, that is
+//    also 45 seconds behind real time, by the same
+//    arithmetic. Openings with no help engaged are
+//    untouched: no wait, learned cache exactly.
 //
 // The switch is Settings -> Playback -> "Smooth
 // playback on weak streams": Auto (facts + ladder),
@@ -316,18 +324,35 @@ nonisolated struct WeakStreamLadderV2: Equatable, Sendable {
         }
     }
 
+    /// The pre-roll's length, in wall-clock seconds
+    /// (Eric, Dec 21, 2026): an engaged opening waits
+    /// this long on the loading screen, downloading,
+    /// then plays with whatever arrived. The gate is
+    /// time — no buffered-amount measurement, no
+    /// bitrate translation.
+    static let preRollSeconds = 45
+
+    /// Whether this opening takes the pre-roll path:
+    /// exactly the engaged openings (level 1 or
+    /// higher — earned by an earlier play, or the On
+    /// setting's head start).
+    nonisolated static func preRollApplies(forLevel level: Int) -> Bool {
+        level > 0
+    }
+
     /// The network cache for an opening, in
-    /// milliseconds: the learned base, raised by half
-    /// again when help is engaged at this opening
-    /// (level 1 or higher — earned by an earlier play,
-    /// or the On setting's head start). Level 0 returns
-    /// the base untouched: a stream playing without
-    /// help buffers exactly as it always did.
+    /// milliseconds. Level 0 returns the learned base
+    /// untouched: a stream playing without help
+    /// buffers exactly as it always did. An engaged
+    /// opening gets at least the pre-roll window
+    /// (45 s), so libvlc's cache cannot fill early
+    /// and throttle the download during the wait; a
+    /// learned base already larger than that stays.
     nonisolated static func cachingMilliseconds(
         base: Int, forLevel level: Int
     ) -> Int {
-        guard level > 0, base > 0 else { return base }
-        return base + base / 2
+        guard preRollApplies(forLevel: level) else { return base }
+        return max(base, preRollSeconds * 1000)
     }
 
     nonisolated static func describe(level: Int) -> String {
@@ -381,7 +406,7 @@ struct WeakStreamSettingsSectionV2: View {
                 Text("On").tag("on")
                 Text("Off").tag("off")
             }
-            Text("Experimental. When a stream's own numbers say this device is losing frames — an HEVC stream software-decoding on an older Apple TV is the usual case — VLC first drops frames to stay in sync, then skips some decoder work, trading picture quality for smoothness. A stream that opens with help engaged also gets half again its usual network cache, so more of it is in hand before it has to play. The help is set when a stream opens, so a level earned during one play applies from the next time that source opens. Auto watches and reacts; On starts with frame dropping already on; Off turns all of it off, including remembering stream facts. Applies to VLC playback from the next stream you open.")
+            Text("Experimental. When a stream's own numbers say this device is losing frames — an HEVC stream software-decoding on an older Apple TV is the usual case — VLC first drops frames to stay in sync, then skips some decoder work, trading picture quality for smoothness. A stream that opens with help engaged first waits 45 seconds on a loading screen while it buffers ahead, then plays with whatever arrived; on a live channel that also means watching about 45 seconds behind. The help is set when a stream opens, so a level earned during one play applies from the next time that source opens. Auto watches and reacts; On starts with frame dropping already on; Off turns all of it off, including remembering stream facts. Applies to VLC playback from the next stream you open.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
         }
@@ -404,8 +429,8 @@ enum WeakStreamV2 {
     /// experiment is off, and zero for an origin that
     /// has earned nothing under Auto. The player models
     /// ask this BEFORE setting network-caching, because
-    /// an engaged opening raises the cache (see
-    /// WeakStreamLadderV2.cachingMilliseconds) and VLC
+    /// an engaged opening widens the cache and takes
+    /// the pre-roll (see WeakStreamLadderV2) and VLC
     /// reads the cache size at open like every option.
     @MainActor
     static func startLevel(originURL: String) -> Int {
@@ -426,13 +451,25 @@ enum WeakStreamV2 {
         guard mode != "off" else { return "" }
         let pending = WeakStreamStoreV2.pendingLevel(forOrigin: originURL)
         let start = max(pending, mode == "on" ? 1 : 0)
-        let options = WeakStreamLadderV2.options(forLevel: start)
+        var options = WeakStreamLadderV2.options(forLevel: start)
+        // An engaged opening pre-rolls: :start-paused
+        // asks libvlc to open and buffer without
+        // presenting, while the model's own 45-second
+        // countdown runs; the model calls play() when
+        // the countdown ends. If a kit ever ignored
+        // the option, the stream would simply play
+        // behind the loading screen and the countdown
+        // would end the same way — the wait is the
+        // model's, not libvlc's.
+        if WeakStreamLadderV2.preRollApplies(forLevel: start) {
+            options.append(":start-paused")
+        }
         for option in options { media.addOption(option) }
         let facts = WeakStreamStoreV2.facts(forOrigin: originURL)
         var line = "weak-stream mode \(mode), level \(start)"
             + " (\(WeakStreamLadderV2.describe(level: start)))"
         if pending > 0 { line += "; level earned by an earlier play of this source" }
-        if start > 0 { line += "; network-caching raised half again for this opening" }
+        if start > 0 { line += "; pre-roll opening: 45s loading-screen wait, cache opened to at least 45s, media starts paused" }
         if let facts, facts.isKnown { line += "; known facts: \(facts.badge)" }
         line += options.isEmpty
             ? " - no options added"

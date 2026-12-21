@@ -24,6 +24,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
+        WhatsNewEntryV2(date: "December 21, 2026", lines: [
+            "Experimental: a stream that opens with weak-stream help engaged now waits on a loading screen for 45 seconds while it buffers ahead, then plays with whatever arrived. The wait is a full 45 seconds on the clock, on purpose — that is the deal for a smoother start on a stream this device struggles with. On a live channel it also means watching about 45 seconds behind. Streams that open without help start right away, exactly as before, and leaving the player during the wait cancels it.",
+        ]),
         WhatsNewEntryV2(date: "December 20, 2026", lines: [
             "Fixed the crash in Settings, in the Profile section - the second half of last night's trouble, separate from the freeze fixed below. Settings had grown so large that the app described the whole Settings tree to itself as one enormous nested shape, and just working out that description when you opened the Profile section ran out of room and crashed. Nothing in Settings looks or works differently: the screens are now handed over one at a time instead of all being spelled out inside each other. If you open Settings and the Profile section and switch profiles, that is the exact path that used to crash.",
         ]),

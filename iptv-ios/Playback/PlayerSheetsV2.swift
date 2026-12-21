@@ -637,7 +637,7 @@ struct VlcFilmPlayerSheetV2: View {
                     model.attachDrawable(view)
                 }
                 if model.isLoading {
-                    ProgressView("Starting film…")
+                    ProgressView(model.preRollMessage ?? "Starting film…")
                         .foregroundStyle(.white)
                 }
                 VStack {
@@ -772,7 +772,7 @@ struct VlcLivePlayerSheetV2: View {
                     model.attachDrawable(view)
                 }
                 if model.isLoading {
-                    ProgressView("Starting stream…")
+                    ProgressView(model.preRollMessage ?? "Starting stream…")
                         .foregroundStyle(.white)
                 }
                 // Live has no scrub, but it has controls:

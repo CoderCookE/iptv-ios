@@ -272,6 +272,11 @@ nonisolated struct PlayerStateCoalescerV2: Equatable {
 @MainActor
 final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     @Published private(set) var isLoading = false
+    /// The weak-stream pre-roll's loading-screen
+    /// line (experiment branch): non-nil only while
+    /// an engaged opening is holding on the loading
+    /// screen, buffering ahead of the first frame.
+    @Published private(set) var preRollMessage: String?
     @Published private(set) var isPlaying = false
     /// Paused by the remote (M11c). Separate from
     /// isPlaying on purpose: isPlaying means "a session
@@ -524,14 +529,16 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         bufferMonitor?.stop()
         bufferMonitor = monitor
         let learnedCaching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
-        // Experiment branch only: an opening with weak-
-        // stream help engaged raises the learned cache by
-        // half again, so the stream has more in hand
-        // before it plays; every other opening uses the
-        // learned value exactly.
+        // Experiment branch only: an engaged opening
+        // takes the pre-roll — its cache opens to at
+        // least the 45s wait and the media starts
+        // paused (WeakStreamV2.apply adds :start-paused);
+        // every other opening uses the learned value
+        // exactly and starts at once.
+        let startLevel = WeakStreamV2.startLevel(originURL: origin.url)
         let caching = WeakStreamLadderV2.cachingMilliseconds(
             base: learnedCaching,
-            forLevel: WeakStreamV2.startLevel(originURL: origin.url))
+            forLevel: startLevel)
         media.addOption(":network-caching=\(caching)")
         recordStep("Decode", VlcDecodeV2.apply(media))
         let weakLine = WeakStreamV2.apply(media, originURL: origin.url)
@@ -559,6 +566,9 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
             originURL: origin.url,
             drawableInWindow: drawableView?.window != nil,
             drawablePresent: drawableView != nil))
+        if WeakStreamLadderV2.preRollApplies(forLevel: startLevel) {
+            guard await preRollWait(generation: playGeneration) else { return }
+        }
         player.play()
         // MobileVLCKit's play() returns nothing — a play
         // libvlc silently refuses produces no state
@@ -572,6 +582,39 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         weak.start(player: player, originURL: origin.url,
                    isPlaying: { [weak self] in self?.isPlaying == true },
                    onStep: { [weak self] line in self?.recordStep("Weak stream", line) })
+    }
+
+    /// The weak-stream pre-roll (experiment branch):
+    /// an engaged opening has opened with
+    /// :start-paused and a widened cache, so during
+    /// this wait libvlc is downloading without
+    /// presenting. The gate is wall clock — the
+    /// ladder's preRollSeconds — and when it ends the
+    /// caller calls play(), which resumes the paused
+    /// media with whatever the wait pulled in. The
+    /// loading screen shows preRollMessage throughout.
+    /// Leaving the player (stop(), or a failure moving
+    /// to the next origin) bumps the generation, and
+    /// the wait aborts instead of starting a player
+    /// nobody is watching.
+    private func preRollWait(generation: Int) async -> Bool {
+        var remaining = WeakStreamLadderV2.preRollSeconds
+        preRollMessage = "Preparing smooth playback\u{2026} buffering ahead \u{2014} starting in \(remaining)s"
+        recordStep("Weak stream", "pre-roll: holding \(remaining)s on the loading screen while the stream buffers ahead")
+        while remaining > 0 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard generation == playGeneration, mediaPlayer != nil else {
+                preRollMessage = nil
+                return false
+            }
+            remaining -= 1
+            if remaining > 0 {
+                preRollMessage = "Preparing smooth playback\u{2026} buffering ahead \u{2014} starting in \(remaining)s"
+            }
+        }
+        preRollMessage = nil
+        recordStep("Weak stream", "pre-roll over \u{2014} playing with whatever buffered")
+        return true
     }
 
     /// Fail the current origin if it hasn't reached
@@ -666,6 +709,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         isPlaying = false
         isPaused = false
         isLoading = false
+        preRollMessage = nil
         pendingPlay = false
         if let sessionId {
             LocalProxyServer.shared.endSession(sessionId)
@@ -915,7 +959,10 @@ extension VlcFilmPlayerModelV2: VLCMediaPlayerDelegate {
 
     nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
         Task { @MainActor in
-            if self.isLoading { self.isLoading = false }
+            // A pre-rolling opening sits at time zero:
+            // its stray time callbacks must not clear
+            // the loading screen the countdown owns.
+            if self.isLoading, self.preRollMessage == nil { self.isLoading = false }
             if self.isBuffering { self.isBuffering = false }
             self.saveResume()
             self.seekToResumeIfNeeded()
@@ -945,6 +992,11 @@ extension VlcFilmPlayerModelV2: VLCMediaDelegate {
 @MainActor
 final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     @Published private(set) var isLoading = false
+    /// The weak-stream pre-roll's loading-screen
+    /// line (experiment branch): non-nil only while
+    /// an engaged opening is holding on the loading
+    /// screen, buffering ahead of the first frame.
+    @Published private(set) var preRollMessage: String?
     @Published private(set) var isPlaying = false
     @Published private(set) var statusMessage: String?
     @Published private(set) var errorMessage: String?
@@ -1113,6 +1165,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         mediaPlayer = nil
         isPlaying = false
         isLoading = false
+        preRollMessage = nil
         pendingPlay = false
         if let sessionId {
             LocalProxyServer.shared.endSession(sessionId)
@@ -1200,12 +1253,14 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         bufferMonitor = monitor
         let learnedCaching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
         // Experiment branch only, as in the film model:
-        // an opening with weak-stream help engaged raises
-        // the learned cache by half again; every other
-        // opening uses the learned value exactly.
+        // an engaged opening takes the pre-roll — cache
+        // opened to at least the 45s wait, media starts
+        // paused; every other opening uses the learned
+        // value exactly and starts at once.
+        let startLevel = WeakStreamV2.startLevel(originURL: playable.url)
         let caching = WeakStreamLadderV2.cachingMilliseconds(
             base: learnedCaching,
-            forLevel: WeakStreamV2.startLevel(originURL: playable.url))
+            forLevel: startLevel)
         // The proxy ring and runway follow the learned
         // target in VLC too - they were only ever told in
         // the native player, so VLC prefetched to the
@@ -1241,6 +1296,9 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             drawableInWindow: drawableView?.window != nil,
             drawablePresent: drawableView != nil)
             + " · fresh VLCMediaPlayer for this origin (never reused after an error), drawable set before media")
+        if WeakStreamLadderV2.preRollApplies(forLevel: startLevel) {
+            guard await preRollWait(generation: playGeneration) else { return }
+        }
         player.play()
         recordStep("Player start requested", "play() called — waiting for the playing state")
         startStartupWatchdog(generation: playGeneration)
@@ -1250,6 +1308,39 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         weak.start(player: player, originURL: playable.url,
                    isPlaying: { [weak self] in self?.isPlaying == true },
                    onStep: { [weak self] line in self?.recordStep("Weak stream", line) })
+    }
+
+    /// The weak-stream pre-roll (experiment branch):
+    /// an engaged opening has opened with
+    /// :start-paused and a widened cache, so during
+    /// this wait libvlc is downloading without
+    /// presenting. The gate is wall clock — the
+    /// ladder's preRollSeconds — and when it ends the
+    /// caller calls play(), which resumes the paused
+    /// media with whatever the wait pulled in. The
+    /// loading screen shows preRollMessage throughout.
+    /// Leaving the player (stop(), or a failure moving
+    /// to the next origin) bumps the generation, and
+    /// the wait aborts instead of starting a player
+    /// nobody is watching.
+    private func preRollWait(generation: Int) async -> Bool {
+        var remaining = WeakStreamLadderV2.preRollSeconds
+        preRollMessage = "Preparing smooth playback\u{2026} buffering ahead \u{2014} starting in \(remaining)s"
+        recordStep("Weak stream", "pre-roll: holding \(remaining)s on the loading screen while the stream buffers ahead")
+        while remaining > 0 {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard generation == playGeneration, mediaPlayer != nil else {
+                preRollMessage = nil
+                return false
+            }
+            remaining -= 1
+            if remaining > 0 {
+                preRollMessage = "Preparing smooth playback\u{2026} buffering ahead \u{2014} starting in \(remaining)s"
+            }
+        }
+        preRollMessage = nil
+        recordStep("Weak stream", "pre-roll over \u{2014} playing with whatever buffered")
+        return true
     }
 
     /// The film model's watchdog, mirrored (see
@@ -1500,8 +1591,11 @@ extension VlcLivePlayerModelV2: VLCMediaPlayerDelegate {
     nonisolated func mediaPlayerTimeChanged(_ aNotification: Notification) {
         Task { @MainActor in
             // Time advancing is playback, whatever the
-            // state machine last said.
-            if self.isLoading { self.isLoading = false }
+            // state machine last said. A pre-rolling
+            // opening sits at time zero, though: its
+            // stray callbacks must not clear the loading
+            // screen the countdown owns.
+            if self.isLoading, self.preRollMessage == nil { self.isLoading = false }
             if self.isBuffering { self.isBuffering = false }
         }
     }

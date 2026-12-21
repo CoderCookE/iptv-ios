@@ -84,21 +84,35 @@ struct WeakStreamTests {
 
     // MARK: Facts
 
-    @Test func engagedOpeningsGetHalfAgainTheCache() {
+    @Test func engagedOpeningsTakeThePreRoll() {
+        // The pre-roll is 45 seconds of wall clock
+        // (Eric, Dec 21, 2026) — the gate is time,
+        // not a measured amount of buffered content.
+        #expect(WeakStreamLadderV2.preRollSeconds == 45)
+        // Exactly the engaged openings take it.
+        #expect(!WeakStreamLadderV2.preRollApplies(forLevel: 0))
+        #expect(WeakStreamLadderV2.preRollApplies(forLevel: 1))
+        #expect(WeakStreamLadderV2.preRollApplies(forLevel: 2))
+        #expect(WeakStreamLadderV2.preRollApplies(forLevel: 3))
         // Level 0 — help not engaged: the learned cache
         // is used exactly. Direct streams are untouched.
         #expect(WeakStreamLadderV2.cachingMilliseconds(
             base: 5000, forLevel: 0) == 5000)
-        // Engaged at any level: half again the base.
         #expect(WeakStreamLadderV2.cachingMilliseconds(
-            base: 5000, forLevel: 1) == 7500)
+            base: 0, forLevel: 0) == 0)
+        // Engaged: the cache opens to at least the
+        // pre-roll window, so it cannot fill early and
+        // throttle the download during the wait.
         #expect(WeakStreamLadderV2.cachingMilliseconds(
-            base: 5000, forLevel: 3) == 7500)
+            base: 5000, forLevel: 1) == 45_000)
         #expect(WeakStreamLadderV2.cachingMilliseconds(
-            base: 1000, forLevel: 2) == 1500)
-        // Nothing to raise from nothing.
+            base: 10_000, forLevel: 3) == 45_000)
         #expect(WeakStreamLadderV2.cachingMilliseconds(
-            base: 0, forLevel: 1) == 0)
+            base: 0, forLevel: 1) == 45_000)
+        // A learned base already wider than the
+        // window stays as it is.
+        #expect(WeakStreamLadderV2.cachingMilliseconds(
+            base: 60_000, forLevel: 2) == 60_000)
     }
 
     @Test func codecKindsParse() {
