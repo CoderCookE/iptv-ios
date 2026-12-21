@@ -117,7 +117,19 @@ struct GuideCatalogServiceTests {
     }
 
     private func baseFilter() -> GuideFilterV2 {
-        GuideFilterV2(slugs: ["p1"], hideUnplayable: false, adultVisible: true)
+        var filter = GuideFilterV2(
+            slugs: ["p1"], hideUnplayable: false, adultVisible: true)
+        // Pin the restriction explicitly: the filter's
+        // default is KidsRestrictionV2.current(), which
+        // reads live profile state from UserDefaults, so a
+        // parallel suite with a kids profile momentarily
+        // active fences out every fixture and the scan
+        // comes back empty (countryFilterMatchesOld flaked
+        // exactly this way on PR #21's CI, Dec 19, 2026).
+        // Sibling suites pin KidsRestrictionV2() the same
+        // way (CategoryActionsTests, TonightDec10ParityTests).
+        filter.kidsRestriction = KidsRestrictionV2()
+        return filter
     }
 
     /// Stage 1's key list equals the old filter's list, and
@@ -379,6 +391,9 @@ struct GuideCatalogServiceTests {
             slugs: ["p1"], country: "us", onlyGuideData: true,
             hideUnplayable: true, adultVisible: false,
             recentlyViewedKeys: ["d", "b", "z"])
+        // Same pin as baseFilter(): never inherit the live
+        // KidsRestrictionV2.current() in a test.
+        filter.kidsRestriction = KidsRestrictionV2()
         let ordinary = await service.scan(filter)
         #expect(ordinary.recentlyViewedCount == 2)
         #expect(ordinary.recentlyViewedPresent == 2)

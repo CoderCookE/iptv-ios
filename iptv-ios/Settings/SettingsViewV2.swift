@@ -701,12 +701,35 @@ struct SettingsContentViewV2: View {
                 + onArchive.filter { $0.lastFetchedAt == nil }.count)
     }
 
+    // TYPE-ERASURE NOTE (Dec 20, 2026, the Settings
+    // crash): every inline navigation destination in
+    // this file enters through areaRow or subRow, and
+    // both wrap it in AnyView on purpose. Without the
+    // erasure, the opaque `some View` type of this
+    // view's body expands the ENTIRE Settings tree
+    // inline - five area screens, every sub-screen and
+    // section, the Profile section's alerts and sheets -
+    // into one recursive type name thousands of levels
+    // deep. Merely asking the Swift runtime for that
+    // type's metadata (which SwiftUI does when the
+    // Profile section is built) recursed in demangling
+    // until the stack hit its guard page:
+    // EXC_BAD_ACCESS (code=2) at Section("Profile"),
+    // frames 0-27 inside swift::Demangle, frame 35's
+    // type string naming this whole tree. There is no
+    // cycle - the graph is a finite tree - it simply
+    // grew past the stack budget as screens were added
+    // (the Dec 19 stack was the last straw). Erasing at
+    // these two funnels keeps each screen's type its
+    // own small root; rows, navigation and sheets are
+    // unchanged, and the destination closure stays
+    // lazy exactly as NavigationLink received it.
     private func areaRow<Destination: View>(
         _ area: SettingsAreaV2, subtitle: String,
         @ViewBuilder destination: () -> Destination
     ) -> some View {
         NavigationLink {
-            destination()
+            AnyView(destination())
         } label: {
             HStack(spacing: 14) {
                 Image(systemName: area.systemImage)
@@ -724,12 +747,14 @@ struct SettingsContentViewV2: View {
     }
 
     /// A sub-screen row: name, what is in it, chevron.
+    /// The destination is type-erased for the same
+    /// reason as in areaRow - see the note there.
     private func subRow<Destination: View>(
         _ title: String, subtitle: String? = nil,
         @ViewBuilder destination: () -> Destination
     ) -> some View {
         NavigationLink {
-            destination()
+            AnyView(destination())
         } label: {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
