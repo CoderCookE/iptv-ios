@@ -52,6 +52,7 @@ struct TVSettingsPlaybackView: View {
             QualitySettingsSectionV2()
             BufferSettingsSectionV2()
             DecodingSettingsSectionV2()
+            WeakStreamSettingsSectionV2()
         }
         .navigationTitle("Playback")
     }

@@ -1444,7 +1444,7 @@ final class LocalProxyServer {
                     // Codec from the segment the player
                     // actually asked for, not only a prefetch
                     // that may never land (Dec 11, 2026: the
-                    // Web Young log had no codec line at all).
+                    // the test stream log had no codec line at all).
                     if let sessionId, sniffBytes.count < 262_144 {
                         sniffBytes.append(chunk.prefix(262_144 - sniffBytes.count))
                         if sniffBytes.count >= 262_144 {
@@ -1605,8 +1605,62 @@ final class LocalProxyServer {
                     note: "measured throughput was below the last variant, so this reconnect caps quality at \(ceiling / 1000) kbps (Auto only)")
             }
         }
-        guard let best = HlsQualityV2.choose(pool, mode: mode)
+        // Weak-stream experiment (Dec 11, 2026): on a
+        // low-memory device with the setting on, an Auto
+        // quality pick is a decodability pick first -
+        // H.264 at or under the panel's 1080p, else the
+        // smallest HEVC rung - because the A8 has no
+        // HEVC hardware decoder. A quality Eric picked
+        // by hand is never second-guessed.
+        let weakPick = (storedQuality == nil || storedQuality == "auto")
+            && BulkMemoryGuardV2.isLowMemory()
+            && WeakStreamSettingsV2.isEnabled()
+            ? HlsQualityV2.chooseWeakDevice(pool) : nil
+        // Engaged openings (experiment, Dec 21, 2026):
+        // when this origin already has weak-stream help
+        // engaged — an earned level, or the On setting's
+        // head start — the variant caps at 720p (see
+        // chooseEngaged), ahead of the weak-device pick.
+        // Same Auto-only gate: a hand-picked quality is
+        // never overridden. A master with no variant at
+        // or under 720p returns nil here and the picks
+        // below proceed exactly as before; a
+        // single-variant master (most Xtream) has
+        // nothing to cap and is a no-op.
+        let engagedLevel = WeakStreamEngagementV2.startLevel(originURL: origin.url)
+        let engagedPick = (storedQuality == nil || storedQuality == "auto")
+            && WeakStreamLadderV2.preRollApplies(forLevel: engagedLevel)
+            ? HlsQualityV2.chooseEngaged(pool) : nil
+        guard let best = engagedPick ?? weakPick ?? HlsQualityV2.choose(pool, mode: mode)
         else { throw LocalProxyError.noVariant }
+        if let engagedPick {
+            let (host, path) = ProxyLogEntry.hostAndPath(of: baseURL)
+            ProxyLog.shared.append(
+                method: "GET", host: host, path: path, status: nil, bytes: 0,
+                note: "weak-stream engaged variant pick (level \(engagedLevel)): \(engagedPick.describe) (capped at 720p for decode headroom)")
+        }
+        if weakPick != nil, engagedPick == nil {
+            let (host, path) = ProxyLogEntry.hostAndPath(of: baseURL)
+            ProxyLog.shared.append(
+                method: "GET", host: host, path: path, status: nil, bytes: 0,
+                note: "weak-stream variant pick on this low-memory device: \(best.describe) (decodable first, not biggest)")
+        }
+        // Facts the master itself declares, remembered
+        // per origin for the weak-stream badge and the
+        // origin ranking - learned from serving, never
+        // probed for.
+        if WeakStreamSettingsV2.isEnabled() {
+            let size = (best.resolution ?? "").split(separator: "x")
+            WeakStreamStoreV2.remember(
+                StreamFactsV2(
+                    codec: StreamFactsV2.codecKind(fromCodecs: best.codecs),
+                    width: size.count == 2 ? Int(size[0]) ?? 0 : 0,
+                    height: best.height ?? 0,
+                    bitrateBps: best.bandwidth,
+                    hdr: best.tag.contains("VIDEO-RANGE=PQ")
+                        || best.tag.contains("VIDEO-RANGE=HLG")),
+                forOrigin: origin.url)
+        }
         queue.sync {
             streamNumbers[session.id, default: ProxyStreamNumbersV2()].variantBitrate = best.bandwidth
             streamNumbers[session.id, default: ProxyStreamNumbersV2()].variantsOffered = variants.count
@@ -2536,6 +2590,55 @@ nonisolated enum HlsQualityV2 {
                                 options: .regularExpression) else { return nil }
         return String(tag[r].dropFirst("RESOLUTION=".count))
     }
+    /// The weak-device pick (WeakStreamV2 experiment):
+    /// declared H.264 at or under 1080p, highest
+    /// bandwidth; else any declared H.264; else the
+    /// smallest declared-HEVC rung (720p or under when
+    /// one exists - an A8 software-decodes every HEVC
+    /// frame, so pixels are the cost); else Balanced.
+    /// A cap never empties the list.
+    /// The engaged pick (WeakStreamV2 experiment,
+    /// Dec 21, 2026): when an opening already has
+    /// weak-stream help engaged, pixels are decode
+    /// cost, so the cap drops to 720p. Declared
+    /// H.264 at or under 720p first (highest
+    /// bandwidth), then any variant at or under 720p
+    /// in the usual class ranking, and nil when
+    /// nothing offered fits — the caller then falls
+    /// back to its existing picks rather than
+    /// blocking playback for lack of a small rung.
+    /// A variant with undeclared resolution is not
+    /// known to fit the cap and never counts as
+    /// small. Auto only, like every pick here: the
+    /// caller's gate keeps a hand-picked quality
+    /// out of this function's reach.
+    static func chooseEngaged(_ variants: [HlsVariantV2]) -> HlsVariantV2? {
+        let small = variants.filter { ($0.height ?? Int.max) <= 720 }
+        guard !small.isEmpty else { return nil }
+        let h264 = small.filter { $0.isH264 }
+        if !h264.isEmpty {
+            return h264.max { $0.bandwidth < $1.bandwidth }
+        }
+        return choose(small, mode: .saver)
+    }
+
+    static func chooseWeakDevice(_ variants: [HlsVariantV2]) -> HlsVariantV2? {
+        guard !variants.isEmpty else { return nil }
+        let h264 = variants.filter { $0.isH264 }
+        if !h264.isEmpty {
+            let capped = h264.filter { ($0.height ?? 0) <= 1080 }
+            return (capped.isEmpty ? h264 : capped)
+                .max { $0.bandwidth < $1.bandwidth }
+        }
+        let hevc = variants.filter { $0.isHevc }
+        if !hevc.isEmpty {
+            let capped = hevc.filter { ($0.height ?? Int.max) <= 720 }
+            return (capped.isEmpty ? hevc : capped)
+                .min { $0.bandwidth < $1.bandwidth }
+        }
+        return choose(variants, mode: .balanced)
+    }
+
     static func choose(_ variants: [HlsVariantV2], mode: Mode) -> HlsVariantV2? {
         guard !variants.isEmpty else { return nil }
         if mode == .best { return variants.max { $0.bandwidth < $1.bandwidth } }

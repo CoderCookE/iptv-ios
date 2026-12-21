@@ -81,6 +81,14 @@ struct TVVlcPlayerView: View {
                     viewModel.attachDrawable(view)
                 }
                 .ignoresSafeArea()
+                // The weak-stream pre-roll (experiment):
+                // the loading screen the countdown owns,
+                // centred over the black surface.
+                if let preRoll = viewModel.preRollMessage {
+                    ProgressView(preRoll)
+                        .tint(.white)
+                        .foregroundStyle(.white)
+                }
                 // Status line over the picture's lower edge: the
                 // remote owns transport, so this view adds no
                 // buttons over the picture — Menu goes back (and

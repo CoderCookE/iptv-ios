@@ -2842,16 +2842,16 @@ tonight, the provable halves: VLC `.buffering` after `hasPlayed`
 re-armed "Starting film" over playing video (both models; AVPlayer's
 spinner cannot overlay video), and opening diagnostics dropped untagged
 proxy lines (tag set after session lookup, so 410/listener lines
-vanished) - now fail open. **Still open: Web Young never starts** -
+vanished) - now fail open. **Still open: the test stream never starts** -
 session created 22:50:30, no proxy GETs, origins tried none, no error.
 Verdict so far: log blindness was partly real, a true no-op is not
-ruled out. Suspects in order: routing (Web Young was historically a
+ruled out. Suspects in order: routing (the test stream was historically a
 VLC-format test channel - VLC path never starting/logging, or AVPlayer
 against a format it cannot take), player item/play() never called,
 proxy listener not accepting, origin resolution stalling, a task never
 scheduled. Tonight's pause/hold checks gate dedupe, enrichment,
 grouping and automatic loads only - playback does not consult them, by
-grep. One capture settles much of it: Web Young on the fail-open build,
+grep. One capture settles much of it: the test stream on the fail-open build,
 full diagnostics plus Settings -> Proxy log. **The contract to build:**
 bounded start with stage deadlines (session -> first playlist byte ->
 first segment -> ready), watchdog names the stuck stage, fallback chain
@@ -3160,7 +3160,7 @@ to clear all (TV Menu-plus-context-menu unproven), Edit menu gone. Adult
 visibility is silent in the Guide by Eric's call twice - Settings toggle
 only, verified by grep; the 00:31 sighting was a pre-00.28.04 stamp.
 
-**00:40-00:42, Web Young and hardware decoding (Eric, Dec 11, 2026).**
+**00:40-00:42, the test stream and hardware decoding (Eric, Dec 11, 2026).**
 Fine on iPhone, frozen-jumpy on the TV if you wait. Evidence: the B1
 probe never routed anything (advisory, after playback starts); live
 routing took the FIRST origin's extension and films the first source's
@@ -3169,7 +3169,7 @@ option ever touched hardware decoding, and VLC 3 (MobileVLCKit /
 TVVLCKit 3.7) activates VideoToolbox by default - the videotoolbox
 module is "video decoder" capability 800, above avcodec. So the iPhone
 almost certainly hardware-decodes it. The AppleTV5,3's A8 has no HEVC
-hardware decoder at any resolution: IF Web Young is HEVC (codec not yet
+hardware decoder at any resolution: IF the test stream is HEVC (codec not yet
 proven - the sniff only ran on prefetches), libvlc software-decodes on
 two 2015 cores beside our proxy in Debug, ten-second segments making
 every stall long, and that load is the likely fuel for the earlier exit
