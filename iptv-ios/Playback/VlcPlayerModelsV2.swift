@@ -339,6 +339,7 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     private var recovery = RecoveryIncidentV2()
     private var startupTask: Task<Void, Never>?
     private var bufferMonitor: AdaptiveBufferMonitorV2?
+    private var weakMonitor: WeakStreamMonitorV2?
 
     /// The store seam: resume writes out (play data
     /// arrives ready-made).
@@ -522,9 +523,19 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         let monitor = AdaptiveBufferMonitorV2(urlString: origin.url, live: false)
         bufferMonitor?.stop()
         bufferMonitor = monitor
-        let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
+        let learnedCaching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: false)
+        // Experiment branch only: an opening with weak-
+        // stream help engaged raises the learned cache by
+        // half again, so the stream has more in hand
+        // before it plays; every other opening uses the
+        // learned value exactly.
+        let caching = WeakStreamLadderV2.cachingMilliseconds(
+            base: learnedCaching,
+            forLevel: WeakStreamV2.startLevel(originURL: origin.url))
         media.addOption(":network-caching=\(caching)")
         recordStep("Decode", VlcDecodeV2.apply(media))
+        let weakLine = WeakStreamV2.apply(media, originURL: origin.url)
+        if !weakLine.isEmpty { recordStep("Weak stream", weakLine) }
         recordStep("Buffer", "VLC cache \(caching / 1000)s of a \(Int(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false).seconds))s learned target (capped below it) - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: false).note); VLC takes a new cache size from the next opening, not mid-film")
         monitor.start(
             playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },
@@ -555,6 +566,12 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
         // startup watchdog below exists to catch.
         recordStep("Player start requested", "play() called — waiting for the playing state")
         startStartupWatchdog(generation: playGeneration)
+        weakMonitor?.stop()
+        let weak = WeakStreamMonitorV2(mode: WeakStreamSettingsV2.currentMode())
+        weakMonitor = weak
+        weak.start(player: player, originURL: origin.url,
+                   isPlaying: { [weak self] in self?.isPlaying == true },
+                   onStep: { [weak self] line in self?.recordStep("Weak stream", line) })
     }
 
     /// Fail the current origin if it hasn't reached
@@ -633,6 +650,8 @@ final class VlcFilmPlayerModelV2: NSObject, ObservableObject {
     func stop() {
         bufferMonitor?.stop()
         bufferMonitor = nil
+        weakMonitor?.stop()
+        weakMonitor = nil
         probeTask?.cancel()
         probeTask = nil
         probedOriginIndex = nil
@@ -963,6 +982,7 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     private var recovery = RecoveryIncidentV2()
     private var startupTask: Task<Void, Never>?
     private var bufferMonitor: AdaptiveBufferMonitorV2?
+    private var weakMonitor: WeakStreamMonitorV2?
     /// Set by whoever owns the fallback (the iOS centre,
     /// the TV player) BEFORE a retry or hand-off, and
     /// written into the next play's record. Without it
@@ -1079,6 +1099,8 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
     func stop() {
         bufferMonitor?.stop()
         bufferMonitor = nil
+        weakMonitor?.stop()
+        weakMonitor = nil
         probeTask?.cancel()
         probeTask = nil
         probedOriginIndex = nil
@@ -1176,7 +1198,14 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         let monitor = AdaptiveBufferMonitorV2(urlString: playable.url, live: true)
         bufferMonitor?.stop()
         bufferMonitor = monitor
-        let caching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
+        let learnedCaching = AdaptiveBufferCenterV2.shared.vlcMilliseconds(key: monitor.key, live: true)
+        // Experiment branch only, as in the film model:
+        // an opening with weak-stream help engaged raises
+        // the learned cache by half again; every other
+        // opening uses the learned value exactly.
+        let caching = WeakStreamLadderV2.cachingMilliseconds(
+            base: learnedCaching,
+            forLevel: WeakStreamV2.startLevel(originURL: playable.url))
         // The proxy ring and runway follow the learned
         // target in VLC too - they were only ever told in
         // the native player, so VLC prefetched to the
@@ -1186,6 +1215,8 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
             sessionId: session)
         media.addOption(":network-caching=\(caching)")
         recordStep("Decode", VlcDecodeV2.apply(media))
+        let weakLine = WeakStreamV2.apply(media, originURL: playable.url)
+        if !weakLine.isEmpty { recordStep("Weak stream", weakLine) }
         recordStep("Buffer", "VLC cache \(caching / 1000)s of a \(Int(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).seconds))s learned target (VLC cache is capped below the target so starts stay quick) - \(AdaptiveBufferCenterV2.shared.target(key: monitor.key, live: true).note); VLC takes a new cache size from the next opening")
         monitor.start(
             playhead: { [weak self] in self?.mediaPlayer.map { Double($0.time.intValue) / 1000 } },
@@ -1213,6 +1244,12 @@ final class VlcLivePlayerModelV2: NSObject, ObservableObject {
         player.play()
         recordStep("Player start requested", "play() called — waiting for the playing state")
         startStartupWatchdog(generation: playGeneration)
+        weakMonitor?.stop()
+        let weak = WeakStreamMonitorV2(mode: WeakStreamSettingsV2.currentMode())
+        weakMonitor = weak
+        weak.start(player: player, originURL: playable.url,
+                   isPlaying: { [weak self] in self?.isPlaying == true },
+                   onStep: { [weak self] line in self?.recordStep("Weak stream", line) })
     }
 
     /// The film model's watchdog, mirrored (see
