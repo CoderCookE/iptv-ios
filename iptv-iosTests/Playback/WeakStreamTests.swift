@@ -58,11 +58,24 @@ struct WeakStreamTests {
         #expect(ladder.level == 0)
     }
 
-    @Test func ladderTopsOutAtThree() {
+    @Test func ladderTopsOutAtFour() {
         var ladder = WeakStreamLadderV2(mode: "auto")
-        for _ in 0..<10 { _ = ladder.note(struggling()) }
-        #expect(ladder.level == 3)
+        for _ in 0..<12 { _ = ladder.note(struggling()) }
+        #expect(ladder.level == 4)
         #expect(ladder.note(struggling()) == nil)
+    }
+
+    @Test func levelFourIsEarnedFromThreeByTheSameRule() {
+        var ladder = WeakStreamLadderV2(mode: "auto")
+        // Six struggling samples climb to level 3.
+        for _ in 0..<6 { _ = ladder.note(struggling()) }
+        #expect(ladder.level == 3)
+        // One more struggling sample is not enough;
+        // the second in a row earns level 4, exactly
+        // the rule every other rung uses.
+        #expect(ladder.note(struggling()) == nil)
+        #expect(ladder.note(struggling()) == 4)
+        #expect(ladder.level == 4)
     }
 
     @Test func onStartsOneLevelUp() {
@@ -79,6 +92,13 @@ struct WeakStreamTests {
         #expect(WeakStreamLadderV2.options(forLevel: 3)
             == [":framedrop", ":avcodec-skiploopfilter=32",
                 ":avcodec-skip-frame=16"])
+        // Level 4, the ceiling: deblocking off for
+        // every frame (AVDiscard ALL, 48) and only
+        // keyframes decoded (NONKEY, 32) — one clear
+        // step past level 3 on both axes.
+        #expect(WeakStreamLadderV2.options(forLevel: 4)
+            == [":framedrop", ":avcodec-skiploopfilter=48",
+                ":avcodec-skip-frame=32"])
         #expect(WeakStreamLadderV2.options(forLevel: 9) == [])
     }
 
@@ -230,6 +250,50 @@ struct WeakStreamTests {
         #expect(HlsQualityV2.chooseWeakDevice(variants)?.uri == "sd-hevc")
         // One rung, over every cap: still chosen, never nothing.
         #expect(HlsQualityV2.chooseWeakDevice([variants[0]])?.uri == "hd-hevc")
+    }
+
+    // MARK: Engaged variant pick (720p cap)
+
+    @Test func engagedPickPrefersH264At720OverH264At1080() {
+        let variants = [
+            variant("hd-h264", 8_000_000, "1920x1080", "avc1.64001f"),
+            variant("sd-h264", 3_000_000, "1280x720", "avc1.64001f"),
+            variant("sd-hevc", 4_000_000, "1280x720", "hvc1.1.6"),
+            variant("hd-hevc", 9_000_000, "1920x1080", "hvc1.1.6"),
+        ]
+        #expect(HlsQualityV2.chooseEngaged(variants)?.uri == "sd-h264")
+        // The unengaged picks are unchanged: the
+        // weak-device pick still takes the 1080p H.264.
+        #expect(HlsQualityV2.chooseWeakDevice(variants)?.uri == "hd-h264")
+    }
+
+    @Test func engagedPickTakesAnySmallRung() {
+        let hevcOnly = [
+            variant("sd-hevc", 4_000_000, "1280x720", "hvc1.1.6"),
+            variant("hd-hevc", 9_000_000, "1920x1080", "hvc1.1.6"),
+        ]
+        #expect(HlsQualityV2.chooseEngaged(hevcOnly)?.uri == "sd-hevc")
+        let undeclaredCodec = [
+            variant("sd-unknown", 3_000_000, "1280x720", nil),
+            variant("hd-h264", 8_000_000, "1920x1080", "avc1.64001f"),
+        ]
+        #expect(HlsQualityV2.chooseEngaged(undeclaredCodec)?.uri == "sd-unknown")
+    }
+
+    @Test func engagedPickFallsBackWhenNoSmallRungExists() {
+        // Nil is the fallback signal: the proxy then
+        // runs its existing picks, so playback is
+        // never blocked for lack of a small rung.
+        let bigOnly = [
+            variant("hd-h264", 8_000_000, "1920x1080", "avc1.64001f"),
+            variant("uhd-hevc", 25_000_000, "3840x2160", "hvc1.1.6"),
+        ]
+        #expect(HlsQualityV2.chooseEngaged(bigOnly) == nil)
+        #expect(HlsQualityV2.chooseEngaged([]) == nil)
+        // Undeclared resolution is not known to fit
+        // the cap, so it does not count as small.
+        #expect(HlsQualityV2.chooseEngaged(
+            [variant("mystery", 2_000_000, nil, "avc1.64001f")]) == nil)
     }
 
     @Test func weakPickFallsBackToBalancedWhenCodecsUndeclared() {

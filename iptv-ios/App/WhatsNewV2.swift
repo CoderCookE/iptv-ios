@@ -25,6 +25,9 @@ nonisolated struct WhatsNewEntryV2: Equatable, Sendable, Identifiable {
 nonisolated enum WhatsNewV2 {
     nonisolated static let entries: [WhatsNewEntryV2] = [
         WhatsNewEntryV2(date: "December 21, 2026", lines: [
+            "Experimental, two more pushes for weak streams: a stream that opens with help engaged now also drops to a smaller picture — 720p when the source offers one — because a smaller picture is cheaper for this device to decode; and the smoothing ladder has a stronger last step for streams still losing frames at the old top step. Both apply only when the help is already engaged, and only to automatic quality choices — a quality you picked yourself is never changed.",
+        ]),
+        WhatsNewEntryV2(date: "December 21, 2026", lines: [
             "Experimental: a stream that opens with weak-stream help engaged now waits on a loading screen for 45 seconds while it buffers ahead, then plays with whatever arrived. The wait is a full 45 seconds on the clock, on purpose — that is the deal for a smoother start on a stream this device struggles with. On a live channel it also means watching about 45 seconds behind. Streams that open without help start right away, exactly as before, and leaving the player during the wait cancels it.",
         ]),
         WhatsNewEntryV2(date: "December 20, 2026", lines: [

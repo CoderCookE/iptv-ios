@@ -29,8 +29,10 @@
 //    many pictures it decoded vs lost. Sustained loss
 //    escalates: framedrop at the video output, then the
 //    avcodec deblocking filter skipped for non-reference
-//    frames, then B-frame skipping. Each step trades
-//    visible quality for decode headroom.
+//    frames, then B-frame skipping, and finally a
+//    last-resort step that decodes keyframes only.
+//    Each step trades visible quality for decode
+//    headroom.
 // 3. Honesty about the mechanism: avcodec options are
 //    read when a stream OPENS. The ladder can measure
 //    mid-stream, but the step it earns applies from the
@@ -62,6 +64,16 @@
 //    also 45 seconds behind real time, by the same
 //    arithmetic. Openings with no help engaged are
 //    untouched: no wait, learned cache exactly.
+//
+// 6. A smaller picture when help is engaged
+//    (Dec 21, 2026): an engaged opening's HLS
+//    variant caps at 720p — H.264 at or under 720p
+//    first, then any rung at or under 720p, then
+//    the existing picks when no small rung exists
+//    (HlsQualityV2.chooseEngaged, applied in the
+//    proxy's master rewrite, Auto quality only —
+//    a hand-picked quality is never overridden).
+//    Single-variant masters have nothing to cap.
 //
 // The switch is Settings -> Playback -> "Smooth
 // playback on weak streams": Auto (facts + ladder),
@@ -242,6 +254,28 @@ nonisolated enum WeakStreamSettingsV2 {
     ) -> Bool { currentMode(defaults: defaults) != "off" }
 }
 
+// MARK: - Engagement (pure, shared with the proxy)
+
+/// The level an origin's next opening starts at,
+/// readable from anywhere — including the local
+/// proxy, which picks the HLS variant at serve time
+/// and cannot touch the MainActor VLC seam below.
+/// Mirrors WeakStreamV2.startLevel exactly: off is
+/// zero, On adds its head start, an earned level
+/// holds.
+nonisolated enum WeakStreamEngagementV2 {
+    static func startLevel(
+        originURL: String,
+        defaults: UserDefaults = .standard
+    ) -> Int {
+        let mode = WeakStreamSettingsV2.currentMode(defaults: defaults)
+        guard mode != "off" else { return 0 }
+        let pending = WeakStreamStoreV2.pendingLevel(
+            forOrigin: originURL, defaults: defaults)
+        return max(pending, mode == "on" ? 1 : 0)
+    }
+}
+
 // MARK: - The ladder (pure)
 
 /// One statistics sample: how many pictures VLC
@@ -271,9 +305,9 @@ nonisolated struct WeakStreamSampleV2: Equatable, Sendable {
 ///   (samples are ~5s, so ~10s of sustained trouble);
 /// - a clean sample (< 1% lost) resets the count, not
 ///   the level;
-/// - the ladder tops out at level 3.
+/// - the ladder tops out at level 4.
 nonisolated struct WeakStreamLadderV2: Equatable, Sendable {
-    static let maxLevel = 3
+    static let maxLevel = 4
     static let struggleRatio = 0.05
     static let cleanRatio = 0.01
     static let samplesToEscalate = 2
@@ -310,7 +344,14 @@ nonisolated struct WeakStreamLadderV2: Equatable, Sendable {
     /// avcodec module takes skiploopfilter / skip-frame.
     /// framedrop is the video output's own switch: drop
     /// at display to keep audio in sync instead of
-    /// freezing. An option libvlc does not know is a
+    /// freezing. Level 4 is the decode-relief ceiling:
+    /// skiploopfilter 48 is AVDiscard ALL (deblocking
+    /// never runs) and skip-frame 32 is NONKEY (only
+    /// keyframes are decoded at all) — one clear step
+    /// past level 3 on both axes, and as far as this
+    /// ladder goes: skip-frame ALL would decode
+    /// nothing, which is a radio, not a picture.
+    /// An option libvlc does not know is a
     /// console warning it ignores, never a failed
     /// opening — the same safety the decoding switch
     /// already relies on.
@@ -320,6 +361,8 @@ nonisolated struct WeakStreamLadderV2: Equatable, Sendable {
         case 2: return [":framedrop", ":avcodec-skiploopfilter=8"]
         case 3: return [":framedrop", ":avcodec-skiploopfilter=32",
                         ":avcodec-skip-frame=16"]
+        case 4: return [":framedrop", ":avcodec-skiploopfilter=48",
+                        ":avcodec-skip-frame=32"]
         default: return []
         }
     }
@@ -360,6 +403,7 @@ nonisolated struct WeakStreamLadderV2: Equatable, Sendable {
         case 1: return "frame dropping at the video output"
         case 2: return "frame dropping + deblocking skipped for non-reference frames"
         case 3: return "frame dropping + deblocking off + B-frames skipped"
+        case 4: return "frame dropping + deblocking off for all frames + keyframes only (last resort)"
         default: return "no help engaged"
         }
     }
@@ -434,10 +478,7 @@ enum WeakStreamV2 {
     /// reads the cache size at open like every option.
     @MainActor
     static func startLevel(originURL: String) -> Int {
-        let mode = WeakStreamSettingsV2.currentMode()
-        guard mode != "off" else { return 0 }
-        let pending = WeakStreamStoreV2.pendingLevel(forOrigin: originURL)
-        return max(pending, mode == "on" ? 1 : 0)
+        WeakStreamEngagementV2.startLevel(originURL: originURL)
     }
 
     /// Add the earned (or On-mode) level's options to a
